@@ -1,6 +1,16 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.0.2-dev.1 (Beignet — Dev Pre-release) 2026-11-29
+
+**OSCAR 4.0.2-dev.1 (Beignet — Dev Pre-release)** is an opt-in Development pre-release (`prerelease: true`, `make_latest: false`; `v4.0.1` remains `Production (Stable — Latest)`) built for physical RSI RS-350 Backpack hardware verification ahead of stable `v4.0.2`. Existing `4.0.0` / `4.0.1` test sites can opt into the Dev channel (`Users & Access -> System Update -> Development (Pre-release)` or `oscar update channel dev`) to pull `v4.0.2-dev.1` zero-login and later switch back to `Production (Stable — Latest)` to promote cleanly to `v4.0.2`.
+
+### Fixed
+
+- **Physical RS-350 Drifted Device RTC Clock-Skew Guard (`ORNL/osh-oakridge-modules#75`):** Added `Rs350ClockSanitizer` (`+/-5 min` tolerance with 5-minute rate-limited operator warnings) across `ForegroundOutput`, `BackgroundOutput`, `AlarmOutput`, `LocationOutput`, and `Rs350OutputToOccupancy`. When an indoor RS-350 without GPS lock reports a stale RTC date (such as `2022-05-17`), OSCAR substitutes server UTC instead of tripping an immediate 4.5-year `Fault - Extended Occupancy` or burying alarm occupancies in 2022 Parquet partitions, while preserving synced device timestamps within `+/-5 min` verbatim.
+- **Physical RS-350 Continuous `Auto`/`Search` Backpack Heartbeat Protection (`ORNL/osh-oakridge-modules#75`):** `Rs350OutputToOccupancy` now subscribes optionally to `status` (`scanMode`). When an RS-350 backpack streams 1 Hz `Foreground` heartbeats in `Auto`, `Search`, or `Continuous` mode without alarms, ambient heartbeats report clear (`isOccupied = false`) instead of locking `LaneSystem` into `Fault - Extended Occupancy` after 60 seconds or holding `/health` in an indefinite occupancy timer; active `Alarm` episodes cleanly open and close occupancy records while fixed/triggered portal RS-350 behavior remains unchanged.
+- **RS-350 UTF-16LE/BE Stream Framing & Defensive N42 Parsing (`ORNL/osh-oakridge-modules#75`):** `MessageHandler` now transparently auto-detects UTF-16LE and UTF-16BE streams (with or without BOM, 16-bit `02 00..03 00` / `00 02..00 03` or single-byte STX/ETX) alongside the zero-overhead UTF-8 fast path, strips multi-line `<?xml...?>` / `<?xml-model...?>` processing instructions cleanly, and hardens `RS350Message` and `Rs350OutputToOccupancy.processBackground` against missing optional hardware elements or zero live-time durations.
+
 ## 4.0.1 (Beignet) 2026-11-29
 
 **OSCAR 4.0.1 (Beignet)** is a maintenance, Zero-Trust Federation, and usability patch release built on the permanent **OSCAR 4.0** (`>= 4.0.0`) continual-upgrade baseline. Existing `4.0.0` deployments upgrade cleanly in place without data loss via 1-Click Browser GUI System Update (`Users & Access -> System Update`), `sudo bash oscar.sh update apply`, or clean-directory `oscar upgrade`, while keeping local offline/air-gapped Passkey sign-in completely independent of any remote-access hub.
