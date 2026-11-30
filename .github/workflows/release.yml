@@ -6,7 +6,7 @@ on:
       - 'v*'
 
 env:
-  RELEASE_VERSION: '4.0.1'
+  RELEASE_VERSION: '4.0.2-dev.2'
   RELEASE_CODENAME: 'Beignet'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'

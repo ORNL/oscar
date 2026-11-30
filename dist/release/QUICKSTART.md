@@ -1,6 +1,6 @@
 # OSCAR Quick Start
 
-OSCAR 4.0.1 deployment and storage operation are supported only on Windows 11 x86-64 with Docker
+OSCAR 4.0.2-dev.2 deployment and storage operation are supported only on Windows 11 x86-64 with Docker
 Desktop/WSL 2 and Ubuntu Server 24.04 LTS or 26.04 LTS x86-64 with Docker Engine/Compose. macOS is limited to source
 inspection and non-deployment development; initialization, start, restart, upgrade, and storage
 operations fail closed there. Before sizing a host or configuring camera H.264 resolution, frame
@@ -82,7 +82,7 @@ organization's behalf.
 
 For step-by-step instructions tailored to users unfamiliar with Ubuntu or OSCAR—including bootable USB links, **off-site hotel-room Wi-Fi/DHCP staging with 1-command static-IP on-site cutover**, **bare-metal air-gapped USB setup with zero internet and zero DHCP**, declarative `autoinstall`/Netplan/Ansible YAML files, and **discovering unknown camera/RPM IP addresses**—read [`UBUNTU_FIELD_SETUP_GUIDE.md`](../../docs/UBUNTU_FIELD_SETUP_GUIDE.md).
 
-1. Choose `oscar-4.0.1-ubuntu-x86_64-offline-full.zip` for air-gapped sites without internet (or slow hotel Wi-Fi), or `oscar-4.0.1.zip` when installing over fast internet.
+1. Choose `oscar-4.0.2-dev.2-ubuntu-x86_64-offline-full.zip` for air-gapped sites without internet (or slow hotel Wi-Fi), or `oscar-4.0.2-dev.2.zip` when installing over fast internet.
 2. Prepare the Ubuntu 24.04 or 26.04 LTS host (installs official Docker Engine + Compose v2 from bundled `.deb`s or APT, expands Ubuntu's default `100 GiB` LVM root volume if `--expand-lvm` is passed, masks sleep/suspend, disables automatic unattended-upgrade reboots, bounds offline boot-wait timeouts, and tunes socket buffers):
 
 ```sh
@@ -248,9 +248,9 @@ replaces the selected backup's `VERIFIED` marker and normalizes permissions. It 
 one restorable. An optional live catalog update occurs only after deployment-volume ownership is
 proven.
 
-OSCAR 4.0.1 establishes the clean-start global baseline (`4.0.0 -> 4.x -> 5.x` continual in-place
+OSCAR 4.0.2-dev.2 establishes the clean-start global baseline (`4.0.0 -> 4.x -> 5.x` continual in-place
 upgrades). Early pre-4.0 pilot installations (`3.5`–`3.12`) perform a fresh `oscar init` installation
-onto OSCAR 4.0.1 so PostgreSQL 19.0 + PostGIS 3.7.0 initializes with native versioned
+onto OSCAR 4.0.2-dev.2 so PostgreSQL 19.0 + PostGIS 3.7.0 initializes with native versioned
 `PGDATA=/var/lib/postgresql/19/docker`, `--data-checksums`, zero anonymous Docker volumes, and the
 full single-pass `PARQUET_PRIMARY` storage profile. Preserve and separately archive any pre-4.0 pilot
 history that local policy requires.

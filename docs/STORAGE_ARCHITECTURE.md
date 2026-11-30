@@ -1,6 +1,6 @@
-# OSCAR 4.0.1 storage architecture
+# OSCAR 4.0.2-dev.2 storage architecture
 
-OSCAR 4.0.1 separates live operational data, durable RPM source records, retained media, and
+OSCAR 4.0.2-dev.2 separates live operational data, durable RPM source records, retained media, and
 long-term observation history. PostgreSQL 19.0 + PostGIS 3.7.0 (native versioned
 `PGDATA=/var/lib/postgresql/19/docker` inside `oscar_postgres_data:/var/lib/postgresql`, zero
 anonymous Docker volumes) remains the authoritative hot store and metadata catalog; immutable Apache
@@ -153,7 +153,7 @@ SSD/NVMe-tuned asynchronous worker I/O and LZ4 WAL compression (`shm_size: 256m`
 `wal_compression=lz4`). A persisted observation becomes durable staging only after that database
 commit succeeds; the primary profile is not a direct-to-Parquet acknowledgement path.
 
-`PARQUET_PRIMARY` is the sole supported tiered storage mode in OSCAR 4.0.1:
+`PARQUET_PRIMARY` is the sole supported tiered storage mode in OSCAR 4.0.2-dev.2:
 `StorageMode.HOT_RETENTION` is `@Deprecated` and fails closed at startup in
 `TieredArchiveConfig.validate()` and `archiveCutoff()`. When `archive.enabled=true`, persisted
 detector rows route into short-lived LOGGED children keeping only lean routing, export
@@ -589,7 +589,7 @@ policy to hot, cold, exported, and backup copies.
 
 ## 4.0.0 clean-start baseline & forward compatibility boundary
 
-OSCAR 4.0.1 establishes the permanent clean-start storage profile:
+OSCAR 4.0.2-dev.2 establishes the permanent clean-start storage profile:
 
 - `OscarTieredObsSystemDatabaseConfig` with exclusive `PARQUET_PRIMARY` (`StorageMode.HOT_RETENTION`
   is `@Deprecated` and fails closed at startup), sequential IDs, batched commit-durable PostgreSQL

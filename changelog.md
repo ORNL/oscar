@@ -1,6 +1,27 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.0.2-dev.2 (Beignet — Dev Pre-release) 2026-11-30
+
+**OSCAR 4.0.2-dev.2 (Beignet — Dev Pre-release)** is a cumulative opt-in Development pre-release (`prerelease: true`, `make_latest: false`; `v4.0.1` remains `Production (Stable — Latest)`) incorporating clean-room operational cargo RPM Vehicle OCR model retraining (`v3-WP`) and multi-orientation stencil recovery on top of all `v4.0.2-dev.1` physical RS-350 hardware hardening.
+
+### Added & Improved
+
+- **Clean-Room `v3-WP` Vehicle OCR ONNX Models (`ORNL/oscar#113`):** Replaced `stencil_det_fp32.onnx` and `parseq_rec_int8.onnx` with commercial clean-room Apache-2.0 weights trained across 21 ORNL-authorized operational cargo RPM lanes (`1,981` positive portal frames / `2,073` multi-orientation boxes + `929` real portal hard negatives across daytime color, monochrome Night-IR, `180°` inverted roofs, dual 20-ft containers, and oblique side cameras) with native `4:3` + `16:9` letterboxing, verified CC0 backgrounds, and procedural TrueType 3D renders (zero YouTube training pixels, zero ImageNet weights, zero AGPL, zero raw operational footage in git).
+  - Cross-validated on 5 strictly unseen operational cargo RPM lanes (`274` clips): **Any Visible Container `77.01% -> 87.96%` (`+10.95 pts`)**, Top-Cam `74.23% -> 86.08%`, Side-Cam `83.75% -> 92.50%` (`98.67%` precision), **Monochrome Night-IR `43.14% -> 66.67%` (`+23.53 pts`)**, and **mean CPU latency `800.5 ms -> 592.5 ms` (`-26.0%`)**.
+  - Cross-domain generalization on `517` strictly held-out `1080p` cameras: **Primary Top-1 `35.01% -> 37.33%` (`+2.32 pts`)**, Any Visible `38.68% -> 40.04%`, optical unrepaired hits `167 -> 190` (`+13.8%`), and median latency `2,933 ms -> 2,769 ms` (`-164 ms`).
+- **Multi-Orientation Stencil Recovery, OSD Suppression & Chassis Stencil Filtering (`ORNL/osh-oakridge-modules#76`):** Added `180°` inverted-roof fallback in Tier-0 fast-ROI and DBNet recognition plus `90°/270°` vertical end-door decoding (committed strictly on optically verified ISO 6346 Modulo-11 matches), burned-in English month-day-year and edge-band ticking-clock OSD suppression, chassis weight/crane stencil filtering (`MAX GROSS`, `HAMMAR`, `CARGO`, `KGS`/`LBS`/`CUFT`, truncated BIC prefixes, 7-digit serial tails), and verified high-frequency BIC shipping-line prefixes.
+
+## 4.0.2-dev.1 (Beignet — Dev Pre-release) 2026-11-29
+
+**OSCAR 4.0.2-dev.1 (Beignet — Dev Pre-release)** is an opt-in Development pre-release (`prerelease: true`, `make_latest: false`; `v4.0.1` remains `Production (Stable — Latest)`) built for physical RSI RS-350 Backpack hardware verification ahead of stable `v4.0.2`. Existing `4.0.0` / `4.0.1` test sites can opt into the Dev channel (`Users & Access -> System Update -> Development (Pre-release)` or `oscar update channel dev`) to pull `v4.0.2-dev.1` zero-login and later switch back to `Production (Stable — Latest)` to promote cleanly to `v4.0.2`.
+
+### Fixed
+
+- **Physical RS-350 Drifted Device RTC Clock-Skew Guard (`ORNL/osh-oakridge-modules#75`):** Added `Rs350ClockSanitizer` (`+/-5 min` tolerance with 5-minute rate-limited operator warnings) across `ForegroundOutput`, `BackgroundOutput`, `AlarmOutput`, `LocationOutput`, and `Rs350OutputToOccupancy`. When an indoor RS-350 without GPS lock reports a stale RTC date (such as `2022-05-17`), OSCAR substitutes server UTC instead of tripping an immediate 4.5-year `Fault - Extended Occupancy` or burying alarm occupancies in 2022 Parquet partitions, while preserving synced device timestamps within `+/-5 min` verbatim.
+- **Physical RS-350 Continuous `Auto`/`Search` Backpack Heartbeat Protection (`ORNL/osh-oakridge-modules#75`):** `Rs350OutputToOccupancy` now subscribes optionally to `status` (`scanMode`). When an RS-350 backpack streams 1 Hz `Foreground` heartbeats in `Auto`, `Search`, or `Continuous` mode without alarms, ambient heartbeats report clear (`isOccupied = false`) instead of locking `LaneSystem` into `Fault - Extended Occupancy` after 60 seconds or holding `/health` in an indefinite occupancy timer; active `Alarm` episodes cleanly open and close occupancy records while fixed/triggered portal RS-350 behavior remains unchanged.
+- **RS-350 UTF-16LE/BE Stream Framing & Defensive N42 Parsing (`ORNL/osh-oakridge-modules#75`):** `MessageHandler` now transparently auto-detects UTF-16LE and UTF-16BE streams (with or without BOM, 16-bit `02 00..03 00` / `00 02..00 03` or single-byte STX/ETX) alongside the zero-overhead UTF-8 fast path, strips multi-line `<?xml...?>` / `<?xml-model...?>` processing instructions cleanly, and hardens `RS350Message` and `Rs350OutputToOccupancy.processBackground` against missing optional hardware elements or zero live-time durations.
+
 ## 4.0.1 (Beignet) 2026-11-29
 
 **OSCAR 4.0.1 (Beignet)** is a maintenance, Zero-Trust Federation, and usability patch release built on the permanent **OSCAR 4.0** (`>= 4.0.0`) continual-upgrade baseline. Existing `4.0.0` deployments upgrade cleanly in place without data loss via 1-Click Browser GUI System Update (`Users & Access -> System Update`), `sudo bash oscar.sh update apply`, or clean-directory `oscar upgrade`, while keeping local offline/air-gapped Passkey sign-in completely independent of any remote-access hub.
