@@ -686,4 +686,305 @@ assert "unzip -q -DD" in upd_sh, "oscar-update.sh missing unzip -DD flag"
 PY
 pass "BuildKit stale-mtime defenses verified across build.gradle, oscar-setup.sh/.ps1, and oscar-update.sh"
 
+# ------------------------------------------------------------------------------
+# 9. CA-issued TLS certificate protection in refresh-tls & initialize_tls
+# ------------------------------------------------------------------------------
+echo "--- [TLS] CA-issued certificate guard in refresh-tls & initialize_tls ---"
+tls_root="$work_dir/tls-guard"
+tls_deploy="$tls_root/deploy"
+tls_ca="$tls_root/ca"
+tls_bin="$tls_root/bin"
+tls_docker_log="$tls_root/docker-runs.log"
+mkdir -p "$tls_deploy/secrets" "$tls_deploy/tls" "$tls_deploy/ups" "$tls_ca" "$tls_bin"
+
+cp "$repo_root/dist/release/oscar-setup.sh" "$tls_deploy/oscar-setup.sh"
+# Allow non-root execution inside unit test fixture only (leaving production logic intact).
+sed -i 's/require_admin() {/require_admin() { return 0;/' "$tls_deploy/oscar-setup.sh"
+chmod 0755 "$tls_deploy/oscar-setup.sh"
+
+cat >"$tls_deploy/.env.example" <<'EOF'
+OSCAR_VERSION=4.0.3
+EOF
+cat >"$tls_deploy/.env" <<EOF
+OSCAR_VERSION=4.0.3
+OSCAR_DEPLOYMENT_ID=11111111-2222-4333-8444-555555555555
+OSCAR_HOSTNAME=oscar-site.local
+OSCAR_HTTPS_PORT=443
+OSCAR_TIMEZONE=UTC
+OSCAR_ARCHIVE_DIR=$tls_root/storage/archive
+OSCAR_BACKUP_MODE=disabled
+OSCAR_BACKUP_DIR=$tls_root/storage/backups
+OSCAR_SECRETS_DIR=./secrets
+OSCAR_TLS_DIR=./tls
+OSCAR_BACKUP_KEY_FILE=./secrets/backup-key.txt
+EOF
+printf 'dummy-admin-pw-123456\n' >"$tls_deploy/secrets/oscar-admin-password.txt"
+printf 'dummy-db-pw-123456\n' >"$tls_deploy/secrets/oscar-db-password.txt"
+printf 'dummy-pg-pw-123456\n' >"$tls_deploy/secrets/postgres-bootstrap-password.txt"
+
+# Docker shim executing real host openssl/sh against bind-mounted /tls and /out
+cat >"$tls_bin/docker" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+case "\${1:-}" in
+    info) exit 0 ;;
+    compose)
+        shift
+        for arg in "\$@"; do
+            [[ \$arg == version ]] && exit 0
+            [[ \$arg == ps ]] && exit 1
+        done
+        exit 0
+        ;;
+    run)
+        printf 'docker-run\n' >>"$tls_docker_log"
+        shift
+        vol_tls='' vol_out='' entry=''
+        while ((\$#)); do
+            case "\$1" in
+                --rm|--interactive|-i|--read-only) shift ;;
+                --network|--cap-drop|--security-opt|--tmpfs|--workdir|--user) shift 2 ;;
+                --entrypoint) entry=\$2; shift 2 ;;
+                --volume)
+                    v=\$2; shift 2
+                    case "\$v" in
+                        *:/tls:ro|*:/tls) vol_tls=\${v%%:/tls*} ;;
+                        *:/out:ro|*:/out) vol_out=\${v%%:/out*} ;;
+                    esac
+                    ;;
+                *)
+                    # First non-option token is the image name
+                    shift
+                    break
+                    ;;
+            esac
+        done
+        shim_tmp=\$(mktemp -d "${work_dir}/shim-tmp.XXXXXX")
+        trap 'rm -rf -- "\$shim_tmp"' EXIT
+        if [[ \$entry == sh ]]; then
+            # Find -c script argument and rewrite /tls -> vol_tls, /tmp -> shim_tmp
+            args=()
+            expect_script=false
+            for a in "\$@"; do
+                if \$expect_script; then
+                    a=\${a//\/tmp/\$shim_tmp}
+                    a=\${a//\/tls/\$vol_tls}
+                    args+=("\$a")
+                    expect_script=false
+                elif [[ \$a == -c ]]; then
+                    args+=("\$a")
+                    expect_script=true
+                else
+                    args+=("\$a")
+                fi
+            done
+            sh "\${args[@]}"
+        elif [[ \$entry == openssl ]]; then
+            args=()
+            for a in "\$@"; do
+                a=\${a//\/tls/\$vol_tls}
+                a=\${a//\/out/\$vol_out}
+                args+=("\$a")
+            done
+            openssl "\${args[@]}"
+        else
+            exit 0
+        fi
+        ;;
+esac
+EOF
+chmod 0755 "$tls_bin/docker"
+
+# Generate test X.509 fixtures: CA, valid CA leaf, empty-Subject SAN-only CA leaf, expired CA leaf, valid & expired self-signed, mismatched key
+python3 - "$tls_ca" <<'PY'
+import pathlib, subprocess, sys
+ca = pathlib.Path(sys.argv[1])
+(ca / "index.txt").write_text("")
+(ca / "serial").write_text("01\n")
+(ca / "ca.cnf").write_text(f"""
+[ca]
+default_ca = myca
+[myca]
+dir = {ca}
+database = {ca}/index.txt
+serial = {ca}/serial
+new_certs_dir = {ca}
+certificate = {ca}/ca.crt
+private_key = {ca}/ca.key
+default_md = sha256
+policy = pol
+copy_extensions = copy
+unique_subject = no
+[pol]
+commonName = optional
+organizationName = optional
+""")
+def run(*cmd):
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+# Root CA
+run("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","3650","-subj","/CN=Test Site CA/O=ORNL","-keyout",str(ca/"ca.key"),"-out",str(ca/"ca.crt"))
+
+# Valid CA-issued leaf covering oscar-site.local + 127.0.0.1
+run("openssl","req","-new","-newkey","rsa:2048","-nodes","-subj","/CN=oscar-site.local","-addext","subjectAltName=DNS:oscar-site.local,IP:127.0.0.1","-keyout",str(ca/"valid-ca.key"),"-out",str(ca/"valid-ca.csr"))
+run("openssl","ca","-batch","-config",str(ca/"ca.cnf"),"-days","365","-in",str(ca/"valid-ca.csr"),"-out",str(ca/"valid-ca.crt"))
+
+# Valid CA-issued replacement leaf covering new-import.local + 127.0.0.1
+run("openssl","req","-new","-newkey","rsa:2048","-nodes","-subj","/CN=new-import.local","-addext","subjectAltName=DNS:new-import.local,IP:127.0.0.1","-keyout",str(ca/"import-ca.key"),"-out",str(ca/"import-ca.csr"))
+run("openssl","ca","-batch","-config",str(ca/"ca.cnf"),"-days","365","-in",str(ca/"import-ca.csr"),"-out",str(ca/"import-ca.crt"))
+
+# RFC 5280 empty-Subject SAN-only CA-issued leaf
+run("openssl","req","-new","-newkey","rsa:2048","-nodes","-subj","/","-addext","subjectAltName=DNS:oscar-site.local,IP:127.0.0.1","-keyout",str(ca/"empty-subj-ca.key"),"-out",str(ca/"empty-subj-ca.csr"))
+run("openssl","ca","-batch","-config",str(ca/"ca.cnf"),"-days","365","-in",str(ca/"empty-subj-ca.csr"),"-out",str(ca/"empty-subj-ca.crt"))
+
+# Expired CA-issued leaf
+run("openssl","req","-new","-newkey","rsa:2048","-nodes","-subj","/CN=oscar-site.local","-addext","subjectAltName=DNS:oscar-site.local,IP:127.0.0.1","-keyout",str(ca/"expired-ca.key"),"-out",str(ca/"expired-ca.csr"))
+run("openssl","ca","-batch","-config",str(ca/"ca.cnf"),"-startdate","20200101000000Z","-enddate","20210101000000Z","-in",str(ca/"expired-ca.csr"),"-out",str(ca/"expired-ca.crt"))
+
+# Unrelated private key (for key-mismatch check)
+run("openssl","genrsa","-out",str(ca/"wrong.key"),"2048")
+
+# Valid self-signed cert
+run("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","365","-subj","/CN=oscar-site.local","-addext","subjectAltName=DNS:oscar-site.local,IP:127.0.0.1","-keyout",str(ca/"self.key"),"-out",str(ca/"self.crt"))
+
+# Expired self-signed cert (signed by its own key with same subject == issuer)
+(ca / "self-ca.cnf").write_text(f"""
+[ca]
+default_ca = selfca
+[selfca]
+dir = {ca}
+database = {ca}/index.txt
+serial = {ca}/serial
+new_certs_dir = {ca}
+certificate = {ca}/self.crt
+private_key = {ca}/self.key
+default_md = sha256
+policy = pol
+copy_extensions = copy
+unique_subject = no
+[pol]
+commonName = optional
+""")
+run("openssl","req","-new","-key",str(ca/"self.key"),"-subj","/CN=oscar-site.local","-addext","subjectAltName=DNS:oscar-site.local,IP:127.0.0.1","-out",str(ca/"expired-self.csr"))
+run("openssl","ca","-batch","-config",str(ca/"self-ca.cnf"),"-startdate","20200101000000Z","-enddate","20210101000000Z","-in",str(ca/"expired-self.csr"),"-out",str(ca/"expired-self.crt"))
+PY
+
+run_setup_tls() {
+    PATH="$tls_bin:$PATH" bash "$tls_deploy/oscar-setup.sh" "$@"
+}
+
+# 9a. --certificate without --tls-mode import fails fast without touching .env or tls/
+cp -f "$tls_ca/valid-ca.crt" "$tls_deploy/tls/server.crt"
+cp -f "$tls_ca/valid-ca.key" "$tls_deploy/tls/server.key"
+if run_setup_tls refresh-tls --certificate "$tls_ca/import-ca.crt" --private-key "$tls_ca/import-ca.key" --no-auto-network-sans --skip-hosts-entry >/dev/null 2>&1; then
+    fail "TLS: --certificate without --tls-mode import was not rejected"
+fi
+pass "TLS: --certificate/--private-key without --tls-mode import rejected fail-fast"
+
+# 9b. Valid CA-issued cert preserved untouched, single docker invocation, warns on uncovered SAN, .env NOT mutated!
+: >"$tls_docker_log"
+before_crt_sha=$(sha256sum "$tls_deploy/tls/server.crt" | awk '{print $1}')
+before_env_sha=$(sha256sum "$tls_deploy/.env" | awk '{print $1}')
+ca_out=$(run_setup_tls refresh-tls --hostname other-host.local --no-auto-network-sans --skip-hosts-entry 2>&1)
+after_crt_sha=$(sha256sum "$tls_deploy/tls/server.crt" | awk '{print $1}')
+after_env_sha=$(sha256sum "$tls_deploy/.env" | awk '{print $1}')
+[[ $before_crt_sha == "$after_crt_sha" ]] || fail "TLS: valid CA cert was overwritten!"
+[[ $before_env_sha == "$after_env_sha" ]] || fail "TLS: .env OSCAR_HOSTNAME was mutated before early CA exit!"
+[[ $ca_out == *"preserving it untouched"* && $ca_out == *"other-host.local"* ]] || fail "TLS: missing preservation/SAN warning: $ca_out"
+docker_calls=$(wc -l <"$tls_docker_log" | tr -d '[:space:]')
+[[ $docker_calls == 1 ]] || fail "TLS: expected exactly 1 sandboxed docker run for CA inspection, got $docker_calls"
+pass "TLS: valid CA-issued cert preserved in 1 docker run, warns on uncovered SAN, never mutates .env"
+
+# 9c. Empty-Subject RFC 5280 SAN-only CA cert detected as ca-issued & preserved
+cp -f "$tls_ca/empty-subj-ca.crt" "$tls_deploy/tls/server.crt"
+cp -f "$tls_ca/empty-subj-ca.key" "$tls_deploy/tls/server.key"
+before_crt_sha=$(sha256sum "$tls_deploy/tls/server.crt" | awk '{print $1}')
+before_env_sha=$(sha256sum "$tls_deploy/.env" | awk '{print $1}')
+empty_out=$(run_setup_tls refresh-tls --hostname another.local --no-auto-network-sans --skip-hosts-entry 2>&1)
+[[ $(sha256sum "$tls_deploy/tls/server.crt" | awk '{print $1}') == "$before_crt_sha" ]] || fail "TLS: empty-Subject CA cert was overwritten!"
+[[ $(sha256sum "$tls_deploy/.env" | awk '{print $1}') == "$before_env_sha" ]] || fail "TLS: .env mutated on empty-Subject CA early exit!"
+[[ $empty_out == *"CA-issued"* ]] || fail "TLS: empty-Subject CA cert not recognized as CA-issued: $empty_out"
+pass "TLS: RFC 5280 empty-Subject SAN-only CA-issued cert detected and preserved"
+
+# 9d. Expired CA-issued cert fails closed (nonzero) without mutating .env or tls/
+cp -f "$tls_ca/expired-ca.crt" "$tls_deploy/tls/server.crt"
+cp -f "$tls_ca/expired-ca.key" "$tls_deploy/tls/server.key"
+before_crt_sha=$(sha256sum "$tls_deploy/tls/server.crt" | awk '{print $1}')
+before_env_sha=$(sha256sum "$tls_deploy/.env" | awk '{print $1}')
+if exp_out=$(run_setup_tls refresh-tls --hostname another.local --no-auto-network-sans --skip-hosts-entry 2>&1); then
+    fail "TLS: expired CA-issued cert should have failed closed, got: $exp_out"
+fi
+[[ $(sha256sum "$tls_deploy/tls/server.crt" | awk '{print $1}') == "$before_crt_sha" ]] || fail "TLS: expired CA cert overwritten!"
+[[ $(sha256sum "$tls_deploy/.env" | awk '{print $1}') == "$before_env_sha" ]] || fail "TLS: .env mutated on expired CA failure!"
+pass "TLS: expired CA-issued cert fails closed without mutating .env or tls/"
+
+# 9e. Valid CA-issued cert with mismatched private key fails closed (nonzero) without mutating .env
+cp -f "$tls_ca/valid-ca.crt" "$tls_deploy/tls/server.crt"
+cp -f "$tls_ca/wrong.key" "$tls_deploy/tls/server.key"
+before_env_sha=$(sha256sum "$tls_deploy/.env" | awk '{print $1}')
+if mm_out=$(run_setup_tls refresh-tls --hostname another.local --no-auto-network-sans --skip-hosts-entry 2>&1); then
+    fail "TLS: mismatched CA key should have failed closed, got: $mm_out"
+fi
+[[ $(sha256sum "$tls_deploy/.env" | awk '{print $1}') == "$before_env_sha" ]] || fail "TLS: .env mutated on mismatched CA key failure!"
+pass "TLS: CA-issued cert with mismatched key fails closed without mutating .env"
+
+# 9f. Explicit --tls-mode import replaces CA cert and updates .env
+run_setup_tls refresh-tls --hostname new-import.local --tls-mode import --certificate "$tls_ca/import-ca.crt" --private-key "$tls_ca/import-ca.key" --no-auto-network-sans --skip-hosts-entry >/dev/null
+cmp -s "$tls_ca/import-ca.crt" "$tls_deploy/tls/server.crt" || fail "TLS: explicit --tls-mode import did not install new cert"
+grep -Fxq 'OSCAR_HOSTNAME=new-import.local' "$tls_deploy/.env" || fail "TLS: explicit --tls-mode import did not update OSCAR_HOSTNAME"
+pass "TLS: explicit --tls-mode import replaces CA cert and updates .env"
+
+# 9g. Explicit --tls-mode self-signed replaces CA cert with self-signed cert
+run_setup_tls refresh-tls --hostname reverted-self.local --tls-mode self-signed --no-auto-network-sans --skip-hosts-entry >/dev/null
+subj=$(openssl x509 -in "$tls_deploy/tls/server.crt" -noout -subject -nameopt RFC2253 | sed 's/^subject=[[:space:]]*//')
+iss=$(openssl x509 -in "$tls_deploy/tls/server.crt" -noout -issuer -nameopt RFC2253 | sed 's/^issuer=[[:space:]]*//')
+[[ $subj == "$iss" && $subj == "CN=reverted-self.local" ]] || fail "TLS: explicit --tls-mode self-signed did not generate self-signed cert (subj=$subj iss=$iss)"
+grep -Fxq 'OSCAR_HOSTNAME=reverted-self.local' "$tls_deploy/.env" || fail "TLS: explicit --tls-mode self-signed did not update OSCAR_HOSTNAME"
+pass "TLS: explicit --tls-mode self-signed replaces CA cert and updates .env"
+
+# 9h. Self-signed cert refreshes cleanly without --tls-mode flag
+before_self_sha=$(sha256sum "$tls_deploy/tls/server.crt" | awk '{print $1}')
+run_setup_tls refresh-tls --hostname refreshed-self.local --no-auto-network-sans --skip-hosts-entry >/dev/null
+[[ $(sha256sum "$tls_deploy/tls/server.crt" | awk '{print $1}') != "$before_self_sha" ]] || fail "TLS: self-signed cert was not refreshed"
+grep -Fxq 'OSCAR_HOSTNAME=refreshed-self.local' "$tls_deploy/.env" || fail "TLS: self-signed refresh did not update OSCAR_HOSTNAME"
+pass "TLS: existing self-signed cert refreshes normally without --tls-mode"
+
+# 9i. initialize_tls (init re-run) refuses to silently delete expired CA-issued cert, but regenerates expired self-signed cert
+cp -f "$tls_ca/expired-ca.crt" "$tls_deploy/tls/server.crt"
+cp -f "$tls_ca/expired-ca.key" "$tls_deploy/tls/server.key"
+if PATH="$tls_bin:$PATH" bash -euo pipefail -c '
+    script_dir=$1
+    tls_mode=self-signed
+    tls_mode_explicit=false
+    resolved_tls_sans=(oscar-site.local)
+    fail() { printf "ERROR: %s\n" "$*" >&2; exit 1; }
+    eval "$(sed -n "/^is_ip_address()/,/^}/p" "$2")"
+    eval "$(sed -n "/^tls_san_extension()/,/^}/p" "$2")"
+    eval "$(sed -n "/^oscar_image()/,/^}/p" "$2")"
+    eval "$(sed -n "/^inspect_existing_tls_certificate()/,/^}/p" "$2")"
+    eval "$(sed -n "/^initialize_tls()/,/^}/p" "$2")"
+    initialize_tls oscar-site.local
+' _ "$tls_deploy" "$tls_deploy/oscar-setup.sh" >/dev/null 2>&1; then
+    fail "TLS: initialize_tls silently replaced expired CA-issued cert without explicit --tls-mode self-signed!"
+fi
+cmp -s "$tls_ca/expired-ca.crt" "$tls_deploy/tls/server.crt" || fail "TLS: initialize_tls deleted expired CA-issued cert!"
+
+cp -f "$tls_ca/expired-self.crt" "$tls_deploy/tls/server.crt"
+cp -f "$tls_ca/self.key" "$tls_deploy/tls/server.key"
+PATH="$tls_bin:$PATH" bash -euo pipefail -c '
+    script_dir=$1
+    tls_mode=self-signed
+    tls_mode_explicit=false
+    resolved_tls_sans=(oscar-site.local)
+    fail() { printf "ERROR: %s\n" "$*" >&2; exit 1; }
+    eval "$(sed -n "/^is_ip_address()/,/^}/p" "$2")"
+    eval "$(sed -n "/^tls_san_extension()/,/^}/p" "$2")"
+    eval "$(sed -n "/^oscar_image()/,/^}/p" "$2")"
+    eval "$(sed -n "/^inspect_existing_tls_certificate()/,/^}/p" "$2")"
+    eval "$(sed -n "/^initialize_tls()/,/^}/p" "$2")"
+    initialize_tls oscar-site.local
+' _ "$tls_deploy" "$tls_deploy/oscar-setup.sh" >/dev/null
+openssl x509 -in "$tls_deploy/tls/server.crt" -noout -checkend 0 >/dev/null 2>&1 || fail "TLS: initialize_tls did not regenerate expired self-signed cert"
+pass "TLS: initialize_tls protects expired CA-issued certs while regenerating expired self-signed certs"
+
 echo "PASS: All OSCAR 4.0 security hardening regression checks succeeded."

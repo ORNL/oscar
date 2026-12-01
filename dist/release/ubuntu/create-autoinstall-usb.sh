@@ -1569,7 +1569,9 @@ media_mnt="$work_dir/mnt-media"
 mkdir -p "$cidata_mnt" "$media_mnt"
 
 cleanup() {
+    local rc=$?
     set +e
+    trap '' HUP INT TERM
     if [[ -n $saved_printk_level && -w /proc/sys/kernel/printk ]]; then
         printf '%s\n' "$saved_printk_level" >/proc/sys/kernel/printk 2>/dev/null || true
     fi
@@ -1577,8 +1579,12 @@ cleanup() {
     mountpoint -q "$media_mnt" 2>/dev/null && umount "$media_mnt"
     [[ -n $loop_dev ]] && losetup -d "$loop_dev" 2>/dev/null
     rm -rf -- "$work_dir"
+    return "$rc"
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [[ -z $password_hash ]]; then
     gen_linux_pw=$(generate_random_usb_password)

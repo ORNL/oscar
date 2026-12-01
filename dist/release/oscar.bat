@@ -38,6 +38,7 @@ if /I "%~1"=="sandbox" goto training_sandbox
 if /I "%~1"=="training-sandbox" goto training_sandbox
 if /I "%~1"=="update" goto system_update
 if /I "%~1"=="self-update" goto system_update
+if /I "%~1"=="ups" goto ups_monitor
 if /I "%~1"=="create-autoinstall-usb" goto autoinstall_usb
 powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%OSCAR_SETUP%" %*
 exit /b %errorlevel%
@@ -82,6 +83,17 @@ exit /b %errorlevel%
 :system_update
 shift
 powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-update.ps1" %1 %2 %3 %4 %5 %6 %7 %8 %9
+exit /b %errorlevel%
+
+:ups_monitor
+if "%~2"=="" (
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-ups.ps1"
+    exit /b %errorlevel%
+)
+set "OSCAR_SUBARGS=%*"
+for /f "tokens=1* delims= " %%A in ("%OSCAR_SUBARGS%") do (
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-ups.ps1" %%B
+)
 exit /b %errorlevel%
 
 :menu
@@ -132,6 +144,9 @@ echo   sandbox stop
 echo   rpm-proxy configure -FromCsv lanes.csv -Mode port-map -Start
 echo   rpm-proxy status
 echo   rpm-proxy stop
+echo   ups configure -Driver auto -MinBatteryPct 20 -MinRuntimeSeconds 300
+echo   ups status
+echo   ups shutdown -DryRun
 echo   archive status
 echo   archive verify
 echo   archive hold list

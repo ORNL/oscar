@@ -626,7 +626,7 @@ validate_release_config_archive() {
         --tmpfs "$validator_scratch_tmpfs" --env TMPDIR=/tmp --workdir / --user 0 --entrypoint sh \
         --volume "$root:/backup:ro" --volume "$script_dir:/validator:ro" "$image" -eu -c '
         sh /validator/validate-storage-archive.sh release-config /backup/release-config.tar.gz
-    '
+    ' || fail 'Release-config archive validation failed.'
 }
 
 validate_backup_archive_members() {
@@ -639,7 +639,8 @@ validate_backup_archive_members() {
         --volume "$root:/backup:ro" --volume "$backup_key_file:/backup-key.txt:ro" \
         --volume "$script_dir:/validator:ro" "$image" -eu -c '
         secret_archive=$(mktemp /tmp/oscar-secrets.XXXXXX.tar.gz)
-        trap '\''rm -f -- "$secret_archive"'\'' EXIT HUP INT TERM
+        trap '\''rm -f -- "$secret_archive"'\'' EXIT
+        trap '\''exit 129'\'' HUP; trap '\''exit 130'\'' INT; trap '\''exit 143'\'' TERM
         openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/backup-key.txt \
             -in /backup/deployment-secrets.tar.gz.enc -out "$secret_archive"
         schema=$1
@@ -657,7 +658,7 @@ validate_backup_archive_members() {
                 release-config /backup/release-config.tar.gz \
                 deployment-secrets "$secret_archive"
         fi
-    ' validator "$schema_version"
+    ' validator "$schema_version" || fail 'Backup archive member validation failed.'
 }
 
 write_verified_marker() (
@@ -731,7 +732,7 @@ validate_journal_confirmation_receipt() {
 }
 
 validate_archive_generation_inventory() {
-    local root=$1 file="$1/archive-generation-ids.txt" bytes last_byte current previous='' count=0 inventory_sha
+    local root=$1 file="$1/archive-generation-ids.txt" bytes last_byte count=0 inventory_sha
     local LC_ALL=C
     [[ -f $file && ! -L $file ]] ||
         fail 'Authenticated archive-generation inventory is missing or unsafe.'
@@ -746,19 +747,46 @@ validate_archive_generation_inventory() {
         [[ $last_byte == 0a ]] ||
             fail 'Authenticated archive-generation inventory is not canonically newline terminated.'
     fi
-    while IFS= read -r current || [[ -n $current ]]; do
-        count=$((count + 1))
-        ((count <= max_backup_archive_generation_ids)) ||
-            fail 'Authenticated archive-generation inventory exceeds its entry limit.'
-        [[ $current =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$ ]] ||
-            fail 'Authenticated archive-generation inventory contains a noncanonical UUID.'
-        [[ -z $previous || $current > $previous ]] ||
-            fail 'Authenticated archive-generation inventory is unsorted or contains duplicates.'
-        previous=$current
-    done <"$file"
+    count=$(LC_ALL=C awk -v max_ids="$max_backup_archive_generation_ids" -v expected_bytes="$bytes" '
+        BEGIN {
+            h = "[0-9a-f]"
+            h4 = h h h h
+            uuid_re = "^" h4 h4 "-" h4 "-[1-5]" h h h "-[89ab]" h h h "-" h4 h4 h4 "$"
+            prev = ""
+            count = 0
+            err = 0
+        }
+        {
+            count++
+            if (count > max_ids) {
+                print "ERROR: Authenticated archive-generation inventory exceeds its entry limit." > "/dev/stderr"
+                err = 2; exit 2
+            }
+            if ($0 !~ uuid_re) {
+                print "ERROR: Authenticated archive-generation inventory contains a noncanonical UUID." > "/dev/stderr"
+                err = 3; exit 3
+            }
+            if (prev != "" && $0 <= prev) {
+                print "ERROR: Authenticated archive-generation inventory is unsorted or contains duplicates." > "/dev/stderr"
+                err = 4; exit 4
+            }
+            prev = $0
+        }
+        END {
+            if (err != 0) exit err
+            if (expected_bytes + 0 != count * 37) {
+                print "ERROR: Authenticated archive-generation inventory has noncanonical record framing." > "/dev/stderr"
+                err = 5; exit 5
+            }
+            printf "%d\n", count
+        }
+    ' "$file") || fail 'Authenticated archive-generation inventory validation failed.'
+    [[ $count =~ ^[0-9]+$ ]] ||
+        fail 'Authenticated archive-generation inventory returned an invalid entry count.'
     ((bytes == count * 37)) ||
         fail 'Authenticated archive-generation inventory has noncanonical record framing.'
-    inventory_sha=$(sha256_file "$file")
+    inventory_sha=$(sha256_file "$file") ||
+        fail 'Could not hash the authenticated archive-generation inventory.'
     [[ $inventory_sha =~ ^[0-9a-f]{64}$ ]] ||
         fail 'Could not hash the authenticated archive-generation inventory.'
     printf '%s|%s|%s\n' "$count" "$inventory_sha" "$bytes"
@@ -1280,13 +1308,18 @@ backup_object_path() {
 
 validate_backup_manifest_inventory() (
     local root=$1 scratch manifest_paths actual_paths filesystem_entries line relative entry owner mode
-    scratch=$(mktemp -d "${TMPDIR:-/tmp}/oscar-backup-inventory.XXXXXX")
-    trap 'case $scratch in "${TMPDIR:-/tmp}"/oscar-backup-inventory.*) rm -rf -- "$scratch" ;; esac' EXIT HUP INT TERM
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/oscar-backup-inventory.XXXXXX") ||
+        fail 'Could not create backup manifest inventory scratch directory.'
+    cleanup_manifest_inventory_scratch() { local rc=$?; set +e; trap '' HUP INT TERM; case $scratch in "${TMPDIR:-/tmp}"/oscar-backup-inventory.*) rm -rf -- "$scratch" ;; esac; return "$rc"; }
+    trap cleanup_manifest_inventory_scratch EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     manifest_paths=$scratch/manifest
     actual_paths=$scratch/actual
     filesystem_entries=$scratch/filesystem
-    : >"$manifest_paths"
-    : >"$actual_paths"
+    : >"$manifest_paths" || fail 'Could not initialize manifest path list.'
+    : >"$actual_paths" || fail 'Could not initialize actual path list.'
     while IFS= read -r line || [[ -n $line ]]; do
         [[ ${line:64:4} == '  ./' ]] || fail "Invalid checksum entry: $line"
         relative=${line:68}
@@ -1294,7 +1327,8 @@ validate_backup_manifest_inventory() (
         printf '%s\n' "$relative" >>"$manifest_paths"
     done <"$root/SHA256SUMS"
     [[ -z $(sort "$manifest_paths" | uniq -d) ]] || fail 'Authenticated checksum manifest contains duplicate paths.'
-    capture_checked_directory_entries "$root" "$filesystem_entries" recursive
+    capture_checked_directory_entries "$root" "$filesystem_entries" recursive ||
+        fail 'Could not enumerate backup directory entries.'
     while IFS= read -r -d '' entry; do
         if [[ -L $entry || (! -f $entry && ! -d $entry) ]]; then
             fail "Backup contains a symbolic link or non-regular entry: ${entry#"$root"/}"
@@ -1315,8 +1349,10 @@ validate_backup_manifest_inventory() (
         valid_relative_path "$relative" || fail "Unsafe backup filesystem path: $relative"
         printf '%s\n' "$relative" >>"$actual_paths"
     done <"$filesystem_entries"
-    sort -u "$manifest_paths" -o "$manifest_paths"
-    sort -u "$actual_paths" -o "$actual_paths"
+    sort -u "$manifest_paths" -o "$manifest_paths" ||
+        fail 'Could not sort authenticated backup manifest paths.'
+    sort -u "$actual_paths" -o "$actual_paths" ||
+        fail 'Could not sort actual backup filesystem paths.'
     cmp -s "$manifest_paths" "$actual_paths" ||
         fail 'Authenticated checksum manifest does not exactly cover every backup payload file.'
 )
@@ -1537,6 +1573,25 @@ postgres_volume_major_version() {
                 printf "LEGACY_FLAT_LAYOUT"
                 exit 0
             fi
+            # Check interrupted side-by-side upgrade rollback directories BEFORE accepting
+            # any single numbered cluster directory (a crash after initdb leaves BOTH
+            # .oscar-rollback-<old> and <new>/docker/PG_VERSION present).
+            for rb_dir in /var/lib/postgresql/.oscar-rollback-[0-9]*; do
+                [ -e "$rb_dir" ] || continue
+                rb_name=${rb_dir#/var/lib/postgresql/.oscar-rollback-}
+                rb_ver_file="$rb_dir/docker/PG_VERSION"
+                if [ ! -f "$rb_ver_file" ]; then
+                    printf "INTERRUPTED_UPGRADE_INCOMPLETE:%s" "$rb_name"
+                    exit 0
+                fi
+                rb_major=$(tr -d "[:space:]" <"$rb_ver_file")
+                if [ "$rb_name" != "$rb_major" ]; then
+                    printf "MISMATCH:.oscar-rollback-%s:%s" "$rb_name" "$rb_major"
+                    exit 0
+                fi
+                printf "INTERRUPTED_UPGRADE:%s" "$rb_major"
+                exit 0
+            done
             found=""
             count=0
             for ver_file in /var/lib/postgresql/[0-9]*/docker/PG_VERSION; do
@@ -1555,13 +1610,6 @@ postgres_volume_major_version() {
                 printf "MULTIPLE_CLUSTERS"
             elif [ "$count" -eq 1 ]; then
                 printf "%s" "$found"
-            else
-                for rb in /var/lib/postgresql/.oscar-rollback-[0-9]*/docker/PG_VERSION; do
-                    [ -f "$rb" ] || continue
-                    rb_major=$(tr -d "[:space:]" <"$rb")
-                    printf "INTERRUPTED_UPGRADE:%s" "$rb_major"
-                    exit 0
-                done
             fi
         ')
     printf '%s' "$version"
@@ -1694,6 +1742,8 @@ pg_upgrade_active_data_vol='oscar_postgres_data'
 
 cleanup_pg_upgrade_on_exit() {
     local status=$?
+    set +e
+    trap '' HUP INT TERM
     if ((status != 0)); then
         [[ -z $pg_upgrade_active_target_cid ]] || docker rm -f "$pg_upgrade_active_target_cid" >/dev/null 2>&1 || true
         [[ -z $pg_upgrade_active_ephemeral_source_cid ]] || docker rm -f "$pg_upgrade_active_ephemeral_source_cid" >/dev/null 2>&1 || true
@@ -1748,6 +1798,14 @@ upgrade_postgres_major_if_needed() {
     if [[ $cluster_major == LEGACY_FLAT_LAYOUT ]]; then
         fail "PostgreSQL data volume uses a pre-4.0 flat layout (/var/lib/postgresql/PG_VERSION). OSCAR 4.0.0+ requires a clean install ('oscar init') using the native versioned PGDATA layout (/var/lib/postgresql/<major>/docker)."
     fi
+    if [[ $cluster_major == INTERRUPTED_UPGRADE:* ]]; then
+        local rb_major=${cluster_major#INTERRUPTED_UPGRADE:}
+        fail "PostgreSQL data volume ($data_vol) contains an interrupted major-version upgrade rollback directory (/var/lib/postgresql/.oscar-rollback-$rb_major). Refusing to start or continue automatically. Inspect $data_vol, remove any incomplete numbered cluster directory (do not assume it matches PG $target_major), move /var/lib/postgresql/.oscar-rollback-$rb_major back to /var/lib/postgresql/$rb_major, and retry upgrade — or restore from a verified backup."
+    fi
+    if [[ $cluster_major == INTERRUPTED_UPGRADE_INCOMPLETE:* ]]; then
+        local rb_name=${cluster_major#INTERRUPTED_UPGRADE_INCOMPLETE:}
+        fail "PostgreSQL data volume ($data_vol) contains an incomplete rollback directory (/var/lib/postgresql/.oscar-rollback-$rb_name without docker/PG_VERSION). Refusing to start or upgrade until inspected or restored from a verified backup."
+    fi
     if [[ -z $cluster_major ]]; then
         printf 'PostgreSQL data volume is uninitialized; target PostgreSQL %s will initialize on startup.\n' "$target_major"
         return 0
@@ -1787,7 +1845,10 @@ upgrade_postgres_major_if_needed() {
     target_cid="oscar-pg-upgrade-target-${ts}-$$"
     pg_upgrade_active_stage_vol=$stage_vol
     pg_upgrade_active_target_cid=$target_cid
-    trap cleanup_pg_upgrade_on_exit EXIT HUP INT TERM
+    trap cleanup_pg_upgrade_on_exit EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     if [[ -n $source_cid ]]; then
         pg_upgrade_active_source_cid=$source_cid
@@ -1968,6 +2029,8 @@ upgrade_persistent_state() {
 
     cleanup_pg_post_upgrade_on_exit() {
         local status=$?
+        set +e
+        trap '' HUP INT TERM
         if ((status != 0)) && [[ -n $pg_upgrade_source_major && -n $pg_upgrade_target_major ]]; then
             printf 'ERROR: Release startup failed after PostgreSQL %s -> %s upgrade; performing instant zero-copy rollback.\n' \
                 "$pg_upgrade_source_major" "$pg_upgrade_target_major" >&2
@@ -1979,7 +2042,10 @@ upgrade_persistent_state() {
         return "$status"
     }
     if [[ -n $pg_upgrade_source_major && -n $pg_upgrade_target_major ]]; then
-        trap cleanup_pg_post_upgrade_on_exit EXIT HUP INT TERM
+        trap cleanup_pg_post_upgrade_on_exit EXIT
+        trap 'exit 129' HUP
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
     fi
 
     compose config --quiet
@@ -2315,22 +2381,22 @@ verify_backup() {
     else
         root="$backup_dir/$backup_id"
     fi
-    assert_private_backup_snapshot_directory "$root"
+    assert_private_backup_snapshot_directory "$root" || fail "Backup directory failed safety checks: $root"
     [[ -d $root && -s $root/SHA256SUMS ]] || fail "Backup is incomplete: $root"
     heading "Verifying backup $backup_id"
     image=$(oscar_image)
     pg_image=$(postgres_image)
-    require_local_image "$image"
-    require_local_image "$pg_image"
-    verify_checksum_hmac "$root" "$image"
-    validate_backup_manifest_inventory "$root"
+    require_local_image "$image" || fail "Required local OSCAR image is unavailable: $image"
+    require_local_image "$pg_image" || fail "Required local PostGIS image is unavailable: $pg_image"
+    verify_checksum_hmac "$root" "$image" || fail 'Backup HMAC verification failed.'
+    validate_backup_manifest_inventory "$root" || fail 'Backup manifest inventory validation failed.'
     while IFS= read -r line || [[ -n $line ]]; do
         [[ ${line:64:4} == '  ./' ]] || fail "Invalid checksum entry: $line"
         expected_hash=${line:0:64}
         relative=${line:68}
         [[ $expected_hash =~ ^[0-9a-f]{64}$ && -n $relative ]] || fail "Invalid checksum entry: $line"
-        object=$(backup_object_path "$root" "$relative")
-        actual_hash=$(sha256_file "$object")
+        object=$(backup_object_path "$root" "$relative") || fail "Backup object path validation failed: $relative"
+        actual_hash=$(sha256_file "$object") || fail "Could not hash backup object: $relative"
         [[ $actual_hash == "$expected_hash" ]] || fail "Backup checksum mismatch: $relative"
         if [[ $relative == oscar-state.tar.gz ]]; then
             oscar_state_sha=$expected_hash
@@ -2353,7 +2419,8 @@ verify_backup() {
       image_entries == 1 && release_entries == 1 &&
       ((epoch_schema_version == 1 && wal_entries == 1) || (epoch_schema_version == 2 && wal_entries == 0)))) ||
         fail 'Authenticated checksum manifest must contain each required recovery payload exactly once.'
-    validate_archive_generation_inventory "$root" >/dev/null
+    validate_archive_generation_inventory "$root" >/dev/null ||
+        fail 'Authenticated archive-generation inventory validation failed.'
     # The published backup is deliberately normalized to administrator-owned
     # mode-0600/0700 files. Docker Desktop can instead expose a freshly written
     # base backup as UID/GID 999. Use a networkless, read-only root verifier
@@ -2361,10 +2428,14 @@ verify_backup() {
     # without granting write access or weakening the backup on the host.
     docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
         --cap-add DAC_READ_SEARCH --workdir / --user 0:0 --entrypoint pg_verifybackup \
-        --volume "$root/postgres:/backup:ro" "$pg_image" /backup
-    validate_release_config_archive "$root" "$image"
-    validate_backup_archive_members "$root" "$image" "$epoch_schema_version"
-    validate_image_inventory "$root" false
+        --volume "$root/postgres:/backup:ro" "$pg_image" /backup ||
+        fail 'PostgreSQL pg_verifybackup verification failed.'
+    validate_release_config_archive "$root" "$image" ||
+        fail 'Release-config archive validation failed.'
+    validate_backup_archive_members "$root" "$image" "$epoch_schema_version" ||
+        fail 'Backup archive member validation failed.'
+    validate_image_inventory "$root" false ||
+        fail 'Backup image inventory validation failed.'
     epoch_id=$(awk -F'"' '/"backupEpochId"/ {print $4; exit}' "$root/epoch.json")
     epoch_version=$(backup_epoch_version "$root")
     epoch_backup_id=$(awk -F'"' '/"backupId"/ {print $4; exit}' "$root/epoch.json")
@@ -2416,7 +2487,7 @@ require_restore_compatibility() {
     backup_version=$(backup_epoch_version "$root")
     image="oscar:$current_version"
     require_local_image "$image"
-    validate_release_config_archive "$root" "$image"
+    validate_release_config_archive "$root" "$image" || fail 'Release-config archive validation failed.'
     config_version=$(release_config_version "$root" "$image")
     [[ $current_version == "$required_release_version" &&
        $backup_version == "$required_release_version" &&
