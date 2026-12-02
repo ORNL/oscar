@@ -19,6 +19,12 @@ All notable changes to this project will be documented in this file.
   - Optimized `oscar-usb-backup-engine.sh` incremental ticks with a pure-append `catalog.tsv` fast path (eliminating redundant multi-hundred-MiB catalog rewrites and USB NVMe write amplification on new-file ticks), `O(packs)` prior-index state-pack derivation, and zero-fork Bash `read` sidecar SHA-256 verification (`30×` faster across 3,657 Year-10 packs).
   - Added `--hard-dereference` parity to `oscar-storage.{sh,ps1}` backup `tar` creation so host-local hardlinks inside `/var/lib/oscar` archive cleanly as regular files while `validate-storage-archive.sh` keeps rejecting untrusted hardlink (`h`) archives fail-closed.
 
+### Added
+
+- **Standalone All-in-One Workstation (`desktop`) Bare-Metal Autoinstall USB Profile (`dist/release/ubuntu/create-autoinstall-usb.{sh,ps1}`, `dist/release/oscar-setup.sh`):**
+  - Added optional `desktop` profile (`-InstallProfile server|desktop` on Windows GUI/TUI/CLI; `--profile server|desktop` on Ubuntu, defaulting to headless `server` for dedicated portals) targeting single-PC sites with Ubuntu Desktop 24.04/26.04 LTS (`ubuntu-desktop-minimal`, `NetworkManager`, `16+ GiB` USB, ISO-vs-profile verification, and idempotent GRUB patching across both Server and Desktop `quiet splash` boot lines).
+  - Automatically provisions a dedicated non-`sudo`/non-`docker` local browser user (`oscarop`, rejecting admin/`root` collisions), 1-click **OSCAR Console** and **OSCAR First-Boot Setup** desktop launchers, GNOME AC no-sleep `dconf` policy, automatic local Firefox Snap TLS trust (`/etc/firefox/policies/policies.json`), and Desktop profile + operator credentials on the local-only Technician Handover One-Sheet PDF.
+
 ### Fixed
 
 - **UPS Controlled Shutdown Interactive TTY `SIGTTIN` Deadlock (`dist/release/oscar-ups.sh`):** Fixed `run_with_timeout()` to invoke `timeout --kill-after=10s "${seconds}s" "$@" </dev/null` so GNU `timeout`'s background process group can never stall on `SIGTTIN` during `docker compose exec -T postgres psql -c "CHECKPOINT;"` when run from an interactive TTY/SSH session (verified via live PTY regression test in `tools/test-ups-monitoring.sh` and live 50-lane mid-write `9.0 s` shutdown + clean PG checkpoint in Round-2 Phase 5).

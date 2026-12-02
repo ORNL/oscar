@@ -1205,4 +1205,104 @@ sh "$repo_root/dist/release/validate-storage-archive.sh" oscar-state "$hl_dir/de
     fail "validate-storage-archive.sh rejected a --hard-dereference archive"
 pass "Storage: backup tar --hard-dereference matches Linux/Windows parity while validator still rejects untrusted hardlinks"
 
+# ------------------------------------------------------------------------------
+# 11. Standalone Workstation Local Firefox Enterprise TLS Policy Sync
+# ------------------------------------------------------------------------------
+echo "--- [Desktop] Local Firefox TLS policy sync & symlink refusal ---"
+ff_root="$work_dir/firefox-policy"
+ff_deploy="$ff_root/deploy"
+ff_policies="$ff_root/etc-firefox-policies"
+ff_sentinel="$ff_root/host-sentinel.txt"
+mkdir -p "$ff_deploy/tls" "$ff_policies"
+printf 'UNTOUCHED-FIREFOX-SENTINEL\n' >"$ff_sentinel"
+cp -f "$tls_ca/self.crt" "$ff_deploy/tls/server.crt"
+cat >"$ff_deploy/.env" <<'EOF'
+OSCAR_HOSTNAME=workstation.local
+OSCAR_HTTPS_PORT=8443
+EOF
+
+run_firefox_policy_sync() {
+    local pol_dir=$1 host_arg=${2:-} port_arg=${3:-}
+    OSCAR_FIREFOX_POLICIES_DIR="$pol_dir" bash -euo pipefail -c '
+        script_dir=$1; setup_sh=$2; h=$3; p=$4
+        eval "$(sed -n "/^get_env_value()/,/^}/p" "$setup_sh")"
+        eval "$(sed -n "/^tls_url_host()/,/^}/p" "$setup_sh")"
+        eval "$(sed -n "/^sync_local_firefox_tls_policy()/,/^}/p" "$setup_sh")"
+        sync_local_firefox_tls_policy "$h" "$p"
+    ' _ "$ff_deploy" "$repo_root/dist/release/oscar-setup.sh" "$host_arg" "$port_arg"
+}
+
+# 11a. Initial sync installs oscar-local.crt (0644, byte parity) + valid policies.json (0644)
+run_firefox_policy_sync "$ff_policies"
+[[ -f "$ff_policies/certificates/oscar-local.crt" && ! -L "$ff_policies/certificates/oscar-local.crt" ]] || fail "Firefox sync did not install regular oscar-local.crt"
+[[ -f "$ff_policies/policies.json" && ! -L "$ff_policies/policies.json" ]] || fail "Firefox sync did not write regular policies.json"
+cmp -s "$ff_deploy/tls/server.crt" "$ff_policies/certificates/oscar-local.crt" || fail "Firefox oscar-local.crt does not match tls/server.crt byte-for-byte"
+[[ $(stat -c '%a' "$ff_policies/certificates/oscar-local.crt") == "644" ]] || fail "Firefox oscar-local.crt must be mode 0644"
+[[ $(stat -c '%a' "$ff_policies/policies.json") == "644" ]] || fail "Firefox policies.json must be mode 0644"
+
+python3 - "$ff_policies" <<'PY'
+import json, pathlib, sys
+pol_dir = pathlib.Path(sys.argv[1])
+doc = json.loads((pol_dir / "policies.json").read_text(encoding="utf-8"))
+p = doc["policies"]
+expected_cert = str(pol_dir / "certificates" / "oscar-local.crt")
+assert p["Certificates"]["Install"] == [expected_cert], f"Unexpected Certificates.Install: {p.get('Certificates')}"
+assert p["OverrideFirstRunPage"] == "", f"Unexpected OverrideFirstRunPage: {p.get('OverrideFirstRunPage')}"
+assert p["DontCheckDefaultBrowser"] is True, f"Unexpected DontCheckDefaultBrowser: {p.get('DontCheckDefaultBrowser')}"
+bms = p["ManagedBookmarks"]
+assert {"name": "OSCAR Console", "url": "https://workstation.local:8443/"} in bms, f"Missing Console bookmark: {bms}"
+assert {"name": "SensorHub Admin", "url": "https://workstation.local:8443/sensorhub/admin"} in bms, f"Missing Admin bookmark: {bms}"
+PY
+pass "Firefox sync_local_firefox_tls_policy wrote valid policies.json and byte-identical oscar-local.crt (0644)"
+
+# 11b. Idempotent re-sync (port 443 omits :443 suffix and avoids duplicate Certificates.Install entries)
+run_firefox_policy_sync "$ff_policies" "portal.local" "443"
+python3 - "$ff_policies" <<'PY'
+import json, pathlib, sys
+pol_dir = pathlib.Path(sys.argv[1])
+doc = json.loads((pol_dir / "policies.json").read_text(encoding="utf-8"))
+p = doc["policies"]
+expected_cert = str(pol_dir / "certificates" / "oscar-local.crt")
+assert p["Certificates"]["Install"] == [expected_cert], f"Duplicate Certificates.Install on re-sync: {p['Certificates']}"
+bms = p["ManagedBookmarks"]
+assert {"name": "OSCAR Console", "url": "https://portal.local/"} in bms, f"Port 443 Console URL wrong: {bms}"
+assert {"name": "SensorHub Admin", "url": "https://portal.local/sensorhub/admin"} in bms, f"Port 443 Admin URL wrong: {bms}"
+PY
+pass "Firefox sync_local_firefox_tls_policy is idempotent across hostname/port updates"
+
+# 11c. Symlink refusal: destination oscar-local.crt symlink, policies.json symlink, and source server.crt symlink
+rm -f "$ff_policies/certificates/oscar-local.crt"
+ln -s "$ff_sentinel" "$ff_policies/certificates/oscar-local.crt"
+if run_firefox_policy_sync "$ff_policies" "portal.local" "443" >/dev/null 2>&1; then
+    fail "Firefox sync accepted symlinked destination oscar-local.crt!"
+fi
+[[ $(cat "$ff_sentinel") == 'UNTOUCHED-FIREFOX-SENTINEL' ]] || fail "Firefox sync modified sentinel via oscar-local.crt symlink!"
+rm -f "$ff_policies/certificates/oscar-local.crt"
+
+rm -f "$ff_policies/policies.json"
+ln -s "$ff_sentinel" "$ff_policies/policies.json"
+if run_firefox_policy_sync "$ff_policies" "portal.local" "443" >/dev/null 2>&1; then
+    fail "Firefox sync accepted symlinked destination policies.json!"
+fi
+[[ $(cat "$ff_sentinel") == 'UNTOUCHED-FIREFOX-SENTINEL' ]] || fail "Firefox sync modified sentinel via policies.json symlink!"
+rm -f "$ff_policies/policies.json"
+
+rm -f "$ff_deploy/tls/server.crt"
+ln -s "$ff_sentinel" "$ff_deploy/tls/server.crt"
+if run_firefox_policy_sync "$ff_policies" "portal.local" "443" >/dev/null 2>&1; then
+    fail "Firefox sync accepted symlinked source tls/server.crt!"
+fi
+[[ $(cat "$ff_sentinel") == 'UNTOUCHED-FIREFOX-SENTINEL' ]] || fail "Firefox sync modified sentinel via server.crt symlink!"
+
+# 11d. Verify oscar-setup.sh hooks sync_local_firefox_tls_policy in init, refresh-tls, and upgrade
+python3 - "$repo_root/dist/release/oscar-setup.sh" <<'PY'
+import pathlib, sys
+txt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+for block_name in ("    init)\n", "    refresh-tls)\n", "    upgrade)\n"):
+    assert block_name in txt, f"Missing command block {block_name}"
+    seg = txt.split(block_name, 1)[1].split("        ;;\n", 1)[0]
+    assert "sync_local_firefox_tls_policy" in seg, f"sync_local_firefox_tls_policy missing from {block_name.strip()}"
+PY
+pass "Firefox sync_local_firefox_tls_policy refuses symlinks and is wired into init, refresh-tls, and upgrade"
+
 echo "PASS: All OSCAR 4.0 security hardening regression checks succeeded."

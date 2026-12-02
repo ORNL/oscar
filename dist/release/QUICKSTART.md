@@ -12,8 +12,8 @@ federation hub VMs), review *Recommended hardware and capacity sizing* in
 
 | Priority | Deployment Method | When to Use |
 | --- | --- | --- |
-| **1. Preferred Production** | **Ubuntu Server 24.04 / 26.04 LTS Bare-Metal Autoinstall USB** (`oscar-4.0.4-autoinstall-usb-creator.zip` / `create-autoinstall-usb`) | Dedicated production servers (`1–50` lanes) accessed from separate client browser workstations/tablets over HTTPS: deterministic, headless, hardened, air-gap-ready appliance with Docker CE, UFW firewall, 100% LVM storage layout, optional LUKS2/SSH hardening, native UPS readiness, offline bundle support, and printable Technician Handover One-Sheet PDF. |
-| **2. Supported Alternative** | **Existing Ubuntu Server or Ubuntu Desktop 24.04 / 26.04 LTS Host** (`oscar.sh`) | Deploying onto an already-provisioned Ubuntu Server (`prepare-host` + `init`), or using **Ubuntu Desktop LTS** on a single all-in-one computer that needs a local browser (`https://localhost/`). |
+| **1. Preferred Production** | **Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB** (`oscar-4.0.4-autoinstall-usb-creator.zip` / `create-autoinstall-usb`) | **`server` (default):** Dedicated production portals (`1–50` lanes) accessed from separate client browser workstations/tablets over HTTPS — headless, lowest overhead, Docker CE, UFW, 100% LVM, optional LUKS2/SSH hardening, UPS readiness, and local Technician Handover One-Sheet PDF. **`desktop` (standalone single-PC sites):** Lightweight `ubuntu-desktop-minimal` workstation with non-`sudo`/non-`docker` `oscarop`, 1-click **OSCAR Console** launcher, GNOME AC no-sleep, and automatic local Firefox Snap TLS trust (`/etc/firefox/policies/policies.json`). |
+| **2. Supported Alternative** | **Existing Ubuntu Server or Ubuntu Desktop 24.04 / 26.04 LTS Host** (`oscar.sh`) | Deploying onto an already-provisioned Ubuntu Server or Desktop host (`prepare-host` + `init`). |
 | **3. Supported Alternative** | **Windows 11 x86-64 + Docker Desktop / WSL 2** (`oscar.bat`) | Windows-standardized sites, single all-in-one Windows workstations, or evaluation laptops (`1–8` lanes with OCR; bare-metal Ubuntu strongly recommended for `9–50` lanes). |
 
 > **Companion Video Guides:** Watch [Module 31 — Build an Air-Gapped Ubuntu Bare-Metal Autoinstall USB (`31-bare-metal-autoinstall-usb-creator.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/31-bare-metal-autoinstall-usb-creator.mp4) and [Module 01 — Initialize OSCAR Deployment, Admin Credentials & TLS (`01-deployment-init-and-credentials.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/01-deployment-init-and-credentials.mp4), or browse all 36 captioned workflow guides (`en`, `es`, `fr`, `el`) in [`docs/VIDEO_GUIDES.md`](https://github.com/ORNL/oscar/blob/main/docs/VIDEO_GUIDES.md).
@@ -22,16 +22,16 @@ federation hub VMs), review *Recommended hardware and capacity sizing* in
 >
 > **Side-by-Side Central Alarm Station (CAS) Rapiscan RPM Installations (`oscar-rpm-proxy`):** When installing OSCAR alongside an existing CAS across `1–50+` single-client Rapiscan `:1600` RPMs, run `sudo bash oscar.sh rpm-proxy configure --from-csv <lanes.csv> --start` (Ubuntu recommended for `10–50` lanes or Virtual-IP `:1600`; `.\oscar.bat rpm-proxy` supported for small Port-Mapped sites). See [`RPM_EDGE_PROXY_GUIDE.md`](../../docs/RPM_EDGE_PROXY_GUIDE.md).
 
-## 1. Preferred Production: Ubuntu Server 24.04 / 26.04 LTS Bare-Metal Autoinstall USB
+## 1. Preferred Production: Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB
 
 Build a single air-gap-ready appliance installer stick from any Windows 11 or Ubuntu workstation:
 
-1. Download **`oscar-4.0.4-autoinstall-usb-creator.zip`**, **`oscar-4.0.4-ubuntu-x86_64-offline-full.zip`** (keep zipped), and **`ubuntu-24.04.x-live-server-amd64.iso`** (or `26.04` LTS).
+1. Download **`oscar-4.0.4-autoinstall-usb-creator.zip`**, **`oscar-4.0.4-ubuntu-x86_64-offline-full.zip`** (keep zipped), and your matching Ubuntu LTS ISO: **`ubuntu-24.04.x-live-server-amd64.iso`** (or `26.04` LTS) for the default headless **`server`** profile, or **`ubuntu-24.04.x-desktop-amd64.iso`** (or `26.04` Desktop LTS) for the standalone all-in-one **`desktop`** workstation profile.
 2. Insert a `16+ GiB` USB drive and launch the creator GUI/TUI/CLI:
    - **Windows 11:** Double-click `create-autoinstall-usb.bat` (or run `.\oscar.bat create-autoinstall-usb`).
    - **Ubuntu:** Run `sudo bash create-autoinstall-usb.sh --gui` (or `sudo bash oscar.sh create-autoinstall-usb`).
-3. Configure the target hostname, `oscaradmin` password, optional LUKS2 full-disk encryption, `--require-sudo-password`, SSH keys, pre-hashed OSCAR `admin` password, `lanes.csv`, and `-AutoInitOscar` / `--auto-init-oscar`. Print the generated local **Technician Handover One-Sheet PDF** (never written to the USB drive).
-4. Boot the target server from the USB stick (~4 minutes, zero prompts), remove the USB stick on reboot, and complete first-boot setup or USB NVMe restore via `sudo oscar-wizard`.
+3. Choose the **`server`** (default) or **`desktop`** profile (`-InstallProfile desktop -OperatorUser oscarop` / `--profile desktop --operator-user oscarop`), configure the target hostname, `oscaradmin` password, optional LUKS2 full-disk encryption, `--require-sudo-password`, SSH keys, pre-hashed OSCAR `admin` password, `lanes.csv`, and `-AutoInitOscar` / `--auto-init-oscar`. Print the generated local **Technician Handover One-Sheet PDF** (never written to the USB drive).
+4. Boot the target machine from the USB stick (~4–6 minutes, zero prompts), remove the USB stick on reboot, and finish first-boot setup or USB NVMe restore via `sudo oscar-wizard` (on `desktop` workstations, sign in as `oscarop` and double-click **OSCAR Console** afterward — local Firefox trusts OSCAR HTTPS automatically).
 
 See [`UBUNTU_FIELD_SETUP_GUIDE.md`](../../docs/UBUNTU_FIELD_SETUP_GUIDE.md) for full USB creation options, LUKS2 + TPM 2.0 hardening, hotel-room staging, and unknown sensor discovery.
 

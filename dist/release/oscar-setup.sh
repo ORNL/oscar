@@ -1065,6 +1065,219 @@ add_local_hosts_mapping() {
     printf '\n127.0.0.1\t%s\t# OSCAR setup\n' "$name" >>"$hosts_file"
 }
 
+sync_local_firefox_tls_policy() {
+    local host=${1:-$(get_env_value OSCAR_HOSTNAME)}
+    local port=${2:-$(get_env_value OSCAR_HTTPS_PORT)}
+    local policies_dir=${OSCAR_FIREFOX_POLICIES_DIR:-/etc/firefox/policies}
+    local cert_src="$script_dir/tls/server.crt"
+    local should_sync=false url_host port_suffix='' console_url admin_url rc=0
+
+    if [[ -n ${OSCAR_FIREFOX_POLICIES_DIR:-} ]]; then
+        should_sync=true
+    elif [[ -f /etc/oscar/install-profile ]] && grep -Fq 'desktop' /etc/oscar/install-profile 2>/dev/null; then
+        should_sync=true
+    elif [[ -e /snap/firefox || -d /etc/firefox ]] || command -v firefox >/dev/null 2>&1; then
+        should_sync=true
+    fi
+    $should_sync || return 0
+
+    if [[ -L $cert_src || ! -f $cert_src ]]; then
+        printf 'WARNING: Refusing to sync local Firefox TLS policy: %s is missing, symlinked, or not a regular file.\n' "$cert_src" >&2
+        return 1
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        printf 'WARNING: python3 is unavailable; skipping local Firefox TLS policy sync.\n' >&2
+        return 0
+    fi
+
+    host=${host:-oscar.local}
+    port=${port:-443}
+    url_host=$(tls_url_host "$host")
+    [[ $port == 443 ]] || port_suffix=":${port}"
+    console_url="https://${url_host}${port_suffix}/"
+    admin_url="https://${url_host}${port_suffix}/sensorhub/admin"
+
+    python3 - "$cert_src" "$policies_dir" "$console_url" "$admin_url" <<'PY' || rc=$?
+import errno
+import json
+import os
+import pathlib
+import secrets
+import stat
+import sys
+
+
+class SymlinkRefusal(Exception):
+    pass
+
+
+def open_dir_nofollow(path_obj: pathlib.Path) -> int:
+    if path_obj.is_symlink():
+        raise SymlinkRefusal(f"Refusing symlink directory: {path_obj}")
+    return os.open(str(path_obj), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
+def atomic_write_regular(dir_fd: int, name: str, payload: bytes, mode: int, label: str) -> None:
+    try:
+        st = os.lstat(name, dir_fd=dir_fd)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise SymlinkRefusal(f"Refusing symlink or non-regular destination: {label}")
+    except FileNotFoundError:
+        pass
+    tmp_name = f".{name}.{secrets.token_hex(12)}.tmp"
+    fd = -1
+    try:
+        fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=dir_fd)
+        os.write(fd, payload)
+        os.fsync(fd)
+        os.fchmod(fd, mode)
+        os.close(fd)
+        fd = -1
+        try:
+            st = os.lstat(name, dir_fd=dir_fd)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                raise SymlinkRefusal(f"Refusing symlink or non-regular destination: {label}")
+        except FileNotFoundError:
+            pass
+        os.replace(tmp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except Exception:
+        if fd != -1:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(tmp_name, dir_fd=dir_fd)
+        except OSError:
+            pass
+        raise
+
+
+def main() -> int:
+    cert_src = pathlib.Path(sys.argv[1])
+    policies_dir = pathlib.Path(sys.argv[2])
+    console_url = sys.argv[3]
+    admin_url = sys.argv[4]
+
+    if cert_src.is_symlink() or not cert_src.is_file():
+        raise SymlinkRefusal(f"Refusing symlink or non-regular certificate source: {cert_src}")
+
+    src_fd = os.open(str(cert_src), os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(src_fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise SymlinkRefusal(f"Refusing non-regular certificate source: {cert_src}")
+        cert_bytes = os.read(src_fd, max(1, st.st_size + 1))
+        while True:
+            chunk = os.read(src_fd, 65536)
+            if not chunk:
+                break
+            cert_bytes += chunk
+    finally:
+        os.close(src_fd)
+
+    if policies_dir.is_symlink():
+        raise SymlinkRefusal(f"Refusing symlink policies directory: {policies_dir}")
+    policies_dir.mkdir(parents=True, exist_ok=True, mode=0o755)
+    try:
+        os.chmod(policies_dir, 0o755)
+    except OSError:
+        pass
+
+    pol_dfd = open_dir_nofollow(policies_dir)
+    cert_dfd = -1
+    try:
+        certs_subdir = policies_dir / "certificates"
+        if certs_subdir.is_symlink():
+            raise SymlinkRefusal(f"Refusing symlink certificates directory: {certs_subdir}")
+        try:
+            os.mkdir("certificates", 0o755, dir_fd=pol_dfd)
+        except FileExistsError:
+            pass
+        cert_dfd = os.open("certificates", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pol_dfd)
+        try:
+            os.fchmod(cert_dfd, 0o755)
+        except OSError:
+            pass
+
+        cert_dst_path = str(policies_dir / "certificates" / "oscar-local.crt")
+        atomic_write_regular(cert_dfd, "oscar-local.crt", cert_bytes, 0o644, cert_dst_path)
+
+        existing = {}
+        try:
+            st = os.lstat("policies.json", dir_fd=pol_dfd)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                raise SymlinkRefusal(f"Refusing symlink or non-regular destination: {policies_dir / 'policies.json'}")
+            rfd = os.open("policies.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=pol_dfd)
+            try:
+                raw = os.read(rfd, 1024 * 1024)
+            finally:
+                os.close(rfd)
+            parsed = json.loads(raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                existing = parsed
+        except FileNotFoundError:
+            pass
+        except (ValueError, UnicodeDecodeError):
+            existing = {}
+
+        policies = existing.get("policies")
+        if not isinstance(policies, dict):
+            policies = {}
+        certs_cfg = policies.get("Certificates")
+        if not isinstance(certs_cfg, dict):
+            certs_cfg = {}
+        install_list = certs_cfg.get("Install")
+        if not isinstance(install_list, list):
+            install_list = []
+        install_list = [item for item in install_list if isinstance(item, str) and item != cert_dst_path]
+        install_list.append(cert_dst_path)
+        certs_cfg["Install"] = install_list
+        policies["Certificates"] = certs_cfg
+        policies["OverrideFirstRunPage"] = ""
+        policies["DontCheckDefaultBrowser"] = True
+        policies["ManagedBookmarks"] = [
+            {"toplevel_name": "OSCAR"},
+            {"name": "OSCAR Console", "url": console_url},
+            {"name": "SensorHub Admin", "url": admin_url},
+        ]
+        existing["policies"] = policies
+        policy_bytes = (json.dumps(existing, indent=2) + "\n").encode("utf-8")
+        atomic_write_regular(pol_dfd, "policies.json", policy_bytes, 0o644, str(policies_dir / "policies.json"))
+    finally:
+        if cert_dfd != -1:
+            os.close(cert_dfd)
+        os.close(pol_dfd)
+    return 0
+
+
+try:
+    sys.exit(main())
+except SymlinkRefusal as exc:
+    sys.stderr.write(f"WARNING: {exc}\n")
+    sys.exit(2)
+except PermissionError as exc:
+    sys.stderr.write(f"WARNING: Could not write local Firefox TLS policy ({exc}); skipping.\n")
+    sys.exit(75)
+except OSError as exc:
+    if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+        sys.stderr.write(f"WARNING: Could not write local Firefox TLS policy ({exc}); skipping.\n")
+        sys.exit(75)
+    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+        sys.stderr.write(f"WARNING: Refusing unsafe local Firefox TLS policy path ({exc}).\n")
+        sys.exit(2)
+    sys.stderr.write(f"WARNING: Local Firefox TLS policy sync failed ({exc}); skipping.\n")
+    sys.exit(75)
+PY
+    if ((rc == 0)); then
+        return 0
+    elif ((rc == 75)); then
+        return 0
+    else
+        return 1
+    fi
+}
+
 base_configured() {
     local required
     for required in secrets/oscar-admin-password.txt secrets/oscar-db-password.txt secrets/postgres-bootstrap-password.txt tls/server.crt tls/server.key .env; do
@@ -1798,6 +2011,7 @@ case "$command_name" in
         bash "$script_dir/oscar-storage.sh" prepare-directories
         initialize_tls "$hostname_value"
         protect_deployment_files
+        sync_local_firefox_tls_policy "$hostname_value" "$port_value" || true
         $add_hosts && add_local_hosts_mapping "$hostname_value"
         configured || fail 'Setup did not produce every required deployment file.'
         if ! $skip_start; then
@@ -1940,6 +2154,7 @@ case "$command_name" in
         rm -rf -- "$tls_backup_tmp"
         set_env_value OSCAR_HOSTNAME "$hostname_value"
         protect_deployment_files
+        sync_local_firefox_tls_policy "$hostname_value" "$port_value" || true
         $add_hosts && add_local_hosts_mapping "$hostname_value"
         if compose ps --status running gateway 2>/dev/null | grep -q gateway; then
             compose up --detach --force-recreate --no-deps --no-build --pull never --wait gateway
@@ -2053,6 +2268,7 @@ case "$command_name" in
         mkdir -p "$script_dir/ups" && chmod 0755 "$script_dir/ups"
         allow_docker_desktop_bind_mount_access
         protect_deployment_files
+        sync_local_firefox_tls_policy "$(get_env_value OSCAR_HOSTNAME)" "$(get_env_value OSCAR_HTTPS_PORT)" || true
         printf 'Preparing OSCAR %s\n' "$target_version"
         prepare_deployment_images
         bash "$script_dir/oscar-storage.sh" prepare-directories

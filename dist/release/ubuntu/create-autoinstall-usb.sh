@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# OSCAR Bare-Metal Ubuntu Server 24.04 LTS Offline Autoinstall USB Builder (Linux: GUI + TUI + CLI)
-# Creates a single-stick UEFI (Secure Boot compatible) + Legacy BIOS bootable
-# Ubuntu 24.04 Live Server USB drive containing:
-#   - Partitions 1-3: Signed Ubuntu 24.04 Live Server ISO image
-#   - Partition 4 (CIDATA, FAT32): Declarative cloud-init autoinstall profile
-#     with internal-disk pinning and USB-NVMe BOT + No-LPM stability quirks
-#   - Partition 5 (OSCAR_MEDIA, NTFS): Air-gapped OSCAR offline-full bundle,
-#     SHA-256 checksum, and optional pre-staged seed imports (config.json,
-#     lanes.csv, site-network.env, *.pmtiles, backup-key.txt) for first-boot wizard
+# OSCAR Bare-Metal Ubuntu 24.04 / 26.04 LTS Offline Autoinstall USB Builder (Linux: GUI + TUI + CLI)
+# Supports two target profiles:
+#   - server (default): Ubuntu Server (Headless — Preferred for Dedicated Portals)
+#       * Partitions 1-3: Signed Ubuntu Live Server ISO image
+#       * Partition 4 (CIDATA, FAT32): Declarative cloud-init autoinstall profile
+#       * Partition 5 (OSCAR_MEDIA, NTFS/exFAT/ext4): Offline bundle + seed files
+#   - desktop: Ubuntu Desktop + Local Firefox (Standalone Single-PC Workstation)
+#       * Partition 1 (UBUNTU_LIVE, 8 GiB FAT32 EF00): Extracted signed UEFI Desktop ISO + patched grub.cfg
+#       * Partition 2 (CIDATA, 64 MiB FAT32): Declarative cloud-init desktop autoinstall profile
+#       * Partition 3 (OSCAR_MEDIA, NTFS/exFAT/ext4): Offline bundle + seed files
 set -Eeuo pipefail
 
 script_path=${BASH_SOURCE[0]}
@@ -31,12 +32,15 @@ Usage:
   sudo bash create-autoinstall-usb.sh --tui                       (Force full-screen terminal TUI wizard)
   sudo bash create-autoinstall-usb.sh --list-drives               (List candidate removable USB drives)
   sudo bash create-autoinstall-usb.sh \
+      [--profile server|desktop] \
       --iso /path/to/ubuntu-24.04.5-live-server-amd64.iso \
       [--offline-bundle /path/to/oscar-3.12.0-ubuntu-x86_64-offline-full.zip] \
       (--device /dev/sdX | --output-image /path/to/autoinstall.img) \
       [--hostname oscar-host] \
       [--username oscaradmin] \
       [--password-hash '$6$...' | --password-file FILE] \
+      [--operator-user oscarop] \
+      [--operator-password-file FILE | --operator-password-hash '$6$...'] \
       [--luks-passphrase-file FILE] \
       [--require-sudo-password] \
       [--ssh-key-file ~/.ssh/id_ed25519.pub]... [--ssh-keys-only] \
@@ -61,6 +65,14 @@ Safety guarantees:
 EOF
 }
 
+valid_linux_username() {
+    [[ $1 =~ ^[a-z_][a-z0-9_-]{0,30}$ ]]
+}
+
+valid_sha512_crypt_hash() {
+    [[ $1 =~ ^\$6\$(rounds=[0-9]+\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$ ]]
+}
+
 generate_random_usb_password() {
     python3 -c '
 import secrets
@@ -68,6 +80,55 @@ alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
 groups = ["".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(4)]
 print("-".join(groups))
 '
+}
+
+generate_random_operator_password() {
+    python3 -c '
+import secrets
+alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+print("".join(secrets.choice(alphabet) for _ in range(20)))
+'
+}
+
+read_single_line_password_file() {
+    local path=$1 label=$2 min_len=$3
+    [[ -f $path ]] || fail "$label file not found: $path"
+    python3 - "$path" "$label" "$min_len" <<'PY'
+import pathlib, sys
+
+p = pathlib.Path(sys.argv[1])
+label = sys.argv[2]
+min_len = int(sys.argv[3])
+raw = p.read_bytes()
+if b"\x00" in raw:
+    sys.stderr.write(f"ERROR: {label} must not contain control characters.\n")
+    sys.exit(1)
+try:
+    text = raw.decode("utf-8")
+except UnicodeDecodeError:
+    sys.stderr.write(f"ERROR: {label} must be valid UTF-8.\n")
+    sys.exit(1)
+lines = text.splitlines()
+if len(lines) != 1:
+    sys.stderr.write(f"ERROR: {label} must contain a single-line password.\n")
+    sys.exit(1)
+pw = lines[0]
+if any(ord(ch) < 32 or ord(ch) == 127 for ch in pw):
+    sys.stderr.write(f"ERROR: {label} must not contain control characters.\n")
+    sys.exit(1)
+if len(pw) < min_len:
+    sys.stderr.write(f"ERROR: {label} must contain at least {min_len} characters.\n")
+    sys.exit(1)
+sys.stdout.write(pw)
+PY
+}
+
+validate_operator_password_plain() {
+    local pw=$1
+    ((${#pw} >= 10)) || fail "Local operator desktop password must contain at least 10 characters."
+    if printf '%s' "$pw" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+        fail "Local operator desktop password must not contain control characters."
+    fi
 }
 
 hash_linux_password() {
@@ -133,6 +194,60 @@ triples = [
 print("$6$" + salt.decode("ascii") + "$" + "".join(enc(*t) for t in triples))
 '
     fi
+}
+
+hash_password_sha512() {
+    hash_linux_password "$1"
+}
+
+patch_grub_cfg_for_autoinstall() {
+    local grub_cfg=$1
+    [[ -f $grub_cfg && ! -L $grub_cfg ]] || fail "grub.cfg not found or is a symlink: $grub_cfg"
+    python3 - "$grub_cfg" <<'PY'
+import os, pathlib, re, secrets, sys
+
+p = pathlib.Path(sys.argv[1])
+if not p.is_file() or p.is_symlink():
+    raise SystemExit(f"ERROR: grub.cfg not found or is a symlink: {p}")
+
+text = p.read_text(encoding="utf-8")
+inject = (
+    "autoinstall ds=nocloud "
+    "usb-storage.quirks=0bda:9210:u,152d:0583:u,174c:2362:u,152d:0562:u,152d:0578:u "
+    "usbcore.quirks=0bda:9210:k,152d:0583:k,174c:2362:k,152d:0562:k,152d:0578:k"
+)
+
+text = re.sub(r"(?m)^(\s*set\s+timeout=)30(\s*)$", r"\g<1>5\g<2>", text)
+
+kernel_line_re = re.compile(
+    r"^(\s*linux\s+/casper/(?:hwe-)?vmlinuz\b[^\n]*?)\s+(---\s*)$",
+    re.M,
+)
+
+def patch_line(m):
+    prefix, suffix = m.group(1), m.group(2)
+    if re.search(r"(?:^|\s)autoinstall(?:\s|$)", prefix):
+        return m.group(0)
+    return f"{prefix.rstrip()} {inject} {suffix}"
+
+new_text, count = kernel_line_re.subn(patch_line, text)
+if count == 0:
+    raise SystemExit(f"ERROR: No /casper/vmlinuz kernel boot entry found in {p}")
+
+tmp_path = p.parent / f".grub.cfg.{secrets.token_hex(8)}.tmp"
+try:
+    with open(tmp_path, "wb") as fh:
+        fh.write(new_text.encode("utf-8"))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, p)
+except Exception:
+    try:
+        tmp_path.unlink()
+    except OSError:
+        pass
+    raise
+PY
 }
 
 hash_oscar_pbkdf2_password() {
@@ -226,17 +341,20 @@ validate_safe_usb_device() {
         fail "Refusing non-USB / non-removable disk $real_dev (TRAN=${tran:-none}, RM=${rm_flag:-0})."
     fi
 
+    local min_gib=8
+    [[ ${install_profile:-server} == desktop ]] && min_gib=16
     size_bytes=$(lsblk -bdnro SIZE "$real_dev" 2>/dev/null | tr -d '[:space:]')
-    (( size_bytes >= 8 * 1024 * 1024 * 1024 )) || fail "USB drive $real_dev is smaller than 8 GiB (16+ GiB recommended when bundling offline-full.zip)."
+    (( size_bytes >= min_gib * 1024 * 1024 * 1024 )) || fail "USB drive $real_dev is smaller than ${min_gib} GiB required for --profile ${install_profile:-server} (16+ GiB recommended when bundling offline-full.zip)."
 }
 
 render_custom_user_data() {
     local out_file=$1 host_val=$2 user_val=$3 pass_hash=$4 luks_pass=$5 req_sudo_pw=$6 ssh_keys_only_flag=$7
-    shift 7
+    local inst_profile=$8 op_user=$9 op_pass_hash=${10}
+    shift 10
     local -a ssh_keys=("$@")
 
     [[ -f $template_user_data ]] || fail "Missing autoinstall template: $template_user_data"
-    # M-4: Pass password hash, LUKS passphrase, and SSH keys strictly via stdin NUL stream (never process argv).
+    # M-4: Pass password hashes, LUKS passphrase, and SSH keys strictly via stdin NUL stream (never process argv).
     local -a stream_args=(
         "hostname" "$host_val"
         "username" "$user_val"
@@ -244,13 +362,16 @@ render_custom_user_data() {
         "luksPass" "$luks_pass"
         "reqSudoPw" "$req_sudo_pw"
         "sshKeysOnly" "$ssh_keys_only_flag"
+        "installProfile" "$inst_profile"
+        "operatorUser" "$op_user"
+        "operatorPassHash" "$op_pass_hash"
     )
     local item
     for item in "${ssh_keys[@]+"${ssh_keys[@]}"}"; do
         stream_args+=("sshKey" "$item")
     done
     printf '%s\0' "${stream_args[@]}" | python3 -c '
-import json, os, pathlib, re, secrets, sys
+import base64, json, os, pathlib, re, secrets, sys
 
 tpl_path, out_path = sys.argv[1], sys.argv[2]
 raw_parts = sys.stdin.buffer.read().split(b"\x00")
@@ -276,6 +397,9 @@ pass_hash = kv.get("passHash", "")
 luks_pass = kv.get("luksPass", "")
 req_sudo_pw = kv.get("reqSudoPw", "false")
 ssh_keys_only_flag = kv.get("sshKeysOnly", "false")
+install_profile = kv.get("installProfile", "server")
+operator_user = kv.get("operatorUser", "oscarop")
+operator_pass_hash = kv.get("operatorPassHash", "")
 
 text = pathlib.Path(tpl_path).read_text(encoding="utf-8")
 
@@ -314,6 +438,168 @@ elif username != "oscaradmin":
 
 if username != "oscaradmin":
     text = text.replace("chown -R oscaradmin:oscaradmin /srv/oscar", f"chown -R {username}:{username} /srv/oscar")
+
+if install_profile == "desktop":
+    if not operator_user or operator_user in ("root", username) or not re.match(r"^[a-z_][a-z0-9_-]{0,30}$", operator_user):
+        raise SystemExit(f"Invalid desktop operator username: {operator_user!r}")
+    if not operator_pass_hash or not re.match(r"^\$6\$(?:rounds=[0-9]+\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$", operator_pass_hash):
+        raise SystemExit("Desktop profile requires a valid SHA-512 ($6$) operator password hash")
+
+    text, n_src = re.subn(r"(^\s*id:\s*)ubuntu-server(\s*$)", r"\g<1>ubuntu-desktop-minimal\g<2>", text, count=1, flags=re.M)
+    if n_src != 1:
+        raise SystemExit("Failed to replace source.id with ubuntu-desktop-minimal")
+
+    text, n_net = re.subn(r"(^  network:\n    version: 2\n)", r"\g<1>    renderer: NetworkManager\n", text, count=1, flags=re.M)
+    if n_net != 1:
+        raise SystemExit("Failed to insert network.renderer: NetworkManager")
+
+    text, n_ssh = re.subn(r"(^\s*install-server:\s*)true(\s*$)", r"\g<1>false\g<2>", text, count=1, flags=re.M)
+    if n_ssh != 1:
+        raise SystemExit("Failed to set ssh.install-server: false for desktop profile")
+
+    firefox_policies = {
+        "policies": {
+            "OverrideFirstRunPage": "",
+            "DontCheckDefaultBrowser": True,
+            "ManagedBookmarks": [
+                {"toplevel_name": "OSCAR"},
+                {"name": "OSCAR Console", "url": f"https://{hostname}/"},
+                {"name": "SensorHub Admin", "url": f"https://{hostname}/sensorhub/admin"},
+            ],
+        }
+    }
+    firefox_policies_str = json.dumps(firefox_policies, indent=2)
+
+    ssh_keys_block = ""
+    if ssh_keys:
+        ssh_keys_b64 = base64.b64encode(("\n".join(ssh_keys) + "\n").encode("utf-8")).decode("ascii")
+        ssh_keys_block = (
+            f"install -d -m 0700 -o {username} -g {username} /home/{username}/.ssh\n"
+            f"base64 -d <<\\OSCAR_SSH_KEYS_B64 > /home/{username}/.ssh/authorized_keys\n"
+            f"{ssh_keys_b64}\n"
+            f"OSCAR_SSH_KEYS_B64\n"
+            f"chown {username}:{username} /home/{username}/.ssh/authorized_keys\n"
+            f"chmod 0600 /home/{username}/.ssh/authorized_keys\n"
+        )
+
+    desktop_inner = f"""mkdir -p /etc/oscar /etc/firefox/policies /usr/share/applications /etc/skel/Desktop
+printf "%s\\n" "desktop" > /etc/oscar/install-profile
+chmod 0644 /etc/oscar/install-profile
+{ssh_keys_block}if ! id -u {operator_user} >/dev/null 2>&1; then
+  useradd -m -s /bin/bash -c "OSCAR Local Operator" {operator_user}
+fi
+chpasswd -e <<\\OSCAR_OP_PW_EOF
+{operator_user}:{operator_pass_hash}
+OSCAR_OP_PW_EOF
+for _priv_grp in sudo adm docker; do
+  gpasswd -d {operator_user} "$_priv_grp" >/dev/null 2>&1 || true
+done
+cat >/usr/local/bin/oscar-open-console <<\\OSCAR_OPEN_CONSOLE_EOF
+#!/usr/bin/env bash
+set -euo pipefail
+oscar_host=""
+oscar_port=""
+url=""
+for env_file in /srv/oscar/oscar-*-ubuntu-x86_64-offline-full/.env /srv/oscar/oscar-*/.env; do
+  if [ -r "$env_file" ]; then
+    while IFS== read -r k v; do
+      v=$(printf "%s" "$v" | tr -d "\\r")
+      case "$k" in
+        OSCAR_HOSTNAME) oscar_host="$v" ;;
+        OSCAR_HTTPS_PORT) oscar_port="$v" ;;
+      esac
+    done < "$env_file"
+    break
+  fi
+done
+if [ -n "$oscar_host" ]; then
+  oscar_port="${{oscar_port:-443}}"
+  case "$oscar_host" in
+    *:* )
+      case "$oscar_host" in
+        \\[*\\]) ;;
+        *) oscar_host="[$oscar_host]" ;;
+      esac
+      ;;
+  esac
+  if [ "$oscar_port" = "443" ]; then
+    url="https://${{oscar_host}}/"
+  else
+    url="https://${{oscar_host}}:${{oscar_port}}/"
+  fi
+elif [ -r /etc/firefox/policies/policies.json ] && command -v python3 >/dev/null 2>&1; then
+  url=$(python3 -c "import json; p=json.load(open(\\"/etc/firefox/policies/policies.json\\")); bm=p.get(\\"policies\\",{{}}).get(\\"ManagedBookmarks\\",[]); print(next((b.get(\\"url\\",\\"\\") for b in bm if isinstance(b,dict) and b.get(\\"name\\")==\\"OSCAR Console\\"), \\"\\"))" 2>/dev/null || true)
+fi
+if [ -z "$url" ]; then
+  oscar_host="${{oscar_host:-oscar.local}}"
+  oscar_port="${{oscar_port:-443}}"
+  if [ "$oscar_port" = "443" ]; then
+    url="https://${{oscar_host}}/"
+  else
+    url="https://${{oscar_host}}:${{oscar_port}}/"
+  fi
+fi
+if command -v firefox >/dev/null 2>&1; then
+  exec firefox "$url"
+elif [ -x /snap/bin/firefox ]; then
+  exec /snap/bin/firefox "$url"
+else
+  exec xdg-open "$url"
+fi
+OSCAR_OPEN_CONSOLE_EOF
+chmod 0755 /usr/local/bin/oscar-open-console
+cat >/usr/share/applications/oscar-console.desktop <<\\OSCAR_CONSOLE_DESKTOP_EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=OSCAR Console
+Comment=Open the local OSCAR Radiation Portal Monitoring Console in Firefox
+Exec=/usr/local/bin/oscar-open-console
+Icon=web-browser
+Terminal=false
+Categories=Network;WebBrowser;
+OSCAR_CONSOLE_DESKTOP_EOF
+chmod 0755 /usr/share/applications/oscar-console.desktop
+cp -f /usr/share/applications/oscar-console.desktop /etc/skel/Desktop/OSCAR-Console.desktop
+chmod 0755 /etc/skel/Desktop/OSCAR-Console.desktop
+install -d -m 0755 -o {operator_user} -g {operator_user} /home/{operator_user}/Desktop
+cp -f /usr/share/applications/oscar-console.desktop /home/{operator_user}/Desktop/OSCAR-Console.desktop
+chown {operator_user}:{operator_user} /home/{operator_user}/Desktop/OSCAR-Console.desktop
+chmod 0755 /home/{operator_user}/Desktop/OSCAR-Console.desktop
+install -d -m 0755 -o {username} -g {username} /home/{username}/Desktop
+cat >/home/{username}/Desktop/OSCAR-First-Boot-Setup.desktop <<\\OSCAR_FIRSTBOOT_DESKTOP_EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=OSCAR First-Boot Setup
+Comment=Launch the interactive OSCAR First-Boot Provisioning Wizard
+Exec=/bin/bash -lc "if command -v gnome-terminal >/dev/null 2>&1; then exec gnome-terminal -- /usr/local/bin/oscar-wizard; else exec x-terminal-emulator -e /usr/local/bin/oscar-wizard; fi"
+Icon=utilities-terminal
+Terminal=false
+Categories=System;Settings;
+OSCAR_FIRSTBOOT_DESKTOP_EOF
+chown {username}:{username} /home/{username}/Desktop/OSCAR-First-Boot-Setup.desktop
+chmod 0755 /home/{username}/Desktop/OSCAR-First-Boot-Setup.desktop
+cat >/etc/firefox/policies/policies.json <<\\OSCAR_FIREFOX_POLICIES_EOF
+{firefox_policies_str}
+OSCAR_FIREFOX_POLICIES_EOF
+chmod 0644 /etc/firefox/policies/policies.json
+"""
+    if "\x27" in desktop_inner:
+        raise SystemExit("Internal error: unexpected single quote in desktop late-command body")
+
+    indented_body = "\n".join(("      " + ln if ln else "") for ln in desktop_inner.rstrip("\n").splitlines())
+    desktop_late_yaml = (
+        "    # Standalone Workstation (Ubuntu Desktop + Local Firefox) provisioning\n"
+        "    - |\n"
+        "      curtin in-target --target=/target -- bash -euc \x27\n"
+        f"{indented_body}\n"
+        "      \x27\n"
+        "    - curtin in-target --target=/target -- sh -c \"mkdir -p /etc/dconf/profile /etc/dconf/db/local.d && printf \x27user-db:user\\nsystem-db:local\\n\x27 > /etc/dconf/profile/user && printf \\\"[org/gnome/settings-daemon/plugins/power]\\nsleep-inactive-ac-type=\x27nothing\x27\\nsleep-inactive-ac-timeout=0\\n\\\" > /etc/dconf/db/local.d/00-oscar-workstation && chmod 0644 /etc/dconf/profile/user /etc/dconf/db/local.d/00-oscar-workstation && dconf update || true\"\n"
+    )
+    if not text.endswith("\n"):
+        text += "\n"
+    text += desktop_late_yaml
 
 out_p = pathlib.Path(out_path)
 out_dir = out_p.parent
@@ -406,27 +692,31 @@ def pdf_escape(s):
 
 
 def wrap_line(text, max_chars, max_lines=3):
-    text = to_ascii(text).strip()
-    if not text:
-        return ["-"]
-    if len(text) <= max_chars:
-        return [text]
+    raw_paras = str(text or "").split("\n")
     lines = []
-    remaining = text
-    while remaining and len(lines) < max_lines:
-        if len(remaining) <= max_chars:
-            lines.append(remaining)
-            remaining = ""
+    truncated = False
+    for raw_para in raw_paras:
+        remaining = to_ascii(raw_para).strip()
+        if not remaining:
+            continue
+        while remaining and len(lines) < max_lines:
+            if len(remaining) <= max_chars:
+                lines.append(remaining)
+                remaining = ""
+                break
+            split_at = remaining.rfind(" ", 0, max_chars + 1)
+            if split_at < max_chars // 3:
+                split_at = max_chars
+            lines.append(remaining[:split_at].rstrip())
+            remaining = remaining[split_at:].lstrip()
+        if remaining:
+            truncated = True
             break
-        split_at = remaining.rfind(" ", 0, max_chars + 1)
-        if split_at < max_chars // 3:
-            split_at = max_chars
-        lines.append(remaining[:split_at].rstrip())
-        remaining = remaining[split_at:].lstrip()
-    if remaining:
-        if max_lines > 0:
-            last = lines[-1]
-            lines[-1] = (last[: max(1, max_chars - 3)].rstrip() + "...")
+    if not lines:
+        return ["-"]
+    if truncated and max_lines > 0:
+        last = lines[-1]
+        lines[-1] = (last[: max(1, max_chars - 3)].rstrip() + "...")
     return lines
 
 
@@ -486,6 +776,10 @@ def fmt_size(path_str):
 
 hostname = payload.get("hostname") or "oscar-host"
 username = payload.get("username") or "oscaradmin"
+install_profile = payload.get("installProfile") or "server"
+operator_user = payload.get("operatorUser") or "oscarop"
+operator_pw_plain = payload.get("operatorPasswordPlain") or ""
+operator_pw_hashed_only = bool(payload.get("operatorPasswordHashedOnly"))
 linux_pw_plain = payload.get("linuxPasswordPlain") or ""
 linux_pw_hashed_only = bool(payload.get("linuxPasswordHashedOnly"))
 req_sudo_pw = bool(payload.get("requireSudoPassword"))
@@ -546,6 +840,21 @@ oscar_version = "OS-Only USB"
 if bundle_path:
     m = re.search(r"oscar-([0-9]+\.[0-9]+\.[0-9]+[^\s/\\]*?)-ubuntu", os.path.basename(bundle_path), re.I)
     oscar_version = f"v{m.group(1)}" if m else os.path.basename(bundle_path)
+
+if install_profile == "desktop":
+    profile_display = "Ubuntu Desktop + Local Firefox (Standalone Workstation)"
+else:
+    profile_display = "Ubuntu Server (Headless -- Dedicated Portal)"
+
+if operator_pw_plain:
+    operator_login_display = f"User: {operator_user}  |  Pass: {operator_pw_plain}\nNon-sudo, non-docker local browser account"
+    operator_login_mono = True
+elif operator_pw_hashed_only:
+    operator_login_display = f"User: {operator_user}  |  Pass: (pre-hashed)\nNon-sudo, non-docker local browser account"
+    operator_login_mono = False
+else:
+    operator_login_display = f"User: {operator_user}  |  Pass: [Auto-generated 20-char at USB write]\nNon-sudo, non-docker local browser account"
+    operator_login_mono = False
 
 if linux_pw_plain:
     linux_pw_display = linux_pw_plain
@@ -698,47 +1007,56 @@ def draw_kv_table(rows):
     label_w = 142.0
     val_x = MARGIN_L + label_w + 6.0
     top_y = cur_y
+    compact = (install_profile == "desktop")
+    row_pad = 3.5 if compact else 4.5
+    line_h = 9.4 if compact else 10.2
+    min_h = 13.5 if compact else 14.5
     for idx, row in enumerate(rows):
         label, value, is_mono, max_lines = row
         font_name = "F4" if is_mono else "F1"
-        font_size = 8.1 if is_mono else 8.2
-        max_chars = 66 if is_mono else 80
+        font_size = 7.9 if (compact and is_mono) else (8.1 if is_mono else (8.0 if compact else 8.2))
+        max_chars = 66 if is_mono else 82
         wrapped = wrap_line(value, max_chars=max_chars, max_lines=max_lines)
-        row_h = max(14.5, 4.5 + len(wrapped) * 10.2)
+        row_h = max(min_h, row_pad + len(wrapped) * line_h)
         bg = ROW_ALT if (idx % 2 == 1) else WHITE
         rect(MARGIN_L, cur_y - row_h, CONTENT_W, row_h, fill=bg)
         line(MARGIN_L, cur_y - row_h, MARGIN_L + CONTENT_W, cur_y - row_h, stroke=BORDER, lw=0.45)
-        draw_text(MARGIN_L + 7, cur_y - 10.5, label, font="F2", size=8.0, color=TEXT_MUTED)
-        ly = cur_y - 10.5
+        draw_text(MARGIN_L + 7, cur_y - 9.8, label, font="F2", size=7.9 if compact else 8.0, color=TEXT_MUTED)
+        ly = cur_y - 9.8
         for wl in wrapped:
             draw_text(val_x, ly, wl, font=font_name, size=font_size, color=TEXT_DARK)
-            ly -= 10.2
+            ly -= line_h
         cur_y -= row_h
     line(MARGIN_L + label_w, top_y, MARGIN_L + label_w, cur_y, stroke=BORDER, lw=0.5)
     rect(MARGIN_L, cur_y, CONTENT_W, top_y - cur_y, fill=None, stroke=BORDER, lw=0.6)
-    cur_y -= 7
+    cur_y -= (5 if compact else 7)
 
 
 # Section 1: Credentials & System Identity
 draw_section_header("1. SYSTEM IDENTITY, PASSWORDS & PASSPHRASES")
 sec1_rows = [
+    ("Install Profile", profile_display, False, 1),
     ("Target Hostname / URLs", f"{hostname}  |  https://{hostname}/  |  /sensorhub/admin", True, 2),
     ("Linux Admin Username", f"{username}   (SSH: ssh {username}@{hostname})", True, 1),
     ("Linux Admin Password", linux_pw_display, linux_pw_mono, 2),
+]
+if install_profile == "desktop":
+    sec1_rows.append(("Local Operator Desktop", operator_login_display, operator_login_mono, 2))
+sec1_rows.extend([
     ("Sudo Privilege Policy", "Password required for sudo" if req_sudo_pw else "Passwordless sudo (NOPASSWD enabled)", False, 1),
     ("LUKS2 Disk Encryption", luks_display, luks_mono, 2),
     ("SSH Access & Keys", ssh_display, False, 2),
     ("OSCAR Web Admin Login", oscar_web_display, oscar_web_mono, 2),
     ("Backup Encryption Key", backup_key_summary if backup_key_summary else "Not pre-staged (configure during USB backup setup)", bool(backup_key_summary), 2),
     ("Staged Site Network", site_net_summary if site_net_summary else "Non-blocking DHCP (configure static IP in First-Boot Wizard)", bool(site_net_summary), 2),
-]
+])
 draw_kv_table(sec1_rows)
 
 # Section 2: Installation Media, Checksums & Pre-Staged Files
 draw_section_header("2. INSTALLATION MEDIA, VERIFIED CHECKSUMS & PRE-STAGED FILES")
 sec2_rows = [
     ("Target USB / Image", target_desc, False, 1),
-    ("Ubuntu 24.04 Live ISO", iso_display, False, 1),
+    ("Ubuntu Desktop Live ISO" if install_profile == "desktop" else "Ubuntu Live Server ISO", iso_display, False, 1),
     ("OSCAR Offline Bundle", bundle_display, False, 2),
     ("Verified Bundle SHA-256", sha_display, True, 2),
     ("Pre-Staged Lanes/Config", lanes_display, False, 2),
@@ -757,15 +1075,21 @@ if auto_init:
         f"and upload .pmtiles or site diagram if not pre-staged."
     )
 else:
-    step4 = (
-        f"4. Run First-Boot Wizard: The OSCAR Provisioning Wizard auto-launches on first login "
-        f"(or run 'sudo oscar-wizard') to optimize host offline, apply static IP, restore a backup, or initialize OSCAR."
-    )
+    if install_profile == "desktop":
+        step4 = (
+            f"4. Run First-Boot Wizard: Sign in as '{username}' and launch 'OSCAR-First-Boot-Setup' on Desktop "
+            f"(or run 'sudo oscar-wizard') to install Docker/SSH offline and initialize OSCAR. Operators then sign in as '{operator_user}' and open 'OSCAR Console'."
+        )
+    else:
+        step4 = (
+            f"4. Run First-Boot Wizard: The OSCAR Provisioning Wizard auto-launches on first login "
+            f"(or run 'sudo oscar-wizard') to optimize host offline, apply static IP, restore a backup, or initialize OSCAR."
+        )
 
 checklist_steps = [
-    "1. Boot Target Server: Insert this USB into the target x86-64 machine (no internet needed) and select USB in UEFI Boot Menu.",
-    "2. Complete Unattended Install: Ubuntu 24.04 installs onto the internal NVMe/SSD (100% LVM; USB drives protected) and unpacks OSCAR into /srv/oscar/. Remove USB when prompted and press Enter.",
-    f"3. Unlock & Sign In: {'Enter the LUKS2 Boot Passphrase above when prompted. ' if luks_pass else ''}Log in on console or SSH as '{username}'.",
+    "1. Boot Target Machine: Insert this USB into the target x86-64 machine (no internet needed) and select USB in UEFI Boot Menu.",
+    f"2. Complete Unattended Install: Ubuntu ({'Desktop Minimal + Local Firefox' if install_profile == 'desktop' else 'Server'}) installs onto the internal NVMe/SSD (100% LVM; USB drives protected) and unpacks OSCAR into /srv/oscar/. Remove USB when prompted and press Enter.",
+    f"3. Unlock & Sign In: {'Enter the LUKS2 Boot Passphrase above when prompted. ' if luks_pass else ''}Log in as admin '{username}'{' (daily operators sign in as ' + repr(operator_user) + ')' if install_profile == 'desktop' else ' on console or SSH'}.",
     step4,
     "5. Hardware & Ops Check: Verify SensorHub Admin (/sensorhub/admin), time sync, and lanes. Power 1-4 TB M.2 NVMe USB backup drives via a mains-powered USB 3.2 Gen 2 hub or 15W USB-C port (USB-NVMe quirks pre-installed).",
     "6. Handover & Cleanup: Record the assigned site IP below, file this printed one-sheet in the site binder, and securely delete the local PDF copy from the staging workstation.",
@@ -895,6 +1219,10 @@ emit_one_sheet_pdf_from_state() {
     local -a kv_stream=(
         "hostname" "$hostname_val"
         "username" "$username_val"
+        "installProfile" "$install_profile"
+        "operatorUser" "$operator_user_val"
+        "operatorPasswordPlain" "$operator_pw_for_sheet"
+        "operatorPasswordHashedOnly" "$([[ -n $operator_password_hash && -z $operator_pw_for_sheet ]] && echo true || echo false)"
         "linuxPasswordPlain" "$linux_pw_for_sheet"
         "linuxPasswordHashedOnly" "$([[ -n $password_hash && -z $linux_pw_for_sheet ]] && echo true || echo false)"
         "requireSudoPassword" "$($require_sudo_password && echo true || echo false)"
@@ -929,7 +1257,7 @@ raw = sys.stdin.buffer.read().split(b"\x00")
 if raw and raw[-1] == b"":
     raw.pop()
 obj = {"sshKeys": [], "seedFiles": [], "bundledManuals": []}
-bool_keys = {"linuxPasswordHashedOnly", "requireSudoPassword", "sshKeysOnly", "oscarWebPasswordHashedOnly", "autoInitOscar"}
+bool_keys = {"operatorPasswordHashedOnly", "linuxPasswordHashedOnly", "requireSudoPassword", "sshKeysOnly", "oscarWebPasswordHashedOnly", "autoInitOscar"}
 for i in range(0, len(raw) - 1, 2):
     k = raw[i].decode("utf-8", "replace")
     v = raw[i + 1].decode("utf-8", "replace")
@@ -946,11 +1274,14 @@ sys.stdout.write(json.dumps(obj))
 want_gui=false
 want_tui=false
 list_only=false
+install_profile='server'
+profile_explicit=false
 iso_path=''
 offline_bundle=''
 target_device=''
 output_image=''
 output_image_size_gib=12
+output_image_size_explicit=false
 hostname_val='oscar-host'
 hostname_explicit=false
 username_val='oscaradmin'
@@ -958,6 +1289,11 @@ username_explicit=false
 password_hash=''
 password_file=''
 linux_pw_for_sheet=''
+operator_user_val='oscarop'
+operator_user_explicit=false
+operator_password_file=''
+operator_password_hash=''
+operator_pw_for_sheet=''
 luks_passphrase_file=''
 luks_passphrase=''
 require_sudo_password=false
@@ -966,6 +1302,7 @@ ssh_keys_only=false
 ssh_keys_only_explicit=false
 render_user_data_only=''
 render_one_sheet_pdf_only=''
+patch_grub_cfg_only=''
 one_sheet_pdf_path=''
 no_one_sheet_pdf=false
 confirm_token=''
@@ -985,15 +1322,19 @@ while (($# > 0)); do
         --gui) want_gui=true; shift ;;
         --tui) want_tui=true; shift ;;
         --list-drives) list_only=true; shift ;;
+        --profile) install_profile=${2:?missing --profile}; profile_explicit=true; shift 2 ;;
         --iso) iso_path=${2:?missing --iso}; shift 2 ;;
         --offline-bundle) offline_bundle=${2:?missing --offline-bundle}; shift 2 ;;
         --device) target_device=${2:?missing --device}; shift 2 ;;
         --output-image) output_image=${2:?missing --output-image}; shift 2 ;;
-        --image-size-gib) output_image_size_gib=${2:?missing --image-size-gib}; shift 2 ;;
+        --image-size-gib) output_image_size_gib=${2:?missing --image-size-gib}; output_image_size_explicit=true; shift 2 ;;
         --hostname) hostname_val=${2:?missing --hostname}; hostname_explicit=true; shift 2 ;;
         --username) username_val=${2:?missing --username}; username_explicit=true; shift 2 ;;
         --password-hash) password_hash=${2:?missing --password-hash}; shift 2 ;;
         --password-file) password_file=${2:?missing --password-file}; shift 2 ;;
+        --operator-user) operator_user_val=${2:?missing --operator-user}; operator_user_explicit=true; shift 2 ;;
+        --operator-password-file) operator_password_file=${2:?missing --operator-password-file}; shift 2 ;;
+        --operator-password-hash) operator_password_hash=${2:?missing --operator-password-hash}; shift 2 ;;
         --luks-passphrase-file) luks_passphrase_file=${2:?missing --luks-passphrase-file}; shift 2 ;;
         --require-sudo-password) require_sudo_password=true; sudo_explicit=true; shift ;;
         --ssh-keys-only) ssh_keys_only=true; ssh_keys_only_explicit=true; shift ;;
@@ -1004,6 +1345,7 @@ while (($# > 0)); do
         --auto-init-oscar) auto_init_oscar=true; auto_init_explicit=true; shift ;;
         --render-user-data-only) render_user_data_only=${2:?missing --render-user-data-only}; shift 2 ;;
         --render-one-sheet-pdf-only) render_one_sheet_pdf_only=${2:?missing --render-one-sheet-pdf-only}; shift 2 ;;
+        --patch-grub-cfg-only) patch_grub_cfg_only=${2:?missing --patch-grub-cfg-only}; shift 2 ;;
         --one-sheet-pdf) one_sheet_pdf_path=${2:?missing --one-sheet-pdf}; shift 2 ;;
         --no-one-sheet-pdf) no_one_sheet_pdf=true; shift ;;
         --ssh-key-file) ssh_key_files+=("${2:?missing --ssh-key-file}"); shift 2 ;;
@@ -1014,6 +1356,37 @@ while (($# > 0)); do
         *) fail "Unknown option: $1 (run with --help for usage)" ;;
     esac
 done
+
+[[ $install_profile == server || $install_profile == desktop ]] || fail "Invalid --profile: '$install_profile' (must be 'server' or 'desktop')."
+
+validate_desktop_operator_user() {
+    valid_linux_username "$operator_user_val" || fail "Invalid --operator-user: $operator_user_val"
+    [[ $operator_user_val != root ]] || fail "Invalid --operator-user: 'root' is forbidden."
+    [[ $operator_user_val != "$username_val" ]] || fail "--operator-user ($operator_user_val) cannot equal the Linux admin --username ($username_val)."
+}
+
+if [[ -n $patch_grub_cfg_only ]]; then
+    patch_grub_cfg_for_autoinstall "$patch_grub_cfg_only"
+    exit 0
+fi
+
+if [[ -n $operator_password_file && -n $operator_password_hash ]]; then
+    fail "Specify either --operator-password-file or --operator-password-hash, not both."
+fi
+if [[ -n $operator_password_file ]]; then
+    op_pw_from_file=$(read_single_line_password_file "$operator_password_file" "Local operator desktop password" 10)
+    operator_password_hash=$(hash_password_sha512 "$op_pw_from_file")
+    if ! $no_one_sheet_pdf; then
+        operator_pw_for_sheet=$op_pw_from_file
+    fi
+    unset op_pw_from_file
+elif [[ -n $operator_password_hash ]]; then
+    valid_sha512_crypt_hash "$operator_password_hash" || fail "--operator-password-hash must be a valid SHA-512 (\$6\$) crypt hash."
+fi
+if $operator_user_explicit && [[ $install_profile == server ]]; then
+    valid_linux_username "$operator_user_val" || fail "Invalid --operator-user: $operator_user_val"
+    [[ $operator_user_val != root ]] || fail "Invalid --operator-user: 'root' is forbidden."
+fi
 
 if [[ -n $luks_passphrase_file ]]; then
     [[ -f $luks_passphrase_file ]] || fail "LUKS passphrase file not found: $luks_passphrase_file"
@@ -1072,7 +1445,10 @@ fi
 
 if [[ -n $render_one_sheet_pdf_only ]]; then
     [[ $hostname_val =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]] || fail "Invalid --hostname: $hostname_val"
-    [[ $username_val =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || fail "Invalid Linux --username: $username_val"
+    valid_linux_username "$username_val" || fail "Invalid Linux --username: $username_val"
+    if [[ $install_profile == desktop ]]; then
+        validate_desktop_operator_user
+    fi
     declare -a ssh_keys=()
     for kf in "${ssh_key_files[@]}"; do
         [[ -f $kf ]] || fail "SSH public key file not found: $kf"
@@ -1086,13 +1462,16 @@ if [[ -n $render_one_sheet_pdf_only ]]; then
         preview_sha=$(sha256sum --binary "$offline_bundle" | awk '{print $1}')
     fi
     emit_one_sheet_pdf_from_state "$render_one_sheet_pdf_only" "${target_device:-${output_image:-Preview / Dry-Run}}" "$preview_sha"
-    unset linux_pw_for_sheet oscar_web_pw_for_sheet luks_passphrase
+    unset linux_pw_for_sheet operator_pw_for_sheet oscar_web_pw_for_sheet luks_passphrase
     exit 0
 fi
 
 if [[ -n $render_user_data_only ]]; then
     [[ $hostname_val =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]] || fail "Invalid --hostname: $hostname_val"
-    [[ $username_val =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || fail "Invalid Linux --username: $username_val"
+    valid_linux_username "$username_val" || fail "Invalid Linux --username: $username_val"
+    if [[ $install_profile == desktop ]]; then
+        validate_desktop_operator_user
+    fi
     declare -a render_keys=()
     for kf in "${ssh_key_files[@]}"; do
         [[ -f $kf ]] || fail "SSH public key file not found: $kf"
@@ -1106,10 +1485,15 @@ if [[ -n $render_user_data_only ]]; then
     fi
     if [[ -z $password_hash ]]; then
         gen_render_pw=$(generate_random_usb_password)
-        password_hash=$(hash_linux_password "$gen_render_pw")
+        password_hash=$(hash_password_sha512 "$gen_render_pw")
         unset gen_render_pw
     fi
-    render_custom_user_data "$render_user_data_only" "$hostname_val" "$username_val" "$password_hash" "$luks_passphrase" "$require_sudo_password" "$ssh_keys_only" "${render_keys[@]}"
+    if [[ $install_profile == desktop && -z $operator_password_hash ]]; then
+        gen_render_op_pw=$(generate_random_operator_password)
+        operator_password_hash=$(hash_password_sha512 "$gen_render_op_pw")
+        unset gen_render_op_pw
+    fi
+    render_custom_user_data "$render_user_data_only" "$hostname_val" "$username_val" "$password_hash" "$luks_passphrase" "$require_sudo_password" "$ssh_keys_only" "$install_profile" "$operator_user_val" "$operator_password_hash" "${render_keys[@]}"
     exit 0
 fi
 
@@ -1150,16 +1534,19 @@ if ! $has_zenity && [[ -t 0 && -t 1 ]] && command -v whiptail >/dev/null 2>&1 &&
 fi
 
 find_default_iso() {
+    local profile=${1:-$install_profile}
+    local iso_flavor='live-server'
+    [[ $profile == desktop ]] && iso_flavor='desktop'
     local cand ver
     for ver in 26.04 24.04; do
         for cand in \
-            "$PWD"/ubuntu-"$ver"*-live-server-amd64.iso \
-            "$ubuntu_dir"/ubuntu-"$ver"*-live-server-amd64.iso \
-            "$(dirname "$release_dir")"/ubuntu-"$ver"*-live-server-amd64.iso \
-            "${SUDO_USER:+/home/$SUDO_USER/Downloads}"/ubuntu-"$ver"*-live-server-amd64.iso \
-            /srv/oscar/ubuntu-"$ver"*-live-server-amd64.iso \
-            /tmp/*/ubuntu-"$ver"*-live-server-amd64.iso \
-            /tmp/ubuntu-"$ver"*-live-server-amd64.iso; do
+            "$PWD"/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso \
+            "$ubuntu_dir"/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso \
+            "$(dirname "$release_dir")"/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso \
+            "${SUDO_USER:+/home/$SUDO_USER/Downloads}"/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso \
+            /srv/oscar/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso \
+            /tmp/*/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso \
+            /tmp/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso; do
             if [[ -f $cand ]]; then printf '%s' "$cand"; return 0; fi
         done
     done
@@ -1184,10 +1571,21 @@ fi
 
 # Desktop GTK GUI flow via zenity (--gui)
 if $has_zenity && $interactive_wizard; then
+    if ! $profile_explicit; then
+        install_profile=$(zenity --list --radiolist --width=760 --height=260 \
+            --title="OSCAR Bare-Metal Autoinstall USB Creator — Install Profile" \
+            --text="1. Select the target Ubuntu Install Profile:" \
+            --column="Select" --column="Profile" --column="Description" \
+            TRUE "server" "Ubuntu Server (Headless — Preferred for Dedicated Portals)" \
+            FALSE "desktop" "Ubuntu Desktop + Local Browser (Standalone Single-PC Workstation)") || exit 1
+    fi
+
+    min_usb_gib=8
+    [[ $install_profile == desktop ]] && min_usb_gib=16
     mapfile -t usb_rows < <(list_candidate_usb_disks)
     if ((${#usb_rows[@]} == 0)); then
         zenity --error --title="OSCAR Autoinstall USB Creator" \
-            --text="No safe removable USB drives (>= 8 GiB) detected.\n\nInsert an external USB flash drive or SSD (16+ GiB recommended) and run again." || true
+            --text="No safe removable USB drives (>= ${min_usb_gib} GiB) detected.\n\nInsert an external USB flash drive or SSD (16+ GiB recommended) and run again." || true
         exit 1
     fi
     zen_usb_args=()
@@ -1199,37 +1597,44 @@ if $has_zenity && $interactive_wizard; then
     done
     target_device=$(zenity --list --radiolist --width=680 --height=320 \
         --title="OSCAR Bare-Metal Autoinstall USB Creator" \
-        --text="1. Select the removable USB drive to turn into a bootable Ubuntu 24.04 + OSCAR installer:" \
+        --text="2. Select the removable USB drive (>= ${min_usb_gib} GiB) to turn into a bootable Ubuntu + OSCAR installer:" \
         --column="Select" --column="Device" --column="Size" --column="Model / Serial" \
         "${zen_usb_args[@]}") || exit 1
 
     if [[ -z $iso_path ]]; then
-        default_iso=$(find_default_iso || true)
-        iso_path=$(zenity --file-selection --title="2. Select Ubuntu 24.04 Live Server ISO (ubuntu-24.04.x-live-server-amd64.iso)" \
+        default_iso=$(find_default_iso "$install_profile" || true)
+        if [[ $install_profile == desktop ]]; then
+            iso_prompt_title="3. Select Ubuntu Desktop LTS ISO (ubuntu-24.04.x-desktop-amd64.iso or ubuntu-26.04.x-desktop-amd64.iso)"
+            iso_filter_label="Ubuntu Desktop ISO (*.iso) | *.iso"
+        else
+            iso_prompt_title="3. Select Ubuntu Live Server LTS ISO (ubuntu-24.04.x-live-server-amd64.iso or ubuntu-26.04.x-live-server-amd64.iso)"
+            iso_filter_label="Ubuntu Live Server ISO (*.iso) | *.iso"
+        fi
+        iso_path=$(zenity --file-selection --title="$iso_prompt_title" \
             ${default_iso:+--filename="$default_iso"} \
-            --file-filter="Ubuntu Live Server ISO (*.iso) | *.iso" --file-filter="All files | *") || exit 1
+            --file-filter="$iso_filter_label" --file-filter="All files | *") || exit 1
     fi
 
     if [[ -z $offline_bundle ]]; then
         default_bundle=$(find_default_bundle || true)
-        offline_bundle=$(zenity --file-selection --title="3. Select oscar-*-ubuntu-x86_64-offline-full.zip (Cancel to build OS-only USB)" \
+        offline_bundle=$(zenity --file-selection --title="4. Select oscar-*-ubuntu-x86_64-offline-full.zip (Cancel to build OS-only USB)" \
             ${default_bundle:+--filename="$default_bundle"} \
             --file-filter="OSCAR Ubuntu Offline Bundle (*.zip) | *ubuntu*offline-full*.zip *.zip" --file-filter="All files | *" || true)
     fi
 
-    id_reply=$(zenity --forms --title="4. Target Server Identity" --width=480 \
-        --text="Configure the target bare-metal Ubuntu 24.04 server identity:" \
+    id_reply=$(zenity --forms --title="5. Target Host Identity" --width=480 \
+        --text="Configure the target bare-metal Ubuntu host identity:" \
         --separator="|" \
-        --add-entry="Target Hostname (default: oscar-host)" \
-        --add-entry="Linux Admin Username (default: oscaradmin)" \
-        --add-password="Linux Admin Password (blank keeps template default)" \
+        --add-entry="Target Hostname (default: $hostname_val)" \
+        --add-entry="Linux Admin Username (default: $username_val)" \
+        --add-password="Linux Admin Password (blank auto-generates strong password)" \
         --add-password="Confirm Linux Admin Password") || exit 1
     IFS='|' read -r g_host g_user g_pw1 g_pw2 <<<"$id_reply"
     [[ -n $g_host ]] && hostname_val=$g_host
     [[ -n $g_user ]] && username_val=$g_user
     if [[ -n $g_pw1 || -n $g_pw2 ]]; then
         [[ $g_pw1 == "$g_pw2" ]] || { zenity --error --text="Linux admin passwords did not match." || true; exit 1; }
-        password_hash=$(hash_linux_password "$g_pw1")
+        password_hash=$(hash_password_sha512 "$g_pw1")
         if ! $no_one_sheet_pdf; then
             linux_pw_for_sheet=$g_pw1
         fi
@@ -1237,6 +1642,28 @@ if $has_zenity && $interactive_wizard; then
         if zenity --question --title="Sudo Password Policy" --text="Require password re-entry for sudo on '$hostname_val'? (Recommended)"; then
             require_sudo_password=true
         fi
+    fi
+
+    if [[ $install_profile == desktop ]]; then
+        op_reply=$(zenity --forms --title="6. Local Operator Desktop Account (Non-Admin)" --width=540 \
+            --text="Configure the unprivileged local browser operator account (no sudo/docker access).\nLeave password blank to auto-generate a strong 20-char password onto the local One-Sheet PDF:" \
+            --separator="|" \
+            --add-entry="Local Operator Desktop Username (default: $operator_user_val)" \
+            --add-password="Operator Password (10+ chars; blank auto-generates)" \
+            --add-password="Confirm Operator Password") || exit 1
+        IFS='|' read -r g_op_user g_op_pw1 g_op_pw2 <<<"$op_reply"
+        [[ -n $g_op_user ]] && operator_user_val=$g_op_user
+        validate_desktop_operator_user
+        if [[ -n $g_op_pw1 || -n $g_op_pw2 ]]; then
+            [[ $g_op_pw1 == "$g_op_pw2" ]] || { zenity --error --text="Local operator desktop passwords did not match." || true; exit 1; }
+            validate_operator_password_plain "$g_op_pw1"
+            operator_password_hash=$(hash_password_sha512 "$g_op_pw1")
+            if ! $no_one_sheet_pdf; then
+                operator_pw_for_sheet=$g_op_pw1
+            fi
+            unset g_op_pw1 g_op_pw2
+        fi
+        unset op_reply
     fi
 
     if zenity --question --title="LUKS2 Full-Disk Encryption" --default-cancel \
@@ -1301,10 +1728,34 @@ if $has_zenity && $interactive_wizard; then
 fi
 
 # Interactive terminal / whiptail TUI prompts when required arguments are omitted
+if ! $has_zenity && $interactive_wizard && ! $profile_explicit && [[ -t 0 && -t 1 ]]; then
+    if $has_tui; then
+        install_profile=$(whiptail --title "OSCAR Install Profile" \
+            --radiolist "Select the Ubuntu target Install Profile (Space to select, Enter to continue):" \
+            14 84 2 \
+            "server" "Ubuntu Server (Headless — Preferred for Dedicated Portals)" ON \
+            "desktop" "Ubuntu Desktop + Local Browser (Standalone Single-PC Workstation)" OFF \
+            3>&1 1>&2 2>&3) || exit 1
+    else
+        printf '\nSelect Install Profile:\n'
+        printf '  [1] server  — Ubuntu Server (Headless — Preferred for Dedicated Portals) [default]\n'
+        printf '  [2] desktop — Ubuntu Desktop + Local Browser (Standalone Single-PC Workstation)\n'
+        printf 'Select profile [1-2, default 1]: '
+        IFS= read -r reply_prof
+        case "${reply_prof:-1}" in
+            1|server) install_profile='server' ;;
+            2|desktop) install_profile='desktop' ;;
+            *) fail "Invalid install profile selection: $reply_prof" ;;
+        esac
+    fi
+fi
+
 if ! $has_zenity && [[ -z $target_device && -z $output_image ]]; then
     [[ -t 0 && -t 1 ]] || fail "Specify --device /dev/sdX (or --output-image FILE) when running non-interactively."
+    min_usb_gib=8
+    [[ $install_profile == desktop ]] && min_usb_gib=16
     mapfile -t usb_rows < <(list_candidate_usb_disks)
-    ((${#usb_rows[@]} > 0)) || fail "No safe removable USB drives (>= 8 GiB) detected. Plug in a target USB stick/SSD and re-run."
+    ((${#usb_rows[@]} > 0)) || fail "No safe removable USB drives (>= ${min_usb_gib} GiB) detected. Plug in a target USB stick/SSD and re-run."
 
     if $has_tui; then
         menu_items=()
@@ -1313,7 +1764,7 @@ if ! $has_zenity && [[ -z $target_device && -z $output_image ]]; then
             menu_items+=("$d_path" "$d_sz — $d_mod ($d_ser)")
         done
         target_device=$(whiptail --title "OSCAR Bare-Metal Autoinstall USB Builder" \
-            --menu "Select the external USB drive to erase and turn into an OSCAR Ubuntu 24.04 Autoinstall USB:" \
+            --menu "Select the external USB drive (>= ${min_usb_gib} GiB) to erase and turn into an OSCAR Ubuntu Autoinstall USB:" \
             18 78 8 "${menu_items[@]}" 3>&1 1>&2 2>&3) || exit 1
     else
         printf '\nCandidate External USB Drives:\n'
@@ -1330,18 +1781,26 @@ if ! $has_zenity && [[ -z $target_device && -z $output_image ]]; then
 fi
 
 if [[ -z $iso_path ]]; then
-    [[ -t 0 && -t 1 ]] || fail "Specify --iso /path/to/ubuntu-24.04.x-live-server-amd64.iso"
-    default_iso=$(find_default_iso || true)
-    if $has_tui; then
-        iso_path=$(whiptail --title "Ubuntu 24.04 Live Server ISO" \
-            --inputbox "Enter path to ubuntu-24.04.x-live-server-amd64.iso:" 10 78 "$default_iso" 3>&1 1>&2 2>&3) || exit 1
+    if [[ $install_profile == desktop ]]; then
+        [[ -t 0 && -t 1 ]] || fail "Specify --iso /path/to/ubuntu-24.04.x-desktop-amd64.iso (or ubuntu-26.04.x-desktop-amd64.iso)"
+        iso_label="Ubuntu Desktop LTS ISO"
+        iso_example="ubuntu-24.04.x-desktop-amd64.iso"
     else
-        printf 'Path to ubuntu-24.04-live-server-amd64.iso [%s]: ' "$default_iso"
+        [[ -t 0 && -t 1 ]] || fail "Specify --iso /path/to/ubuntu-24.04.x-live-server-amd64.iso"
+        iso_label="Ubuntu Live Server LTS ISO"
+        iso_example="ubuntu-24.04.x-live-server-amd64.iso"
+    fi
+    default_iso=$(find_default_iso "$install_profile" || true)
+    if $has_tui; then
+        iso_path=$(whiptail --title "$iso_label" \
+            --inputbox "Enter path to ${iso_example}:" 10 78 "$default_iso" 3>&1 1>&2 2>&3) || exit 1
+    else
+        printf 'Path to %s [%s]: ' "$iso_example" "$default_iso"
         IFS= read -r iso_path
         iso_path=${iso_path:-$default_iso}
     fi
 fi
-[[ -f $iso_path ]] || fail "Ubuntu Live Server ISO not found: $iso_path"
+[[ -f $iso_path ]] || fail "Ubuntu ISO not found: $iso_path"
 
 if ! $has_zenity && $interactive_wizard && [[ -z $offline_bundle ]] && [[ -t 0 && -t 1 ]]; then
     default_bundle=$(find_default_bundle || true)
@@ -1415,6 +1874,50 @@ if ! $has_zenity && [[ -z $password_hash ]] && $interactive_wizard && [[ -t 0 &&
                 printf 'Require password for sudo? [Y/n]: '
                 IFS= read -r reply_sudo
                 [[ -z $reply_sudo || $reply_sudo =~ ^[Yy] ]] && require_sudo_password=true
+            fi
+        fi
+    fi
+fi
+
+if ! $has_zenity && [[ $install_profile == desktop ]] && $interactive_wizard && [[ -t 0 && -t 1 ]]; then
+    if ! $operator_user_explicit; then
+        if $has_tui; then
+            operator_user_val=$(whiptail --title "Local Operator Desktop Username (Non-Admin)" \
+                --inputbox "Unprivileged local browser operator username (no sudo/docker access):" 10 74 "$operator_user_val" 3>&1 1>&2 2>&3) || exit 1
+        else
+            printf 'Local operator desktop username [%s]: ' "$operator_user_val"
+            IFS= read -r reply_op_u
+            operator_user_val=${reply_op_u:-$operator_user_val}
+        fi
+    fi
+    validate_desktop_operator_user
+    if [[ -z $operator_password_hash ]]; then
+        if $has_tui; then
+            op_pw1=$(whiptail --title "Local Operator Desktop Password ($operator_user_val)" \
+                --passwordbox "Set password for '$operator_user_val' (10+ chars; leave blank to auto-generate strong 20-char password onto One-Sheet PDF):" 11 76 3>&1 1>&2 2>&3) || exit 1
+            if [[ -n $op_pw1 ]]; then
+                validate_operator_password_plain "$op_pw1"
+                op_pw2=$(whiptail --title "Confirm Operator Password" --passwordbox "Re-enter password for '$operator_user_val':" 10 74 3>&1 1>&2 2>&3) || exit 1
+                [[ $op_pw1 == "$op_pw2" ]] || fail "Local operator desktop passwords did not match."
+                operator_password_hash=$(hash_password_sha512 "$op_pw1")
+                if ! $no_one_sheet_pdf; then
+                    operator_pw_for_sheet=$op_pw1
+                fi
+                unset op_pw1 op_pw2
+            fi
+        else
+            printf "Set local operator desktop password for '%s' (10+ chars; press Enter to auto-generate): " "$operator_user_val"
+            IFS= read -rs op_pw1; printf '\n'
+            if [[ -n $op_pw1 ]]; then
+                validate_operator_password_plain "$op_pw1"
+                printf "Confirm password for '%s': " "$operator_user_val"
+                IFS= read -rs op_pw2; printf '\n'
+                [[ $op_pw1 == "$op_pw2" ]] || fail "Local operator desktop passwords did not match."
+                operator_password_hash=$(hash_password_sha512 "$op_pw1")
+                if ! $no_one_sheet_pdf; then
+                    operator_pw_for_sheet=$op_pw1
+                fi
+                unset op_pw1 op_pw2
             fi
         fi
     fi
@@ -1562,22 +2065,30 @@ if $auto_init_oscar; then
     [[ -n $oscar_admin_pw_hash ]] || fail "--auto-init-oscar requires --oscar-admin-password-file (or --oscar-admin-password-hash) so unattended initialization has an initial OSCAR web admin credential."
 fi
 
+if [[ $install_profile == desktop ]]; then
+    validate_desktop_operator_user
+fi
+
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/oscar-autoinstall-usb.XXXXXX")
 loop_dev=''
+iso_mnt="$work_dir/mnt-iso"
+live_mnt="$work_dir/mnt-live"
 cidata_mnt="$work_dir/mnt-cidata"
 media_mnt="$work_dir/mnt-media"
-mkdir -p "$cidata_mnt" "$media_mnt"
+mkdir -p "$iso_mnt" "$live_mnt" "$cidata_mnt" "$media_mnt"
 
 cleanup() {
     local rc=$?
     set +e
     trap '' HUP INT TERM
-    if [[ -n $saved_printk_level && -w /proc/sys/kernel/printk ]]; then
+    if [[ -n ${saved_printk_level:-} && -w /proc/sys/kernel/printk ]]; then
         printf '%s\n' "$saved_printk_level" >/proc/sys/kernel/printk 2>/dev/null || true
     fi
+    [[ -n ${iso_mnt:-} ]] && mountpoint -q "$iso_mnt" 2>/dev/null && umount "$iso_mnt"
+    [[ -n ${live_mnt:-} ]] && mountpoint -q "$live_mnt" 2>/dev/null && umount "$live_mnt"
     mountpoint -q "$cidata_mnt" 2>/dev/null && umount "$cidata_mnt"
     mountpoint -q "$media_mnt" 2>/dev/null && umount "$media_mnt"
-    [[ -n $loop_dev ]] && losetup -d "$loop_dev" 2>/dev/null
+    [[ -n ${loop_dev:-} ]] && losetup -d "$loop_dev" 2>/dev/null
     rm -rf -- "$work_dir"
     return "$rc"
 }
@@ -1586,9 +2097,35 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+copy_iso_tree_to_fat32() {
+    local src_dir=$1 dst_dir=$2
+    python3 - "$src_dir" "$dst_dir" <<'PY'
+import os, pathlib, shutil, sys
+
+src = pathlib.Path(sys.argv[1])
+dst = pathlib.Path(sys.argv[2])
+FAT32_MAX = (4 * 1024 ** 3) - 1
+
+for root, dirs, files in os.walk(src, followlinks=False):
+    root_p = pathlib.Path(root)
+    rel_root = root_p.relative_to(src)
+    target_dir = dst / rel_root
+    target_dir.mkdir(parents=True, exist_ok=True)
+    # Skip symlinked directories (e.g. Ubuntu ISO's self-referential /ubuntu -> . loop)
+    dirs[:] = [d for d in dirs if not (root_p / d).is_symlink()]
+    for fn in files:
+        sp = root_p / fn
+        if sp.is_symlink():
+            continue
+        if sp.stat().st_size > FAT32_MAX:
+            raise SystemExit(f"ERROR: ISO file exceeds FAT32 4 GiB limit: {sp}")
+        shutil.copyfile(sp, target_dir / fn)
+PY
+}
+
 if [[ -z $password_hash ]]; then
     gen_linux_pw=$(generate_random_usb_password)
-    password_hash=$(hash_linux_password "$gen_linux_pw")
+    password_hash=$(hash_password_sha512 "$gen_linux_pw")
     if ! $no_one_sheet_pdf; then
         linux_pw_for_sheet=$gen_linux_pw
         info "No custom Linux password was supplied for '$username_val'; generated a unique random per-USB password (recorded on the local 0600 Technician One-Sheet PDF)."
@@ -1597,30 +2134,94 @@ if [[ -z $password_hash ]]; then
     fi
     unset gen_linux_pw
 fi
+if [[ $install_profile == desktop && -z $operator_password_hash ]]; then
+    gen_op_pw=$(generate_random_operator_password)
+    operator_password_hash=$(hash_password_sha512 "$gen_op_pw")
+    if ! $no_one_sheet_pdf; then
+        operator_pw_for_sheet=$gen_op_pw
+        info "No custom local operator password was supplied for '$operator_user_val'; generated a unique 20-char random password (recorded on the local 0600 Technician One-Sheet PDF)."
+    else
+        warn "No custom local operator password was supplied for '$operator_user_val' and --no-one-sheet-pdf was set; generated a unique 20-char random password. Supply --operator-password-file or enable the One-Sheet PDF to record it."
+    fi
+    unset gen_op_pw
+fi
 if $ssh_keys_only && ((${#ssh_keys[@]} == 0)); then
     fail "--ssh-keys-only requires at least one SSH public key (--ssh-key-file or ~/.ssh/*.pub)."
 fi
 
-render_custom_user_data "$work_dir/user-data" "$hostname_val" "$username_val" "$password_hash" "$luks_passphrase" "$require_sudo_password" "$ssh_keys_only" "${ssh_keys[@]}"
+render_custom_user_data "$work_dir/user-data" "$hostname_val" "$username_val" "$password_hash" "$luks_passphrase" "$require_sudo_password" "$ssh_keys_only" "$install_profile" "$operator_user_val" "$operator_password_hash" "${ssh_keys[@]}"
 cp -f -- "$template_meta_data" "$work_dir/meta-data"
 
+# Validate ISO matches selected profile before touching the target drive or image
+if [[ $install_profile == desktop ]]; then
+    info "Mounting Ubuntu Desktop ISO read-only to verify UEFI Secure Boot & desktop squashfs..."
+    mount -o loop,ro "$iso_path" "$iso_mnt"
+    if [[ ! -f "$iso_mnt/EFI/boot/bootx64.efi" && ! -f "$iso_mnt/efi/boot/bootx64.efi" ]]; then
+        fail "Selected ISO does not contain UEFI Secure Boot loader (EFI/boot/bootx64.efi): $iso_path"
+    fi
+    [[ -f "$iso_mnt/boot/grub/grub.cfg" ]] || fail "Selected ISO does not contain /boot/grub/grub.cfg: $iso_path"
+    iso_info=''
+    [[ -f "$iso_mnt/.disk/info" ]] && iso_info=$(cat "$iso_mnt/.disk/info" 2>/dev/null || true)
+    has_desktop_squashfs=false
+    for sq in "$iso_mnt"/casper/minimal.standard*.squashfs "$iso_mnt"/casper/*desktop*.squashfs "$iso_mnt"/casper/filesystem.squashfs; do
+        [[ -f $sq ]] && has_desktop_squashfs=true && break
+    done
+    if [[ $iso_info == *Ubuntu-Server* ]] || ! $has_desktop_squashfs; then
+        fail "Selected ISO ($iso_path) appears to be an Ubuntu Server ISO (missing desktop squashfs; .disk/info='${iso_info:-unknown}'). Pass ubuntu-24.04.x-desktop-amd64.iso or ubuntu-26.04.x-desktop-amd64.iso for --profile desktop, or switch to --profile server."
+    fi
+else
+    if mount -o loop,ro "$iso_path" "$iso_mnt" 2>/dev/null; then
+        iso_info=''
+        [[ -f "$iso_mnt/.disk/info" ]] && iso_info=$(cat "$iso_mnt/.disk/info" 2>/dev/null || true)
+        has_server_squashfs=false
+        for sq in "$iso_mnt"/casper/ubuntu-server*.squashfs; do
+            [[ -f $sq ]] && has_server_squashfs=true && break
+        done
+        umount "$iso_mnt"
+        if [[ -n $iso_info && $iso_info != *Ubuntu-Server* ]] && ! $has_server_squashfs; then
+            fail "Selected ISO ($iso_path) appears to be an Ubuntu Desktop ISO (.disk/info='$iso_info'), not Ubuntu Live Server. Pass --profile desktop for Desktop ISOs, or select ubuntu-24.04.x-live-server-amd64.iso / ubuntu-26.04.x-live-server-amd64.iso."
+        fi
+    elif [[ $(basename -- "$iso_path") == *-desktop-*.iso ]]; then
+        fail "Selected ISO ($iso_path) appears to be an Ubuntu Desktop ISO. Pass --profile desktop for Desktop ISOs, or select an Ubuntu Live Server ISO."
+    fi
+fi
+
 write_target=''
+p_live=''
 p_cidata=''
 p_media=''
 
 if [[ -n $output_image ]]; then
     [[ $confirm_token == ERASE-USB ]] || fail "Pass --confirm ERASE-USB when creating an image."
+    if [[ $install_profile == desktop ]]; then
+        if ! $output_image_size_explicit && (( output_image_size_gib < 16 )); then
+            output_image_size_gib=16
+        fi
+        (( output_image_size_gib >= 16 )) || fail "--image-size-gib must be >= 16 for --profile desktop."
+    fi
     info "Creating ${output_image_size_gib} GiB sparse autoinstall disk image at $output_image..."
     rm -f -- "$output_image"
     truncate -s "${output_image_size_gib}G" "$output_image"
-    dd if="$iso_path" of="$output_image" bs=16M conv=notrunc,fsync status=none
-    sgdisk -e "$output_image" >/dev/null
-    sgdisk -n 4:0:+64M -t 4:0700 -c 4:CIDATA -n 5:0:0 -t 5:0700 -c 5:OSCAR_MEDIA "$output_image" >/dev/null
-    loop_dev=$(losetup --find --show --partscan "$output_image")
-    udevadm settle 2>/dev/null || sleep 1
-    write_target=$loop_dev
-    p_cidata="${loop_dev}p4"
-    p_media="${loop_dev}p5"
+    if [[ $install_profile == desktop ]]; then
+        sgdisk --zap-all "$output_image" >/dev/null
+        sgdisk -o "$output_image" >/dev/null
+        sgdisk -n 1:0:+8G -t 1:EF00 -c 1:UBUNTU_LIVE -n 2:0:+64M -t 2:0700 -c 2:CIDATA -n 3:0:0 -t 3:0700 -c 3:OSCAR_MEDIA "$output_image" >/dev/null
+        loop_dev=$(losetup --find --show --partscan "$output_image")
+        udevadm settle 2>/dev/null || sleep 1
+        write_target=$loop_dev
+        p_live="${loop_dev}p1"
+        p_cidata="${loop_dev}p2"
+        p_media="${loop_dev}p3"
+    else
+        dd if="$iso_path" of="$output_image" bs=16M conv=notrunc,fsync status=none
+        sgdisk -e "$output_image" >/dev/null
+        sgdisk -n 4:0:+64M -t 4:0700 -c 4:CIDATA -n 5:0:0 -t 5:0700 -c 5:OSCAR_MEDIA "$output_image" >/dev/null
+        loop_dev=$(losetup --find --show --partscan "$output_image")
+        udevadm settle 2>/dev/null || sleep 1
+        write_target=$loop_dev
+        p_cidata="${loop_dev}p4"
+        p_media="${loop_dev}p5"
+    fi
 else
     validate_safe_usb_device "$target_device"
     real_dev=$(realpath -P -- "$target_device")
@@ -1643,31 +2244,68 @@ else
         umount "$mp_dev" 2>/dev/null || umount -l "$mp_dev" 2>/dev/null || true
     done
 
-    info "Writing Ubuntu 24.04 Live Server ISO to $real_dev (preserving signed UEFI + BIOS boot sectors)..."
-    dd if="$iso_path" of="$real_dev" bs=16M conv=fsync status=progress
-    sync
+    if [[ $install_profile == desktop ]]; then
+        info "Partitioning $real_dev with UEFI Secure Boot GPT layout (UBUNTU_LIVE 8 GiB, CIDATA 64 MiB, OSCAR_MEDIA)..."
+        sgdisk --zap-all "$real_dev" >/dev/null
+        sgdisk -o "$real_dev" >/dev/null
+        sgdisk -n 1:0:+8G -t 1:EF00 -c 1:UBUNTU_LIVE -n 2:0:+64M -t 2:0700 -c 2:CIDATA -n 3:0:0 -t 3:0700 -c 3:OSCAR_MEDIA "$real_dev" >/dev/null
+        partprobe "$real_dev" 2>/dev/null || blockdev --rereadpt "$real_dev" 2>/dev/null || true
+        udevadm settle 2>/dev/null || sleep 2
 
-    info "Appending CIDATA (64 MiB FAT32) and OSCAR_MEDIA partitions onto $real_dev..."
-    sgdisk -e "$real_dev" >/dev/null
-    sgdisk -n 4:0:+64M -t 4:0700 -c 4:CIDATA -n 5:0:0 -t 5:0700 -c 5:OSCAR_MEDIA "$real_dev" >/dev/null
-    partprobe "$real_dev" 2>/dev/null || blockdev --rereadpt "$real_dev" 2>/dev/null || true
-    udevadm settle 2>/dev/null || sleep 2
-
-    write_target=$real_dev
-    if [[ $real_dev =~ [0-9]$ ]]; then
-        p_cidata="${real_dev}p4"
-        p_media="${real_dev}p5"
+        write_target=$real_dev
+        if [[ $real_dev =~ [0-9]$ ]]; then
+            p_live="${real_dev}p1"
+            p_cidata="${real_dev}p2"
+            p_media="${real_dev}p3"
+        else
+            p_live="${real_dev}1"
+            p_cidata="${real_dev}2"
+            p_media="${real_dev}3"
+        fi
     else
-        p_cidata="${real_dev}4"
-        p_media="${real_dev}5"
+        info "Writing Ubuntu Live Server ISO to $real_dev (preserving signed UEFI + BIOS boot sectors)..."
+        dd if="$iso_path" of="$real_dev" bs=16M conv=fsync status=progress
+        sync
+
+        info "Appending CIDATA (64 MiB FAT32) and OSCAR_MEDIA partitions onto $real_dev..."
+        sgdisk -e "$real_dev" >/dev/null
+        sgdisk -n 4:0:+64M -t 4:0700 -c 4:CIDATA -n 5:0:0 -t 5:0700 -c 5:OSCAR_MEDIA "$real_dev" >/dev/null
+        partprobe "$real_dev" 2>/dev/null || blockdev --rereadpt "$real_dev" 2>/dev/null || true
+        udevadm settle 2>/dev/null || sleep 2
+
+        write_target=$real_dev
+        if [[ $real_dev =~ [0-9]$ ]]; then
+            p_cidata="${real_dev}p4"
+            p_media="${real_dev}p5"
+        else
+            p_cidata="${real_dev}4"
+            p_media="${real_dev}5"
+        fi
     fi
 fi
 
 for _w in {1..20}; do
-    [[ -b $p_cidata && -b $p_media ]] && break
+    if [[ $install_profile == desktop ]]; then
+        [[ -b $p_live && -b $p_cidata && -b $p_media ]] && break
+    else
+        [[ -b $p_cidata && -b $p_media ]] && break
+    fi
     sleep 0.5
 done
-[[ -b $p_cidata && -b $p_media ]] || fail "Expected partitions $p_cidata and $p_media did not appear."
+if [[ $install_profile == desktop ]]; then
+    [[ -b $p_live && -b $p_cidata && -b $p_media ]] || fail "Expected partitions $p_live, $p_cidata, and $p_media did not appear."
+    info "Formatting $p_live (FAT32 UBUNTU_LIVE) and copying signed Ubuntu Desktop ISO files..."
+    mkfs.vfat -F 32 -n UBUNTU_LIVE "$p_live" >/dev/null
+    mount "$p_live" "$live_mnt"
+    copy_iso_tree_to_fat32 "$iso_mnt" "$live_mnt"
+    info "Patching $live_mnt/boot/grub/grub.cfg for unattended autoinstall + USB-NVMe stability quirks..."
+    patch_grub_cfg_for_autoinstall "$live_mnt/boot/grub/grub.cfg"
+    sync
+    umount "$live_mnt"
+    umount "$iso_mnt"
+else
+    [[ -b $p_cidata && -b $p_media ]] || fail "Expected partitions $p_cidata and $p_media did not appear."
+fi
 
 info "Formatting $p_cidata (FAT32 CIDATA) and staging cloud-init autoinstall profile..."
 mkfs.vfat -F 32 -n CIDATA "$p_cidata" >/dev/null
@@ -1737,21 +2375,24 @@ EOF
     chmod 0600 "$media_mnt/seed/auto-provision.env" 2>/dev/null || true
 fi
 
-cat >"$media_mnt/README-BARE-METAL-INSTALL.txt" <<EOF
-OSCAR Bare-Metal Ubuntu Server 24.04 LTS Offline Autoinstall USB
-================================================================
-Generated UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)
-Target Hostname: $hostname_val
-Admin Username:  $username_val
-
-How to Install on Bare-Metal Server / Laptop:
-  1. Insert this USB drive into the target x86-64 machine (no internet needed).
-  2. Power on and select this USB drive from the UEFI/BIOS One-Time Boot Menu.
-  3. Ubuntu Server 24.04 LTS installs automatically onto the internal NVMe/SSD
+if [[ $install_profile == desktop ]]; then
+    readme_profile_label="Ubuntu Desktop + Local Firefox (Standalone Workstation)"
+    readme_desktop_account_line="Local Operator:  $operator_user_val (non-sudo, non-docker local browser account; password on local One-Sheet PDF)"
+    readme_step3="  3. Ubuntu Desktop Minimal + Local Firefox installs automatically onto the internal
+     NVMe/SSD (100% LVM capacity, USB drives excluded, USB-NVMe stability quirks enabled)
+     and unpacks OSCAR into /srv/oscar/."
+    readme_step5="  5. Sign in to the GNOME desktop as admin '$username_val' and double-click
+     'OSCAR-First-Boot-Setup' on the Desktop (or open a terminal and run: sudo oscar-wizard)
+     to install Docker Engine, OpenSSH server, and OSCAR completely offline.
+     Once initialized, day-to-day operators sign in as '$operator_user_val' and double-click
+     'OSCAR Console' on the Desktop (local Firefox automatically trusts OSCAR HTTPS)."
+else
+    readme_profile_label="Ubuntu Server (Headless — Dedicated Portal)"
+    readme_desktop_account_line=""
+    readme_step3="  3. Ubuntu Server LTS installs automatically onto the internal NVMe/SSD
      (100% LVM capacity, USB drives excluded, USB-NVMe stability quirks enabled)
-     and unpacks OSCAR into /srv/oscar/.
-  4. Remove this USB drive when prompted at the end of installation and press Enter.
-  5. Log in as '$username_val' — the interactive OSCAR First-Boot Provisioning
+     and unpacks OSCAR into /srv/oscar/."
+    readme_step5="  5. Log in as '$username_val' — the interactive OSCAR First-Boot Provisioning
      Wizard launches automatically so you can:
        - Optimize the Ubuntu host offline (Docker, sysctl, UFW, USB-NVMe quirks)
        - Restore from a Continual/Occasional USB NVMe Backup drive (including optional
@@ -1759,7 +2400,24 @@ How to Install on Bare-Metal Server / Laptop:
        - Restore from a Single-Snapshot Backup
        - Import a saved config.json, lanes.csv spreadsheet, or .pmtiles basemap
        - Run a clean site installation (with optional static IP staging)
-     You can also re-open the wizard anytime via: sudo oscar-wizard
+     You can also re-open the wizard anytime via: sudo oscar-wizard"
+fi
+
+cat >"$media_mnt/README-BARE-METAL-INSTALL.txt" <<EOF
+OSCAR Bare-Metal Ubuntu Offline Autoinstall USB
+===============================================
+Generated UTC:   $(date -u +%Y-%m-%dT%H:%M:%SZ)
+Install Profile: $readme_profile_label
+Target Hostname: $hostname_val
+Admin Username:  $username_val
+${readme_desktop_account_line:+$readme_desktop_account_line
+}
+How to Install on Bare-Metal Server / Workstation:
+  1. Insert this USB drive into the target x86-64 machine (no internet needed).
+  2. Power on and select this USB drive from the UEFI/BIOS One-Time Boot Menu.
+$readme_step3
+  4. Remove this USB drive when prompted at the end of installation and press Enter.
+$readme_step5
 
 Hardware Power Tip for 1-4 TB M.2 NVMe USB Backup Enclosures:
   High-capacity PCIe NVMe USB enclosures draw 6-8W inrush at spin-up. Connect them
@@ -1789,7 +2447,7 @@ if ! $no_one_sheet_pdf; then
     info "Generating printable Technician Handover One-Sheet PDF on local workstation (0600, never stored on USB)..."
     emit_one_sheet_pdf_from_state "$saved_one_sheet_pdf" "$target_sheet_desc" "$verified_bundle_sha" "${bundled_manuals_copied[@]+"${bundled_manuals_copied[@]}"}"
 fi
-unset linux_pw_for_sheet oscar_web_pw_for_sheet luks_passphrase
+unset linux_pw_for_sheet operator_pw_for_sheet oscar_web_pw_for_sheet luks_passphrase
 
 if $has_zenity; then
     if [[ -n $saved_one_sheet_pdf && -f $saved_one_sheet_pdf ]]; then

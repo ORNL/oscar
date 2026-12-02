@@ -27,7 +27,12 @@ param(
     [string]$ConfirmToken = '',
     [string]$RenderUserDataOnly = '',
     [string]$RenderOneSheetPdfOnly = '',
-    [string]$TestOscarPbkdf2Only = ''
+    [string]$TestOscarPbkdf2Only = '',
+    [ValidateSet('server', 'desktop')][string]$InstallProfile = 'server',
+    [string]$OperatorUser = 'oscarop',
+    [string]$OperatorPasswordFile = '',
+    [string]$OperatorPasswordHash = '',
+    [string]$PatchGrubCfgOnly = ''
 )
 
 Set-StrictMode -Version 2.0
@@ -211,6 +216,10 @@ public sealed class OscarOneSheetSpec {
     public string GeneratedUtc;
     public string GeneratedLocal;
     public string[] BundledManuals;
+    public string InstallProfile;
+    public string OperatorUser;
+    public string OperatorPasswordPlain;
+    public bool OperatorPasswordHashedOnly;
 
     public OscarOneSheetSpec() {
         Hostname = "oscar-host";
@@ -229,6 +238,10 @@ public sealed class OscarOneSheetSpec {
         GeneratedUtc = "";
         GeneratedLocal = "";
         BundledManuals = new string[0];
+        InstallProfile = "server";
+        OperatorUser = "oscarop";
+        OperatorPasswordPlain = "";
+        OperatorPasswordHashedOnly = false;
     }
 }
 
@@ -508,12 +521,30 @@ public static class OscarOneSheetPdfWriter {
             ? (sshPolicy + " | " + keysArr.Length.ToString(Inv) + " key(s): " + string.Join(", ", sshLabels.ToArray()))
             : (sshPolicy + " | No SSH public keys staged");
 
+        bool isDesktop = string.Equals(spec.InstallProfile, "desktop", StringComparison.OrdinalIgnoreCase);
+        string profileDisplay = isDesktop
+            ? "Ubuntu Desktop + Local Firefox (Standalone Workstation)"
+            : "Ubuntu Server (Headless - Dedicated Portal)";
+        string opUser = string.IsNullOrEmpty(spec.OperatorUser) ? "oscarop" : spec.OperatorUser;
+        string opDisplay;
+        bool opMono;
+        if (!string.IsNullOrEmpty(spec.OperatorPasswordPlain)) {
+            opDisplay = "User: " + opUser + " (non-sudo/non-docker) | Pass: " + spec.OperatorPasswordPlain + " | Local Firefox auto-trusts OSCAR TLS";
+            opMono = true;
+        } else if (spec.OperatorPasswordHashedOnly) {
+            opDisplay = "User: " + opUser + " (non-sudo/non-docker) | Pass: [Pre-hashed SHA-512 supplied] | Local Firefox auto-trusts OSCAR TLS";
+            opMono = false;
+        } else {
+            opDisplay = "User: " + opUser + " (non-sudo/non-docker) | Pass: [Random per-USB password generated] | Local Firefox auto-trusts OSCAR TLS";
+            opMono = false;
+        }
+
         string isoDisplay = !string.IsNullOrEmpty(spec.IsoPath)
             ? (Path.GetFileName(spec.IsoPath) + " (" + FormatSize(spec.IsoPath) + ")")
             : "Not specified";
         string bundleDisplay = !string.IsNullOrEmpty(spec.BundlePath)
             ? (Path.GetFileName(spec.BundlePath) + " (" + FormatSize(spec.BundlePath) + ") -> /srv/oscar/")
-            : "None (OS-only Ubuntu 24.04 autoinstall USB)";
+            : (isDesktop ? "None (OS-only Ubuntu Desktop LTS autoinstall USB)" : "None (OS-only Ubuntu Server LTS autoinstall USB)");
         string shaDisplay = !string.IsNullOrEmpty(spec.BundleSha256)
             ? spec.BundleSha256
             : (!string.IsNullOrEmpty(spec.BundlePath) ? "Verified during USB write" : "N/A (no offline bundle)");
@@ -566,12 +597,12 @@ public static class OscarOneSheetPdfWriter {
         c.Rect(PdfCanvas.MarginL, c.CurY - warnH, PdfCanvas.ContentW, warnH, AMBER_BG, AMBER_BORDER, 0.9);
         c.Text(PdfCanvas.MarginL + 8, c.CurY - 10.5, "SENSITIVE CREDENTIALS -- PRINT FOR SITE SECURITY BINDER & HANDOVER (LOCAL WORKSTATION COPY ONLY)", "F2", 7.6, AMBER_TEXT);
         c.Text(PdfCanvas.MarginL + 8, c.CurY - 20.0, "This one-sheet is NEVER written to the USB drive. Print now for field setup, then securely delete this PDF after site handover.", "F1", 7.4, AMBER_TEXT);
-        c.CurY -= (warnH + 7.0);
+        c.CurY -= (warnH + (isDesktop ? 5.0 : 7.0));
 
         Action<string> drawSectionHeader = delegate(string title) {
-            double h = 16.5;
+            double h = isDesktop ? 15.0 : 16.5;
             c.Rect(PdfCanvas.MarginL, c.CurY - h, PdfCanvas.ContentW, h, SLATE, null, 0.0);
-            c.Text(PdfCanvas.MarginL + 8, c.CurY - 11.5, title, "F2", 8.6, WHITE);
+            c.Text(PdfCanvas.MarginL + 8, c.CurY - (isDesktop ? 10.5 : 11.5), title, "F2", 8.5, WHITE);
             c.CurY -= h;
         };
 
@@ -579,45 +610,53 @@ public static class OscarOneSheetPdfWriter {
             double labelW = 142.0;
             double valX = PdfCanvas.MarginL + labelW + 6.0;
             double topY = c.CurY;
+            double rowLineH = isDesktop ? 9.1 : 10.0;
+            double rowMinH = isDesktop ? 13.0 : 14.2;
+            double rowPad = isDesktop ? 3.5 : 4.2;
+            double rowTextOffset = isDesktop ? 9.4 : 10.3;
             for (int i = 0; i < rows.Length; i++) {
                 RowDef r = rows[i];
                 string fn = r.IsMono ? "F4" : "F1";
-                double fs = r.IsMono ? 8.1 : 8.2;
-                int mc = r.IsMono ? 66 : 80;
+                double fs = r.IsMono ? (isDesktop ? 7.8 : 8.1) : (isDesktop ? 7.9 : 8.2);
+                int mc = r.IsMono ? 68 : 82;
                 List<string> wrapped = WrapLine(r.Value, mc, r.MaxLines);
-                double rowH = Math.Max(14.5, 4.5 + wrapped.Count * 10.2);
+                double rowH = Math.Max(rowMinH, rowPad + wrapped.Count * rowLineH);
                 c.Rect(PdfCanvas.MarginL, c.CurY - rowH, PdfCanvas.ContentW, rowH, (i % 2 == 1) ? ROW_ALT : WHITE, null, 0.0);
                 c.Line(PdfCanvas.MarginL, c.CurY - rowH, PdfCanvas.MarginL + PdfCanvas.ContentW, c.CurY - rowH, BORDER, 0.45);
-                c.Text(PdfCanvas.MarginL + 7, c.CurY - 10.5, r.Label, "F2", 8.0, TEXT_MUTED);
-                double ly = c.CurY - 10.5;
+                c.Text(PdfCanvas.MarginL + 7, c.CurY - rowTextOffset, r.Label, "F2", isDesktop ? 7.8 : 8.0, TEXT_MUTED);
+                double ly = c.CurY - rowTextOffset;
                 foreach (string wl in wrapped) {
                     c.Text(valX, ly, wl, fn, fs, TEXT_DARK);
-                    ly -= 10.2;
+                    ly -= rowLineH;
                 }
                 c.CurY -= rowH;
             }
             c.Line(PdfCanvas.MarginL + labelW, topY, PdfCanvas.MarginL + labelW, c.CurY, BORDER, 0.5);
             c.Rect(PdfCanvas.MarginL, c.CurY, PdfCanvas.ContentW, topY - c.CurY, null, BORDER, 0.6);
-            c.CurY -= 7.0;
+            c.CurY -= (isDesktop ? 5.0 : 6.5);
         };
 
         drawSectionHeader("1. SYSTEM IDENTITY, PASSWORDS & PASSPHRASES");
-        drawKvTable(new RowDef[] {
-            new RowDef("Target Hostname / URLs", hostname + "  |  https://" + hostname + "/  |  /sensorhub/admin", true, 2),
-            new RowDef("Linux Admin Username", username + "   (SSH: ssh " + username + "@" + hostname + ")", true, 1),
-            new RowDef("Linux Admin Password", linuxPwDisplay, linuxPwMono, 2),
-            new RowDef("Sudo Privilege Policy", spec.RequireSudoPassword ? "Password required for sudo" : "Passwordless sudo (NOPASSWD enabled)", false, 1),
-            new RowDef("LUKS2 Disk Encryption", luksDisplay, luksMono, 2),
-            new RowDef("SSH Access & Keys", sshDisplay, false, 2),
-            new RowDef("OSCAR Web Admin Login", oscarWebDisplay, oscarWebMono, 2),
-            new RowDef("Backup Encryption Key", backupKeySummary.Length > 0 ? backupKeySummary : "Not pre-staged (configure during USB backup setup)", backupKeySummary.Length > 0, 2),
-            new RowDef("Staged Site Network", siteNetSummary.Length > 0 ? siteNetSummary : "Non-blocking DHCP (configure static IP in First-Boot Wizard)", siteNetSummary.Length > 0, 2)
-        });
+        List<RowDef> sec1Rows = new List<RowDef>();
+        sec1Rows.Add(new RowDef("Install Profile", profileDisplay, false, 1));
+        sec1Rows.Add(new RowDef("Target Hostname / URLs", hostname + "  |  https://" + hostname + "/  |  /sensorhub/admin", true, 2));
+        sec1Rows.Add(new RowDef("Linux Admin Username", username + "   (SSH: ssh " + username + "@" + hostname + ")", true, 1));
+        sec1Rows.Add(new RowDef("Linux Admin Password", linuxPwDisplay, linuxPwMono, 2));
+        if (isDesktop) {
+            sec1Rows.Add(new RowDef("Local Operator Login", opDisplay, opMono, 3));
+        }
+        sec1Rows.Add(new RowDef("Sudo Privilege Policy", spec.RequireSudoPassword ? "Password required for sudo" : "Passwordless sudo (NOPASSWD enabled)", false, 1));
+        sec1Rows.Add(new RowDef("LUKS2 Disk Encryption", luksDisplay, luksMono, 2));
+        sec1Rows.Add(new RowDef("SSH Access & Keys", sshDisplay, false, 2));
+        sec1Rows.Add(new RowDef("OSCAR Web Admin Login", oscarWebDisplay, oscarWebMono, 2));
+        sec1Rows.Add(new RowDef("Backup Encryption Key", backupKeySummary.Length > 0 ? backupKeySummary : "Not pre-staged (configure during USB backup setup)", backupKeySummary.Length > 0, 2));
+        sec1Rows.Add(new RowDef("Staged Site Network", siteNetSummary.Length > 0 ? siteNetSummary : "Non-blocking DHCP (configure static IP in First-Boot Wizard)", siteNetSummary.Length > 0, 2));
+        drawKvTable(sec1Rows.ToArray());
 
         drawSectionHeader("2. INSTALLATION MEDIA, VERIFIED CHECKSUMS & PRE-STAGED FILES");
         drawKvTable(new RowDef[] {
             new RowDef("Target USB / Image", string.IsNullOrEmpty(spec.TargetDesc) ? "Removable USB Drive" : spec.TargetDesc, false, 1),
-            new RowDef("Ubuntu 24.04 Live ISO", isoDisplay, false, 1),
+            new RowDef("Ubuntu LTS Live ISO", isoDisplay, false, 1),
             new RowDef("OSCAR Offline Bundle", bundleDisplay, false, 2),
             new RowDef("Verified Bundle SHA-256", shaDisplay, true, 2),
             new RowDef("Pre-Staged Lanes/Config", lanesDisplay, false, 2),
@@ -629,12 +668,24 @@ public static class OscarOneSheetPdfWriter {
         drawSectionHeader("3. POST-AUTOINSTALL FIELD SETUP & ACCESS CHECKLIST");
         string step4 = spec.AutoInitOscar
             ? ("4. Verify Turnkey OSCAR: Run 'sudo bash /srv/oscar/oscar-*/oscar.sh status' (log: /var/log/oscar-autoprovision.log). Open https://" + hostname + "/ as 'admin', register site users/Passkeys, and upload .pmtiles or site diagram if not pre-staged.")
-            : "4. Run First-Boot Wizard: The OSCAR Provisioning Wizard auto-launches on first login (or run 'sudo oscar-wizard') to optimize host offline, apply static IP, restore a backup, or initialize OSCAR.";
+            : (isDesktop
+                ? "4. Run First-Boot Wizard: Sign in as '" + username + "' and open OSCAR-First-Boot-Setup (or run 'sudo oscar-wizard') to optimize host offline, install OpenSSH/Docker, and initialize OSCAR (auto-configures Firefox TLS trust)."
+                : "4. Run First-Boot Wizard: The OSCAR Provisioning Wizard auto-launches on first login (or run 'sudo oscar-wizard') to optimize host offline, apply static IP, restore a backup, or initialize OSCAR.");
+
+        string step1 = isDesktop
+            ? "1. Boot Target Workstation: Insert this USB into the target x86-64 PC (no internet needed) and select USB in UEFI Boot Menu."
+            : "1. Boot Target Server: Insert this USB into the target x86-64 machine (no internet needed) and select USB in UEFI Boot Menu.";
+        string step2 = isDesktop
+            ? "2. Complete Unattended Install: Ubuntu Desktop LTS installs onto internal NVMe/SSD (100% LVM; USB drives protected), creates non-privileged '" + opUser + "', and unpacks OSCAR into /srv/oscar/. Remove USB when prompted and press Enter."
+            : "2. Complete Unattended Install: Ubuntu Server LTS installs onto internal NVMe/SSD (100% LVM; USB drives protected) and unpacks OSCAR into /srv/oscar/. Remove USB when prompted and press Enter.";
+        string step3 = isDesktop
+            ? ("3. Unlock & Sign In: " + (!string.IsNullOrEmpty(spec.LuksPassphrase) ? "Enter the LUKS2 Boot Passphrase above when prompted. " : "") + "Sign in as admin '" + username + "' for first-boot setup, then use '" + opUser + "' + OSCAR Console desktop icon (Local Firefox auto-trusts OSCAR TLS).")
+            : ("3. Unlock & Sign In: " + (!string.IsNullOrEmpty(spec.LuksPassphrase) ? "Enter the LUKS2 Boot Passphrase above when prompted. " : "") + "Log in on console or SSH as '" + username + "'.");
 
         string[] steps = new string[] {
-            "1. Boot Target Server: Insert this USB into the target x86-64 machine (no internet needed) and select USB in UEFI Boot Menu.",
-            "2. Complete Unattended Install: Ubuntu 24.04 installs onto the internal NVMe/SSD (100% LVM; USB drives protected) and unpacks OSCAR into /srv/oscar/. Remove USB when prompted and press Enter.",
-            "3. Unlock & Sign In: " + (!string.IsNullOrEmpty(spec.LuksPassphrase) ? "Enter the LUKS2 Boot Passphrase above when prompted. " : "") + "Log in on console or SSH as '" + username + "'.",
+            step1,
+            step2,
+            step3,
             step4,
             "5. Hardware & Ops Check: Verify SensorHub Admin (/sensorhub/admin), time sync, and lanes. Power 1-4 TB M.2 NVMe USB backup drives via a mains-powered USB 3.2 Gen 2 hub or 15W USB-C port (USB-NVMe quirks pre-installed).",
             "6. Handover & Cleanup: Record the assigned site IP below, file this printed one-sheet in the site binder, and securely delete the local PDF copy from the staging workstation."
@@ -643,36 +694,46 @@ public static class OscarOneSheetPdfWriter {
         List<List<string>> wrappedSteps = new List<List<string>>();
         int totalStepLines = 0;
         foreach (string st in steps) {
-            List<string> ws = WrapLine(st, 124, 3);
+            List<string> ws = WrapLine(st, 126, 3);
             wrappedSteps.Add(ws);
             totalStepLines += ws.Count;
         }
         double panelTop = c.CurY;
-        double quickCmdH = 26.0;
-        double lineStep = 9.5;
-        double stepGap = 2.5;
+        double quickCmdH = 25.0;
+        double lineStep = 9.2;
+        double stepGap = 2.2;
+        double stepFontSize = 7.7;
         double panelH = 8.0 + totalStepLines * lineStep + wrappedSteps.Count * stepGap + quickCmdH + 6.0;
-        if (panelTop - panelH < 94.0) {
-            lineStep = 8.6;
-            stepGap = 1.6;
+        if (panelTop - panelH < 92.0) {
+            lineStep = 8.2;
+            stepGap = 1.4;
+            stepFontSize = 7.4;
+            quickCmdH = 23.5;
             panelH = 6.0 + totalStepLines * lineStep + wrappedSteps.Count * stepGap + quickCmdH + 5.0;
+        }
+        if (panelTop - panelH < 88.0) {
+            lineStep = 7.5;
+            stepGap = 1.0;
+            stepFontSize = 7.1;
+            quickCmdH = 22.0;
+            panelH = 5.0 + totalStepLines * lineStep + wrappedSteps.Count * stepGap + quickCmdH + 4.0;
         }
 
         c.Rect(PdfCanvas.MarginL, panelTop - panelH, PdfCanvas.ContentW, panelH, WHITE, BORDER, 0.6);
-        double cy = panelTop - 11.5;
+        double cy = panelTop - 10.5;
         foreach (List<string> ws in wrappedSteps) {
-            c.Rect(PdfCanvas.MarginL + 8, cy - 1.0, 6.5, 6.5, WHITE, SLATE, 0.6);
+            c.Rect(PdfCanvas.MarginL + 8, cy - 1.0, 6.2, 6.2, WHITE, SLATE, 0.6);
             foreach (string sl in ws) {
-                c.Text(PdfCanvas.MarginL + 19, cy, sl, "F1", 7.8, TEXT_DARK);
+                c.Text(PdfCanvas.MarginL + 19, cy, sl, "F1", stepFontSize, TEXT_DARK);
                 cy -= lineStep;
             }
             cy -= stepGap;
         }
 
-        double cmdBoxY = panelTop - panelH + 4.5;
+        double cmdBoxY = panelTop - panelH + 4.0;
         c.Rect(PdfCanvas.MarginL + 6, cmdBoxY, PdfCanvas.ContentW - 12, quickCmdH, CODE_BG, BORDER, 0.5);
-        c.Text(PdfCanvas.MarginL + 12, cmdBoxY + 15.5, "Commands:  sudo bash /srv/oscar/oscar-*/oscar.sh status   |   sudo oscar-wizard   |   oscar.sh reset-admin-password", "F3", 7.3, NAVY);
-        c.Text(PdfCanvas.MarginL + 12, cmdBoxY + 5.5, "Paths:     Release: /srv/oscar/   |   Seeds: /srv/oscar/seed/   |   Auto-Init Log: /var/log/oscar-autoprovision.log", "F3", 7.3, NAVY);
+        c.Text(PdfCanvas.MarginL + 12, cmdBoxY + (quickCmdH - 10.0), "Commands:  sudo bash /srv/oscar/oscar-*/oscar.sh status   |   sudo oscar-wizard   |   oscar.sh reset-admin-password", "F3", 7.2, NAVY);
+        c.Text(PdfCanvas.MarginL + 12, cmdBoxY + 4.5, "Paths:     Release: /srv/oscar/   |   Seeds: /srv/oscar/seed/   |   Auto-Init Log: /var/log/oscar-autoprovision.log", "F3", 7.2, NAVY);
 
         double signTop = Math.Min(panelTop - panelH - 6.0, 86.0);
         double signH = 44.0;
@@ -769,8 +830,9 @@ Usage (run from create-autoinstall-usb.bat, Administrator PowerShell, or .\oscar
   .\create-autoinstall-usb.bat -Tui                               (Interactive terminal wizard / TUI)
   .\create-autoinstall-usb.bat -ListDrives                        (List safe external USB drives)
   .\create-autoinstall-usb.ps1 `
+      -InstallProfile server `
       -IsoPath C:\Downloads\ubuntu-24.04.5-live-server-amd64.iso `
-      -OfflineBundlePath C:\Downloads\oscar-3.12.0-ubuntu-x86_64-offline-full.zip `
+      -OfflineBundlePath C:\Downloads\oscar-4.0.4-ubuntu-x86_64-offline-full.zip `
       -DiskNumber 2 `
       -Hostname oscar-host `
       -Username oscaradmin `
@@ -784,6 +846,14 @@ Usage (run from create-autoinstall-usb.bat, Administrator PowerShell, or .\oscar
       -SeedDirectory C:\oscar-seed `
       -OneSheetPdfPath "$HOME\Desktop\OSCAR-Install-OneSheet.pdf" `
       -ConfirmToken ERASE-USB
+
+Install Profiles (-InstallProfile):
+  server (default)  Headless Ubuntu Server 24.04/26.04 LTS (preferred for dedicated portals).
+  desktop           Standalone All-in-One Ubuntu Desktop 24.04/26.04 LTS workstation with
+                    dedicated non-sudo/non-docker local operator user (-OperatorUser, default
+                    oscarop; optional -OperatorPasswordFile / -OperatorPasswordHash), 1-click
+                    OSCAR Console launcher, GNOME AC no-sleep policy, and automatic local
+                    Firefox TLS trust (requires 16+ GiB USB drive and Ubuntu Desktop LTS ISO).
 
 Modes:
   -Gui           Open the native Windows desktop GUI (default via create-autoinstall-usb.bat).
@@ -847,6 +917,17 @@ function Find-DefaultFile([string]$FilterPattern) {
     return ''
 }
 
+function Find-DefaultUbuntuIso([string]$Profile = 'server') {
+    if ($Profile -eq 'desktop') {
+        $iso26 = Find-DefaultFile 'ubuntu-26.04*-desktop-amd64.iso'
+        if ($iso26) { return $iso26 }
+        return (Find-DefaultFile 'ubuntu-24.04*-desktop-amd64.iso')
+    }
+    $iso26 = Find-DefaultFile 'ubuntu-26.04*-live-server-amd64.iso'
+    if ($iso26) { return $iso26 }
+    return (Find-DefaultFile 'ubuntu-24.04*-live-server-amd64.iso')
+}
+
 function Read-SshKeysFromFiles([string[]]$KeyPaths) {
     $keys = New-Object System.Collections.Generic.List[string]
     foreach ($kf in $KeyPaths) {
@@ -883,11 +964,67 @@ function New-RandomUsbPassword([int]$Length = 20) {
     return (-join $chars)
 }
 
-function Build-CustomUserData([string]$TemplatePath, [string]$HostVal, [string]$UserVal, [string]$PassHash, [string]$LuksPass, [bool]$ReqSudoPw, [bool]$KeysOnly, [string[]]$AuthorizedKeys) {
+function Build-CustomUserData(
+    [string]$TemplatePath,
+    [string]$HostVal,
+    [string]$UserVal,
+    [string]$PassHash,
+    [string]$LuksPass,
+    [bool]$ReqSudoPw,
+    [bool]$KeysOnly,
+    [string[]]$AuthorizedKeys,
+    [string]$Profile = 'server',
+    [string]$OpUser = 'oscarop',
+    [string]$OpPassHash = ''
+) {
     if (-not (Test-Path -LiteralPath $TemplatePath -PathType Leaf)) {
         throw "Missing autoinstall template: $TemplatePath"
     }
+    if ($Profile -ne 'server' -and $Profile -ne 'desktop') {
+        throw "Unsupported install profile '$Profile' (expected 'server' or 'desktop')."
+    }
+    if ($Profile -eq 'desktop') {
+        if (-not (Test-ValidLinuxUsername $OpUser)) {
+            throw "Invalid Local Operator Username '$OpUser' (use lowercase letters, digits, underscore, or hyphen)."
+        }
+        if ($OpUser -eq 'root' -or $OpUser -eq $UserVal) {
+            throw "Local Operator Username '$OpUser' must differ from 'root' and Linux Admin Username '$UserVal'."
+        }
+        if ($OpPassHash -and ($OpPassHash -match '[\x00-\x1F\x7F]' -or $OpPassHash -notmatch '^\$[0-9a-z]+\$[A-Za-z0-9./=$+-]+$')) {
+            throw 'Invalid SHA-512 password hash format for Local Operator user.'
+        }
+    }
+    $cleanAuthKeys = New-Object System.Collections.Generic.List[string]
+    if ($AuthorizedKeys) {
+        foreach ($ak in $AuthorizedKeys) {
+            if (-not $ak) { continue }
+            $trimmedAk = $ak.Trim()
+            if (-not $trimmedAk) { continue }
+            if ($trimmedAk -match '[\x00-\x1F\x7F]') {
+                throw 'SSH authorized key contains forbidden control characters.'
+            }
+            if ($trimmedAk -eq 'OSCAR_AUTHKEYS_EOF' -or $trimmedAk -eq 'OSCAR_DESKTOP_EOF') {
+                throw 'SSH authorized key contains a forbidden heredoc delimiter.'
+            }
+            $cleanAuthKeys.Add($trimmedAk)
+        }
+    }
+
     $raw = [IO.File]::ReadAllText($TemplatePath, $Utf8NoBom) -replace "`r`n", "`n"
+    if ($Profile -eq 'desktop') {
+        if (-not $raw.Contains("  source:`n    id: ubuntu-server")) {
+            throw 'Autoinstall template is missing expected source id: ubuntu-server.'
+        }
+        $raw = $raw.Replace("  source:`n    id: ubuntu-server", "  source:`n    id: ubuntu-desktop-minimal")
+        if (-not $raw.Contains("  ssh:`n    install-server: true")) {
+            throw 'Autoinstall template is missing expected ssh install-server: true.'
+        }
+        $raw = $raw.Replace("  ssh:`n    install-server: true", "  ssh:`n    install-server: false")
+        if (-not $raw.Contains("  network:`n    version: 2`n")) {
+            throw 'Autoinstall template is missing expected network version: 2 block.'
+        }
+        $raw = $raw.Replace("  network:`n    version: 2`n", "  network:`n    version: 2`n    renderer: NetworkManager`n")
+    }
     if ($KeysOnly) {
         $raw = $raw.Replace('allow-pw: true', 'allow-pw: false')
         $raw = $raw.Replace(
@@ -926,14 +1063,9 @@ function Build-CustomUserData([string]$TemplatePath, [string]$HostVal, [string]$
             $replacedPass = $true
             continue
         }
-        if ($AuthorizedKeys.Count -gt 0 -and -not $replacedKeys -and $line -match '^\s*authorized-keys:\s*\[\]\s*$') {
+        if ($cleanAuthKeys.Count -gt 0 -and -not $replacedKeys -and $line -match '^\s*authorized-keys:\s*\[\]\s*$') {
             $outLines.Add('    authorized-keys:')
-            foreach ($k in $AuthorizedKeys) {
-                $trimmedKey = $k.Trim()
-                if (-not $trimmedKey) { continue }
-                if ($trimmedKey -match '[\x00-\x1F\x7F]') {
-                    throw 'SSH authorized key contains forbidden control characters.'
-                }
+            foreach ($trimmedKey in $cleanAuthKeys) {
                 $quotedKey = ConvertTo-JsonEscapedScalar $trimmedKey
                 $outLines.Add("      - $quotedKey")
             }
@@ -951,7 +1083,221 @@ function Build-CustomUserData([string]$TemplatePath, [string]$HostVal, [string]$
         }
         $outLines.Add($modLine)
     }
+
+    if ($Profile -eq 'desktop') {
+        while ($outLines.Count -gt 0 -and $outLines[$outLines.Count - 1] -eq '') {
+            $outLines.RemoveAt($outLines.Count - 1)
+        }
+        $authKeysBlock = '      # No SSH public keys pre-staged'
+        if ($cleanAuthKeys.Count -gt 0) {
+            $akLines = New-Object System.Collections.Generic.List[string]
+            $akLines.Add("      if id -u `"$UserVal`" >/dev/null 2>&1; then")
+            $akLines.Add("        install -d -m 0700 -o `"$UserVal`" -g `"$UserVal`" `"/home/$UserVal/.ssh`"")
+            $akLines.Add("        cat >`"/home/$UserVal/.ssh/authorized_keys`" <<'OSCAR_AUTHKEYS_EOF'")
+            foreach ($ak in $cleanAuthKeys) {
+                $akLines.Add("      $ak")
+            }
+            $akLines.Add('      OSCAR_AUTHKEYS_EOF')
+            $akLines.Add("        chown `"${UserVal}:${UserVal}`" `"/home/$UserVal/.ssh/authorized_keys`"")
+            $akLines.Add("        chmod 0600 `"/home/$UserVal/.ssh/authorized_keys`"")
+            $akLines.Add('      fi')
+            $authKeysBlock = ($akLines -join "`n")
+        }
+        $opPwBlock = '      # Local operator password hash not supplied'
+        if ($OpPassHash) {
+            $opPwLines = @(
+                "      chpasswd -e <<'OSCAR_OP_PW_EOF'",
+                "      ${OpUser}:${OpPassHash}",
+                '      OSCAR_OP_PW_EOF'
+            )
+            $opPwBlock = ($opPwLines -join "`n")
+        }
+
+        $desktopLateCmd = @'
+    # Standalone Ubuntu Desktop + Local Firefox Workstation profile
+    - |
+      cat >/target/tmp/oscar-desktop-postinstall.sh <<'OSCAR_DESKTOP_EOF'
+      #!/usr/bin/env bash
+      set -Eeuo pipefail
+      mkdir -p /etc/oscar
+      printf 'desktop\n' >/etc/oscar/install-profile
+      chmod 0644 /etc/oscar/install-profile
+__AUTH_KEYS_BLOCK__
+      if ! id -u "__OP_USER__" >/dev/null 2>&1; then
+        useradd -m -s /bin/bash -c "OSCAR Local Operator" "__OP_USER__"
+      fi
+__OP_PW_BLOCK__
+      cat >/usr/local/bin/oscar-open-console <<'OSCAR_OPEN_EOF'
+      #!/usr/bin/env bash
+      set -Eeuo pipefail
+      host="__HOST_VAL__"
+      port="443"
+      for env_file in /srv/oscar/oscar-*-ubuntu-x86_64-offline-full/.env /srv/oscar/oscar-*/.env; do
+        if [ -r "$env_file" ]; then
+          h=$(awk -F= '$1 == "OSCAR_HOSTNAME" { print substr($0, index($0, "=") + 1); exit }' "$env_file" | tr -d '"\r\n[:space:]')
+          p=$(awk -F= '$1 == "OSCAR_HTTPS_PORT" { print substr($0, index($0, "=") + 1); exit }' "$env_file" | tr -d '"\r\n[:space:]')
+          [ -n "$h" ] && host="$h"
+          [ -n "$p" ] && port="$p"
+          break
+        fi
+      done
+      if [ "$port" = "443" ]; then
+        url="https://${host}/"
+      else
+        url="https://${host}:${port}/"
+      fi
+      if [ "${1:-}" = "--admin" ]; then
+        url="${url}sensorhub/admin"
+      fi
+      if command -v firefox >/dev/null 2>&1; then
+        exec firefox "$url"
+      elif [ -x /snap/bin/firefox ]; then
+        exec /snap/bin/firefox "$url"
+      elif command -v xdg-open >/dev/null 2>&1; then
+        exec xdg-open "$url"
+      else
+        printf 'Open %s in a web browser.\n' "$url" >&2
+        exit 1
+      fi
+      OSCAR_OPEN_EOF
+      chmod 0755 /usr/local/bin/oscar-open-console
+      mkdir -p /usr/share/applications /etc/skel/Desktop
+      cat >/usr/share/applications/oscar-console.desktop <<'OSCAR_DESKTOP_ENTRY_EOF'
+      [Desktop Entry]
+      Type=Application
+      Version=1.0
+      Name=OSCAR Console
+      Comment=Open the local OSCAR Radiation Portal Monitoring Console in Firefox
+      Exec=/usr/local/bin/oscar-open-console
+      Icon=web-browser
+      Terminal=false
+      Categories=Network;WebBrowser;
+      OSCAR_DESKTOP_ENTRY_EOF
+      chmod 0644 /usr/share/applications/oscar-console.desktop
+      cp -f /usr/share/applications/oscar-console.desktop /etc/skel/Desktop/OSCAR-Console.desktop
+      chmod 0755 /etc/skel/Desktop/OSCAR-Console.desktop
+      install -d -m 0755 -o "__OP_USER__" -g "__OP_USER__" "/home/__OP_USER__/Desktop"
+      cp -f /usr/share/applications/oscar-console.desktop "/home/__OP_USER__/Desktop/OSCAR-Console.desktop"
+      chown "__OP_USER__:__OP_USER__" "/home/__OP_USER__/Desktop/OSCAR-Console.desktop"
+      chmod 0755 "/home/__OP_USER__/Desktop/OSCAR-Console.desktop"
+      if id -u "__ADMIN_USER__" >/dev/null 2>&1; then
+        install -d -m 0755 -o "__ADMIN_USER__" -g "__ADMIN_USER__" "/home/__ADMIN_USER__/Desktop"
+        cat >"/home/__ADMIN_USER__/Desktop/OSCAR-First-Boot-Setup.desktop" <<'OSCAR_SETUP_ENTRY_EOF'
+      [Desktop Entry]
+      Type=Application
+      Version=1.0
+      Name=OSCAR First-Boot Setup
+      Comment=Launch the OSCAR First-Boot Provisioning Wizard in a terminal
+      Exec=/usr/local/bin/oscar-wizard
+      Icon=utilities-terminal
+      Terminal=true
+      Categories=System;Settings;
+      OSCAR_SETUP_ENTRY_EOF
+        chown "__ADMIN_USER__:__ADMIN_USER__" "/home/__ADMIN_USER__/Desktop/OSCAR-First-Boot-Setup.desktop"
+        chmod 0755 "/home/__ADMIN_USER__/Desktop/OSCAR-First-Boot-Setup.desktop"
+      fi
+      mkdir -p /etc/dconf/profile /etc/dconf/db/local.d
+      cat >/etc/dconf/profile/user <<'OSCAR_DCONF_PROFILE_EOF'
+      user-db:user
+      system-db:local
+      OSCAR_DCONF_PROFILE_EOF
+      chmod 0644 /etc/dconf/profile/user
+      cat >/etc/dconf/db/local.d/00-oscar-workstation <<'OSCAR_DCONF_WORKSTATION_EOF'
+      [org/gnome/settings-daemon/plugins/power]
+      sleep-inactive-ac-type='nothing'
+      sleep-inactive-ac-timeout=0
+      power-button-action='interactive'
+
+      [org/gnome/desktop/session]
+      idle-delay=uint32 0
+      OSCAR_DCONF_WORKSTATION_EOF
+      chmod 0644 /etc/dconf/db/local.d/00-oscar-workstation
+      dconf update || true
+      mkdir -p /etc/firefox/policies
+      cat >/etc/firefox/policies/policies.json <<'OSCAR_FF_POLICY_EOF'
+      {
+        "policies": {
+          "OverrideFirstRunPage": "",
+          "DontCheckDefaultBrowser": true,
+          "ManagedBookmarks": [
+            {
+              "toplevel_name": "OSCAR"
+            },
+            {
+              "name": "OSCAR Console",
+              "url": "https://__HOST_VAL__/"
+            },
+            {
+              "name": "SensorHub Admin",
+              "url": "https://__HOST_VAL__/sensorhub/admin"
+            }
+          ]
+        }
+      }
+      OSCAR_FF_POLICY_EOF
+      chmod 0644 /etc/firefox/policies/policies.json
+      OSCAR_DESKTOP_EOF
+      chmod 0700 /target/tmp/oscar-desktop-postinstall.sh
+      curtin in-target --target=/target -- bash /tmp/oscar-desktop-postinstall.sh
+      rm -f /target/tmp/oscar-desktop-postinstall.sh
+'@
+        $desktopLateCmd = ($desktopLateCmd -replace "`r`n", "`n").Replace('__HOST_VAL__', $HostVal).Replace('__ADMIN_USER__', $UserVal).Replace('__OP_USER__', $OpUser).Replace('__AUTH_KEYS_BLOCK__', $authKeysBlock).Replace('__OP_PW_BLOCK__', $opPwBlock)
+        $outLines.Add($desktopLateCmd)
+    }
     return (($outLines -join "`n") + "`n")
+}
+
+function Update-AutoinstallGrubCfg([string]$GrubPath) {
+    if (-not $GrubPath -or -not (Test-Path -LiteralPath $GrubPath -PathType Leaf)) {
+        throw "GRUB configuration file not found: $GrubPath"
+    }
+    $quirkArgs = 'autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u,152d:0583:u,174c:2362:u,152d:0562:u,152d:0578:u usbcore.quirks=0bda:9210:k,152d:0583:k,174c:2362:k,152d:0562:k,152d:0578:k'
+    $rawText = [IO.File]::ReadAllText($GrubPath, $Utf8NoBom) -replace "`r`n", "`n"
+    $hasTrailingNl = $rawText.EndsWith("`n")
+    $lines = $rawText -split "`n"
+    $outLines = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $lines) {
+        $mod = $line -replace 'set timeout=30', 'set timeout=5'
+        if ($mod -match '^(\s*linux(?:efi)?\s+/casper/(?:hwe-)?vmlinuz\b.*?)\s+---(\s*.*)$' -and $mod -notmatch '(?<!\S)autoinstall(?!\S)') {
+            $prefix = $Matches[1].TrimEnd()
+            $suffix = $Matches[2]
+            $mod = "$prefix $quirkArgs ---$suffix"
+        }
+        $outLines.Add($mod)
+    }
+    $result = $outLines -join "`n"
+    if ($hasTrailingNl -and -not $result.EndsWith("`n")) {
+        $result += "`n"
+    }
+    Set-ItemProperty -LiteralPath $GrubPath -Name IsReadOnly -Value $false -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllText($GrubPath, $result, $Utf8NoBom)
+}
+
+function Test-IsoMatchesInstallProfile([string]$IsoRoot, [string]$Profile, [string]$IsoFilePath) {
+    $casperDir = Join-Path $IsoRoot 'casper'
+    $diskInfoPath = Join-Path (Join-Path $IsoRoot '.disk') 'info'
+    $diskInfo = ''
+    if (Test-Path -LiteralPath $diskInfoPath -PathType Leaf) {
+        try { $diskInfo = ([IO.File]::ReadAllText($diskInfoPath, $Utf8NoBom)).Trim() } catch {}
+    }
+    $hasServerSquash = $false
+    $hasDesktopSquash = $false
+    if (Test-Path -LiteralPath $casperDir -PathType Container) {
+        $squashFiles = @(Get-ChildItem -LiteralPath $casperDir -Filter '*.squashfs' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Name.ToLowerInvariant() })
+        foreach ($sf in $squashFiles) {
+            if ($sf -like 'ubuntu-server*') { $hasServerSquash = $true }
+            if ($sf -like 'minimal.standard*' -or $sf -eq 'minimal.squashfs' -or $sf -eq 'filesystem.squashfs') { $hasDesktopSquash = $true }
+        }
+    }
+    $isServerIso = $hasServerSquash -or ($diskInfo -match 'Ubuntu-Server')
+    $isDesktopIso = (-not $isServerIso) -and ($hasDesktopSquash -or ($diskInfo -match '^Ubuntu\s+\d+\.\d+' -and $diskInfo -notmatch 'Server'))
+
+    if ($Profile -eq 'desktop' -and $isServerIso) {
+        throw "Selected ISO '$(Split-Path -Leaf $IsoFilePath)' is an Ubuntu Server ISO ($diskInfo), which cannot be used with -InstallProfile desktop. Download ubuntu-24.04.x-desktop-amd64.iso (or 26.04 Desktop LTS) or switch to -InstallProfile server."
+    }
+    if ($Profile -eq 'server' -and $isDesktopIso) {
+        throw "Selected ISO '$(Split-Path -Leaf $IsoFilePath)' is an Ubuntu Desktop ISO ($diskInfo), which cannot be used with -InstallProfile server. Download ubuntu-24.04.x-live-server-amd64.iso (or 26.04 Live Server LTS) or switch to -InstallProfile desktop."
+    }
 }
 
 function Get-ProtectedDiskNumbers {
@@ -1061,7 +1407,11 @@ function New-TechnicianOneSheetPdf(
     [string]$SeedDir,
     [string[]]$ExtraSeedFiles,
     [string]$TargetDesc,
-    [string[]]$BundledManuals
+    [string[]]$BundledManuals,
+    [string]$InstallProfile = 'server',
+    [string]$OperatorUser = 'oscarop',
+    [string]$OperatorPasswordPlain = '',
+    [bool]$OperatorPasswordHashedOnly = $false
 ) {
     $fullOut = [IO.Path]::GetFullPath($OutputPath)
     $spec = New-Object OscarOneSheetSpec
@@ -1086,6 +1436,10 @@ function New-TechnicianOneSheetPdf(
     $spec.GeneratedUtc = [DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm UTC')
     $spec.GeneratedLocal = [DateTime]::Now.ToString('yyyy-MM-dd HH:mm')
     $spec.BundledManuals = if ($BundledManuals) { [string[]]$BundledManuals } else { @() }
+    $spec.InstallProfile = if ($InstallProfile) { $InstallProfile } else { 'server' }
+    $spec.OperatorUser = if ($OperatorUser) { $OperatorUser } else { 'oscarop' }
+    $spec.OperatorPasswordPlain = $OperatorPasswordPlain
+    $spec.OperatorPasswordHashedOnly = $OperatorPasswordHashedOnly
 
     [OscarOneSheetPdfWriter]::WritePdf($fullOut, $spec)
     Protect-LocalOneSheetPdfAcl $fullOut
@@ -1112,7 +1466,11 @@ function Invoke-BuildAutoinstallUsb(
     [string[]]$ExtraSeedFiles,
     [string]$OneSheetPdfOutPath,
     [bool]$SkipOneSheetPdf,
-    [scriptblock]$Logger
+    [scriptblock]$Logger,
+    [string]$InstallProfile = 'server',
+    [string]$OperatorUser = 'oscarop',
+    [string]$OperatorPassHash = '',
+    [string]$OperatorPasswordPlain = ''
 ) {
     $emit = {
         param([string]$Msg, [int]$Pct)
@@ -1120,11 +1478,22 @@ function Invoke-BuildAutoinstallUsb(
         else { Write-Host "==> $Msg" -ForegroundColor Cyan }
     }
 
+    if ($InstallProfile -ne 'server' -and $InstallProfile -ne 'desktop') {
+        throw "Unsupported InstallProfile '$InstallProfile' (expected 'server' or 'desktop')."
+    }
     if (-not (Test-ValidHostname $HostVal)) {
         throw "Invalid Hostname '$HostVal' (use letters, digits, and hyphens)."
     }
     if (-not (Test-ValidLinuxUsername $UserVal)) {
         throw "Invalid Linux Username '$UserVal' (use lowercase letters, digits, underscore, or hyphen)."
+    }
+    if ($InstallProfile -eq 'desktop') {
+        if (-not (Test-ValidLinuxUsername $OperatorUser)) {
+            throw "Invalid Local Operator Username '$OperatorUser' (use lowercase letters, digits, underscore, or hyphen)."
+        }
+        if ($OperatorUser -eq 'root' -or $OperatorUser -eq $UserVal) {
+            throw "Local Operator Username '$OperatorUser' must differ from 'root' and Linux Admin Username '$UserVal'."
+        }
     }
     if (-not $PassHash) {
         $generatedLinuxPw = New-RandomUsbPassword 20
@@ -1133,8 +1502,16 @@ function Invoke-BuildAutoinstallUsb(
         & $emit "No Linux password provided; generated a unique random per-USB initial password for '$UserVal'." 3
         $generatedLinuxPw = ''
     }
+    if ($InstallProfile -eq 'desktop' -and -not $OperatorPassHash) {
+        $generatedOpPw = New-RandomUsbPassword 20
+        $OperatorPassHash = [OscarSha512Crypt]::Crypt($generatedOpPw, '')
+        if (-not $SkipOneSheetPdf) { $OperatorPasswordPlain = $generatedOpPw }
+        & $emit "No local operator password provided; generated a unique random per-USB initial password for '$OperatorUser'." 4
+        $generatedOpPw = ''
+    }
+    $isoFlavorLabel = if ($InstallProfile -eq 'desktop') { 'Ubuntu 24.04 / 26.04 Desktop LTS ISO' } else { 'Ubuntu 24.04 / 26.04 Live Server LTS ISO' }
     if (-not $UbuntuIso -or -not (Test-Path -LiteralPath $UbuntuIso -PathType Leaf)) {
-        throw "Ubuntu 24.04 Live Server ISO not found: $UbuntuIso"
+        throw "$isoFlavorLabel not found: $UbuntuIso"
     }
     $UbuntuIso = [IO.Path]::GetFullPath($UbuntuIso)
 
@@ -1144,13 +1521,16 @@ function Invoke-BuildAutoinstallUsb(
         throw "DiskNumber $TargetDiskNumber is missing, internal/non-USB, smaller than 8 GiB, or protected (OS / OSCAR_BACKUP)."
     }
 
+    if ($InstallProfile -eq 'desktop' -and $selectedCandidate.SizeGiB -lt 14) {
+        throw "Selected USB drive ($($selectedCandidate.SizeGiB) GiB) is too small for the Ubuntu Desktop autoinstall profile (requires a 16+ GiB USB drive for the 8 GiB UBUNTU_LIVE partition plus OSCAR_MEDIA)."
+    }
     if ($BundleZip) {
         if (-not (Test-Path -LiteralPath $BundleZip -PathType Leaf)) {
             throw "Ubuntu offline bundle ZIP not found: $BundleZip"
         }
         $BundleZip = [IO.Path]::GetFullPath($BundleZip)
         if ($selectedCandidate.SizeGiB -lt 14) {
-            throw "Selected USB drive ($($selectedCandidate.SizeGiB) GiB) is too small to hold both Ubuntu 24.04 Live ISO and the OSCAR offline bundle (use a 16+ GiB USB drive)."
+            throw "Selected USB drive ($($selectedCandidate.SizeGiB) GiB) is too small to hold both Ubuntu LTS Live ISO and the OSCAR offline bundle (use a 16+ GiB USB drive)."
         }
     }
     if ($LuksPass -and $LuksPass.Length -lt 12) {
@@ -1185,13 +1565,13 @@ function Invoke-BuildAutoinstallUsb(
         }
     }
 
-    & $emit "Rendering cloud-init autoinstall profile for '$HostVal' (user '$UserVal')..." 5
-    $userDataContent = Build-CustomUserData $TemplateUserData $HostVal $UserVal $PassHash $LuksPass $ReqSudoPw $KeysOnly $AuthorizedKeys
+    & $emit "Rendering cloud-init autoinstall profile '$InstallProfile' for '$HostVal' (admin '$UserVal')..." 5
+    $userDataContent = Build-CustomUserData $TemplateUserData $HostVal $UserVal $PassHash $LuksPass $ReqSudoPw $KeysOnly $AuthorizedKeys $InstallProfile $OperatorUser $OperatorPassHash
     $metaDataContent = [IO.File]::ReadAllText($TemplateMetaData, $Utf8NoBom) -replace "`r`n", "`n"
 
     $mountedIso = $null
     try {
-        & $emit "Mounting Ubuntu 24.04 Live Server ISO ($UbuntuIso)..." 10
+        & $emit "Mounting $isoFlavorLabel ($UbuntuIso)..." 10
         $mountedIso = Mount-DiskImage -ImagePath $UbuntuIso -StorageType ISO -Access ReadOnly -PassThru
         $isoVol = $mountedIso | Get-Volume
         if (-not $isoVol -or -not $isoVol.DriveLetter) {
@@ -1199,8 +1579,9 @@ function Invoke-BuildAutoinstallUsb(
         }
         $isoRoot = "$($isoVol.DriveLetter):\"
         if (-not (Test-Path -LiteralPath (Join-Path $isoRoot 'EFI\boot\bootx64.efi'))) {
-            throw "Mounted ISO at $isoRoot does not contain EFI\boot\bootx64.efi (verify it is an x86-64 Ubuntu 24.04 Live Server ISO)."
+            throw "Mounted ISO at $isoRoot does not contain EFI\boot\bootx64.efi (verify it is an x86-64 $isoFlavorLabel)."
         }
+        Test-IsoMatchesInstallProfile $isoRoot $InstallProfile $UbuntuIso
 
         & $emit "Clearing and initializing USB Disk $TargetDiskNumber ($($selectedCandidate.SizeGiB) GiB $($selectedCandidate.FriendlyName)) as GPT..." 18
         Clear-Disk -Number $TargetDiskNumber -RemoveData -RemoveOEM -Confirm:$false -ErrorAction SilentlyContinue
@@ -1211,8 +1592,10 @@ function Invoke-BuildAutoinstallUsb(
             Set-Disk -Number $TargetDiskNumber -PartitionStyle GPT
         }
 
-        & $emit 'Creating UBUNTU_LIVE (6 GiB FAT32), CIDATA (64 MiB FAT32), and OSCAR_MEDIA (NTFS) partitions...' 28
-        $pLive = New-Partition -DiskNumber $TargetDiskNumber -Size 6GB -AssignDriveLetter
+        $liveSizeBytes = if ($InstallProfile -eq 'desktop') { 8GB } else { 6GB }
+        $liveSizeLabel = if ($InstallProfile -eq 'desktop') { '8 GiB' } else { '6 GiB' }
+        & $emit "Creating UBUNTU_LIVE ($liveSizeLabel FAT32), CIDATA (64 MiB FAT32), and OSCAR_MEDIA (NTFS) partitions..." 28
+        $pLive = New-Partition -DiskNumber $TargetDiskNumber -Size $liveSizeBytes -AssignDriveLetter
         Format-Volume -Partition $pLive -FileSystem FAT32 -NewFileSystemLabel 'UBUNTU_LIVE' -Confirm:$false | Out-Null
 
         $pCidata = New-Partition -DiskNumber $TargetDiskNumber -Size 64MB -AssignDriveLetter
@@ -1225,7 +1608,7 @@ function Invoke-BuildAutoinstallUsb(
         $cidataDrive = "$((Get-Partition -DiskNumber $TargetDiskNumber -PartitionNumber $pCidata.PartitionNumber).DriveLetter):\"
         $mediaDrive = "$((Get-Partition -DiskNumber $TargetDiskNumber -PartitionNumber $pMedia.PartitionNumber).DriveLetter):\"
 
-        & $emit "Copying Ubuntu 24.04 Live Server files to $liveDrive (preserving signed UEFI Secure Boot binaries)..." 42
+        & $emit "Copying $isoFlavorLabel files to $liveDrive (preserving signed UEFI Secure Boot binaries)..." 42
         & robocopy.exe $isoRoot $liveDrive /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NJH /NJS | Out-Null
         if ($LASTEXITCODE -ge 8) {
             throw "robocopy failed copying Ubuntu ISO files to $liveDrive (exit code $LASTEXITCODE)."
@@ -1233,12 +1616,7 @@ function Invoke-BuildAutoinstallUsb(
 
         $grubCfgPath = Join-Path $liveDrive 'boot\grub\grub.cfg'
         if (Test-Path -LiteralPath $grubCfgPath -PathType Leaf) {
-            $quirkArgs = 'autoinstall usb-storage.quirks=0bda:9210:u,152d:0583:u,174c:2362:u,152d:0562:u,152d:0578:u usbcore.quirks=0bda:9210:k,152d:0583:k,174c:2362:k,152d:0562:k,152d:0578:k'
-            $grubText = [IO.File]::ReadAllText($grubCfgPath, $Utf8NoBom) -replace "`r`n", "`n"
-            $grubText = $grubText -replace 'set timeout=30', 'set timeout=5'
-            $grubText = $grubText -replace '(/casper/(?:hwe-)?vmlinuz)\s+---', "`$1 $quirkArgs ---"
-            Set-ItemProperty -LiteralPath $grubCfgPath -Name IsReadOnly -Value $false -ErrorAction SilentlyContinue
-            [IO.File]::WriteAllText($grubCfgPath, $grubText, $Utf8NoBom)
+            Update-AutoinstallGrubCfg $grubCfgPath
         }
 
         & $emit "Writing cloud-init autoinstall profile to $cidataDrive (CIDATA)..." 68
@@ -1301,17 +1679,50 @@ function Invoke-BuildAutoinstallUsb(
             [IO.File]::WriteAllText((Join-Path $seedOutDir 'auto-provision.env'), $autoEnvText, $Utf8NoBom)
         }
 
-        $readmeText = @"
-OSCAR Bare-Metal Ubuntu Server 24.04 LTS Offline Autoinstall USB
-================================================================
-Generated UTC: $([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))
+        if ($InstallProfile -eq 'desktop') {
+            $readmeText = @"
+OSCAR Bare-Metal Ubuntu Desktop 24.04 / 26.04 LTS Standalone Workstation USB
+============================================================================
+Generated UTC:   $([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))
+Install Profile: Ubuntu Desktop + Local Firefox (Standalone Workstation)
+Target Hostname: $HostVal
+Admin Username:  $UserVal
+Local Operator:  $OperatorUser (non-sudo/non-docker local browser user)
+
+How to Install on Bare-Metal Standalone Workstation PC:
+  1. Insert this USB drive into the target UEFI x86-64 PC (no internet needed).
+  2. Power on and select this USB drive from the UEFI One-Time Boot Menu.
+  3. Ubuntu Desktop LTS (ubuntu-desktop-minimal) installs automatically onto the
+     internal NVMe/SSD (100% LVM capacity, USB drives excluded, USB-NVMe quirks
+     and GNOME AC no-sleep policy enabled) and unpacks OSCAR into /srv/oscar/.
+  4. Remove this USB drive when prompted at the end of installation and press Enter.
+  5. Sign in as administrator '$UserVal' and double-click OSCAR-First-Boot-Setup
+     on the Desktop (or open a terminal and run: sudo oscar-wizard) to finish
+     offline host setup (Docker CE, OpenSSH, UFW, Firefox TLS trust) and initialize
+     or restore OSCAR.
+  6. For daily operations, sign in as non-privileged local operator '$OperatorUser'
+     and double-click the OSCAR Console desktop icon (local Firefox automatically
+     trusts OSCAR HTTPS via /etc/firefox/policies/policies.json).
+
+Hardware Power Tip for 1-4 TB M.2 NVMe USB Backup Enclosures:
+  High-capacity PCIe NVMe USB enclosures draw 6-8W inrush at spin-up. Connect them
+  via a mains-powered USB 3.2 Gen 2 hub/dock or a dedicated rear/15W USB-C port
+  rather than a 4.5W laptop USB-A port or a shared dual USB-C port next to another
+  USB-C dongle.
+"@
+        } else {
+            $readmeText = @"
+OSCAR Bare-Metal Ubuntu Server 24.04 / 26.04 LTS Offline Autoinstall USB
+========================================================================
+Generated UTC:   $([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))
+Install Profile: Ubuntu Server (Headless - Dedicated Portal)
 Target Hostname: $HostVal
 Admin Username:  $UserVal
 
 How to Install on Bare-Metal Server / Laptop:
   1. Insert this USB drive into the target UEFI x86-64 machine (no internet needed).
   2. Power on and select this USB drive from the UEFI One-Time Boot Menu.
-  3. Ubuntu Server 24.04 LTS installs automatically onto the internal NVMe/SSD
+  3. Ubuntu Server LTS installs automatically onto the internal NVMe/SSD
      (100% LVM capacity, USB drives excluded, USB-NVMe stability quirks enabled)
      and unpacks OSCAR into /srv/oscar/.
   4. Remove this USB drive when prompted at the end of installation and press Enter.
@@ -1325,6 +1736,7 @@ Hardware Power Tip for 1-4 TB M.2 NVMe USB Backup Enclosures:
   rather than a 4.5W laptop USB-A port or a shared dual USB-C port next to another
   USB-C dongle.
 "@
+        }
         [IO.File]::WriteAllText((Join-Path $mediaDrive 'README-BARE-METAL-INSTALL.txt'), ($readmeText -replace "`r`n", "`n"), $Utf8NoBom)
 
         & $emit 'Flushing volume caches to USB media...' 96
@@ -1357,7 +1769,11 @@ Hardware Power Tip for 1-4 TB M.2 NVMe USB Backup Enclosures:
                 -SeedDir $SeedDir `
                 -ExtraSeedFiles $ExtraSeedFiles `
                 -TargetDesc $usbSummary `
-                -BundledManuals $bundledManualNames.ToArray()
+                -BundledManuals $bundledManualNames.ToArray() `
+                -InstallProfile $InstallProfile `
+                -OperatorUser $OperatorUser `
+                -OperatorPasswordPlain $OperatorPasswordPlain `
+                -OperatorPasswordHashedOnly ([bool]($OperatorPassHash -and -not $OperatorPasswordPlain))
             & $emit "TECHNICIAN ONE-SHEET PDF (local only, NEVER stored on USB): $savedPdfPath" 99
         }
 
@@ -1370,15 +1786,22 @@ Hardware Power Tip for 1-4 TB M.2 NVMe USB Backup Enclosures:
     }
 }
 
-function Show-AutoinstallUsbGui([string]$InitialIso, [string]$InitialBundle, [string]$InitialHost, [string]$InitialUser, [string]$InitialLanesFile, [string]$InitialSeedDir) {
+function Show-AutoinstallUsbGui(
+    [string]$InitialIso,
+    [string]$InitialBundle,
+    [string]$InitialHost,
+    [string]$InitialUser,
+    [string]$InitialLanesFile,
+    [string]$InitialSeedDir,
+    [string]$InitialProfile = 'server',
+    [string]$InitialOperatorUser = 'oscarop'
+) {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     [System.Windows.Forms.Application]::EnableVisualStyles()
 
-    $defaultIso = if ($InitialIso) { $InitialIso } else {
-        $iso26 = Find-DefaultFile 'ubuntu-26.04*-live-server-amd64.iso'
-        if ($iso26) { $iso26 } else { Find-DefaultFile 'ubuntu-24.04*-live-server-amd64.iso' }
-    }
+    $startProfile = if ($InitialProfile -eq 'desktop') { 'desktop' } else { 'server' }
+    $defaultIso = if ($InitialIso) { $InitialIso } else { Find-DefaultUbuntuIso $startProfile }
     $defaultBundle = if ($InitialBundle) { $InitialBundle } else { Find-DefaultFile 'oscar-*-ubuntu-x86_64-offline-full.zip' }
     $defaultPubKey = ''
     $sshDir = Join-Path $HOME '.ssh'
@@ -1389,78 +1812,110 @@ function Show-AutoinstallUsbGui([string]$InitialIso, [string]$InitialBundle, [st
 
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'OSCAR Bare-Metal Ubuntu 24.04 / 26.04 LTS Offline Autoinstall USB Creator'
-    $form.ClientSize = New-Object System.Drawing.Size(760, 868)
+    $form.ClientSize = New-Object System.Drawing.Size(760, 944)
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
     $form.MaximizeBox = $false
     $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $workArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    if ($workArea.Height -lt 980) {
+        $form.AutoScroll = $true
+        $form.ClientSize = New-Object System.Drawing.Size(778, [Math]::Max(680, $workArea.Height - 60))
+    }
 
     $lblBanner = New-Object System.Windows.Forms.Label
     $lblBanner.Text = 'Build a UEFI Secure-Boot Ubuntu Server 24.04 / 26.04 LTS + Air-Gapped OSCAR Autoinstall USB Drive'
     $lblBanner.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
-    $lblBanner.Location = New-Object System.Drawing.Point(16, 12)
-    $lblBanner.Size = New-Object System.Drawing.Size(728, 24)
+    $lblBanner.Location = New-Object System.Drawing.Point(16, 10)
+    $lblBanner.Size = New-Object System.Drawing.Size(728, 22)
     $form.Controls.Add($lblBanner)
 
-    # 1. USB Drive Selection
+    # 1. Install Profile Selection
+    $lblProfile = New-Object System.Windows.Forms.Label
+    $lblProfile.Text = '1. Install Profile:'
+    $lblProfile.Location = New-Object System.Drawing.Point(16, 38)
+    $lblProfile.Size = New-Object System.Drawing.Size(728, 18)
+    $form.Controls.Add($lblProfile)
+
+    $cmbProfile = New-Object System.Windows.Forms.ComboBox
+    $cmbProfile.DropDownStyle = 'DropDownList'
+    $cmbProfile.Location = New-Object System.Drawing.Point(16, 58)
+    $cmbProfile.Size = New-Object System.Drawing.Size(728, 26)
+    [void]$cmbProfile.Items.Add('Ubuntu Server (Headless - Preferred for Dedicated Portals)')
+    [void]$cmbProfile.Items.Add('Ubuntu Desktop + Local Browser (Standalone Single-PC Workstation)')
+    $cmbProfile.SelectedIndex = if ($startProfile -eq 'desktop') { 1 } else { 0 }
+    $form.Controls.Add($cmbProfile)
+
+    $getSelectedProfile = {
+        if ($cmbProfile.SelectedIndex -eq 1) { return 'desktop' }
+        return 'server'
+    }
+
+    # 2. USB Drive Selection
     $lblUsb = New-Object System.Windows.Forms.Label
-    $lblUsb.Text = '1. Removable USB Drive (16+ GiB recommended; internal OS & OSCAR_BACKUP drives are hidden):'
-    $lblUsb.Location = New-Object System.Drawing.Point(16, 42)
-    $lblUsb.Size = New-Object System.Drawing.Size(620, 20)
+    $lblUsb.Text = '2. Removable USB Drive (16+ GiB recommended; internal OS & OSCAR_BACKUP drives are hidden):'
+    $lblUsb.Location = New-Object System.Drawing.Point(16, 90)
+    $lblUsb.Size = New-Object System.Drawing.Size(620, 18)
     $form.Controls.Add($lblUsb)
 
     $cmbUsb = New-Object System.Windows.Forms.ComboBox
     $cmbUsb.DropDownStyle = 'DropDownList'
-    $cmbUsb.Location = New-Object System.Drawing.Point(16, 64)
+    $cmbUsb.Location = New-Object System.Drawing.Point(16, 110)
     $cmbUsb.Size = New-Object System.Drawing.Size(610, 26)
     $form.Controls.Add($cmbUsb)
 
     $btnRefresh = New-Object System.Windows.Forms.Button
     $btnRefresh.Text = 'Refresh Drives'
-    $btnRefresh.Location = New-Object System.Drawing.Point(634, 63)
+    $btnRefresh.Location = New-Object System.Drawing.Point(634, 109)
     $btnRefresh.Size = New-Object System.Drawing.Size(110, 27)
     $form.Controls.Add($btnRefresh)
 
-    # 2. Source Files
+    # 3. Source Files
     $lblIso = New-Object System.Windows.Forms.Label
-    $lblIso.Text = '2. Ubuntu Server 24.04 Live ISO (ubuntu-24.04.x-live-server-amd64.iso):'
-    $lblIso.Location = New-Object System.Drawing.Point(16, 98)
-    $lblIso.Size = New-Object System.Drawing.Size(610, 20)
+    $lblIso.Text = '3. Ubuntu Server 24.04 / 26.04 LTS ISO (ubuntu-*-live-server-amd64.iso):'
+    $lblIso.Location = New-Object System.Drawing.Point(16, 142)
+    $lblIso.Size = New-Object System.Drawing.Size(610, 18)
     $form.Controls.Add($lblIso)
 
     $txtIso = New-Object System.Windows.Forms.TextBox
     $txtIso.Text = $defaultIso
-    $txtIso.Location = New-Object System.Drawing.Point(16, 120)
+    $txtIso.Location = New-Object System.Drawing.Point(16, 162)
     $txtIso.Size = New-Object System.Drawing.Size(610, 24)
     $form.Controls.Add($txtIso)
 
     $btnIso = New-Object System.Windows.Forms.Button
     $btnIso.Text = 'Browse...'
-    $btnIso.Location = New-Object System.Drawing.Point(634, 118)
+    $btnIso.Location = New-Object System.Drawing.Point(634, 160)
     $btnIso.Size = New-Object System.Drawing.Size(110, 26)
     $btnIso.Add_Click({
+        $prof = & $getSelectedProfile
         $dlg = New-Object System.Windows.Forms.OpenFileDialog
-        $dlg.Title = 'Select Ubuntu 24.04 Live Server ISO'
-        $dlg.Filter = 'Ubuntu Live Server ISO (*.iso)|*.iso|All Files (*.*)|*.*'
+        if ($prof -eq 'desktop') {
+            $dlg.Title = 'Select Ubuntu 24.04 / 26.04 Desktop LTS ISO'
+            $dlg.Filter = 'Ubuntu Desktop LTS ISO (*.iso)|*desktop*.iso;*.iso|All Files (*.*)|*.*'
+        } else {
+            $dlg.Title = 'Select Ubuntu 24.04 / 26.04 Live Server LTS ISO'
+            $dlg.Filter = 'Ubuntu Live Server ISO (*.iso)|*live-server*.iso;*.iso|All Files (*.*)|*.*'
+        }
         if ($dlg.ShowDialog() -eq 'OK') { $txtIso.Text = $dlg.FileName }
     })
     $form.Controls.Add($btnIso)
 
     $lblBundle = New-Object System.Windows.Forms.Label
-    $lblBundle.Text = '3. OSCAR Ubuntu Offline Full Archive (oscar-*-ubuntu-x86_64-offline-full.zip):'
-    $lblBundle.Location = New-Object System.Drawing.Point(16, 152)
-    $lblBundle.Size = New-Object System.Drawing.Size(610, 20)
+    $lblBundle.Text = '4. OSCAR Ubuntu Offline Full Archive (oscar-*-ubuntu-x86_64-offline-full.zip):'
+    $lblBundle.Location = New-Object System.Drawing.Point(16, 192)
+    $lblBundle.Size = New-Object System.Drawing.Size(610, 18)
     $form.Controls.Add($lblBundle)
 
     $txtBundle = New-Object System.Windows.Forms.TextBox
     $txtBundle.Text = $defaultBundle
-    $txtBundle.Location = New-Object System.Drawing.Point(16, 174)
+    $txtBundle.Location = New-Object System.Drawing.Point(16, 212)
     $txtBundle.Size = New-Object System.Drawing.Size(610, 24)
     $form.Controls.Add($txtBundle)
 
     $btnBundle = New-Object System.Windows.Forms.Button
     $btnBundle.Text = 'Browse...'
-    $btnBundle.Location = New-Object System.Drawing.Point(634, 172)
+    $btnBundle.Location = New-Object System.Drawing.Point(634, 210)
     $btnBundle.Size = New-Object System.Drawing.Size(110, 26)
     $btnBundle.Add_Click({
         $dlg = New-Object System.Windows.Forms.OpenFileDialog
@@ -1470,85 +1925,85 @@ function Show-AutoinstallUsbGui([string]$InitialIso, [string]$InitialBundle, [st
     })
     $form.Controls.Add($btnBundle)
 
-    # 3. Identity & Security GroupBox
+    # 5. Identity & Security GroupBox
     $grpSec = New-Object System.Windows.Forms.GroupBox
-    $grpSec.Text = '4. Target Server Identity & Hardening'
-    $grpSec.Location = New-Object System.Drawing.Point(16, 208)
-    $grpSec.Size = New-Object System.Drawing.Size(728, 224)
+    $grpSec.Text = '5. Target Server Identity & Hardening'
+    $grpSec.Location = New-Object System.Drawing.Point(16, 244)
+    $grpSec.Size = New-Object System.Drawing.Size(728, 254)
     $form.Controls.Add($grpSec)
 
     $lblHost = New-Object System.Windows.Forms.Label
     $lblHost.Text = 'Target Hostname:'
-    $lblHost.Location = New-Object System.Drawing.Point(14, 26)
+    $lblHost.Location = New-Object System.Drawing.Point(14, 24)
     $lblHost.Size = New-Object System.Drawing.Size(120, 20)
     $grpSec.Controls.Add($lblHost)
 
     $txtHost = New-Object System.Windows.Forms.TextBox
     $txtHost.Text = $InitialHost
-    $txtHost.Location = New-Object System.Drawing.Point(140, 23)
+    $txtHost.Location = New-Object System.Drawing.Point(140, 21)
     $txtHost.Size = New-Object System.Drawing.Size(200, 24)
     $grpSec.Controls.Add($txtHost)
 
     $lblUser = New-Object System.Windows.Forms.Label
     $lblUser.Text = 'Linux Admin User:'
-    $lblUser.Location = New-Object System.Drawing.Point(364, 26)
+    $lblUser.Location = New-Object System.Drawing.Point(364, 24)
     $lblUser.Size = New-Object System.Drawing.Size(125, 20)
     $grpSec.Controls.Add($lblUser)
 
     $txtUser = New-Object System.Windows.Forms.TextBox
     $txtUser.Text = $InitialUser
-    $txtUser.Location = New-Object System.Drawing.Point(495, 23)
+    $txtUser.Location = New-Object System.Drawing.Point(495, 21)
     $txtUser.Size = New-Object System.Drawing.Size(215, 24)
     $grpSec.Controls.Add($txtUser)
 
     $lblPw1 = New-Object System.Windows.Forms.Label
     $lblPw1.Text = 'Admin Password:'
-    $lblPw1.Location = New-Object System.Drawing.Point(14, 60)
+    $lblPw1.Location = New-Object System.Drawing.Point(14, 55)
     $lblPw1.Size = New-Object System.Drawing.Size(120, 20)
     $grpSec.Controls.Add($lblPw1)
 
     $txtPw1 = New-Object System.Windows.Forms.TextBox
     $txtPw1.UseSystemPasswordChar = $true
-    $txtPw1.Location = New-Object System.Drawing.Point(140, 57)
+    $txtPw1.Location = New-Object System.Drawing.Point(140, 52)
     $txtPw1.Size = New-Object System.Drawing.Size(200, 24)
     $grpSec.Controls.Add($txtPw1)
 
     $lblPw2 = New-Object System.Windows.Forms.Label
     $lblPw2.Text = 'Confirm Password:'
-    $lblPw2.Location = New-Object System.Drawing.Point(364, 60)
-    $lblPw2.Size = New-Object System.Drawing.Point(125, 20)
+    $lblPw2.Location = New-Object System.Drawing.Point(364, 55)
+    $lblPw2.Size = New-Object System.Drawing.Size(125, 20)
     $grpSec.Controls.Add($lblPw2)
 
     $txtPw2 = New-Object System.Windows.Forms.TextBox
     $txtPw2.UseSystemPasswordChar = $true
-    $txtPw2.Location = New-Object System.Drawing.Point(495, 57)
+    $txtPw2.Location = New-Object System.Drawing.Point(495, 52)
     $txtPw2.Size = New-Object System.Drawing.Size(215, 24)
     $grpSec.Controls.Add($txtPw2)
 
     $chkSudo = New-Object System.Windows.Forms.CheckBox
     $chkSudo.Text = 'Require password for sudo (recommended when setting an Admin Password)'
     $chkSudo.Checked = $true
-    $chkSudo.Location = New-Object System.Drawing.Point(14, 89)
+    $chkSudo.Location = New-Object System.Drawing.Point(14, 82)
     $chkSudo.Size = New-Object System.Drawing.Size(690, 22)
     $grpSec.Controls.Add($chkSudo)
 
     $chkLuks = New-Object System.Windows.Forms.CheckBox
     $chkLuks.Text = 'Enable LUKS2 Full-Disk Encryption (12+ chars):'
-    $chkLuks.Location = New-Object System.Drawing.Point(14, 118)
+    $chkLuks.Location = New-Object System.Drawing.Point(14, 110)
     $chkLuks.Size = New-Object System.Drawing.Size(326, 22)
     $grpSec.Controls.Add($chkLuks)
 
     $txtLuks1 = New-Object System.Windows.Forms.TextBox
     $txtLuks1.UseSystemPasswordChar = $true
     $txtLuks1.Enabled = $false
-    $txtLuks1.Location = New-Object System.Drawing.Point(346, 117)
+    $txtLuks1.Location = New-Object System.Drawing.Point(346, 109)
     $txtLuks1.Size = New-Object System.Drawing.Size(175, 24)
     $grpSec.Controls.Add($txtLuks1)
 
     $txtLuks2 = New-Object System.Windows.Forms.TextBox
     $txtLuks2.UseSystemPasswordChar = $true
     $txtLuks2.Enabled = $false
-    $txtLuks2.Location = New-Object System.Drawing.Point(535, 117)
+    $txtLuks2.Location = New-Object System.Drawing.Point(535, 109)
     $txtLuks2.Size = New-Object System.Drawing.Size(175, 24)
     $grpSec.Controls.Add($txtLuks2)
 
@@ -1559,19 +2014,19 @@ function Show-AutoinstallUsbGui([string]$InitialIso, [string]$InitialBundle, [st
 
     $lblSsh = New-Object System.Windows.Forms.Label
     $lblSsh.Text = 'SSH Key (.pub):'
-    $lblSsh.Location = New-Object System.Drawing.Point(14, 154)
+    $lblSsh.Location = New-Object System.Drawing.Point(14, 143)
     $lblSsh.Size = New-Object System.Drawing.Size(120, 20)
     $grpSec.Controls.Add($lblSsh)
 
     $txtSsh = New-Object System.Windows.Forms.TextBox
     $txtSsh.Text = $defaultPubKey
-    $txtSsh.Location = New-Object System.Drawing.Point(140, 151)
+    $txtSsh.Location = New-Object System.Drawing.Point(140, 140)
     $txtSsh.Size = New-Object System.Drawing.Size(465, 24)
     $grpSec.Controls.Add($txtSsh)
 
     $btnSsh = New-Object System.Windows.Forms.Button
     $btnSsh.Text = 'Browse...'
-    $btnSsh.Location = New-Object System.Drawing.Point(612, 149)
+    $btnSsh.Location = New-Object System.Drawing.Point(612, 138)
     $btnSsh.Size = New-Object System.Drawing.Size(98, 26)
     $btnSsh.Add_Click({
         $dlg = New-Object System.Windows.Forms.OpenFileDialog
@@ -1583,56 +2038,95 @@ function Show-AutoinstallUsbGui([string]$InitialIso, [string]$InitialBundle, [st
 
     $chkKeysOnly = New-Object System.Windows.Forms.CheckBox
     $chkKeysOnly.Text = 'Disable SSH password login (SSH keys only)'
-    $chkKeysOnly.Location = New-Object System.Drawing.Point(140, 180)
+    $chkKeysOnly.Location = New-Object System.Drawing.Point(140, 169)
     $chkKeysOnly.Size = New-Object System.Drawing.Size(340, 22)
     $grpSec.Controls.Add($chkKeysOnly)
 
-    # 5. Turnkey OSCAR Site Pre-Configuration (Fresh Install)
+    # Local Operator Desktop User row (enabled only in Desktop profile)
+    $lblOpUser = New-Object System.Windows.Forms.Label
+    $lblOpUser.Text = 'Local Operator User:'
+    $lblOpUser.Location = New-Object System.Drawing.Point(14, 200)
+    $lblOpUser.Size = New-Object System.Drawing.Size(124, 20)
+    $grpSec.Controls.Add($lblOpUser)
+
+    $txtOpUser = New-Object System.Windows.Forms.TextBox
+    $txtOpUser.Text = if ($InitialOperatorUser) { $InitialOperatorUser } else { 'oscarop' }
+    $txtOpUser.Location = New-Object System.Drawing.Point(140, 197)
+    $txtOpUser.Size = New-Object System.Drawing.Size(130, 24)
+    $grpSec.Controls.Add($txtOpUser)
+
+    $lblOpPw = New-Object System.Windows.Forms.Label
+    $lblOpPw.Text = 'Operator Pw (blank=auto):'
+    $lblOpPw.Location = New-Object System.Drawing.Point(280, 200)
+    $lblOpPw.Size = New-Object System.Drawing.Size(165, 20)
+    $grpSec.Controls.Add($lblOpPw)
+
+    $txtOpPw1 = New-Object System.Windows.Forms.TextBox
+    $txtOpPw1.UseSystemPasswordChar = $true
+    $txtOpPw1.Location = New-Object System.Drawing.Point(448, 197)
+    $txtOpPw1.Size = New-Object System.Drawing.Size(126, 24)
+    $grpSec.Controls.Add($txtOpPw1)
+
+    $txtOpPw2 = New-Object System.Windows.Forms.TextBox
+    $txtOpPw2.UseSystemPasswordChar = $true
+    $txtOpPw2.Location = New-Object System.Drawing.Point(584, 197)
+    $txtOpPw2.Size = New-Object System.Drawing.Size(126, 24)
+    $grpSec.Controls.Add($txtOpPw2)
+
+    $lblOpHint = New-Object System.Windows.Forms.Label
+    $lblOpHint.Text = 'Desktop profile only: non-sudo/non-docker local Firefox user (blank auto-generates onto One-Sheet PDF).'
+    $lblOpHint.Font = New-Object System.Drawing.Font('Segoe UI', 8)
+    $lblOpHint.ForeColor = [System.Drawing.Color]::DimGray
+    $lblOpHint.Location = New-Object System.Drawing.Point(140, 225)
+    $lblOpHint.Size = New-Object System.Drawing.Size(570, 18)
+    $grpSec.Controls.Add($lblOpHint)
+
+    # 6. Turnkey OSCAR Site Pre-Configuration (Fresh Install)
     $grpOscar = New-Object System.Windows.Forms.GroupBox
-    $grpOscar.Text = '5. Turnkey OSCAR Site Pre-Configuration (Optional - Fresh Install)'
-    $grpOscar.Location = New-Object System.Drawing.Point(16, 438)
-    $grpOscar.Size = New-Object System.Drawing.Size(728, 122)
+    $grpOscar.Text = '6. Turnkey OSCAR Site Pre-Configuration (Optional - Fresh Install)'
+    $grpOscar.Location = New-Object System.Drawing.Point(16, 506)
+    $grpOscar.Size = New-Object System.Drawing.Size(728, 118)
     $form.Controls.Add($grpOscar)
 
     $lblOPw1 = New-Object System.Windows.Forms.Label
     $lblOPw1.Text = 'OSCAR Web Password:'
-    $lblOPw1.Location = New-Object System.Drawing.Point(14, 26)
+    $lblOPw1.Location = New-Object System.Drawing.Point(14, 24)
     $lblOPw1.Size = New-Object System.Drawing.Size(124, 20)
     $grpOscar.Controls.Add($lblOPw1)
 
     $txtOPw1 = New-Object System.Windows.Forms.TextBox
     $txtOPw1.UseSystemPasswordChar = $true
-    $txtOPw1.Location = New-Object System.Drawing.Point(140, 23)
+    $txtOPw1.Location = New-Object System.Drawing.Point(140, 21)
     $txtOPw1.Size = New-Object System.Drawing.Size(200, 24)
     $grpOscar.Controls.Add($txtOPw1)
 
     $lblOPw2 = New-Object System.Windows.Forms.Label
     $lblOPw2.Text = 'Confirm (14+ chars):'
-    $lblOPw2.Location = New-Object System.Drawing.Point(364, 26)
+    $lblOPw2.Location = New-Object System.Drawing.Point(364, 24)
     $lblOPw2.Size = New-Object System.Drawing.Size(125, 20)
     $grpOscar.Controls.Add($lblOPw2)
 
     $txtOPw2 = New-Object System.Windows.Forms.TextBox
     $txtOPw2.UseSystemPasswordChar = $true
-    $txtOPw2.Location = New-Object System.Drawing.Point(495, 23)
+    $txtOPw2.Location = New-Object System.Drawing.Point(495, 21)
     $txtOPw2.Size = New-Object System.Drawing.Size(215, 24)
     $grpOscar.Controls.Add($txtOPw2)
 
     $lblLanes = New-Object System.Windows.Forms.Label
     $lblLanes.Text = 'Lanes CSV / JSON:'
-    $lblLanes.Location = New-Object System.Drawing.Point(14, 60)
+    $lblLanes.Location = New-Object System.Drawing.Point(14, 56)
     $lblLanes.Size = New-Object System.Drawing.Size(124, 20)
     $grpOscar.Controls.Add($lblLanes)
 
     $txtLanes = New-Object System.Windows.Forms.TextBox
     $txtLanes.Text = $InitialLanesFile
-    $txtLanes.Location = New-Object System.Drawing.Point(140, 57)
+    $txtLanes.Location = New-Object System.Drawing.Point(140, 53)
     $txtLanes.Size = New-Object System.Drawing.Size(465, 24)
     $grpOscar.Controls.Add($txtLanes)
 
     $btnLanes = New-Object System.Windows.Forms.Button
     $btnLanes.Text = 'Browse...'
-    $btnLanes.Location = New-Object System.Drawing.Point(612, 55)
+    $btnLanes.Location = New-Object System.Drawing.Point(612, 51)
     $btnLanes.Size = New-Object System.Drawing.Size(98, 26)
     $btnLanes.Add_Click({
         $dlg = New-Object System.Windows.Forms.OpenFileDialog
@@ -1645,7 +2139,7 @@ function Show-AutoinstallUsbGui([string]$InitialIso, [string]$InitialBundle, [st
     $chkAutoInit = New-Object System.Windows.Forms.CheckBox
     $chkAutoInit.Text = 'Auto-initialize OSCAR & pre-staged lanes on first boot (only add users & .pmtiles / diagram on site)'
     $chkAutoInit.Enabled = $false
-    $chkAutoInit.Location = New-Object System.Drawing.Point(14, 90)
+    $chkAutoInit.Location = New-Object System.Drawing.Point(14, 86)
     $chkAutoInit.Size = New-Object System.Drawing.Size(698, 22)
     $grpOscar.Controls.Add($chkAutoInit)
 
@@ -1662,22 +2156,22 @@ function Show-AutoinstallUsbGui([string]$InitialIso, [string]$InitialBundle, [st
     $txtOPw1.Add_TextChanged($syncAutoInitState)
     $txtBundle.Add_TextChanged($syncAutoInitState)
 
-    # 6. Optional Extra Seed Directory
+    # 7. Optional Extra Seed Directory
     $lblSeed = New-Object System.Windows.Forms.Label
-    $lblSeed.Text = '6. Optional Extra Seed Folder (site-network.env, *.pmtiles, backup-key.txt):'
-    $lblSeed.Location = New-Object System.Drawing.Point(16, 568)
-    $lblSeed.Size = New-Object System.Drawing.Size(610, 20)
+    $lblSeed.Text = '7. Optional Extra Seed Folder (site-network.env, *.pmtiles, backup-key.txt):'
+    $lblSeed.Location = New-Object System.Drawing.Point(16, 632)
+    $lblSeed.Size = New-Object System.Drawing.Size(610, 18)
     $form.Controls.Add($lblSeed)
 
     $txtSeed = New-Object System.Windows.Forms.TextBox
     $txtSeed.Text = $InitialSeedDir
-    $txtSeed.Location = New-Object System.Drawing.Point(16, 590)
+    $txtSeed.Location = New-Object System.Drawing.Point(16, 652)
     $txtSeed.Size = New-Object System.Drawing.Size(610, 24)
     $form.Controls.Add($txtSeed)
 
     $btnSeed = New-Object System.Windows.Forms.Button
     $btnSeed.Text = 'Browse...'
-    $btnSeed.Location = New-Object System.Drawing.Point(634, 588)
+    $btnSeed.Location = New-Object System.Drawing.Point(634, 650)
     $btnSeed.Size = New-Object System.Drawing.Size(110, 26)
     $btnSeed.Add_Click({
         $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
@@ -1686,23 +2180,23 @@ function Show-AutoinstallUsbGui([string]$InitialIso, [string]$InitialBundle, [st
     })
     $form.Controls.Add($btnSeed)
 
-    # 7. Printable Technician Handover One-Sheet PDF (Local Workstation Only)
+    # 8. Printable Technician Handover One-Sheet PDF (Local Workstation Only)
     $chkOneSheet = New-Object System.Windows.Forms.CheckBox
-    $chkOneSheet.Text = '7. Save printable Technician Handover One-Sheet PDF locally (NEVER written to USB):'
+    $chkOneSheet.Text = '8. Save printable Technician Handover One-Sheet PDF locally (NEVER written to USB):'
     $chkOneSheet.Checked = $true
-    $chkOneSheet.Location = New-Object System.Drawing.Point(16, 622)
-    $chkOneSheet.Size = New-Object System.Drawing.Size(610, 22)
+    $chkOneSheet.Location = New-Object System.Drawing.Point(16, 684)
+    $chkOneSheet.Size = New-Object System.Drawing.Size(610, 20)
     $form.Controls.Add($chkOneSheet)
 
     $txtOneSheet = New-Object System.Windows.Forms.TextBox
     $txtOneSheet.Text = Resolve-DefaultOneSheetPdfPath $InitialHost
-    $txtOneSheet.Location = New-Object System.Drawing.Point(16, 646)
+    $txtOneSheet.Location = New-Object System.Drawing.Point(16, 706)
     $txtOneSheet.Size = New-Object System.Drawing.Size(610, 24)
     $form.Controls.Add($txtOneSheet)
 
     $btnOneSheet = New-Object System.Windows.Forms.Button
     $btnOneSheet.Text = 'Save As...'
-    $btnOneSheet.Location = New-Object System.Drawing.Point(634, 644)
+    $btnOneSheet.Location = New-Object System.Drawing.Point(634, 704)
     $btnOneSheet.Size = New-Object System.Drawing.Size(110, 26)
     $btnOneSheet.Add_Click({
         $dlg = New-Object System.Windows.Forms.SaveFileDialog
@@ -1719,16 +2213,16 @@ function Show-AutoinstallUsbGui([string]$InitialIso, [string]$InitialBundle, [st
         $btnOneSheet.Enabled = $chkOneSheet.Checked
     })
 
-    # 8. Destructive Confirmation & Action Bar
+    # Destructive Confirmation & Action Bar
     $lblConfirm = New-Object System.Windows.Forms.Label
     $lblConfirm.Text = 'Type ERASE-USB to unlock:'
     $lblConfirm.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-    $lblConfirm.Location = New-Object System.Drawing.Point(16, 684)
+    $lblConfirm.Location = New-Object System.Drawing.Point(16, 744)
     $lblConfirm.Size = New-Object System.Drawing.Size(175, 22)
     $form.Controls.Add($lblConfirm)
 
     $txtConfirm = New-Object System.Windows.Forms.TextBox
-    $txtConfirm.Location = New-Object System.Drawing.Point(195, 682)
+    $txtConfirm.Location = New-Object System.Drawing.Point(195, 742)
     $txtConfirm.Size = New-Object System.Drawing.Size(130, 24)
     $form.Controls.Add($txtConfirm)
 
@@ -1736,13 +2230,13 @@ function Show-AutoinstallUsbGui([string]$InitialIso, [string]$InitialBundle, [st
     $btnBuild.Text = 'Create Bootable Autoinstall USB'
     $btnBuild.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
     $btnBuild.Enabled = $false
-    $btnBuild.Location = New-Object System.Drawing.Point(340, 678)
+    $btnBuild.Location = New-Object System.Drawing.Point(340, 738)
     $btnBuild.Size = New-Object System.Drawing.Size(286, 32)
     $form.Controls.Add($btnBuild)
 
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.Text = 'Close'
-    $btnClose.Location = New-Object System.Drawing.Point(634, 678)
+    $btnClose.Location = New-Object System.Drawing.Point(634, 738)
     $btnClose.Size = New-Object System.Drawing.Size(110, 32)
     $btnClose.Add_Click({ $form.Close() })
     $form.Controls.Add($btnClose)
@@ -1750,7 +2244,7 @@ function Show-AutoinstallUsbGui([string]$InitialIso, [string]$InitialBundle, [st
     $progressBar = New-Object System.Windows.Forms.ProgressBar
     $progressBar.Minimum = 0
     $progressBar.Maximum = 100
-    $progressBar.Location = New-Object System.Drawing.Point(16, 718)
+    $progressBar.Location = New-Object System.Drawing.Point(16, 778)
     $progressBar.Size = New-Object System.Drawing.Size(728, 18)
     $form.Controls.Add($progressBar)
 
@@ -1759,9 +2253,44 @@ function Show-AutoinstallUsbGui([string]$InitialIso, [string]$InitialBundle, [st
     $txtLog.ReadOnly = $true
     $txtLog.ScrollBars = 'Vertical'
     $txtLog.Font = New-Object System.Drawing.Font('Consolas', 8.5)
-    $txtLog.Location = New-Object System.Drawing.Point(16, 742)
-    $txtLog.Size = New-Object System.Drawing.Size(728, 112)
+    $txtLog.Location = New-Object System.Drawing.Point(16, 802)
+    $txtLog.Size = New-Object System.Drawing.Size(728, 128)
     $form.Controls.Add($txtLog)
+
+    $syncProfileState = {
+        $prof = & $getSelectedProfile
+        $isDesk = ($prof -eq 'desktop')
+        $lblOpUser.Enabled = $isDesk
+        $txtOpUser.Enabled = $isDesk
+        $lblOpPw.Enabled = $isDesk
+        $txtOpPw1.Enabled = $isDesk
+        $txtOpPw2.Enabled = $isDesk
+        $lblOpHint.Enabled = $isDesk
+        $curIso = $txtIso.Text.Trim()
+        if ($isDesk) {
+            $lblBanner.Text = 'Build a UEFI Secure-Boot Ubuntu Desktop 24.04 / 26.04 LTS Standalone Workstation + OSCAR USB Drive'
+            $lblUsb.Text = '2. Removable USB Drive (16+ GiB required for Desktop; internal OS & OSCAR_BACKUP drives are hidden):'
+            $lblIso.Text = '3. Ubuntu Desktop 24.04 / 26.04 LTS ISO (ubuntu-*-desktop-amd64.iso):'
+            $grpSec.Text = '5. Target Workstation Identity, Local Operator & Hardening'
+            if (-not $curIso -or $curIso -match 'live-server') {
+                $autoDesk = Find-DefaultUbuntuIso 'desktop'
+                if ($autoDesk) { $txtIso.Text = $autoDesk }
+                elseif ($curIso -match 'live-server') { $txtIso.Text = '' }
+            }
+        } else {
+            $lblBanner.Text = 'Build a UEFI Secure-Boot Ubuntu Server 24.04 / 26.04 LTS + Air-Gapped OSCAR Autoinstall USB Drive'
+            $lblUsb.Text = '2. Removable USB Drive (16+ GiB recommended; internal OS & OSCAR_BACKUP drives are hidden):'
+            $lblIso.Text = '3. Ubuntu Server 24.04 / 26.04 LTS ISO (ubuntu-*-live-server-amd64.iso):'
+            $grpSec.Text = '5. Target Server Identity & Hardening'
+            if (-not $curIso -or ($curIso -match 'desktop' -and $curIso -notmatch 'live-server')) {
+                $autoSrv = Find-DefaultUbuntuIso 'server'
+                if ($autoSrv) { $txtIso.Text = $autoSrv }
+                elseif ($curIso -match 'desktop' -and $curIso -notmatch 'live-server') { $txtIso.Text = '' }
+            }
+        }
+    }
+    $cmbProfile.Add_SelectedIndexChanged($syncProfileState)
+    & $syncProfileState
 
     $script:guiDiskList = @()
     $refreshUsbList = {
@@ -1787,9 +2316,31 @@ function Show-AutoinstallUsbGui([string]$InitialIso, [string]$InitialBundle, [st
     $btnBuild.Add_Click({
         if ($script:guiDiskList.Count -eq 0 -or $cmbUsb.SelectedIndex -lt 0) { return }
         $chosenDisk = $script:guiDiskList[$cmbUsb.SelectedIndex]
+        $selectedProfile = & $getSelectedProfile
         if ($txtPw1.Text -cne $txtPw2.Text) {
             [System.Windows.Forms.MessageBox]::Show('Admin passwords do not match.', 'Validation Error', 'OK', 'Warning') | Out-Null
             return
+        }
+        $opUserVal = $txtOpUser.Text.Trim()
+        $opPwHashVal = ''
+        $opPwPlainVal = ''
+        if ($selectedProfile -eq 'desktop') {
+            if (-not (Test-ValidLinuxUsername $opUserVal)) {
+                [System.Windows.Forms.MessageBox]::Show("Invalid Local Operator Username '$opUserVal' (use lowercase letters, digits, underscore, or hyphen).", 'Validation Error', 'OK', 'Warning') | Out-Null
+                return
+            }
+            if ($opUserVal -eq 'root' -or $opUserVal -eq $txtUser.Text.Trim()) {
+                [System.Windows.Forms.MessageBox]::Show("Local Operator Username '$opUserVal' must differ from 'root' and Linux Admin User '$($txtUser.Text.Trim())'.", 'Validation Error', 'OK', 'Warning') | Out-Null
+                return
+            }
+            if ($txtOpPw1.Text -cne $txtOpPw2.Text) {
+                [System.Windows.Forms.MessageBox]::Show('Local Operator passwords do not match.', 'Validation Error', 'OK', 'Warning') | Out-Null
+                return
+            }
+            if ($txtOpPw1.Text) {
+                $opPwHashVal = [OscarSha512Crypt]::Crypt($txtOpPw1.Text, '')
+                $opPwPlainVal = $txtOpPw1.Text
+            }
         }
         if ($chkLuks.Checked) {
             if ($txtLuks1.Text.Length -lt 12) {
@@ -1864,7 +2415,11 @@ function Show-AutoinstallUsbGui([string]$InitialIso, [string]$InitialBundle, [st
                 -ExtraSeedFiles @() `
                 -OneSheetPdfOutPath $txtOneSheet.Text.Trim('" ') `
                 -SkipOneSheetPdf (-not $chkOneSheet.Checked) `
-                -Logger $guiLogger
+                -Logger $guiLogger `
+                -InstallProfile $selectedProfile `
+                -OperatorUser $opUserVal `
+                -OperatorPassHash $opPwHashVal `
+                -OperatorPasswordPlain $opPwPlainVal
             $txtConfirm.Text = ''
             if ($savedPdf -and (Test-Path -LiteralPath $savedPdf -PathType Leaf)) {
                 $openChoice = [System.Windows.Forms.MessageBox]::Show(
@@ -1903,11 +2458,25 @@ if ($TestOscarPbkdf2Only) {
     exit 0
 }
 
+if ($PatchGrubCfgOnly) {
+    Update-AutoinstallGrubCfg $PatchGrubCfgOnly
+    Write-Host "Patched autoinstall GRUB configuration at $PatchGrubCfgOnly"
+    exit 0
+}
+
 if (-not (Test-ValidHostname $Hostname)) {
     throw "Invalid -Hostname '$Hostname' (use letters, digits, and hyphens)."
 }
 if (-not (Test-ValidLinuxUsername $Username)) {
     throw "Invalid Linux -Username '$Username' (use lowercase letters, digits, underscore, or hyphen)."
+}
+if ($InstallProfile -eq 'desktop') {
+    if (-not (Test-ValidLinuxUsername $OperatorUser)) {
+        throw "Invalid Local Operator -OperatorUser '$OperatorUser' (use lowercase letters, digits, underscore, or hyphen)."
+    }
+    if ($OperatorUser -eq 'root' -or $OperatorUser -eq $Username) {
+        throw "Local Operator -OperatorUser '$OperatorUser' must differ from 'root' and Linux Admin -Username '$Username'."
+    }
 }
 
 $resolvedSshKeys = New-Object System.Collections.Generic.List[string]
@@ -1927,6 +2496,20 @@ if ($PasswordFile) {
     $PasswordHash = [OscarSha512Crypt]::Crypt($plainFromFile, '')
     if (-not $NoOneSheetPdf) { $linuxPwForSheet = $plainFromFile }
     $plainFromFile = ''
+}
+
+$operatorPwForSheet = ''
+if ($OperatorPasswordFile) {
+    if (-not (Test-Path -LiteralPath $OperatorPasswordFile -PathType Leaf)) {
+        throw "Operator password file not found: $OperatorPasswordFile"
+    }
+    $opPlainFromFile = ([IO.File]::ReadAllLines($OperatorPasswordFile)[0]).TrimEnd([char[]]@([char]13, [char]10))
+    if (-not $opPlainFromFile) {
+        throw "Operator password file is empty: $OperatorPasswordFile"
+    }
+    $OperatorPasswordHash = [OscarSha512Crypt]::Crypt($opPlainFromFile, '')
+    if (-not $NoOneSheetPdf) { $operatorPwForSheet = $opPlainFromFile }
+    $opPlainFromFile = ''
 }
 
 $luksPassphrase = ''
@@ -2002,8 +2585,12 @@ if ($RenderOneSheetPdfOnly) {
         -SeedDir $SeedDirectory `
         -ExtraSeedFiles $SeedFile `
         -TargetDesc 'Preview / Dry-Run' `
-        -BundledManuals @()
-    $linuxPwForSheet = ''; $oscarWebPwForSheet = ''; $luksPassphrase = ''
+        -BundledManuals @() `
+        -InstallProfile $InstallProfile `
+        -OperatorUser $OperatorUser `
+        -OperatorPasswordPlain $operatorPwForSheet `
+        -OperatorPasswordHashedOnly ([bool]($OperatorPasswordHash -and -not $operatorPwForSheet))
+    $linuxPwForSheet = ''; $operatorPwForSheet = ''; $oscarWebPwForSheet = ''; $luksPassphrase = ''
     Write-Host "Rendered Technician Handover One-Sheet PDF to $savedPreview"
     exit 0
 }
@@ -2018,7 +2605,12 @@ if ($RenderUserDataOnly) {
         $PasswordHash = [OscarSha512Crypt]::Crypt($generatedRenderPw, '')
         $generatedRenderPw = ''
     }
-    $rendered = Build-CustomUserData $TemplateUserData $Hostname $Username $PasswordHash $luksPassphrase ([bool]$RequireSudoPassword) ([bool]$SshKeysOnly) $resolvedSshKeys.ToArray()
+    if ($InstallProfile -eq 'desktop' -and -not $OperatorPasswordHash) {
+        $generatedRenderOpPw = New-RandomUsbPassword 20
+        $OperatorPasswordHash = [OscarSha512Crypt]::Crypt($generatedRenderOpPw, '')
+        $generatedRenderOpPw = ''
+    }
+    $rendered = Build-CustomUserData $TemplateUserData $Hostname $Username $PasswordHash $luksPassphrase ([bool]$RequireSudoPassword) ([bool]$SshKeysOnly) $resolvedSshKeys.ToArray() $InstallProfile $OperatorUser $OperatorPasswordHash
     [IO.File]::WriteAllText([IO.Path]::GetFullPath($RenderUserDataOnly), $rendered, $Utf8NoBom)
     Write-Host "Rendered cloud-init autoinstall user-data to $RenderUserDataOnly"
     exit 0
@@ -2046,18 +2638,30 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 }
 
 if ($Gui -and -not $Tui) {
-    Show-AutoinstallUsbGui $IsoPath $OfflineBundlePath $Hostname $Username $LanesFile $SeedDirectory
+    Show-AutoinstallUsbGui $IsoPath $OfflineBundlePath $Hostname $Username $LanesFile $SeedDirectory $InstallProfile $OperatorUser
     exit 0
 }
 
 $isInteractiveWizard = ($Tui -or ($ConfirmToken -cne 'ERASE-USB' -and ($DiskNumber -lt 0 -or -not $IsoPath)))
+
+if ($isInteractiveWizard -and -not $PSBoundParameters.ContainsKey('InstallProfile')) {
+    Write-Host "`n=== OSCAR Bare-Metal Ubuntu 24.04 / 26.04 LTS Autoinstall USB Wizard ===" -ForegroundColor Cyan
+    Write-Host "`nSelect Install Profile:" -ForegroundColor Cyan
+    Write-Host '  [1] Ubuntu Server (Headless - Preferred for Dedicated Portals) [default]'
+    Write-Host '  [2] Ubuntu Desktop + Local Browser (Standalone Single-PC Workstation)'
+    $replyProf = (Read-Host 'Install profile [1-2] (Enter for 1)').Trim()
+    if ($replyProf -eq '2' -or $replyProf -match '^desktop$') {
+        $InstallProfile = 'desktop'
+    } elseif ($replyProf -and $replyProf -ne '1' -and $replyProf -notmatch '^server$') {
+        throw "Invalid install profile selection '$replyProf' (enter 1 or 2)."
+    }
+}
 
 $candidates = @(Get-CandidateUsbDisks)
 if ($DiskNumber -lt 0) {
     if ($candidates.Count -eq 0) {
         throw 'No safe removable USB drives (>= 8 GiB) detected. Plug in an external USB drive and try again.'
     }
-    Write-Host "`n=== OSCAR Bare-Metal Ubuntu 24.04 Autoinstall USB Wizard ===" -ForegroundColor Cyan
     Write-Host "`nCandidate External USB Drives:" -ForegroundColor Cyan
     for ($i = 0; $i -lt $candidates.Count; $i++) {
         $c = $candidates[$i]
@@ -2077,9 +2681,9 @@ if (-not $selectedCandidate) {
 }
 
 if (-not $IsoPath) {
-    $defaultIso = Find-DefaultFile 'ubuntu-26.04*-live-server-amd64.iso'
-    if (-not $defaultIso) { $defaultIso = Find-DefaultFile 'ubuntu-24.04*-live-server-amd64.iso' }
-    $promptIso = if ($defaultIso) { "Path to ubuntu-26.04.x/24.04.x-live-server-amd64.iso [$defaultIso]" } else { 'Path to ubuntu-26.04.x/24.04.x-live-server-amd64.iso' }
+    $defaultIso = Find-DefaultUbuntuIso $InstallProfile
+    $isoPatternHint = if ($InstallProfile -eq 'desktop') { 'ubuntu-26.04.x/24.04.x-desktop-amd64.iso' } else { 'ubuntu-26.04.x/24.04.x-live-server-amd64.iso' }
+    $promptIso = if ($defaultIso) { "Path to $isoPatternHint [$defaultIso]" } else { "Path to $isoPatternHint" }
     $replyIso = Read-Host $promptIso
     $IsoPath = if ($replyIso) { $replyIso.Trim('"') } else { $defaultIso }
 }
@@ -2099,7 +2703,7 @@ if (-not $OfflineBundlePath -and $isInteractiveWizard) {
 
 if ($isInteractiveWizard) {
     if (-not $PSBoundParameters.ContainsKey('Hostname')) {
-        $replyHost = Read-Host "Target server hostname [$Hostname]"
+        $replyHost = Read-Host "Target hostname [$Hostname]"
         if ($replyHost) { $Hostname = $replyHost.Trim() }
     }
     if (-not $PSBoundParameters.ContainsKey('Username')) {
@@ -2107,7 +2711,7 @@ if ($isInteractiveWizard) {
         if ($replyUser) { $Username = $replyUser.Trim() }
     }
     if (-not $PasswordHash) {
-        $secPw1 = Read-Host "Set Linux password for '$Username' (Enter to keep bootstrap password)" -AsSecureString
+        $secPw1 = Read-Host "Set Linux password for '$Username' (Enter to auto-generate onto One-Sheet PDF)" -AsSecureString
         $plainPw1 = ConvertFrom-SecureStringPlain $secPw1
         if ($plainPw1) {
             $secPw2 = Read-Host "Confirm Linux password for '$Username'" -AsSecureString
@@ -2126,8 +2730,34 @@ if ($isInteractiveWizard) {
             }
         }
     }
+    if ($InstallProfile -eq 'desktop') {
+        if (-not $PSBoundParameters.ContainsKey('OperatorUser')) {
+            $replyOpUser = Read-Host "Local operator desktop username (non-sudo/non-docker) [$OperatorUser]"
+            if ($replyOpUser) { $OperatorUser = $replyOpUser.Trim() }
+        }
+        if (-not (Test-ValidLinuxUsername $OperatorUser)) {
+            throw "Invalid Local Operator Username '$OperatorUser' (use lowercase letters, digits, underscore, or hyphen)."
+        }
+        if ($OperatorUser -eq 'root' -or $OperatorUser -eq $Username) {
+            throw "Local Operator Username '$OperatorUser' must differ from 'root' and Linux Admin Username '$Username'."
+        }
+        if (-not $OperatorPasswordHash) {
+            $secOp1 = Read-Host "Set local operator password for '$OperatorUser' (Enter to auto-generate onto One-Sheet PDF)" -AsSecureString
+            $plainOp1 = ConvertFrom-SecureStringPlain $secOp1
+            if ($plainOp1) {
+                $secOp2 = Read-Host "Confirm local operator password for '$OperatorUser'" -AsSecureString
+                $plainOp2 = ConvertFrom-SecureStringPlain $secOp2
+                if ($plainOp1 -cne $plainOp2) {
+                    throw 'Local operator passwords did not match.'
+                }
+                $OperatorPasswordHash = [OscarSha512Crypt]::Crypt($plainOp1, '')
+                if (-not $NoOneSheetPdf) { $operatorPwForSheet = $plainOp1 }
+                $plainOp1 = ''; $plainOp2 = ''
+            }
+        }
+    }
     if (-not $luksPassphrase) {
-        $replyLuks = Read-Host 'Enable LUKS2 full-disk encryption on the target server? [y/N]'
+        $replyLuks = Read-Host 'Enable LUKS2 full-disk encryption on the target machine? [y/N]'
         if ($replyLuks -match '^[Yy]') {
             $secL1 = Read-Host 'Enter LUKS2 passphrase (12+ characters)' -AsSecureString
             $plainL1 = ConvertFrom-SecureStringPlain $secL1
@@ -2213,6 +2843,13 @@ if (-not $PasswordHash) {
     Write-Warning "No custom password supplied for '$Username'; generated a unique random per-USB initial password (recorded on the Technician Handover One-Sheet PDF). Rotate it via 'passwd $Username' after first boot."
     $generatedCliPw = ''
 }
+if ($InstallProfile -eq 'desktop' -and -not $OperatorPasswordHash) {
+    $generatedCliOpPw = New-RandomUsbPassword 20
+    $OperatorPasswordHash = [OscarSha512Crypt]::Crypt($generatedCliOpPw, '')
+    if (-not $NoOneSheetPdf) { $operatorPwForSheet = $generatedCliOpPw }
+    Write-Warning "No custom password supplied for local operator '$OperatorUser'; generated a unique random per-USB initial password (recorded on the Technician Handover One-Sheet PDF)."
+    $generatedCliOpPw = ''
+}
 
 $savedCliPdf = Invoke-BuildAutoinstallUsb `
     -TargetDiskNumber $DiskNumber `
@@ -2234,8 +2871,12 @@ $savedCliPdf = Invoke-BuildAutoinstallUsb `
     -ExtraSeedFiles $SeedFile `
     -OneSheetPdfOutPath $OneSheetPdfPath `
     -SkipOneSheetPdf ([bool]$NoOneSheetPdf) `
-    -Logger $null
-$linuxPwForSheet = ''; $oscarWebPwForSheet = ''; $luksPassphrase = ''
+    -Logger $null `
+    -InstallProfile $InstallProfile `
+    -OperatorUser $OperatorUser `
+    -OperatorPassHash $OperatorPasswordHash `
+    -OperatorPasswordPlain $operatorPwForSheet
+$linuxPwForSheet = ''; $operatorPwForSheet = ''; $oscarWebPwForSheet = ''; $luksPassphrase = ''
 if ($savedCliPdf -and (Test-Path -LiteralPath $savedCliPdf -PathType Leaf)) {
     Write-Host "Print this Technician Handover One-Sheet PDF for site handover and securely delete the digital copy afterwards: $savedCliPdf" -ForegroundColor Yellow
 }

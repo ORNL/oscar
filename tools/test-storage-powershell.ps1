@@ -121,6 +121,68 @@ try {
     Assert-True ($hardenedText.Contains('"StrongBareMetalLuks!2026"')) 'Hardened rendered user-data did not inject LUKS2 full-disk encryption passphrase.'
     Assert-True ($hardenedText -match 'password:\s*"\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}"') 'Hardened rendered user-data did not inject a valid SHA-512 ($6$) password hash from -PasswordFile.'
 
+    # Verify Standalone Ubuntu Desktop + Local Firefox Workstation autoinstall profile & GRUB patcher
+    $opPassFixture = Join-Path $temporaryRoot 'operator-password.txt'
+    [IO.File]::WriteAllText($opPassFixture, "LocalOpPass!2026`r`n")
+    $desktopUserData = Join-Path $temporaryRoot 'rendered-user-data-desktop'
+    & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+        -File $autoinstallUsbScript `
+        -InstallProfile 'desktop' `
+        -Hostname 'workstation-01' `
+        -Username 'siteadmin' `
+        -PasswordFile $adminPassFixture `
+        -OperatorUser 'oscarop' `
+        -OperatorPasswordFile $opPassFixture `
+        -SshKeyFile $sshPubFixture `
+        -RenderUserDataOnly $desktopUserData | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) 'create-autoinstall-usb.ps1 desktop -RenderUserDataOnly exited non-zero.'
+    $desktopBytes = [IO.File]::ReadAllBytes($desktopUserData)
+    Assert-True (-not ($desktopBytes -contains [byte]13)) 'Desktop rendered cloud-init user-data must use pure LF line endings (no CR).'
+    $desktopText = [IO.File]::ReadAllText($desktopUserData)
+    Assert-True ($desktopText.Contains('id: ubuntu-desktop-minimal') -and -not $desktopText.Contains('id: ubuntu-server')) 'Desktop rendered user-data did not switch source id to ubuntu-desktop-minimal.'
+    Assert-True ($desktopText.Contains('renderer: NetworkManager')) 'Desktop rendered user-data is missing NetworkManager renderer.'
+    Assert-True ($desktopText.Contains('install-server: false') -and -not $desktopText.Contains('install-server: true')) 'Desktop rendered user-data did not set ssh.install-server: false.'
+    Assert-True ($desktopText.Contains('/etc/oscar/install-profile')) 'Desktop rendered user-data is missing /etc/oscar/install-profile marker.'
+    Assert-True ($desktopText.Contains('useradd -m -s /bin/bash -c "OSCAR Local Operator" "oscarop"')) 'Desktop rendered user-data did not create non-privileged oscarop user.'
+    Assert-True ($desktopText -match 'oscarop:\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}') 'Desktop rendered user-data did not embed SHA-512 hash for oscarop via chpasswd -e.'
+    Assert-True (-not ($desktopText -match 'usermod[^\n]*oscarop|oscarop[^\n]*(sudo|docker|adm)|NOPASSWD:[^\n]*oscarop')) 'Desktop rendered user-data must never grant sudo, adm, or docker privileges to oscarop.'
+    Assert-True ($desktopText.Contains('/home/siteadmin/.ssh/authorized_keys')) 'Desktop rendered user-data did not install admin SSH authorized_keys.'
+    Assert-True ($desktopText.Contains('/usr/local/bin/oscar-open-console')) 'Desktop rendered user-data is missing oscar-open-console launcher.'
+    Assert-True ($desktopText.Contains('/usr/share/applications/oscar-console.desktop') -and $desktopText.Contains('/etc/skel/Desktop/OSCAR-Console.desktop') -and $desktopText.Contains('/home/oscarop/Desktop/OSCAR-Console.desktop') -and $desktopText.Contains('/home/siteadmin/Desktop/OSCAR-First-Boot-Setup.desktop')) 'Desktop rendered user-data is missing required desktop launcher files.'
+    Assert-True ($desktopText.Contains('/etc/dconf/profile/user') -and $desktopText.Contains('/etc/dconf/db/local.d/00-oscar-workstation') -and $desktopText.Contains("sleep-inactive-ac-type='nothing'") -and $desktopText.Contains('sleep-inactive-ac-timeout=0')) 'Desktop rendered user-data is missing GNOME AC no-sleep dconf policy.'
+    Assert-True ($desktopText.Contains('/etc/firefox/policies/policies.json') -and $desktopText.Contains('"OverrideFirstRunPage": ""') -and $desktopText.Contains('"DontCheckDefaultBrowser": true') -and $desktopText.Contains('"ManagedBookmarks"')) 'Desktop rendered user-data is missing baseline Firefox policies.json.'
+
+    $desktopSameUserOut = Join-Path $temporaryRoot 'rendered-user-data-desktop-collide'
+    $desktopCollideProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', $autoinstallUsbScript,
+        '-InstallProfile', 'desktop',
+        '-OperatorUser', 'oscaradmin',
+        '-RenderUserDataOnly', $desktopSameUserOut) -Wait -PassThru -WindowStyle Hidden
+    Assert-True ($desktopCollideProc.ExitCode -ne 0 -and -not (Test-Path -LiteralPath $desktopSameUserOut)) 'create-autoinstall-usb.ps1 -InstallProfile desktop accepted -OperatorUser colliding with Linux admin oscaradmin.'
+
+    $serverGrubPath = Join-Path $temporaryRoot 'server-grub.cfg'
+    $desktopGrubPath = Join-Path $temporaryRoot 'desktop-grub.cfg'
+    [IO.File]::WriteAllText($serverGrubPath, "set timeout=30`nmenuentry `"Ubuntu Server`" {`n    linux /casper/vmlinuz ---`n    initrd /casper/initrd`n}`nmenuentry `"HWE`" {`n    linux /casper/hwe-vmlinuz ---`n}`n", (New-Object Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText($desktopGrubPath, "set timeout=30`nmenuentry `"Try or Install Ubuntu`" {`n    linux /casper/vmlinuz quiet splash ---`n    initrd /casper/initrd`n}`n", (New-Object Text.UTF8Encoding($false)))
+    foreach ($gp in @($serverGrubPath, $desktopGrubPath)) {
+        & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+            -File $autoinstallUsbScript -PatchGrubCfgOnly $gp | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) "create-autoinstall-usb.ps1 -PatchGrubCfgOnly failed on $gp."
+    }
+    $serverGrubOnce = [IO.File]::ReadAllText($serverGrubPath)
+    $desktopGrubOnce = [IO.File]::ReadAllText($desktopGrubPath)
+    Assert-True ($serverGrubOnce.Contains('set timeout=5') -and -not $serverGrubOnce.Contains('set timeout=30')) 'Server grub.cfg timeout was not updated to 5.'
+    Assert-True ($serverGrubOnce.Contains('linux /casper/vmlinuz autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u') -and $serverGrubOnce.Contains('linux /casper/hwe-vmlinuz autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u')) 'Server grub.cfg kernel lines were not patched with autoinstall ds=nocloud and USB quirks.'
+    Assert-True ($desktopGrubOnce.Contains('set timeout=5') -and $desktopGrubOnce.Contains('linux /casper/vmlinuz quiet splash autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u') -and $desktopGrubOnce.Contains('usbcore.quirks=0bda:9210:k')) 'Desktop grub.cfg quiet splash line was not patched with autoinstall ds=nocloud and USB quirks.'
+    foreach ($gp in @($serverGrubPath, $desktopGrubPath)) {
+        & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+            -File $autoinstallUsbScript -PatchGrubCfgOnly $gp | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) "Second idempotent -PatchGrubCfgOnly run failed on $gp."
+    }
+    Assert-True (([IO.File]::ReadAllText($serverGrubPath)) -ceq $serverGrubOnce) 'Server grub.cfg patching is not idempotent.'
+    Assert-True (([IO.File]::ReadAllText($desktopGrubPath)) -ceq $desktopGrubOnce) 'Desktop grub.cfg patching is not idempotent.'
+
     $resetCliRejectProcess = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
         '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
         '-File', $setupScript, '-Command', 'reset-admin-password', '-Password', 'LeakedCliPassword!2026') -Wait -PassThru -WindowStyle Hidden
@@ -1827,6 +1889,38 @@ public static class OscarLongPathTestHelper {
         'NEVER written to the USB drive',
         'FIELD DEPLOYMENT SIGN-OFF')) {
         Assert-True ($pdfLatin1.Contains($expectedPdfToken)) "Generated Windows One-Sheet PDF is missing expected token: $expectedPdfToken"
+    }
+
+    # Verify Desktop Standalone Workstation Technician Handover One-Sheet PDF rendering
+    $pdfDeskIsoFile = Join-Path $pdfTestDir 'ubuntu-24.04.5-desktop-amd64.iso'
+    $pdfOpPwFile = Join-Path $pdfTestDir 'op-pw.txt'
+    $pdfDeskOutFile = Join-Path $pdfTestDir 'handover-onesheet-desktop.pdf'
+    [IO.File]::WriteAllText($pdfDeskIsoFile, "mock-desktop-iso`n", $Utf8NoBom)
+    [IO.File]::WriteAllText($pdfOpPwFile, "OpDesk(Pass)\2026!`n", $Utf8NoBom)
+    & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+        -File $autoinstallUsbScript `
+        -InstallProfile 'desktop' `
+        -OperatorUser 'oscarop' `
+        -OperatorPasswordFile $pdfOpPwFile `
+        -IsoPath $pdfDeskIsoFile `
+        -OfflineBundlePath $pdfBundleFile `
+        -Hostname 'workstation-01' `
+        -Username 'siteadmin' `
+        -PasswordFile $pdfLinuxPwFile `
+        -RenderOneSheetPdfOnly $pdfDeskOutFile | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) "create-autoinstall-usb.ps1 desktop -RenderOneSheetPdfOnly failed with exit code $LASTEXITCODE."
+    Assert-True (Test-Path -LiteralPath $pdfDeskOutFile -PathType Leaf) 'Desktop Technician Handover One-Sheet PDF was not created.'
+    $pdfDeskLatin1 = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($pdfDeskOutFile))
+    Assert-True ($pdfDeskLatin1.StartsWith("%PDF-1.4`n") -and $pdfDeskLatin1.Contains("xref`n") -and $pdfDeskLatin1.Contains("startxref`n") -and $pdfDeskLatin1.EndsWith("%%EOF`n")) 'Generated Desktop Windows One-Sheet PDF is missing valid PDF 1.4 structure.'
+    foreach ($expectedDeskPdfToken in @(
+        'Ubuntu Desktop + Local Firefox \(Standalone Workstation\)',
+        'workstation-01',
+        'oscarop',
+        'OpDesk\(Pass\)\\2026!',
+        'Local Firefox auto-trusts OSCAR TLS',
+        'NEVER written to the USB drive',
+        'FIELD DEPLOYMENT SIGN-OFF')) {
+        Assert-True ($pdfDeskLatin1.Contains($expectedDeskPdfToken)) "Generated Desktop Windows One-Sheet PDF is missing expected token: $expectedDeskPdfToken"
     }
 
     # Verify ten-year scale hardening in compose.yaml and Windows USB backup / host-check scripts.
