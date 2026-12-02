@@ -1807,6 +1807,25 @@ if [ -f /var/lib/postgresql/PG_VERSION ]; then
     printf 'LEGACY_FLAT_LAYOUT'
     exit 0
 fi
+# Check interrupted side-by-side upgrade rollback directories BEFORE accepting
+# any single numbered cluster directory (a crash after initdb leaves BOTH
+# .oscar-rollback-<old> and <new>/docker/PG_VERSION present).
+for rb_dir in /var/lib/postgresql/.oscar-rollback-[0-9]*; do
+    [ -e "$rb_dir" ] || continue
+    rb_name=${rb_dir#/var/lib/postgresql/.oscar-rollback-}
+    rb_ver_file="$rb_dir/docker/PG_VERSION"
+    if [ ! -f "$rb_ver_file" ]; then
+        printf 'INTERRUPTED_UPGRADE_INCOMPLETE:%s' "$rb_name"
+        exit 0
+    fi
+    rb_major=$(tr -d '[:space:]' <"$rb_ver_file")
+    if [ "$rb_name" != "$rb_major" ]; then
+        printf 'MISMATCH:.oscar-rollback-%s:%s' "$rb_name" "$rb_major"
+        exit 0
+    fi
+    printf 'INTERRUPTED_UPGRADE:%s' "$rb_major"
+    exit 0
+done
 found=''
 count=0
 for ver_file in /var/lib/postgresql/[0-9]*/docker/PG_VERSION; do
@@ -1825,13 +1844,6 @@ if [ "$count" -gt 1 ]; then
     printf 'MULTIPLE_CLUSTERS'
 elif [ "$count" -eq 1 ]; then
     printf '%s' "$found"
-else
-    for rb in /var/lib/postgresql/.oscar-rollback-[0-9]*/docker/PG_VERSION; do
-        [ -f "$rb" ] || continue
-        rb_major=$(tr -d '[:space:]' <"$rb")
-        printf 'INTERRUPTED_UPGRADE:%s' "$rb_major"
-        exit 0
-    done
 fi
 '@
     $out = @(Get-DockerShellInputOutput $probe @(
@@ -1960,6 +1972,14 @@ function Invoke-PostgresMajorUpgradeIfNeeded {
     $clusterMajor = Get-PostgresVolumeMajorVersion $pgImage 'oscar_postgres_data'
     if ($clusterMajor -ceq 'LEGACY_FLAT_LAYOUT') {
         Fail "PostgreSQL data volume uses a pre-4.0 flat layout (/var/lib/postgresql/PG_VERSION). OSCAR 4.0.0+ requires a clean install ('oscar.bat init') using the native versioned PGDATA layout (/var/lib/postgresql/<major>/docker)."
+    }
+    if ($clusterMajor -like 'INTERRUPTED_UPGRADE:*') {
+        $rbMajor = $clusterMajor.Substring('INTERRUPTED_UPGRADE:'.Length)
+        Fail "PostgreSQL data volume (oscar_postgres_data) contains an interrupted major-version upgrade rollback directory (/var/lib/postgresql/.oscar-rollback-$rbMajor). Refusing to start or continue automatically. Inspect oscar_postgres_data, remove any incomplete numbered cluster directory (do not assume it matches PG $targetMajor), move /var/lib/postgresql/.oscar-rollback-$rbMajor back to /var/lib/postgresql/$rbMajor, and retry upgrade - or restore from a verified backup."
+    }
+    if ($clusterMajor -like 'INTERRUPTED_UPGRADE_INCOMPLETE:*') {
+        $rbName = $clusterMajor.Substring('INTERRUPTED_UPGRADE_INCOMPLETE:'.Length)
+        Fail "PostgreSQL data volume (oscar_postgres_data) contains an incomplete rollback directory (/var/lib/postgresql/.oscar-rollback-$rbName without docker/PG_VERSION). Refusing to start or upgrade until inspected or restored from a verified backup."
     }
     if (-not $clusterMajor) {
         Write-Host "PostgreSQL data volume is uninitialized; target PostgreSQL $targetMajor will initialize on startup."

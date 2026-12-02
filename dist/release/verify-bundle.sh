@@ -28,13 +28,13 @@ atomic_replace_receipt() {
 }
 is_reserved_runtime_path() {
     local candidate=$1
-    [[ $candidate =~ ^(SHA256SUMS|\.bundle-verified|\.bundle-verified\.tmp\.[A-Za-z0-9._-]+|\.env|\.oscar-init-state|\.oscar-init-state\.tmp\.[A-Za-z0-9._-]+|secrets/((oscar-admin-password|oscar-db-password|postgres-bootstrap-password|backup-key)\.txt|release-signing-pubkey\.pem)|tls/server\.(crt|key)|pre-restore-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}/(\.env|secrets/((oscar-admin-password|oscar-db-password|postgres-bootstrap-password|backup-key)\.txt|release-signing-pubkey\.pem)|tls/server\.(crt|key)))$ ]]
+    [[ $candidate =~ ^(SHA256SUMS|\.bundle-verified|\.bundle-verified\.tmp\.[A-Za-z0-9._-]+|\.env|\.oscar-init-state|\.oscar-init-state\.tmp\.[A-Za-z0-9._-]+|secrets/((oscar-admin-password|oscar-db-password|postgres-bootstrap-password|backup-key)\.txt|release-signing-pubkey\.pem)|tls/server\.(crt|key)|ups/(status\.json|\.status\.json\.tmp\.[A-Za-z0-9._-]+)|pre-restore-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}/(\.env|secrets/((oscar-admin-password|oscar-db-password|postgres-bootstrap-password|backup-key)\.txt|release-signing-pubkey\.pem)|tls/server\.(crt|key)))$ ]]
 }
 is_reserved_manifest_path() {
     local lowered
     lowered=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
     case $lowered in
-        secrets/*|tls/*|pre-restore-*/*) return 0 ;;
+        secrets/*|tls/*|ups/*|pre-restore-*/*) return 0 ;;
     esac
     is_reserved_runtime_path "$lowered"
 }
@@ -46,8 +46,11 @@ assert_no_symlink_components "$script_dir"
 # files that happen to be authenticated. This is essential because setup may
 # execute bundled installers with administrator privileges.
 inventory_scratch=$(mktemp -d "${TMPDIR:-/tmp}/oscar-bundle-inventory.XXXXXX")
-cleanup_inventory() { rm -rf -- "$inventory_scratch"; }
-trap cleanup_inventory EXIT HUP INT TERM
+cleanup_inventory() { local rc=$?; set +e; trap '' HUP INT TERM; rm -rf -- "$inventory_scratch"; return "$rc"; }
+trap cleanup_inventory EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 declared="$inventory_scratch/declared"
 actual="$inventory_scratch/actual"
 : >"$declared"
@@ -98,8 +101,11 @@ fi
 cleanup_inventory
 trap - EXIT HUP INT TERM
 temporary_receipt=$(mktemp "$script_dir/.bundle-verified.tmp.XXXXXX")
-cleanup_receipt() { rm -f -- "$temporary_receipt"; }
-trap cleanup_receipt EXIT HUP INT TERM
+cleanup_receipt() { local rc=$?; set +e; trap '' HUP INT TERM; rm -f -- "$temporary_receipt"; return "$rc"; }
+trap cleanup_receipt EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 printf '%s\n' "$manifest_hash" >"$temporary_receipt"
 chmod 0644 "$temporary_receipt"
 sync_receipt_path "$temporary_receipt"

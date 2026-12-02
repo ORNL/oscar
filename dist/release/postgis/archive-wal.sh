@@ -45,8 +45,17 @@ fi
 
 umask 077
 partial=$(mktemp "$archive_root/.$wal_name.partial.XXXXXX")
-cleanup() { rm -f -- "$partial"; }
-trap cleanup EXIT HUP INT TERM
+cleanup() {
+    _rc=$?
+    set +e
+    trap '' HUP INT TERM
+    rm -f -- "$partial"
+    return "$_rc"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Flush the complete temporary inode before publishing it. A same-filesystem
 # hard-link creates the final name atomically and fails if that name already

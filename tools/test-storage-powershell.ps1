@@ -2008,6 +2008,40 @@ public static class OscarLongPathTestHelper {
     Assert-True ($rotIdx -ge 0 -and $rawKeyIdx -gt $rotIdx -and $rmStateIdx -gt $rawKeyIdx) `
         'oscar-remote-access.ps1 rotate-key must reject an empty key file before removing $stateDir.'
 
+    # Regression checks for interrupted PG major upgrade probe & Windows oscar-usb-backup.ps1 hardening
+    $pgProbeStart = $storageSource.IndexOf('function Get-PostgresVolumeMajorVersion', [StringComparison]::Ordinal)
+    $pgProbeEnd = $storageSource.IndexOf('function Find-LocalPostgresImageForMajor', $pgProbeStart, [StringComparison]::Ordinal)
+    Assert-True ($pgProbeStart -ge 0 -and $pgProbeEnd -gt $pgProbeStart) 'Could not locate Get-PostgresVolumeMajorVersion in oscar-storage.ps1.'
+    $pgProbeSrc = $storageSource.Substring($pgProbeStart, $pgProbeEnd - $pgProbeStart)
+    $rbProbeIdx = $pgProbeSrc.IndexOf('for rb_dir in /var/lib/postgresql/.oscar-rollback-[0-9]*', [StringComparison]::Ordinal)
+    $countEq1Idx = $pgProbeSrc.IndexOf('elif [ "$count" -eq 1 ]', [StringComparison]::Ordinal)
+    Assert-True ($rbProbeIdx -ge 0 -and $countEq1Idx -gt $rbProbeIdx -and
+        $pgProbeSrc.Contains('INTERRUPTED_UPGRADE_INCOMPLETE:') -and
+        $pgProbeSrc.Contains('MISMATCH:.oscar-rollback-')) `
+        'Windows Get-PostgresVolumeMajorVersion must check .oscar-rollback-* before count -eq 1 and validate rollback PG_VERSION.'
+    Assert-True ($storageSource.Contains("if (`$clusterMajor -like 'INTERRUPTED_UPGRADE:*')")) `
+        'Windows Invoke-PostgresMajorUpgradeIfNeeded must fail closed on INTERRUPTED_UPGRADE:*.'
+
+    $usbBackupPs1 = Join-Path $repoRoot 'dist\release\oscar-usb-backup.ps1'
+    $usbBackupSrc = [IO.File]::ReadAllText($usbBackupPs1)
+    Assert-True (-not $usbBackupSrc.Contains('cmd.exe')) 'oscar-usb-backup.ps1 must not invoke cmd.exe /c.'
+    $tarFmtStart = $usbBackupSrc.IndexOf('function Format-TarDirectoryArg', [StringComparison]::Ordinal)
+    $tarFmtEnd = $usbBackupSrc.IndexOf('function Assert-SafeOperatorPath', $tarFmtStart, [StringComparison]::Ordinal)
+    $safePathEnd = $usbBackupSrc.IndexOf('function Initialize-BinaryPipeHelper', $tarFmtEnd, [StringComparison]::Ordinal)
+    Assert-True ($tarFmtStart -ge 0 -and $tarFmtEnd -gt $tarFmtStart -and $safePathEnd -gt $tarFmtEnd) `
+        'Could not isolate Format-TarDirectoryArg / Assert-SafeOperatorPath in oscar-usb-backup.ps1.'
+    $usbHelpersDef = $usbBackupSrc.Substring($tarFmtStart, $safePathEnd - $tarFmtStart)
+    & {
+        function Fail([string]$Message) { throw $Message }
+        Invoke-Expression $usbHelpersDef
+        Assert-True ((Format-TarDirectoryArg 'R:\') -ceq 'R:\.') 'Format-TarDirectoryArg did not normalize drive root R:\ to R:\..'
+        Assert-True ((Format-TarDirectoryArg 'D:\OSCAR-Backup\') -ceq 'D:\OSCAR-Backup\.') 'Format-TarDirectoryArg did not normalize trailing backslash.'
+        Assert-True ((Format-TarDirectoryArg 'D:\OSCAR-Backup') -ceq 'D:\OSCAR-Backup\.') 'Format-TarDirectoryArg did not append \. to normal path.'
+        $ctrlRejected = $false
+        try { Assert-SafeOperatorPath "C:\safe`npath" '-Path' | Out-Null } catch { $ctrlRejected = $_.Exception.Message.Contains('control characters') }
+        Assert-True $ctrlRejected 'Assert-SafeOperatorPath must reject control characters.'
+    }
+
     Write-Host 'OSCAR Windows PowerShell 5.1 storage safety tests passed.' -ForegroundColor Green
 } finally {
     Remove-Item Env:OSCAR_STORAGE_TEST_MODE -ErrorAction SilentlyContinue

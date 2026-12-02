@@ -28,9 +28,9 @@ public static class OscarVerifyBundleNative {
 '@
 }
 function Test-ReservedBundleRuntimePath([string]$RelativePath, [switch]$IgnoreCase) {
-    $exactPattern = '^(?:SHA256SUMS|\.bundle-verified|\.bundle-verified\.tmp\.[A-Za-z0-9._-]+|\.env|\.oscar-init-state|\.oscar-init-state\.tmp\.[A-Za-z0-9._-]+|secrets/(?:(?:oscar-admin-password|oscar-db-password|postgres-bootstrap-password|backup-key)\.txt|release-signing-pubkey\.pem)|tls/server\.(?:crt|key)|pre-restore-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}/(?:\.env|secrets/(?:(?:oscar-admin-password|oscar-db-password|postgres-bootstrap-password|backup-key)\.txt|release-signing-pubkey\.pem)|tls/server\.(?:crt|key)))$'
+    $exactPattern = '^(?:SHA256SUMS|\.bundle-verified|\.bundle-verified\.tmp\.[A-Za-z0-9._-]+|\.env|\.oscar-init-state|\.oscar-init-state\.tmp\.[A-Za-z0-9._-]+|secrets/(?:(?:oscar-admin-password|oscar-db-password|postgres-bootstrap-password|backup-key)\.txt|release-signing-pubkey\.pem)|tls/server\.(?:crt|key)|ups/(?:status\.json|\.status\.json\.tmp\.[A-Za-z0-9._-]+)|pre-restore-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}/(?:\.env|secrets/(?:(?:oscar-admin-password|oscar-db-password|postgres-bootstrap-password|backup-key)\.txt|release-signing-pubkey\.pem)|tls/server\.(?:crt|key)))$'
     if ($IgnoreCase) {
-        if ($RelativePath -imatch '^(?:secrets|tls|pre-restore-[^/]+)/') { return $true }
+        if ($RelativePath -imatch '^(?:secrets|tls|ups|pre-restore-[^/]+)/') { return $true }
         return ($RelativePath -imatch $exactPattern)
     }
     return ($RelativePath -cmatch $exactPattern)

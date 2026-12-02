@@ -387,6 +387,7 @@ for (const relativePath of [
     'docs/CARGO_UFF_INTEGRATION.md',
     'docs/TRAINING_SANDBOX_GUIDE.md',
     'docs/LANE_WEBRELAY_GUIDE.md',
+    'docs/UPS_MONITORING_GUIDE.md',
     'docs/RPM_EDGE_PROXY_GUIDE.md',
     'docs/CUSTOM_WIDGET_DASHBOARDS_GUIDE.md',
     'docs/VEHICLE_OCR_GUIDE.md',

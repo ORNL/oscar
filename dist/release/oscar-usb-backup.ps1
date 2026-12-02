@@ -38,6 +38,267 @@ function Assert-Administrator {
     }
 }
 
+function Format-TarDirectoryArg([string]$Directory) {
+    if ([string]::IsNullOrWhiteSpace($Directory)) {
+        Fail 'tar.exe -C directory argument must not be empty.'
+    }
+    if ($Directory -match '[\x00-\x1F]') {
+        Fail 'tar.exe -C directory argument must not contain control characters.'
+    }
+    $trimmed = $Directory.TrimEnd('\')
+    if ([string]::IsNullOrEmpty($trimmed)) {
+        Fail "Invalid tar.exe -C directory path: $Directory"
+    }
+    # Appending '\.' ensures drive roots (R:\ -> R:\.) and trailing-backslash paths
+    # never terminate with a backslash that Microsoft CRT CommandLineToArgvW would
+    # interpret as escaping a closing quote.
+    return ($trimmed + '\.')
+}
+
+function Assert-SafeOperatorPath([string]$PathValue, [string]$OptionName) {
+    if ([string]::IsNullOrWhiteSpace($PathValue)) {
+        Fail "$OptionName must not be empty."
+    }
+    if ($PathValue -match '[\x00-\x1F]') {
+        Fail "$OptionName must not contain control characters."
+    }
+    $full = [System.IO.Path]::GetFullPath($PathValue)
+    $rootPart = [System.IO.Path]::GetPathRoot($full)
+    $current = $rootPart
+    foreach ($part in @($full.Substring($rootPart.Length) -split '[\\/]' | Where-Object { $_ })) {
+        $current = Join-Path $current $part
+        $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+        if (-not $item) { break }
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            Fail "$OptionName must not traverse or target a reparse point / symbolic link: $current"
+        }
+    }
+    return $full
+}
+
+function Initialize-BinaryPipeHelper {
+    if ('OscarUsbBinaryPipe' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+
+public static class OscarUsbBinaryPipe {
+    public sealed class ProcessResult {
+        public int ExitCode { get; set; }
+        public string StdOut { get; set; }
+        public string StdErr { get; set; }
+    }
+
+    public static string QuoteArg(string value) {
+        if (string.IsNullOrEmpty(value)) return "\"\"";
+        bool needsQuote = false;
+        for (int i = 0; i < value.Length; i++) {
+            char c = value[i];
+            if (char.IsWhiteSpace(c) || c == '"') { needsQuote = true; break; }
+        }
+        if (!needsQuote) return value;
+        var sb = new StringBuilder();
+        sb.Append('"');
+        int bs = 0;
+        for (int i = 0; i < value.Length; i++) {
+            char c = value[i];
+            if (c == '\\') {
+                bs++;
+            } else if (c == '"') {
+                sb.Append('\\', bs * 2 + 1);
+                sb.Append('"');
+                bs = 0;
+            } else {
+                if (bs > 0) { sb.Append('\\', bs); bs = 0; }
+                sb.Append(c);
+            }
+        }
+        if (bs > 0) sb.Append('\\', bs * 2);
+        sb.Append('"');
+        return sb.ToString();
+    }
+
+    public static string JoinArgs(string[] args) {
+        if (args == null || args.Length == 0) return "";
+        var parts = new string[args.Length];
+        for (int i = 0; i < args.Length; i++) parts[i] = QuoteArg(args[i]);
+        return string.Join(" ", parts);
+    }
+
+    private static Thread StartStreamCopy(Stream src, Stream dst, bool closeDst, List<Exception> errors) {
+        var t = new Thread(() => {
+            try {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = src.Read(buf, 0, buf.Length)) > 0) {
+                    dst.Write(buf, 0, n);
+                }
+                dst.Flush();
+            } catch (Exception ex) {
+                lock (errors) { errors.Add(ex); }
+            } finally {
+                if (closeDst) { try { dst.Close(); } catch {} }
+            }
+        });
+        t.IsBackground = true;
+        t.Start();
+        return t;
+    }
+
+    public static ProcessResult RunFileToProcess(string inputFile, string fileName, string[] args, bool captureStdout, bool suppressStderr) {
+        var psi = new ProcessStartInfo {
+            FileName = fileName,
+            Arguments = JoinArgs(args),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = captureStdout,
+            RedirectStandardError = suppressStderr
+        };
+        var errors = new List<Exception>();
+        using (var proc = Process.Start(psi))
+        using (var fs = File.OpenRead(inputFile))
+        using (var stdoutMs = captureStdout ? new MemoryStream() : null)
+        using (var stderrMs = suppressStderr ? new MemoryStream() : null) {
+            Thread tOut = captureStdout ? StartStreamCopy(proc.StandardOutput.BaseStream, stdoutMs, false, errors) : null;
+            Thread tErr = suppressStderr ? StartStreamCopy(proc.StandardError.BaseStream, stderrMs, false, errors) : null;
+            Thread tIn = StartStreamCopy(fs, proc.StandardInput.BaseStream, true, errors);
+            tIn.Join();
+            if (tOut != null) tOut.Join();
+            if (tErr != null) tErr.Join();
+            proc.WaitForExit();
+            return new ProcessResult {
+                ExitCode = proc.ExitCode,
+                StdOut = stdoutMs != null ? Encoding.UTF8.GetString(stdoutMs.ToArray()) : "",
+                StdErr = stderrMs != null ? Encoding.UTF8.GetString(stderrMs.ToArray()) : ""
+            };
+        }
+    }
+
+    public static ProcessResult RunBytesToProcess(byte[] inputBytes, string fileName, string[] args, bool captureStdout, bool suppressStderr) {
+        var psi = new ProcessStartInfo {
+            FileName = fileName,
+            Arguments = JoinArgs(args),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = captureStdout,
+            RedirectStandardError = suppressStderr
+        };
+        var errors = new List<Exception>();
+        using (var proc = Process.Start(psi))
+        using (var msIn = new MemoryStream(inputBytes ?? new byte[0]))
+        using (var stdoutMs = captureStdout ? new MemoryStream() : null)
+        using (var stderrMs = suppressStderr ? new MemoryStream() : null) {
+            Thread tOut = captureStdout ? StartStreamCopy(proc.StandardOutput.BaseStream, stdoutMs, false, errors) : null;
+            Thread tErr = suppressStderr ? StartStreamCopy(proc.StandardError.BaseStream, stderrMs, false, errors) : null;
+            Thread tIn = StartStreamCopy(msIn, proc.StandardInput.BaseStream, true, errors);
+            tIn.Join();
+            if (tOut != null) tOut.Join();
+            if (tErr != null) tErr.Join();
+            proc.WaitForExit();
+            return new ProcessResult {
+                ExitCode = proc.ExitCode,
+                StdOut = stdoutMs != null ? Encoding.UTF8.GetString(stdoutMs.ToArray()) : "",
+                StdErr = stderrMs != null ? Encoding.UTF8.GetString(stderrMs.ToArray()) : ""
+            };
+        }
+    }
+
+    public static int RunProcessToFile(string fileName, string[] args, string outputFile) {
+        var psi = new ProcessStartInfo {
+            FileName = fileName,
+            Arguments = JoinArgs(args),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true
+        };
+        var errors = new List<Exception>();
+        using (var proc = Process.Start(psi))
+        using (var fs = File.Create(outputFile)) {
+            Thread tOut = StartStreamCopy(proc.StandardOutput.BaseStream, fs, false, errors);
+            tOut.Join();
+            proc.WaitForExit();
+            if (errors.Count > 0) throw errors[0];
+            return proc.ExitCode;
+        }
+    }
+
+    public static int[] RunPipeline(string[] fileNames, string[][] argVectors) {
+        if (fileNames == null || argVectors == null || fileNames.Length != argVectors.Length || fileNames.Length < 2) {
+            throw new ArgumentException("Pipeline requires at least two stages.");
+        }
+        int n = fileNames.Length;
+        var procs = new Process[n];
+        var pumps = new List<Thread>();
+        var errors = new List<Exception>();
+        try {
+            for (int i = 0; i < n; i++) {
+                var psi = new ProcessStartInfo {
+                    FileName = fileNames[i],
+                    Arguments = JoinArgs(argVectors[i]),
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = (i > 0),
+                    RedirectStandardOutput = (i < n - 1)
+                };
+                procs[i] = Process.Start(psi);
+            }
+            for (int i = 0; i < n - 1; i++) {
+                pumps.Add(StartStreamCopy(procs[i].StandardOutput.BaseStream, procs[i + 1].StandardInput.BaseStream, true, errors));
+            }
+            foreach (var t in pumps) t.Join();
+            var codes = new int[n];
+            for (int i = 0; i < n; i++) {
+                procs[i].WaitForExit();
+                codes[i] = procs[i].ExitCode;
+            }
+            return codes;
+        } finally {
+            for (int i = 0; i < n; i++) {
+                if (procs[i] != null) {
+                    try { if (!procs[i].HasExited) procs[i].Kill(); } catch {}
+                    procs[i].Dispose();
+                }
+            }
+        }
+    }
+}
+'@
+}
+
+function Invoke-FileToProcess([string]$InputFile, [string]$FileName, [string[]]$Arguments, [switch]$CaptureStdout, [switch]$SuppressStderr) {
+    Initialize-BinaryPipeHelper
+    return [OscarUsbBinaryPipe]::RunFileToProcess($InputFile, $FileName, $Arguments, [bool]$CaptureStdout, [bool]$SuppressStderr)
+}
+
+function Invoke-BytesToProcess([byte[]]$InputBytes, [string]$FileName, [string[]]$Arguments, [switch]$CaptureStdout, [switch]$SuppressStderr) {
+    Initialize-BinaryPipeHelper
+    return [OscarUsbBinaryPipe]::RunBytesToProcess($InputBytes, $FileName, $Arguments, [bool]$CaptureStdout, [bool]$SuppressStderr)
+}
+
+function Invoke-ProcessToFile([string]$FileName, [string[]]$Arguments, [string]$OutputFile) {
+    Initialize-BinaryPipeHelper
+    return [OscarUsbBinaryPipe]::RunProcessToFile($FileName, $Arguments, $OutputFile)
+}
+
+function Invoke-ProcessPipeline([string[]]$FileNames, [object[]]$ArgVectors) {
+    Initialize-BinaryPipeHelper
+    $typedVectors = New-Object 'string[][]' $ArgVectors.Count
+    for ($k = 0; $k -lt $ArgVectors.Count; $k++) {
+        $typedVectors[$k] = [string[]]@($ArgVectors[$k] | ForEach-Object { [string]$_ })
+    }
+    $codes = [OscarUsbBinaryPipe]::RunPipeline($FileNames, $typedVectors)
+    foreach ($c in $codes) {
+        if ($c -ne 0) { return $c }
+    }
+    return 0
+}
+
 function Get-FileSha256Lower([string]$FilePath) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $FilePath).Hash.ToLowerInvariant()
 }
@@ -387,10 +648,11 @@ function Invoke-PrepareDrive([string[]]$Tokens) {
         }
         $targetRoot = "${dl}:\"
     } elseif (-not [string]::IsNullOrWhiteSpace($pathOnly)) {
-        if (-not (Test-Path -LiteralPath $pathOnly)) {
-            New-Item -ItemType Directory -Path $pathOnly -Force | Out-Null
+        $targetRoot = Assert-SafeOperatorPath $pathOnly '-Path'
+        if (-not (Test-Path -LiteralPath $targetRoot)) {
+            New-Item -ItemType Directory -Path $targetRoot -Force | Out-Null
         }
-        $targetRoot = [System.IO.Path]::GetFullPath($pathOnly)
+        $targetRoot = Assert-SafeOperatorPath $targetRoot '-Path'
     } else {
         Fail 'Specify either -DriveLetter R [-Format -Confirm FORMAT] or -Path D:\OSCAR-USB-Backup.'
     }
@@ -419,8 +681,20 @@ function Invoke-PrepareDrive([string[]]$Tokens) {
 
     Ensure-BackupKey | Out-Null
     $ver = Get-OscarVersion
-    & cmd.exe /c "`"$TarExe`" -C `"$ScriptRoot`" -cf - oscar-usb-backup-engine.sh | docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine -i --network none --read-only --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m --user 0:0 --entrypoint sh oscar:$ver -eu -c `"mkdir -p /tmp/in /tmp/h && tar -C /tmp/in -xf - && bash /tmp/in/oscar-usb-backup-engine.sh write-helpers /tmp/h && tar -C /tmp/h -cf - .`" | `"$TarExe`" -C `"$targetRoot`" -xf -"
-    if ($LASTEXITCODE -ne 0) { Fail 'Failed writing laptop helper scripts onto USB backup drive.' }
+    $helperRc = Invoke-ProcessPipeline @($TarExe, 'docker', $TarExe) @(
+        @('-C', (Format-TarDirectoryArg $ScriptRoot), '-cf', '-', 'oscar-usb-backup-engine.sh'),
+        @(
+            'run', '--rm',
+            '--label', 'com.docker.compose.project=oscar-usb-backup',
+            '--label', 'com.docker.compose.service=usb-backup-engine',
+            '-i', '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges',
+            '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
+            '--user', '0:0', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c',
+            'mkdir -p /tmp/in /tmp/h && tar -C /tmp/in -xf - && bash /tmp/in/oscar-usb-backup-engine.sh write-helpers /tmp/h && tar -C /tmp/h -cf - .'
+        ),
+        @('-C', (Format-TarDirectoryArg $targetRoot), '-xf', '-')
+    )
+    if ($helperRc -ne 0) { Fail 'Failed writing laptop helper scripts onto USB backup drive.' }
 
     Save-UsbConfig $targetRoot $mode $interval $driveLetter $diskNum
     Configure-ScheduledTask $mode $interval
@@ -582,8 +856,17 @@ function Invoke-Sync([string[]]$Tokens) {
             if ([string]::IsNullOrWhiteSpace($pgCid)) { Fail 'PostgreSQL container must be running to capture an online backup.' }
 
             $pgPassFile = Join-Path $ScriptRoot 'secrets\postgres-bootstrap-password.txt'
-            $metaLine = ([string](& cmd.exe /c "type `"$pgPassFile`" | docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine -i --network `"container:$pgCid`" --read-only --cap-drop ALL --security-opt no-new-privileges --user 999:999 --entrypoint sh $pgImg -eu -c `"PGPASSWORD=`$(cat) psql -h 127.0.0.1 -p 5432 -U oscar_bootstrap -d gis -tA -c 'SELECT pg_current_wal_lsn()::text, gen_random_uuid()::text, pg_database_size(current_database())::text;'`"")).Trim()
-            if ($LASTEXITCODE -ne 0 -or -not $metaLine.Contains('|')) { Fail 'Failed querying PostgreSQL LSN.' }
+            $metaRes = Invoke-FileToProcess $pgPassFile 'docker' @(
+                'run', '--rm',
+                '--label', 'com.docker.compose.project=oscar-usb-backup',
+                '--label', 'com.docker.compose.service=usb-backup-engine',
+                '-i', '--network', "container:$pgCid", '--read-only', '--cap-drop', 'ALL',
+                '--security-opt', 'no-new-privileges', '--user', '999:999', '--entrypoint', 'sh',
+                $pgImg, '-eu', '-c',
+                "IFS= read -r PGPASSWORD || true; export PGPASSWORD; exec psql -h 127.0.0.1 -p 5432 -U oscar_bootstrap -d gis -tA -c 'SELECT pg_current_wal_lsn()::text, gen_random_uuid()::text, pg_database_size(current_database())::text;'"
+            ) -CaptureStdout
+            $metaLine = $metaRes.StdOut.Trim()
+            if ($metaRes.ExitCode -ne 0 -or -not $metaLine.Contains('|')) { Fail 'Failed querying PostgreSQL LSN.' }
             $parts = $metaLine.Split('|')
             $lsn = $parts[0]; $epochId = $parts[1]
             $pgDbBytes = 0L
@@ -638,8 +921,17 @@ function Invoke-Sync([string[]]$Tokens) {
                 & docker volume create $pgStageVol | Out-Null
                 & docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --user 0:0 --entrypoint sh `
                     --volume "${pgStageVol}:/pgbackup" $pgImg -eu -c 'rm -rf /pgbackup/* && chown 999:999 /pgbackup && chmod 0700 /pgbackup'
-                & cmd.exe /c "type `"$pgPassFile`" | docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine -i --network `"container:$pgCid`" --read-only --cap-drop ALL --cpus=1 --cpu-shares=128 --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev --user 999:999 --entrypoint sh -v ${pgStageVol}:/pgbackup $pgImg -eu -c `"PGPASSWORD=`$(cat) exec pg_basebackup --pgdata=/pgbackup -h 127.0.0.1 -p 5432 -U oscar_bootstrap --format=plain --wal-method=stream --checkpoint=fast`""
-                if ($LASTEXITCODE -ne 0) { Fail 'Online pg_basebackup failed.' }
+                $bbRes = Invoke-FileToProcess $pgPassFile 'docker' @(
+                    'run', '--rm',
+                    '--label', 'com.docker.compose.project=oscar-usb-backup',
+                    '--label', 'com.docker.compose.service=usb-backup-engine',
+                    '-i', '--network', "container:$pgCid", '--read-only', '--cap-drop', 'ALL',
+                    '--cpus=1', '--cpu-shares=128', '--security-opt', 'no-new-privileges',
+                    '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--user', '999:999', '--entrypoint', 'sh',
+                    '-v', "${pgStageVol}:/pgbackup", $pgImg, '-eu', '-c',
+                    'IFS= read -r PGPASSWORD || true; export PGPASSWORD; exec pg_basebackup --pgdata=/pgbackup -h 127.0.0.1 -p 5432 -U oscar_bootstrap --format=plain --wal-method=stream --checkpoint=fast'
+                )
+                if ($bbRes.ExitCode -ne 0) { Fail 'Online pg_basebackup failed.' }
 
                 & docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --cap-drop ALL --cap-add DAC_READ_SEARCH `
                     --cpus=1 --cpu-shares=128 `
@@ -652,8 +944,15 @@ function Invoke-Sync([string[]]$Tokens) {
                 $pgPackRel = "packs/postgres/$pgPackName"
                 $pgTarTmp = Join-Path $pgPacksDir "$pgPackName.tmp"
                 $pgTarFinal = Join-Path $pgPacksDir $pgPackName
-                & cmd.exe /c "docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --cpus=1 --cpu-shares=128 --security-opt no-new-privileges --user 0:0 --entrypoint tar -v ${pgStageVol}:/pgbackup:ro $img -C /pgbackup -cf - . > `"$pgTarTmp`""
-                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $pgTarTmp)) { Fail 'Failed streaming PostgreSQL pack onto USB target.' }
+                $pgTarRc = Invoke-ProcessToFile 'docker' @(
+                    'run', '--rm',
+                    '--label', 'com.docker.compose.project=oscar-usb-backup',
+                    '--label', 'com.docker.compose.service=usb-backup-engine',
+                    '--network', 'none', '--read-only', '--cpus=1', '--cpu-shares=128',
+                    '--security-opt', 'no-new-privileges', '--user', '0:0', '--entrypoint', 'tar',
+                    '-v', "${pgStageVol}:/pgbackup:ro", $img, '-C', '/pgbackup', '-cf', '-', '.'
+                ) $pgTarTmp
+                if ($pgTarRc -ne 0 -or -not (Test-Path -LiteralPath $pgTarTmp)) { Fail 'Failed streaming PostgreSQL pack onto USB target.' }
                 Move-Item -LiteralPath $pgTarTmp -Destination $pgTarFinal -Force
                 $pgPackSha = Get-FileSha256Lower $pgTarFinal
                 [System.IO.File]::WriteAllText("$pgTarFinal.sha256", "$pgPackSha  $pgPackName`n", $Utf8NoBom)
@@ -678,7 +977,7 @@ function Invoke-Sync([string[]]$Tokens) {
                         if (-not (Test-Path -LiteralPath $packPath) -or -not (Test-Path -LiteralPath $shaPath)) {
                             $tmpPack = "$packPath.tmp"
                             if (Test-Path -LiteralPath $tmpPack) { Remove-Item -LiteralPath $tmpPack -Force }
-                            & $TarExe -C $archiveReal -cf $tmpPack "datasets/observations/$base"
+                            & $TarExe -C (Format-TarDirectoryArg $archiveReal) -cf $tmpPack "datasets/observations/$base"
                             if ($LASTEXITCODE -ne 0) { Fail "Failed creating cold archive pack $packName" }
                             Move-Item -LiteralPath $tmpPack -Destination $packPath -Force
                             $sha = Get-FileSha256Lower $packPath
@@ -707,7 +1006,7 @@ function Invoke-Sync([string[]]$Tokens) {
             }
             $archiveRecentTar = Join-Path $workDir 'archive-recent.tar'
             if ($recentArchiveItems.Count -gt 0) {
-                & $TarExe -C $archiveReal -cf $archiveRecentTar @recentArchiveItems
+                & $TarExe -C (Format-TarDirectoryArg $archiveReal) -cf $archiveRecentTar @recentArchiveItems
                 if ($LASTEXITCODE -ne 0) { Fail 'Failed creating archive-recent.tar' }
             } else {
                 [System.IO.File]::WriteAllBytes($archiveRecentTar, (New-Object byte[] 10240))
@@ -932,8 +1231,18 @@ meta_items=(live-immutable-paths.txt.gz imm-count.txt kept.tsv deployment-secret
 tar --format=ustar -C /stage/out -cf /stage/out/meta.tar "${meta_items[@]}"
 '@
             [System.IO.File]::WriteAllText((Join-Path $winStageIn 'run.sh'), $stateScript.Replace("`r`n", "`n"), $Utf8NoBom)
-            & cmd.exe /c "`"$TarExe`" -C `"$winStageIn`" -cf - . | docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine -i --network none --user 0:0 -v ${stateStageVol}:/stage --entrypoint tar $img -C /stage -xf -"
-            if ($LASTEXITCODE -ne 0) { Fail 'Failed seeding state catalog into staging volume.' }
+            $seedRc = Invoke-ProcessPipeline @($TarExe, 'docker') @(
+                @('-C', (Format-TarDirectoryArg $winStageIn), '-cf', '-', '.'),
+                @(
+                    'run', '--rm',
+                    '--label', 'com.docker.compose.project=oscar-usb-backup',
+                    '--label', 'com.docker.compose.service=usb-backup-engine',
+                    '-i', '--network', 'none', '--user', '0:0',
+                    '-v', "${stateStageVol}:/stage", '--entrypoint', 'tar',
+                    $img, '-C', '/stage', '-xf', '-'
+                )
+            )
+            if ($seedRc -ne 0) { Fail 'Failed seeding state catalog into staging volume.' }
 
             $dockerArgs = @(
                 'run', '--rm',
@@ -956,7 +1265,7 @@ tar --format=ustar -C /stage/out -cf /stage/out/meta.tar "${meta_items[@]}"
                 $metaTarHost = Join-Path $winStageOut 'meta.tar'
                 & docker cp "${copyHolderCid}:/stage/out/meta.tar" $metaTarHost
                 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $metaTarHost)) { Fail 'Failed copying state metadata archive onto host.' }
-                & $TarExe -C $winStageOut -xf $metaTarHost
+                & $TarExe -C (Format-TarDirectoryArg $winStageOut) -xf $metaTarHost
                 if ($LASTEXITCODE -ne 0) { Fail 'Failed extracting state metadata archive on host.' }
                 Remove-Item -LiteralPath $metaTarHost -Force -ErrorAction SilentlyContinue
 
@@ -1217,13 +1526,15 @@ function Invoke-Verify([string[]]$Tokens) {
         $cfg = Read-UsbConfig
         if ($cfg) { $fromPath = [string]$cfg.targetPath }
     }
+    if ([string]::IsNullOrWhiteSpace($fromPath)) { Fail 'Specify -From PATH or configure a USB backup target first.' }
+    $fromPath = Assert-SafeOperatorPath $fromPath '-From'
     $backupRoot = Join-Path $fromPath 'OSCAR-Backup'
-    if ([string]::IsNullOrWhiteSpace($fromPath) -or -not (Test-Path -LiteralPath (Join-Path $backupRoot 'LATEST'))) {
+    if (-not (Test-Path -LiteralPath (Join-Path $backupRoot 'LATEST'))) {
         Fail "OSCAR-Backup\LATEST not found under: $fromPath"
     }
     if ([string]::IsNullOrWhiteSpace($keyPath)) { $keyPath = Join-Path $ScriptRoot 'secrets\backup-key.txt' }
-    if (-not (Test-Path -LiteralPath $keyPath)) { Fail "Backup key file not found: $keyPath" }
-    $keyFull = [System.IO.Path]::GetFullPath($keyPath)
+    $keyFull = Assert-SafeOperatorPath $keyPath '-BackupKey'
+    if (-not (Test-Path -LiteralPath $keyFull)) { Fail "Backup key file not found: $keyFull" }
 
     # 1. Native PowerShell HMAC & SHA-256 verification (ZERO 9p overhead!)
     $latestClean = ([System.IO.File]::ReadAllText((Join-Path $backupRoot 'LATEST'))).Replace("`r`n", "`n")
@@ -1278,8 +1589,19 @@ function Invoke-Verify([string[]]$Tokens) {
     try {
         Copy-Item -LiteralPath $keyFull -Destination (Join-Path $verifySecStage 'backup-key.txt') -Force
         Copy-Item -LiteralPath $encFile -Destination (Join-Path $verifySecStage 'secrets.enc') -Force
-        & cmd.exe /c "`"$TarExe`" -C `"$verifySecStage`" -cf - . | docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine -i --network none --read-only --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m --user 0:0 --entrypoint sh oscar:$ver -eu -c `"mkdir -p /tmp/in /tmp/s && tar -C /tmp/in -xf - && openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/tmp/in/backup-key.txt -in /tmp/in/secrets.enc | tar -C /tmp/s -xzf - && test -f /tmp/s/.env && test -f /tmp/s/tls/server.crt && test -f /tmp/s/tls/server.key`""
-        if ($LASTEXITCODE -ne 0) { Fail 'Decrypted secret archive check failed.' }
+        $vSecRc = Invoke-ProcessPipeline @($TarExe, 'docker') @(
+            @('-C', (Format-TarDirectoryArg $verifySecStage), '-cf', '-', '.'),
+            @(
+                'run', '--rm',
+                '--label', 'com.docker.compose.project=oscar-usb-backup',
+                '--label', 'com.docker.compose.service=usb-backup-engine',
+                '-i', '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges',
+                '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
+                '--user', '0:0', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c',
+                'mkdir -p /tmp/in /tmp/s && tar -C /tmp/in -xf - && openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/tmp/in/backup-key.txt -in /tmp/in/secrets.enc | tar -C /tmp/s -xzf - && test -f /tmp/s/.env && test -f /tmp/s/tls/server.crt && test -f /tmp/s/tls/server.key'
+            )
+        )
+        if ($vSecRc -ne 0) { Fail 'Decrypted secret archive check failed.' }
     } finally {
         Remove-Item -LiteralPath $verifySecStage -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -1288,8 +1610,16 @@ function Invoke-Verify([string[]]$Tokens) {
     $pgVerifyVol = "oscar_usb_pgverify_$([Guid]::NewGuid().ToString('N').Substring(0,8))"
     try {
         & docker volume create $pgVerifyVol | Out-Null
-        & cmd.exe /c "type `"$pgTar`" | docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine -i --network none --read-only --security-opt no-new-privileges --user 0:0 --entrypoint sh -v ${pgVerifyVol}:/pgbackup oscar:$ver -eu -c `"tar -C /pgbackup --no-same-owner -xf - && chown -R 999:999 /pgbackup`""
-        if ($LASTEXITCODE -ne 0) { Fail 'Failed staging postgres.tar for verification.' }
+        $pgStageRes = Invoke-FileToProcess $pgTar 'docker' @(
+            'run', '--rm',
+            '--label', 'com.docker.compose.project=oscar-usb-backup',
+            '--label', 'com.docker.compose.service=usb-backup-engine',
+            '-i', '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges',
+            '--user', '0:0', '--entrypoint', 'sh', '-v', "${pgVerifyVol}:/pgbackup",
+            "oscar:$ver", '-eu', '-c',
+            'tar -C /pgbackup --no-same-owner -xf - && chown -R 999:999 /pgbackup'
+        )
+        if ($pgStageRes.ExitCode -ne 0) { Fail 'Failed staging postgres.tar for verification.' }
         & docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --cap-drop ALL --cap-add DAC_READ_SEARCH `
             --security-opt no-new-privileges --user 999:999 --entrypoint pg_verifybackup `
             --volume "${pgVerifyVol}:/pgbackup:ro" `
@@ -1322,10 +1652,14 @@ function Invoke-Restore([string[]]$Tokens) {
         $cfg = Read-UsbConfig
         if ($cfg) { $fromPath = [string]$cfg.targetPath }
     }
-    $fromFull = [System.IO.Path]::GetFullPath($fromPath)
+    if ([string]::IsNullOrWhiteSpace($fromPath)) { Fail 'Specify -From PATH or configure a USB backup target first.' }
+    $fromFull = Assert-SafeOperatorPath $fromPath '-From'
     $backupRoot = Join-Path $fromFull 'OSCAR-Backup'
     if ([string]::IsNullOrWhiteSpace($keyPath)) { $keyPath = Join-Path $ScriptRoot 'secrets\backup-key.txt' }
-    $keyFull = [System.IO.Path]::GetFullPath($keyPath)
+    $keyFull = Assert-SafeOperatorPath $keyPath '-BackupKey'
+    if (-not [string]::IsNullOrWhiteSpace($archiveDir)) {
+        $archiveDir = Assert-SafeOperatorPath $archiveDir '-ArchiveDir'
+    }
 
     $ver = Get-OscarVersion
     $offlineTar = Join-Path $ScriptRoot 'offline-images.tar'
@@ -1355,8 +1689,20 @@ function Invoke-Restore([string[]]$Tokens) {
         $encFile = Join-Path $snapDir 'deployment-secrets.tar.gz.enc'
         Copy-Item -LiteralPath $keyFull -Destination (Join-Path $credsIn 'backup-key.txt') -Force
         Copy-Item -LiteralPath $encFile -Destination (Join-Path $credsIn 'secrets.enc') -Force
-        & cmd.exe /c "`"$TarExe`" -C `"$credsIn`" -cf - . | docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine -i --network none --read-only --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m --user 0:0 --entrypoint sh oscar:$ver -eu -c `"mkdir -p /tmp/in /tmp/s && tar -C /tmp/in -xf - && openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/tmp/in/backup-key.txt -in /tmp/in/secrets.enc | tar -C /tmp/s --no-same-owner -xzf - && tar -C /tmp/s -cf - .`" | `"$TarExe`" -C `"$credsStage`" -xf -"
-        if ($LASTEXITCODE -ne 0) { Fail 'Failed decrypting deployment credentials.' }
+        $decryptRc = Invoke-ProcessPipeline @($TarExe, 'docker', $TarExe) @(
+            @('-C', (Format-TarDirectoryArg $credsIn), '-cf', '-', '.'),
+            @(
+                'run', '--rm',
+                '--label', 'com.docker.compose.project=oscar-usb-backup',
+                '--label', 'com.docker.compose.service=usb-backup-engine',
+                '-i', '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges',
+                '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
+                '--user', '0:0', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c',
+                'mkdir -p /tmp/in /tmp/s && tar -C /tmp/in -xf - && openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/tmp/in/backup-key.txt -in /tmp/in/secrets.enc | tar -C /tmp/s --no-same-owner -xzf - && tar -C /tmp/s -cf - .'
+            ),
+            @('-C', (Format-TarDirectoryArg $credsStage), '-xf', '-')
+        )
+        if ($decryptRc -ne 0) { Fail 'Failed decrypting deployment credentials.' }
 
         $restoredDepId = Get-EnvFileValue (Join-Path $credsStage '.env') 'OSCAR_DEPLOYMENT_ID' ''
         if ([string]::IsNullOrWhiteSpace($restoredDepId)) { Fail 'Restored .env is missing OSCAR_DEPLOYMENT_ID.' }
@@ -1445,37 +1791,79 @@ function Invoke-Restore([string[]]$Tokens) {
         }
 
         Write-Heading 'Step 3/5 - Extracting cold Parquet archive packs & OSCAR application state'
+        $targetArchiveArg = Format-TarDirectoryArg $targetArchive
         foreach ($line in [System.IO.File]::ReadAllLines((Join-Path $snapDir 'pack-index.txt'))) {
             if ($line -match '^[0-9a-f]{64}  (packs/archive/.+\.tar)$') {
                 $packFull = Join-Path $backupRoot ($Matches[1] -replace '/','\')
-                & $TarExe -C $targetArchive -xf $packFull
+                & $TarExe -C $targetArchiveArg -xf $packFull
                 if ($LASTEXITCODE -ne 0) { Fail "Failed extracting $packFull" }
             }
         }
         $archRecent = Join-Path $snapDir 'archive-recent.tar'
         if (Test-Path -LiteralPath $archRecent) {
-            & $TarExe -C $targetArchive -xf $archRecent
+            & $TarExe -C $targetArchiveArg -xf $archRecent
             if ($LASTEXITCODE -ne 0) { Fail 'Failed extracting archive-recent.tar' }
         }
 
         & docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --user 0:0 -v 'oscar_oscar_state:/state' --entrypoint sh "oscar:$ver" -eu -c 'find /state -mindepth 1 -maxdepth 1 ! -name archive -exec rm -rf -- {} +'
         $mutTar = Join-Path $snapDir 'mutable-state.tar'
-        & cmd.exe /c "type `"$mutTar`" | docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine -i --network none --user 0:0 -v oscar_oscar_state:/state --entrypoint tar oscar:$ver -C /state --no-same-owner -xf -"
-        if ($LASTEXITCODE -ne 0) { Fail 'Failed extracting mutable-state.tar' }
+        $mutRes = Invoke-FileToProcess $mutTar 'docker' @(
+            'run', '--rm',
+            '--label', 'com.docker.compose.project=oscar-usb-backup',
+            '--label', 'com.docker.compose.service=usb-backup-engine',
+            '-i', '--network', 'none', '--user', '0:0',
+            '-v', 'oscar_oscar_state:/state', '--entrypoint', 'tar',
+            "oscar:$ver", '-C', '/state', '--no-same-owner', '-xf', '-'
+        )
+        if ($mutRes.ExitCode -ne 0) { Fail 'Failed extracting mutable-state.tar' }
 
         foreach ($line in @([System.IO.File]::ReadAllLines((Join-Path $snapDir 'pack-index.txt')) | Where-Object { $_ -like '*  packs/state/*' } | Sort-Object { $_.Substring(66) })) {
             if ($line -match '^[0-9a-f]{64}  (packs/state/.+\.tar)$') {
                 $packFull = Join-Path $backupRoot ($Matches[1] -replace '/','\')
-                & cmd.exe /c "type `"$packFull`" | docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine -i --network none --user 0:0 -v oscar_oscar_state:/state --entrypoint tar oscar:$ver -C /state --no-same-owner -xf -"
-                if ($LASTEXITCODE -ne 0) { Fail "Failed extracting $packFull" }
+                $spRes = Invoke-FileToProcess $packFull 'docker' @(
+                    'run', '--rm',
+                    '--label', 'com.docker.compose.project=oscar-usb-backup',
+                    '--label', 'com.docker.compose.service=usb-backup-engine',
+                    '-i', '--network', 'none', '--user', '0:0',
+                    '-v', 'oscar_oscar_state:/state', '--entrypoint', 'tar',
+                    "oscar:$ver", '-C', '/state', '--no-same-owner', '-xf', '-'
+                )
+                if ($spRes.ExitCode -ne 0) { Fail "Failed extracting $packFull" }
             }
         }
         $liveImmGz = Join-Path $snapDir 'live-immutable-paths.txt.gz'
         $restoreScratchVol = "oscar_usb_rscratch_$([Guid]::NewGuid().ToString('N').Substring(0,8))"
         & docker volume create $restoreScratchVol | Out-Null
         try {
-            & cmd.exe /c "type `"$liveImmGz`" | docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine -i --network none --tmpfs /tmp:rw,noexec,nosuid,nodev,size=1024m --user 0:0 -v oscar_oscar_state:/state -v ${restoreScratchVol}:/scratch --entrypoint bash oscar:$ver -eu -c `"export TMPDIR=/scratch && gzip -dc | LC_ALL=C sort -u >/scratch/exp && : >/scratch/ext && for r in 'files/dailyfiles' 'files/.dailyfile-journal/segments' 'files/videos/retained-media/v1/events' 'files/ocr/crops' 'files/adjudication' 'files/reports' 'extensions/maps-storage'; do if [ -d /state/`$r ]; then (cd /state && find `$r -type f -printf '%p\n' 2>/dev/null) >>/scratch/ext || true; fi; done && LC_ALL=C sort -u /scratch/ext -o /scratch/ext && LC_ALL=C comm -23 /scratch/ext /scratch/exp >/scratch/prune && if [ -s /scratch/prune ]; then (cd /state && xargs -d '\n' rm -f -- </scratch/prune); fi && for l in lib web rules models documentation trusted_certificates config logback.xml; do rm -rf /state/`$l && ln -s /opt/oscar/`$l /state/`$l; done && chown -R 10001:10001 /state && if [ -f /state/config.json ]; then chmod 0600 /state/config.json; fi`""
-            if ($LASTEXITCODE -ne 0) { Fail 'Failed finalizing restored OSCAR state volume.' }
+            $finalizeStateScript = @'
+export TMPDIR=/scratch
+gzip -dc | LC_ALL=C sort -u >/scratch/exp
+: >/scratch/ext
+for r in 'files/dailyfiles' 'files/.dailyfile-journal/segments' 'files/videos/retained-media/v1/events' 'files/ocr/crops' 'files/adjudication' 'files/reports' 'extensions/maps-storage'; do
+    if [ -d "/state/$r" ]; then
+        (cd /state && find "$r" -type f -printf '%p\n' 2>/dev/null) >>/scratch/ext || true
+    fi
+done
+LC_ALL=C sort -u /scratch/ext -o /scratch/ext
+LC_ALL=C comm -23 /scratch/ext /scratch/exp >/scratch/prune
+if [ -s /scratch/prune ]; then
+    (cd /state && xargs -d '\n' rm -f -- </scratch/prune)
+fi
+for l in lib web rules models documentation trusted_certificates config logback.xml; do
+    rm -rf "/state/$l" && ln -s "/opt/oscar/$l" "/state/$l"
+done
+chown -R 10001:10001 /state
+if [ -f /state/config.json ]; then chmod 0600 /state/config.json; fi
+'@
+            $finRes = Invoke-FileToProcess $liveImmGz 'docker' @(
+                'run', '--rm',
+                '--label', 'com.docker.compose.project=oscar-usb-backup',
+                '--label', 'com.docker.compose.service=usb-backup-engine',
+                '-i', '--network', 'none', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=1024m',
+                '--user', '0:0', '-v', 'oscar_oscar_state:/state', '-v', "${restoreScratchVol}:/scratch",
+                '--entrypoint', 'bash', "oscar:$ver", '-eu', '-c', $finalizeStateScript.Replace("`r`n", "`n")
+            )
+            if ($finRes.ExitCode -ne 0) { Fail 'Failed finalizing restored OSCAR state volume.' }
         } finally {
             & docker volume rm -f $restoreScratchVol 2>$null | Out-Null
         }
@@ -1487,8 +1875,16 @@ function Invoke-Restore([string[]]$Tokens) {
             if (([string]$ev).Trim() -match '^PG_MAJOR=([1-9][0-9]*)$') { $pgMajor = $Matches[1]; break }
         }
         if (-not $pgMajor) { Fail "Could not determine PG_MAJOR from oscar-postgis:$ver" }
-        & cmd.exe /c "type `"$pgTar`" | docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine -i --network none --read-only --security-opt no-new-privileges --user 0:0 -v oscar_postgres_data:/var/lib/postgresql --entrypoint sh oscar:$ver -eu -c `"find /var/lib/postgresql -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && install -d -m 0700 /var/lib/postgresql/$pgMajor /var/lib/postgresql/$pgMajor/docker && tar -C /var/lib/postgresql/$pgMajor/docker --no-same-owner -xf - && [ -f /var/lib/postgresql/$pgMajor/docker/PG_VERSION ] && [ \`"`$(tr -d '[:space:]' </var/lib/postgresql/$pgMajor/docker/PG_VERSION)\`" = '$pgMajor' ] && chown -R 999:999 /var/lib/postgresql && chmod 0700 /var/lib/postgresql /var/lib/postgresql/$pgMajor /var/lib/postgresql/$pgMajor/docker`""
-        if ($LASTEXITCODE -ne 0) { Fail 'Failed extracting PostgreSQL base backup.' }
+        $pgExtractCmd = "find /var/lib/postgresql -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && install -d -m 0700 /var/lib/postgresql/$pgMajor /var/lib/postgresql/$pgMajor/docker && tar -C /var/lib/postgresql/$pgMajor/docker --no-same-owner -xf - && [ -f /var/lib/postgresql/$pgMajor/docker/PG_VERSION ] && [ `"`$(tr -d '[:space:]' </var/lib/postgresql/$pgMajor/docker/PG_VERSION)`" = '$pgMajor' ] && chown -R 999:999 /var/lib/postgresql && chmod 0700 /var/lib/postgresql /var/lib/postgresql/$pgMajor /var/lib/postgresql/$pgMajor/docker"
+        $pgExtRes = Invoke-FileToProcess $pgTar 'docker' @(
+            'run', '--rm',
+            '--label', 'com.docker.compose.project=oscar-usb-backup',
+            '--label', 'com.docker.compose.service=usb-backup-engine',
+            '-i', '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges',
+            '--user', '0:0', '-v', 'oscar_postgres_data:/var/lib/postgresql',
+            '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c', $pgExtractCmd
+        )
+        if ($pgExtRes.ExitCode -ne 0) { Fail 'Failed extracting PostgreSQL base backup.' }
         & docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --cap-drop ALL --security-opt no-new-privileges `
             --user 999:999 --entrypoint /usr/local/bin/oscar-prepare-restore `
             --volume 'oscar_postgres_data:/var/lib/postgresql' `
@@ -1498,7 +1894,23 @@ function Invoke-Restore([string[]]$Tokens) {
         Invoke-Compose @('up', '--detach', '--no-deps', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300', 'postgres')
         $pgCid = ([string](& docker compose --project-name oscar --project-directory $ScriptRoot --env-file (Join-Path $ScriptRoot '.env') --file (Join-Path $ScriptRoot 'compose.yaml') ps --quiet postgres)).Trim()
         $pgPassFile = Join-Path $ScriptRoot 'secrets\postgres-bootstrap-password.txt'
-        & cmd.exe /c "type `"$pgPassFile`" | docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine -i --network `"container:$pgCid`" --read-only --cap-drop ALL --security-opt no-new-privileges --user 999:999 --entrypoint sh oscar-postgis:$ver -eu -c `"PGPASSWORD=`$(cat); export PGPASSWORD; for s in restore_command recovery_target recovery_target_timeline recovery_target_action; do psql -h 127.0.0.1 -p 5432 -U oscar_bootstrap -d gis -q -c 'ALTER SYSTEM RESET '`$s';'; done; psql -h 127.0.0.1 -p 5432 -U oscar_bootstrap -d gis -q -c 'CHECKPOINT; SELECT pg_reload_conf();'`""
+        $resetRecoveryCmd = @'
+IFS= read -r PGPASSWORD || true
+export PGPASSWORD
+for s in restore_command recovery_target recovery_target_timeline recovery_target_action; do
+    psql -h 127.0.0.1 -p 5432 -U oscar_bootstrap -d gis -q -c "ALTER SYSTEM RESET $s;"
+done
+psql -h 127.0.0.1 -p 5432 -U oscar_bootstrap -d gis -q -c 'CHECKPOINT; SELECT pg_reload_conf();'
+'@
+        $resetRecRes = Invoke-FileToProcess $pgPassFile 'docker' @(
+            'run', '--rm',
+            '--label', 'com.docker.compose.project=oscar-usb-backup',
+            '--label', 'com.docker.compose.service=usb-backup-engine',
+            '-i', '--network', "container:$pgCid", '--read-only', '--cap-drop', 'ALL',
+            '--security-opt', 'no-new-privileges', '--user', '999:999',
+            '--entrypoint', 'sh', "oscar-postgis:$ver", '-eu', '-c', $resetRecoveryCmd.Replace("`r`n", "`n")
+        )
+        if ($resetRecRes.ExitCode -ne 0) { Fail 'Failed resetting PostgreSQL recovery parameters after restore.' }
         Invoke-Compose @('stop', 'postgres')
         Invoke-Compose @('up', '--detach', '--no-deps', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300', 'postgres')
 
@@ -1521,29 +1933,31 @@ function Invoke-ControlDirSh([string]$ShCmd, [string]$StdinText = '') {
             $oscarCid = ([string](& docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile ps --quiet oscar 2>$null)).Trim()
         } catch {} finally { $ErrorActionPreference = $prev }
     }
-    $tmpIn = $null
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        if (-not [string]::IsNullOrEmpty($StdinText)) {
-            $tmpIn = Join-Path $env:TEMP "oscar-ctrl-in-$([Guid]::NewGuid().ToString('N')).tmp"
-            [System.IO.File]::WriteAllText($tmpIn, $StdinText, $Utf8NoBom)
+        if (-not [string]::IsNullOrWhiteSpace($oscarCid)) {
+            if (-not [string]::IsNullOrEmpty($StdinText)) {
+                $res = Invoke-BytesToProcess ($Utf8NoBom.GetBytes($StdinText)) 'docker' @(
+                    'exec', '-i', $oscarCid, 'sh', '-eu', '-c', $ShCmd
+                ) -CaptureStdout -SuppressStderr
+                return $res.StdOut
+            }
+            return ([string](& docker exec $oscarCid sh -eu -c $ShCmd 2>$null))
         }
-        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        try {
-            if (-not [string]::IsNullOrWhiteSpace($oscarCid)) {
-                if ($tmpIn) {
-                    return ([string](& cmd.exe /c "type `"$tmpIn`" | docker exec -i $oscarCid sh -eu -c `"$ShCmd`" 2>nul"))
-                }
-                return ([string](& docker exec $oscarCid sh -eu -c $ShCmd 2>$null))
-            }
-            $ver = Get-OscarVersion
-            if ($tmpIn) {
-                return ([string](& cmd.exe /c "type `"$tmpIn`" | docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine -i --network none --user 10001:10001 -v oscar_oscar_state:/var/lib/oscar --entrypoint sh oscar:$ver -eu -c `"$ShCmd`" 2>nul"))
-            }
-            return ([string](& docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --user 10001:10001 -v oscar_oscar_state:/var/lib/oscar --entrypoint sh "oscar:$ver" -eu -c $ShCmd 2>$null))
-        } finally { $ErrorActionPreference = $prev }
-    } finally {
-        if ($tmpIn) { Remove-Item -LiteralPath $tmpIn -Force -ErrorAction SilentlyContinue }
-    }
+        $ver = Get-OscarVersion
+        if (-not [string]::IsNullOrEmpty($StdinText)) {
+            $res = Invoke-BytesToProcess ($Utf8NoBom.GetBytes($StdinText)) 'docker' @(
+                'run', '--rm',
+                '--label', 'com.docker.compose.project=oscar-usb-backup',
+                '--label', 'com.docker.compose.service=usb-backup-engine',
+                '-i', '--network', 'none', '--user', '10001:10001',
+                '-v', 'oscar_oscar_state:/var/lib/oscar', '--entrypoint', 'sh',
+                "oscar:$ver", '-eu', '-c', $ShCmd
+            ) -CaptureStdout -SuppressStderr
+            return $res.StdOut
+        }
+        return ([string](& docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --user 10001:10001 -v oscar_oscar_state:/var/lib/oscar --entrypoint sh "oscar:$ver" -eu -c $ShCmd 2>$null))
+    } finally { $ErrorActionPreference = $prev }
 }
 
 function Get-CandidateDrivesArray($Cfg) {

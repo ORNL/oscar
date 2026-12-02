@@ -229,4 +229,87 @@ for needle in [
     assert needle in text, f"Missing expected One-Sheet PDF token: {needle}"
 PY
 
+# Verify separated EXIT/signal traps and double-SIGINT cleanup immunity across autoinstall USB creator & firstboot wizard
+for script_under_test in "$pkg_root/create-autoinstall-usb.sh" "$pkg_root/oscar-firstboot-wizard.sh"; do
+    grep -Fq "trap '' HUP INT TERM" "$script_under_test" || {
+        printf 'FAIL: %s missing double-SIGINT trap immunity inside cleanup.\n' "$script_under_test" >&2
+        exit 1
+    }
+    grep -Fq "trap 'exit 130' INT" "$script_under_test" || {
+        printf 'FAIL: %s missing separated SIGINT exit-130 trap.\n' "$script_under_test" >&2
+        exit 1
+    }
+    if grep -Eq 'trap [^ ]+ EXIT HUP INT TERM' "$script_under_test"; then
+        printf 'FAIL: %s still combines EXIT with HUP INT TERM in one trap.\n' "$script_under_test" >&2
+        exit 1
+    fi
+done
+
+# Live double-SIGINT subprocess test on the real extracted cleanup() from create-autoinstall-usb.sh
+# Use a fresh session with SIG_DFL for SIGINT and deliver SIGINT to the process group (matching real Ctrl+C).
+sig_log="$work_dir/double-sigint.log"
+sig_started="$work_dir/cleanup-started"
+sig_workdir="$work_dir/fake-usb-work"
+mkdir -p "$sig_workdir"
+: >"$sig_log"
+python3 - "$pkg_root/create-autoinstall-usb.sh" "$sig_log" "$sig_started" "$sig_workdir" <<'PY'
+import os, pathlib, signal, subprocess, sys, time
+
+script, log_path, started_path, wd_path = sys.argv[1:5]
+child_code = r'''
+set -Eeuo pipefail
+script=$1; log=$2; started=$3; work_dir=$4
+saved_printk_level=""
+cidata_mnt="$work_dir/mnt-cidata"
+media_mnt="$work_dir/mnt-media"
+loop_dev="/dev/loop99"
+mountpoint() { return 0; }
+umount() {
+    printf "umount-start:%s\n" "$1" >>"$log"
+    : >"$started"
+    sleep 0.35
+    printf "umount-done:%s\n" "$1" >>"$log"
+}
+losetup() { printf "losetup:%s\n" "$*" >>"$log"; }
+eval "$(sed -n "/^cleanup()/,/^trap 'exit 143' TERM/p" "$script")"
+printf "READY\n" >"$work_dir/ready"
+sleep 10 &
+wait $!
+'''
+
+def preexec():
+    os.setsid()
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+proc = subprocess.Popen(
+    ["bash", "-c", child_code, "_", script, log_path, started_path, wd_path],
+    preexec_fn=preexec,
+)
+ready = pathlib.Path(wd_path) / "ready"
+started = pathlib.Path(started_path)
+for _ in range(100):
+    if ready.exists():
+        break
+    time.sleep(0.02)
+assert ready.exists(), "Child never became ready"
+
+# First Ctrl+C triggers trap 'exit 130' INT -> cleanup()
+os.killpg(proc.pid, signal.SIGINT)
+for _ in range(100):
+    if started.exists():
+        break
+    time.sleep(0.02)
+assert started.exists(), "cleanup() did not start on first SIGINT"
+
+# Second Ctrl+C mid-cleanup MUST be ignored by trap '' HUP INT TERM so cleanup finishes cleanly!
+os.killpg(proc.pid, signal.SIGINT)
+rc = proc.wait(timeout=10)
+assert rc == 130, f"Expected exit 130 on double-SIGINT, got {rc}"
+assert not pathlib.Path(wd_path).exists(), "cleanup() did not remove work_dir under double-SIGINT!"
+lines = pathlib.Path(log_path).read_text().splitlines()
+assert f"umount-done:{wd_path}/mnt-cidata" in lines, f"cidata umount aborted: {lines}"
+assert f"umount-done:{wd_path}/mnt-media" in lines, f"media umount aborted: {lines}"
+assert lines.count("losetup:-d /dev/loop99") == 1, f"Expected losetup -d once, got: {lines}"
+PY
+
 printf 'PASS: Standalone oscar-%s-autoinstall-usb-creator.zip validated (%d bytes).\n' "$version" "$zip_bytes"

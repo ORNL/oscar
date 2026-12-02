@@ -1056,7 +1056,11 @@ cmd_restore() {
 
     RESTORE_CREDS_STAGE=$(mktemp -d "${TMPDIR:-/tmp}/oscar-usb-creds.XXXXXX")
     chmod 0700 "$RESTORE_CREDS_STAGE"
-    trap 'rm -rf -- "${RESTORE_CREDS_STAGE:-}"' EXIT HUP INT TERM
+    cleanup_restore_creds_stage() { local rc=$?; set +e; trap '' HUP INT TERM; rm -rf -- "${RESTORE_CREDS_STAGE:-}"; return "$rc"; }
+    trap cleanup_restore_creds_stage EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     local creds_stage=$RESTORE_CREDS_STAGE
 
     docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \

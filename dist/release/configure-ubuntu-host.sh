@@ -1338,11 +1338,18 @@ EOF
 
     local added_temp_ip=''
     cleanup_temp_ip() {
+        local rc=$?
+        set +e
+        trap '' HUP INT TERM
         if [[ -n $added_temp_ip ]]; then
             ip addr del "$added_temp_ip" dev "$iface" 2>/dev/null || true
         fi
+        return "$rc"
     }
-    trap cleanup_temp_ip EXIT HUP INT TERM
+    trap cleanup_temp_ip EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     if [[ -n $temp_ip ]]; then
         temp_ip=$(normalize_ipv4_cidr "$temp_ip") || fail "Invalid --temp-ip '${temp_ip}' (expected e.g. 192.168.1.250/24)."

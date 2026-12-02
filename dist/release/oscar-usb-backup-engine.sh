@@ -9,7 +9,17 @@ ENGINE_SCRATCH_BASE=${OSCAR_USB_ENGINE_SCRATCH:-/tmp}
 mkdir -p "$ENGINE_SCRATCH_BASE"
 ENGINE_SCRATCH=$(mktemp -d "${ENGINE_SCRATCH_BASE%/}/oscar-usb-engine.XXXXXX")
 export TMPDIR="$ENGINE_SCRATCH"
-trap 'rm -rf -- "${ENGINE_SCRATCH:-}"' EXIT HUP INT TERM
+cleanup_engine_scratch() {
+    local rc=$?
+    set +e
+    trap '' HUP INT TERM
+    rm -rf -- "${ENGINE_SCRATCH:-}"
+    return "$rc"
+}
+trap cleanup_engine_scratch EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fail() {
     printf 'ERROR: %s\n' "$*" >&2
@@ -329,11 +339,39 @@ cmd_pack_sync() {
     today_utc=$(date -u +%Y-%m-%d)
     yesterday_utc=$(date -u -d 'yesterday' +%Y-%m-%d 2>/dev/null || date -u +%Y-%m-%d)
 
+    local full_scan_interval=${OSCAR_USB_FULL_STATE_SCAN_INTERVAL_SECONDS:-86400}
+    local scan_start_epoch last_full_epoch=0 last_inc_epoch=0 prev_snap_id='' prev_live_gz=''
+    scan_start_epoch=$(date -u +%s)
+    [[ -f "$state_packs/.last-full-scan-epoch" ]] && last_full_epoch=$(tr -d '[:space:]' <"$state_packs/.last-full-scan-epoch" || echo 0)
+    [[ -f "$state_packs/.last-inc-scan-epoch" ]] && last_inc_epoch=$(tr -d '[:space:]' <"$state_packs/.last-inc-scan-epoch" || echo 0)
+    if [[ -f "$backup_root/LATEST" ]]; then
+        prev_snap_id=$(awk -F= '$1 == "snapshot_id" { print $2; exit }' "$backup_root/LATEST" | tr -d '\r[:space:]')
+        if [[ -n $prev_snap_id && -s "$backup_root/snapshots/$prev_snap_id/live-immutable-paths.txt.gz" ]]; then
+            prev_live_gz="$backup_root/snapshots/$prev_snap_id/live-immutable-paths.txt.gz"
+        fi
+    fi
+
+    local use_fast_archive_inc=false use_fast_incremental=false
+    if [[ $sync_mode == incremental ]] &&
+       [[ $last_full_epoch =~ ^[0-9]+$ && $last_inc_epoch =~ ^[0-9]+$ && $full_scan_interval =~ ^[0-9]+$ ]] &&
+       ((last_full_epoch > 0 && last_inc_epoch > 0 && full_scan_interval > 0)) &&
+       ((scan_start_epoch >= last_full_epoch && scan_start_epoch - last_full_epoch < full_scan_interval)); then
+        use_fast_archive_inc=true
+        local since_epoch=$((last_inc_epoch > 120 ? last_inc_epoch - 120 : 0))
+        touch -d "@$since_epoch" "$scratch/since.marker"
+        if [[ -s $catalog_file && -n $prev_live_gz ]]; then
+            use_fast_incremental=true
+        fi
+    fi
+
     # 1. Incremental Parquet Archive Sync:
     #    UTC dates strictly older than yesterday are packed into
     #    packs/archive/archive-YYYY-MM-DD.tar and invalidated automatically via
     #    a fast directory-tree signature (.tree) whenever Day-1 compaction,
     #    Monthly consolidation, defragmentation, or archive purge updates a date.
+    #    In incremental mode, sealed date=* directories whose own mtime and all
+    #    immediate profile subdir mtimes are strictly older than since.marker
+    #    reuse their existing .tree/.sha256 entries in O(delta) with zero forks.
     : >"$work/pack-index.txt"
     if [[ -n $pg_pack_rel ]]; then
         printf '%s  %s\n' "$pg_pack_sha" "$pg_pack_rel" >>"$work/pack-index.txt"
@@ -341,46 +379,71 @@ cmd_pack_sync() {
     : >"$scratch/referenced_archive_packs"
     local -a recent_archive_items=()
     if [[ -d /archive/datasets/observations ]]; then
-        local date_dir base date_str pack_name pack_path sha tree_sig
+        local date_dir base date_str pack_name pack_path sha tree_sig dir_dirty sub_entry cached_sha
         for date_dir in /archive/datasets/observations/date=*; do
             [[ -d $date_dir ]] || continue
             base=${date_dir##*/}
             date_str=${base#date=}
-            if [[ $date_str =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $date_str < "$yesterday_utc" ]] &&
-               [[ -z $(find "$date_dir" -name '*.partial*' -print -quit 2>/dev/null) ]]; then
-                tree_sig=$(find "$date_dir" -ignore_readdir_race -type f -printf '%P\t%s\n' 2>/dev/null | LC_ALL=C sort | sha256sum | awk '{print $1}')
+            if [[ $date_str =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $date_str < "$yesterday_utc" ]]; then
                 pack_name="archive-${date_str}.tar"
                 pack_path="$archive_packs/$pack_name"
-                if [[ ! -f $pack_path || ! -f "$pack_path.sha256" || ! -f "$pack_path.tree" || $(cat "$pack_path.tree" 2>/dev/null || true) != "$tree_sig" ]]; then
-                    tar -C /archive --ignore-failed-read --warning=no-file-changed --warning=no-file-removed \
-                        -cf "$pack_path.tmp" "datasets/observations/$base" || {
-                        local arc_rc=$?
-                        ((arc_rc <= 1)) || fail "Failed creating archive pack $pack_name (tar exit $arc_rc)."
-                    }
-                    mv -f -- "$pack_path.tmp" "$pack_path"
-                    sha=$(sha256_file "$pack_path")
-                    printf '%s  %s\n' "$sha" "$pack_name" >"$pack_path.sha256"
-                    printf '%s\n' "$tree_sig" >"$pack_path.tree"
-                else
-                    sha=$(awk '{print $1; exit}' "$pack_path.sha256")
+                if [[ $use_fast_archive_inc == true && -f $pack_path && -s "$pack_path.sha256" && -s "$pack_path.tree" ]]; then
+                    dir_dirty=false
+                    if [[ ! "$scratch/since.marker" -nt "$date_dir" ]]; then
+                        dir_dirty=true
+                    else
+                        for sub_entry in "$date_dir"/*; do
+                            [[ -e $sub_entry ]] || continue
+                            if [[ ! "$scratch/since.marker" -nt "$sub_entry" ]]; then
+                                dir_dirty=true
+                                break
+                            fi
+                        done
+                    fi
+                    if [[ $dir_dirty == false ]]; then
+                        cached_sha=''
+                        IFS=' ' read -r cached_sha _ <"$pack_path.sha256" || true
+                        if [[ $cached_sha =~ ^[0-9a-f]{64}$ ]]; then
+                            printf '%s\n' "$pack_name" >>"$scratch/referenced_archive_packs"
+                            printf '%s  packs/archive/%s\n' "$cached_sha" "$pack_name" >>"$work/pack-index.txt"
+                            continue
+                        fi
+                    fi
                 fi
-                printf '%s\n' "$pack_name" >>"$scratch/referenced_archive_packs"
-                printf '%s  packs/archive/%s\n' "$sha" "$pack_name" >>"$work/pack-index.txt"
+                if [[ -z $(find "$date_dir" -name '*.partial*' -print -quit 2>/dev/null) ]]; then
+                    tree_sig=$(find "$date_dir" -ignore_readdir_race -type f -printf '%P\t%s\n' 2>/dev/null | LC_ALL=C sort | sha256sum | awk '{print $1}')
+                    if [[ ! -f $pack_path || ! -f "$pack_path.sha256" || ! -f "$pack_path.tree" || $(cat "$pack_path.tree" 2>/dev/null || true) != "$tree_sig" ]]; then
+                        tar -C /archive --ignore-failed-read --warning=no-file-changed --warning=no-file-removed \
+                            -cf "$pack_path.tmp" "datasets/observations/$base" || {
+                            local arc_rc=$?
+                            ((arc_rc <= 1)) || fail "Failed creating archive pack $pack_name (tar exit $arc_rc)."
+                        }
+                        mv -f -- "$pack_path.tmp" "$pack_path"
+                        sha=$(sha256_file "$pack_path")
+                        printf '%s  %s\n' "$sha" "$pack_name" >"$pack_path.sha256"
+                        printf '%s\n' "$tree_sig" >"$pack_path.tree"
+                    else
+                        IFS=' ' read -r sha _ <"$pack_path.sha256" || sha=$(sha256_file "$pack_path")
+                    fi
+                    printf '%s\n' "$pack_name" >>"$scratch/referenced_archive_packs"
+                    printf '%s  packs/archive/%s\n' "$sha" "$pack_name" >>"$work/pack-index.txt"
+                else
+                    recent_archive_items+=("datasets/observations/$base")
+                fi
             else
                 recent_archive_items+=("datasets/observations/$base")
             fi
         done
     fi
     LC_ALL=C sort -u "$scratch/referenced_archive_packs" -o "$scratch/referenced_archive_packs"
-    local ap ap_base
-    for ap in "$archive_packs"/archive-*.tar; do
-        [[ -f $ap ]] || continue
-        ap_base=${ap##*/}
-        if ! grep -Fxq -- "$ap_base" "$scratch/referenced_archive_packs"; then
-            rm -f -- "$ap" "$ap.sha256" "$ap.tree"
-        fi
-    done
-    rm -f -- "$scratch/referenced_archive_packs"
+    find "$archive_packs" -maxdepth 1 -type f -name 'archive-*.tar' -printf '%f\n' 2>/dev/null |
+        LC_ALL=C sort -u >"$scratch/existing_archive_packs"
+    local ap_base
+    while IFS= read -r ap_base; do
+        [[ -n $ap_base ]] || continue
+        rm -f -- "$archive_packs/$ap_base" "$archive_packs/$ap_base.sha256" "$archive_packs/$ap_base.tree"
+    done < <(LC_ALL=C comm -23 "$scratch/existing_archive_packs" "$scratch/referenced_archive_packs")
+    rm -f -- "$scratch/referenced_archive_packs" "$scratch/existing_archive_packs"
     # Include any non-observations top-level entries inside /archive (excluding .oscar-storage-root and datasets/observations)
     local top_entry top_base
     for top_entry in /archive/* /archive/.[!.]*; do
@@ -418,31 +481,10 @@ cmd_pack_sync() {
         "files/reports"
         "extensions/maps-storage"
     )
-    local full_scan_interval=${OSCAR_USB_FULL_STATE_SCAN_INTERVAL_SECONDS:-86400}
-    local scan_start_epoch last_full_epoch=0 last_inc_epoch=0 prev_snap_id='' prev_live_gz=''
-    scan_start_epoch=$(date -u +%s)
-    [[ -f "$state_packs/.last-full-scan-epoch" ]] && last_full_epoch=$(tr -d '[:space:]' <"$state_packs/.last-full-scan-epoch" || echo 0)
-    [[ -f "$state_packs/.last-inc-scan-epoch" ]] && last_inc_epoch=$(tr -d '[:space:]' <"$state_packs/.last-inc-scan-epoch" || echo 0)
-    if [[ -f "$backup_root/LATEST" ]]; then
-        prev_snap_id=$(awk -F= '$1 == "snapshot_id" { print $2; exit }' "$backup_root/LATEST" | tr -d '\r[:space:]')
-        if [[ -n $prev_snap_id && -s "$backup_root/snapshots/$prev_snap_id/live-immutable-paths.txt.gz" ]]; then
-            prev_live_gz="$backup_root/snapshots/$prev_snap_id/live-immutable-paths.txt.gz"
-        fi
-    fi
-
-    local use_fast_incremental=false
-    if [[ $sync_mode == incremental && -s $catalog_file && -n $prev_live_gz ]] &&
-       [[ $last_full_epoch =~ ^[0-9]+$ && $last_inc_epoch =~ ^[0-9]+$ && $full_scan_interval =~ ^[0-9]+$ ]] &&
-       ((last_full_epoch > 0 && last_inc_epoch > 0 && full_scan_interval > 0)) &&
-       ((scan_start_epoch >= last_full_epoch && scan_start_epoch - last_full_epoch < full_scan_interval)); then
-        use_fast_incremental=true
-    fi
 
     local imm_file_count=0 state_scan_kind=full rel_root
     if [[ $use_fast_incremental == true ]]; then
         state_scan_kind=incremental
-        local since_epoch=$((last_inc_epoch > 120 ? last_inc_epoch - 120 : 0))
-        touch -d "@$since_epoch" "$scratch/since.marker"
         : >"$scratch/recent.tsv"
         for rel_root in "${imm_roots[@]}"; do
             if [[ -d "/state/$rel_root" ]]; then
@@ -540,25 +582,54 @@ cmd_pack_sync() {
         [[ -f $catalog_file ]] || : >"$catalog_file"
         reconcile_coalesced_catalog_packs "$state_packs" "$catalog_file" "$scratch"
 
-        # Determine new or modified files (size or mtime_sec changed) while pruning deleted catalog rows
-        # (awk hashes catalog by $1 directly, avoiding O(N log N) sorts over multi-year catalogs)
-        awk -F'\t' -v OFS='\t' -v delta_out="$scratch/delta.paths" -v kept_out="$scratch/kept.tsv" '
-            FILENAME == ARGV[1] {
-                cat_size[$1] = $2
-                cat_mtime[$1] = $3
-                cat_pack[$1] = $4
-                next
+        # Determine new or modified files (size or mtime_sec changed) while pruning deleted catalog rows.
+        # Use bounded-RAM external sort (-S 32M, spilling to TMPDIR=$scratch) + single-pass O(1)-RAM
+        # two-pointer streaming merge so multi-million-row daily sweeps stay < 50 MB RAM.
+        LC_ALL=C sort -t $'\t' -k1,1 -S 32M "$catalog_file" -o "$scratch/catalog.sorted.tsv"
+        LC_ALL=C sort -t $'\t' -k1,1 -u -S 32M "$scratch/live.tsv" -o "$scratch/live.sorted.tsv"
+        LC_ALL=C awk -F'\t' -v OFS='\t' \
+            -v cat_file="$scratch/catalog.sorted.tsv" \
+            -v delta_out="$scratch/delta.paths" \
+            -v kept_out="$scratch/kept.tsv" '
+            function next_cat(    line, parts) {
+                if (cat_eof) return
+                if ((getline line < cat_file) > 0) {
+                    split(line, parts, "\t")
+                    c_p = parts[1]; c_sz = parts[2]; c_mt = parts[3]; c_pk = parts[4]
+                } else {
+                    cat_eof = 1
+                    c_p = ""; c_sz = ""; c_mt = ""; c_pk = ""
+                }
+            }
+            BEGIN {
+                cat_eof = 0
+                next_cat()
             }
             {
                 p = $1; sz = $2; mt = $3
-                if ((p in cat_pack) && cat_size[p] == sz && cat_mtime[p] == mt) {
-                    print p, sz, mt, cat_pack[p] > kept_out
-                } else {
+                while (!cat_eof && c_p < p) {
+                    next_cat()
+                }
+                matched = 0
+                while (!cat_eof && c_p == p) {
+                    if (!matched && c_sz == sz && c_mt == mt) {
+                        print p, sz, mt, c_pk > kept_out
+                        matched = 1
+                    }
+                    next_cat()
+                }
+                if (!matched) {
                     print p > delta_out
                     print p, sz, mt, "__NEW_PACK__" > kept_out
                 }
             }
-        ' "$catalog_file" "$scratch/live.tsv"
+            END {
+                close(cat_file)
+                close(delta_out)
+                close(kept_out)
+            }
+        ' "$scratch/live.sorted.tsv"
+        rm -f -- "$scratch/catalog.sorted.tsv" "$scratch/live.sorted.tsv" "$scratch/since.marker"
 
         [[ -f "$scratch/delta.paths" ]] || : >"$scratch/delta.paths"
         [[ -f "$scratch/kept.tsv" ]] || : >"$scratch/kept.tsv"
@@ -591,22 +662,29 @@ cmd_pack_sync() {
         printf '%s\n' "$scan_start_epoch" >"$state_packs/.last-inc-scan-epoch"
     fi
 
-    # Record only state packs actively referenced by catalog.tsv, and garbage-collect unreferenced state packs on full sweeps
+    # Record only state packs actively referenced by catalog.tsv, and garbage-collect unreferenced state packs on full sweeps.
+    # Single sorted comm pass avoids per-pack grep/awk forks at Year-10 pack counts.
     cut -f4 "$catalog_file" | LC_ALL=C sort -u >"$scratch/referenced_state_packs"
+    find "$state_packs" -maxdepth 1 -type f -name 'pack-*.tar' -printf '%f\n' 2>/dev/null |
+        LC_ALL=C sort -u >"$scratch/existing_state_packs"
     local sp sp_base sp_sha
-    for sp in "$state_packs"/pack-*.tar; do
-        [[ -f $sp ]] || continue
-        sp_base=${sp##*/}
-        if grep -Fxq -- "$sp_base" "$scratch/referenced_state_packs"; then
-            if [[ ! -f "$sp.sha256" ]]; then
-                printf '%s  %s\n' "$(sha256_file "$sp")" "$sp_base" >"$sp.sha256"
-            fi
-            sp_sha=$(awk '{print $1; exit}' "$sp.sha256")
-            printf '%s  packs/state/%s\n' "$sp_sha" "$sp_base" >>"$work/pack-index.txt"
-        elif [[ $use_fast_incremental != true ]]; then
-            rm -f -- "$sp" "$sp.sha256"
+    while IFS= read -r sp_base; do
+        [[ -n $sp_base ]] || continue
+        sp="$state_packs/$sp_base"
+        if [[ ! -f "$sp.sha256" ]]; then
+            printf '%s  %s\n' "$(sha256_file "$sp")" "$sp_base" >"$sp.sha256"
         fi
-    done
+        sp_sha=''
+        IFS=' ' read -r sp_sha _ <"$sp.sha256" || sp_sha=$(sha256_file "$sp")
+        printf '%s  packs/state/%s\n' "$sp_sha" "$sp_base" >>"$work/pack-index.txt"
+    done < <(LC_ALL=C comm -12 "$scratch/existing_state_packs" "$scratch/referenced_state_packs")
+    if [[ $use_fast_incremental != true ]]; then
+        while IFS= read -r sp_base; do
+            [[ -n $sp_base ]] || continue
+            rm -f -- "$state_packs/$sp_base" "$state_packs/$sp_base.sha256"
+        done < <(LC_ALL=C comm -23 "$scratch/existing_state_packs" "$scratch/referenced_state_packs")
+    fi
+    rm -f -- "$scratch/referenced_state_packs" "$scratch/existing_state_packs"
     LC_ALL=C sort -k2,2 "$work/pack-index.txt" -o "$work/pack-index.txt"
 
     # 3. Mutable State Tar (everything in /state except image symlinks, scratch, archive, and the 5 immutable prefixes)

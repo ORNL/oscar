@@ -47,8 +47,17 @@ done
 umask 077
 configuration_temp=$data_directory/.postgresql.auto.conf.oscar-restore.$$
 signal_temp=$data_directory/.recovery.signal.oscar-restore.$$
-cleanup() { rm -f -- "$configuration_temp" "$signal_temp"; }
-trap cleanup EXIT HUP INT TERM
+cleanup() {
+    _rc=$?
+    set +e
+    trap '' HUP INT TERM
+    rm -f -- "$configuration_temp" "$signal_temp"
+    return "$_rc"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [ -f "$auto_conf" ]; then
     awk '

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('init', 'check', 'host-check', 'prepare-host', 'verify', 'start', 'stop', 'restart', 'status', 'logs', 'support-bundle', 'reset-admin-password', 'upgrade', 'backup', 'backup-verify', 'restore', 'archive', 'help')]
+    [ValidateSet('init', 'check', 'host-check', 'prepare-host', 'verify', 'start', 'stop', 'restart', 'status', 'logs', 'support-bundle', 'reset-admin-password', 'upgrade', 'backup', 'backup-verify', 'restore', 'archive', 'ups', 'help')]
     [string]$Command = 'help',
     [string]$StorageAction,
     [string]$HoldAction,
@@ -59,11 +59,14 @@ param(
     [string]$User = 'admin',
     [switch]$MustChange,
     [switch]$PasswordStdin,
-    [string]$Password
+    [string]$Password,
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$RemainingArgs = @()
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+$TlsModeExplicit = $PSBoundParameters.ContainsKey('TlsMode')
 $ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $MaxDockerInspectJsonBytes = 1048576
@@ -796,7 +799,7 @@ function Clear-BootstrapAdminSecret([string]$Path) {
 }
 
 function Assert-DeploymentPathsSafe {
-    $paths = @($ScriptRoot, (Join-Path $ScriptRoot 'secrets'), (Join-Path $ScriptRoot 'tls'))
+    $paths = @($ScriptRoot, (Join-Path $ScriptRoot 'secrets'), (Join-Path $ScriptRoot 'tls'), (Join-Path $ScriptRoot 'ups'))
     foreach ($path in $paths) {
         $full = [IO.Path]::GetFullPath($path)
         $volume = [IO.Path]::GetPathRoot($full)
@@ -819,7 +822,8 @@ function Assert-DeploymentPathsSafe {
         (Join-Path $ScriptRoot 'secrets\release-signing-pubkey.pem'),
         (Join-Path $ScriptRoot 'release-signing-pubkey.pem'),
         (Join-Path $ScriptRoot 'tls\server.crt'),
-        (Join-Path $ScriptRoot 'tls\server.key'))) {
+        (Join-Path $ScriptRoot 'tls\server.key'),
+        (Join-Path $ScriptRoot 'ups\status.json'))) {
         $item = Get-Item -LiteralPath $leaf -Force -ErrorAction SilentlyContinue
         if ($item -and ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
             throw "Deployment credential file is unsafe: $leaf"
@@ -833,9 +837,10 @@ function Test-DockerUsersGroup {
 
 function Set-DeploymentDirectoryAccess([string]$DockerUsersPermission) {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $hasDockerUsers = Test-DockerUsersGroup
     foreach ($directory in @((Join-Path $ScriptRoot 'secrets'), (Join-Path $ScriptRoot 'tls'))) {
         $grants = @($directory, '/inheritance:r', '/grant:r', "${identity}:(OI)(CI)F", 'SYSTEM:(OI)(CI)F')
-        if (Test-DockerUsersGroup) {
+        if ($hasDockerUsers) {
             # Docker Desktop may run as the signed-in user even when OSCAR setup
             # was elevated with a different administrator account. Members of
             # docker-users already control Docker, so this does not grant Docker
@@ -844,6 +849,16 @@ function Set-DeploymentDirectoryAccess([string]$DockerUsersPermission) {
         }
         $grants += '/Q'
         Invoke-External 'icacls.exe' $grants
+    }
+    $upsDirectory = Join-Path $ScriptRoot 'ups'
+    if (Test-Path -LiteralPath $upsDirectory -PathType Container) {
+        $upsGrants = @($upsDirectory, '/inheritance:r', '/grant:r', "${identity}:(OI)(CI)F", 'SYSTEM:(OI)(CI)F')
+        if ($hasDockerUsers) {
+            # Container mounts ./ups read-only (/run/oscar-ups:ro); grant RX only.
+            $upsGrants += 'docker-users:(OI)(CI)RX'
+        }
+        $upsGrants += '/Q'
+        Invoke-External 'icacls.exe' $upsGrants
     }
 }
 
@@ -979,13 +994,64 @@ function Initialize-Tls([string]$Name, [string[]]$Names) {
 
     if ($hasCertificate -and ($TlsMode -eq 'self-signed')) {
         $image = Get-OscarImage
-        $expiryCheck = 'openssl x509 -in /tls/server.crt -noout -checkend 0 >/dev/null 2>&1 && printf VALID || printf EXPIRED'
-        $expiryState = (Get-DockerShellInputOutput $expiryCheck @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--workdir', '/', '--user', '0:0', '--entrypoint', 'sh', '--volume', "${tlsDirectory}:/tls:ro", $image, '-seu')).Trim()
-        if ($expiryState -eq 'EXPIRED') {
-            Write-Host 'Existing self-signed TLS certificate has expired; regenerating a new 10-year certificate.'
-            Remove-Item -LiteralPath $certificate, $privateKey -Force
-            $hasCertificate = $false
-            $hasPrivateKey = $false
+        $certInspectScript = @'
+if ! openssl x509 -in /tls/server.crt -noout >/dev/null 2>&1; then
+    printf 'PARSE=fail\n'
+    exit 0
+fi
+printf 'PARSE=ok\n'
+subject=$(openssl x509 -in /tls/server.crt -noout -subject -nameopt RFC2253 2>/dev/null | sed 's/^subject=[[:space:]]*//')
+issuer=$(openssl x509 -in /tls/server.crt -noout -issuer -nameopt RFC2253 2>/dev/null | sed 's/^issuer=[[:space:]]*//')
+if [ -n "$issuer" ] && [ "$subject" = "$issuer" ]; then
+    printf 'ORIGIN=self-signed\n'
+elif [ -n "$issuer" ]; then
+    printf 'ORIGIN=ca-issued\n'
+else
+    printf 'ORIGIN=unknown\n'
+fi
+if openssl x509 -in /tls/server.crt -noout -checkend 0 >/dev/null 2>&1; then
+    printf 'EXPIRED=no\n'
+else
+    printf 'EXPIRED=yes\n'
+fi
+printf 'ISSUER=%s\n' "$issuer"
+'@
+        $inspectLines = @(Get-DockerShellInputOutput $certInspectScript @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--workdir', '/', '--user', '0:0', '--entrypoint', 'sh', '--volume', "${tlsDirectory}:/tls:ro", $image, '-seu'))
+        $certParse = 'fail'
+        $certOrigin = 'unknown'
+        $certExpired = 'yes'
+        $certIssuer = ''
+        foreach ($inspLine in $inspectLines) {
+            $trimmedLine = ([string]$inspLine).Trim()
+            if ($trimmedLine.StartsWith('PARSE=')) { $certParse = $trimmedLine.Substring(6) }
+            elseif ($trimmedLine.StartsWith('ORIGIN=')) { $certOrigin = $trimmedLine.Substring(7) }
+            elseif ($trimmedLine.StartsWith('EXPIRED=')) { $certExpired = $trimmedLine.Substring(8) }
+            elseif ($trimmedLine.StartsWith('ISSUER=')) { $certIssuer = $trimmedLine.Substring(7) }
+        }
+        if ($certParse -cne 'ok') {
+            if ($TlsModeExplicit) {
+                Write-Host 'Existing TLS certificate is unreadable; regenerating a new 10-year self-signed certificate per explicit -TlsMode self-signed.'
+                Remove-Item -LiteralPath $certificate, $privateKey -Force
+                $hasCertificate = $false
+                $hasPrivateKey = $false
+            } else {
+                throw 'Existing TLS certificate could not be parsed. Import a valid CA certificate (-TlsMode import -CertificatePath FILE -PrivateKeyPath FILE) or pass -TlsMode self-signed explicitly to replace it.'
+            }
+        } elseif ($certExpired -ceq 'yes') {
+            if ($certOrigin -ceq 'self-signed') {
+                Write-Host 'Existing self-signed TLS certificate has expired; regenerating a new 10-year certificate.'
+                Remove-Item -LiteralPath $certificate, $privateKey -Force
+                $hasCertificate = $false
+                $hasPrivateKey = $false
+            } elseif ($TlsModeExplicit) {
+                Write-Host 'Existing CA-issued TLS certificate has expired; replacing with a new 10-year self-signed certificate per explicit -TlsMode self-signed.'
+                Remove-Item -LiteralPath $certificate, $privateKey -Force
+                $hasCertificate = $false
+                $hasPrivateKey = $false
+            } else {
+                $issuerDisplay = if ($certIssuer) { $certIssuer } else { 'unknown' }
+                throw "Existing CA-issued TLS certificate (issuer: $issuerDisplay) has expired. Refusing to replace it silently with a self-signed certificate. Renew via '-TlsMode import -CertificatePath FILE -PrivateKeyPath FILE' or pass '-TlsMode self-signed' explicitly to revert."
+            }
         }
     }
 
@@ -1204,6 +1270,28 @@ function Invoke-RpmProxySubcommand([string[]]$Arguments, [bool]$IgnoreErrors = $
         }
     } else {
         & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $rpmProxyScript @Arguments
+    }
+}
+
+function Invoke-UpsSubcommand([string[]]$Arguments, [bool]$IgnoreErrors = $false) {
+    if ($env:OSCAR_STORAGE_TEST_MODE -eq '1' -and $env:OSCAR_UPS_TEST_ALLOW -ne '1') {
+        return
+    }
+    $upsScript = Join-Path $ScriptRoot 'oscar-ups.ps1'
+    if (-not (Test-Path -LiteralPath $upsScript)) {
+        return
+    }
+    if ($IgnoreErrors) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $upsScript @Arguments *> $null
+            $global:LASTEXITCODE = 0
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+    } else {
+        & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $upsScript @Arguments
     }
 }
 
@@ -1998,6 +2086,21 @@ fi
         }
     }
 
+    $upsStatusPath = Join-Path $ScriptRoot 'ups\status.json'
+    $upsStatusItem = Get-Item -LiteralPath $upsStatusPath -Force -ErrorAction SilentlyContinue
+    if ($upsStatusItem -and -not $upsStatusItem.PSIsContainer -and ($upsStatusItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and $upsStatusItem.Length -gt 0) {
+        try {
+            $upsRawText = [IO.File]::ReadAllText($upsStatusPath, $Utf8NoBom)
+            try {
+                $upsParsed = $upsRawText | ConvertFrom-Json
+                $upsRedacted = & $redactObject $upsParsed
+                $entries['ups/status.json'] = $Utf8NoBom.GetBytes((($upsRedacted | ConvertTo-Json -Depth 16) + "`n"))
+            } catch {
+                & $addTextEntry 'ups/status.json' $upsRawText $false
+            }
+        } catch {}
+    }
+
     $totalRedactions = 0
     foreach ($cnt in @($stats.Values)) { $totalRedactions += [int]$cnt }
 
@@ -2119,6 +2222,8 @@ OSCAR deployment administration
   .\oscar.bat usb-backup restore [-From PATH] [-BackupKey FILE] -Confirm RESTORE
   .\oscar.bat rpm-proxy configure -FromCsv LANES_CSV [-Mode port-map] [-Start]
   .\oscar.bat rpm-proxy start|stop|restart|upgrade|status|logs|validate|disable
+  .\oscar.bat ups configure [-Driver auto|win32|nut|apcupsd] [-Target TARGET] [-MinBatteryPct 20] [-MinRuntimeSeconds 300]
+  .\oscar.bat ups status|poll|shutdown|install-agent|remove-agent|simulate
   .\oscar.bat archive status|verify
   .\oscar.bat archive hold list
   .\oscar.bat archive hold create -StoreKey KEY -IdScope INT (-Generation UUID | -Observation ID) -Reason TEXT
@@ -2208,8 +2313,11 @@ try {
             }
             if (-not (Test-ValidHostname $Hostname)) { throw "Invalid hostname or IP address: $Hostname" }
             $resolvedTlsSans = @(Get-TlsSubjectAlternativeNames $Hostname)
+            if ((-not [string]::IsNullOrWhiteSpace($CertificatePath) -or -not [string]::IsNullOrWhiteSpace($PrivateKeyPath)) -and ($TlsMode -cne 'import')) {
+                throw '-CertificatePath and -PrivateKeyPath require -TlsMode import.'
+            }
             if ($Port -eq 80) { throw 'Port 80 is reserved for the HTTP-to-HTTPS redirect.' }
-            New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'secrets'), (Join-Path $ScriptRoot 'tls') | Out-Null
+            New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'secrets'), (Join-Path $ScriptRoot 'tls'), (Join-Path $ScriptRoot 'ups') | Out-Null
             Set-EnvValue 'OSCAR_VERSION' (Get-ReleaseVersion)
             Set-EnvValue 'OSCAR_HTTPS_PORT' $Port
             Set-EnvValue 'OSCAR_HOSTNAME' $Hostname
@@ -2254,12 +2362,16 @@ try {
                 if (Test-Path -LiteralPath $sandboxScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $sandboxScript install-agent | Out-Null } catch {} }
                 $updateScript = Join-Path $ScriptRoot 'oscar-update.ps1'
                 if (Test-Path -LiteralPath $updateScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript install-agent | Out-Null } catch {} }
+                Invoke-UpsSubcommand @('install-agent') $true
             }
             Write-Host "`nOSCAR setup complete: https://${Hostname}:$Port/sensorhub/admin" -ForegroundColor Green
             Write-ClientAccessInstructions $resolvedTlsSans
         }
         'start' {
             Assert-Administrator; Assert-Docker; Assert-Configured
+            Assert-DeploymentPathsSafe
+            New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'ups') | Out-Null
+            Protect-DeploymentFiles
             Assert-DeploymentVolumeOwnership
             Assert-DeploymentImagesAvailable
             Invoke-Compose @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '240')
@@ -2271,6 +2383,7 @@ try {
             if (Test-Path -LiteralPath $sandboxScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $sandboxScript install-agent | Out-Null } catch {} }
             $updateScript = Join-Path $ScriptRoot 'oscar-update.ps1'
             if (Test-Path -LiteralPath $updateScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript install-agent | Out-Null } catch {} }
+            Invoke-UpsSubcommand @('install-agent') $true
             Invoke-RemoteAccessSubcommand @('sync')
         }
         'stop' {
@@ -2280,6 +2393,9 @@ try {
         }
         'restart' {
             Assert-Administrator; Assert-Docker; Assert-Configured; Assert-DeploymentImagesAvailable
+            Assert-DeploymentPathsSafe
+            New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'ups') | Out-Null
+            Protect-DeploymentFiles
             Assert-DeploymentVolumeOwnership
             Stop-DeploymentOrdered
             Invoke-Compose @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '240')
@@ -2291,6 +2407,7 @@ try {
             if (Test-Path -LiteralPath $sandboxScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $sandboxScript install-agent | Out-Null } catch {} }
             $updateScript = Join-Path $ScriptRoot 'oscar-update.ps1'
             if (Test-Path -LiteralPath $updateScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript install-agent | Out-Null } catch {} }
+            Invoke-UpsSubcommand @('install-agent') $true
             Invoke-RemoteAccessSubcommand @('sync')
         }
         'status' {
@@ -2302,6 +2419,7 @@ try {
                 Write-Host "OSCAR URL: $(Get-ConfiguredEndpoint)"
                 Invoke-RemoteAccessSubcommand @('status')
                 Invoke-RpmProxySubcommand @('status') $true
+                try { Invoke-UpsSubcommand @('status') $false } catch {}
             }
         }
         'logs' {
@@ -2457,6 +2575,7 @@ try {
             if ((Get-ValidatedBackupMode) -ceq 'single' -and -not (Test-Path -LiteralPath $backupKeyPath)) {
                 Write-SecretFile $backupKeyPath "$(New-RandomPassword)$(New-RandomPassword)"
             }
+            New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'ups') | Out-Null
             Protect-DeploymentFiles
             Write-Host "Preparing OSCAR $releaseVersion"
             Prepare-DeploymentImages
@@ -2473,6 +2592,7 @@ try {
             if (Test-Path -LiteralPath $sandboxScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $sandboxScript install-agent | Out-Null } catch {} }
             $updateScript = Join-Path $ScriptRoot 'oscar-update.ps1'
             if (Test-Path -LiteralPath $updateScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript install-agent | Out-Null } catch {} }
+            Invoke-UpsSubcommand @('install-agent') $true
             if (Test-Path -LiteralPath (Join-Path $ScriptRoot 'offline-images.tar')) {
                 Invoke-RemoteAccessSubcommand @('sync')
             } else {
@@ -2488,6 +2608,18 @@ try {
         }
         'restore' { Invoke-StorageCommand 'restore' $null }
         'archive' { Invoke-StorageCommand 'archive' $StorageAction }
+        'ups' {
+            $upsForward = New-Object System.Collections.Generic.List[string]
+            if (-not [string]::IsNullOrWhiteSpace($StorageAction)) { $upsForward.Add($StorageAction) }
+            if (-not [string]::IsNullOrWhiteSpace($HoldAction)) { $upsForward.Add($HoldAction) }
+            foreach ($extra in @($RemainingArgs)) {
+                if ($null -ne $extra) { $upsForward.Add([string]$extra) }
+            }
+            $upsScript = Join-Path $ScriptRoot 'oscar-ups.ps1'
+            if (-not (Test-Path -LiteralPath $upsScript -PathType Leaf)) { throw 'The OSCAR UPS monitoring script is missing.' }
+            $upsCliArgs = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $upsScript) + @($upsForward.ToArray())
+            Invoke-External 'powershell.exe' $upsCliArgs
+        }
     }
 } catch {
     Write-Error $_.Exception.Message

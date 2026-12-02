@@ -69,6 +69,10 @@ The Status of Health page checks `GET /sensorhub/oscar/diagnostics/tls-status` o
 
 Host-level `oscar.sh host-check` / `oscar.bat host-check` runs the matching `gateway-tls-cert` audit from the shell as well.
 
+## Native UPS power status panel & global power-loss alert banner
+
+When host UPS monitoring is enabled (`oscar.sh ups configure` on Ubuntu or `oscar.bat ups configure` on Windows), the Status of Health page polls `GET /sensorhub/oscar/diagnostics/ups-status` every `15 s` (visibility-aware) and renders a localized (`en`, `es`, `fr`, `el`) **UPS Status Panel** showing live power state (`ONLINE`, `ON_BATTERY`, `LOW_BATTERY`, `SHUTTING_DOWN`, `COMMS_LOST`, or `STALE`), battery charge %, estimated runtime, load %, and an expandable shutdown-policy summary. During any active outage, low-battery, shutdown, battery-fault, overload, communication-loss, or stale state, OSCAR Viewer also displays a compact single-row global `role="alert"` banner across every console route (polling every `5 s` while active). When UPS monitoring is unconfigured (`configured: false`), neither the `/health` panel nor the global banner renders anything. See [UPS_MONITORING_GUIDE.md](UPS_MONITORING_GUIDE.md) and [Video Guide #36](VIDEO_GUIDES.md#36-ups-monitoring-and-controlled-shutdown) for setup, dry-run verification, and `simulate` testing.
+
 ## Extended-occupancy threshold and automated `Code 9998` gamma alarm adjudication
 
 Each lane configures a server-side **Extended Occupancy Threshold** (`extendedOccupancyThresholdMinutes`, `1` through `1440` minutes, default `1` minute) in SensorHub Admin (**Lane Sensor System -> Extended Occupancy Threshold (min)**):

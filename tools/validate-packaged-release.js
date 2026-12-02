@@ -83,6 +83,7 @@ for (const [relative, expected] of Object.entries(backupDisabledMessages)) {
 const expected = [
     'compose.sandbox.yaml', 'oscar-sandbox.sh', 'oscar-sandbox.ps1',
     'oscar-update.sh', 'oscar-update.ps1',
+    'oscar-ups.sh', 'oscar-ups.ps1',
     'compose.rpm-proxy.yaml', 'oscar-rpm-proxy.sh', 'oscar-rpm-proxy.ps1',
     'docker/rpm-proxy/Dockerfile', 'docker/rpm-proxy/oscar_rpm_proxy/main.py',
     'oscar-storage.sh', 'oscar-storage.ps1', 'oscar-usb-backup.sh', 'oscar-usb-backup.ps1', 'oscar-usb-backup-engine.sh',
@@ -116,6 +117,7 @@ const expected = [
     'documentation/RADIATION_DETECTOR_DRIVER_GUIDE.md',
     'documentation/TRAINING_SANDBOX_GUIDE.md',
     'documentation/LANE_WEBRELAY_GUIDE.md',
+    'documentation/UPS_MONITORING_GUIDE.md',
     'documentation/RPM_EDGE_PROXY_GUIDE.md',
     'documentation/daily-file-journal-v1.md',
     'documentation/retained-media-v1.md',
@@ -361,7 +363,7 @@ walk(root);
 
 const forbidden = [
     /(^|\/)\.env$/,
-    /(^|\/)(?:secrets|tls|data|backups|pgdata)(?:\/|$)/,
+    /(^|\/)(?:secrets|tls|data|backups|pgdata|ups)(?:\/|$)/,
     /(^|\/)pre-restore-[^/]+(?:\/|$)/,
     /(^|\/)\.restore-secrets[^/]*(?:\/|$)/,
     /(^|\/)\.bundle-verified[^/]*$/,

@@ -46,8 +46,10 @@ prune_disconnected_wizard_mounts() {
 }
 
 cleanup_wizard() {
+    local rc=$?
     local m
     set +e
+    trap '' HUP INT TERM
     if [[ -n $saved_printk_level && -w /proc/sys/kernel/printk ]]; then
         printf '%s\n' "$saved_printk_level" >/proc/sys/kernel/printk 2>/dev/null || true
     fi
@@ -65,8 +67,12 @@ cleanup_wizard() {
         fi
     done
     rm -rf -- "$wizard_mount_root" 2>/dev/null || true
+    return "$rc"
 }
-trap cleanup_wizard EXIT HUP INT TERM
+trap cleanup_wizard EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 usage() {
     cat <<'EOF'

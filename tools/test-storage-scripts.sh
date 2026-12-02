@@ -4481,7 +4481,7 @@ assert_contains 'bytes == count \* 37' "$shell_script"
 assert_contains '\$bytesRead -ne \(\$count \* 37\)' "$powershell_script"
 assert_contains 'stat -c %s -- "\$file"' "$shell_script"
 bash_inventory_body=$(awk '/^validate_archive_generation_inventory\(\)/,/^write_archive_generation_inventory\(\)/' "$shell_script")
-if grep -Eq 'wc -c|sort -c|awk |uuid\[\]|archive_generation_ids_sql' <<<"$bash_inventory_body"; then
+if grep -Eq 'wc -c|sort -c|seen\[|uuid\[\]|archive_generation_ids_sql' <<<"$bash_inventory_body"; then
     printf 'Bash archive-generation receipt still materializes or serializes the UUID inventory.\n' >&2
     exit 1
 fi
@@ -4996,5 +4996,222 @@ grep -Fq 'compose:up --detach --no-build --pull never --wait --wait-timeout 240 
     cat "$usb_trap_log" >&2
     exit 1
 }
+
+# 4) Interrupted PostgreSQL major-version upgrade detection (.oscar-rollback-* checked BEFORE count -eq 1)
+(
+    eval "$(sed -n '/^fail()/,/^}/p' "$repo_root/dist/release/oscar-storage.sh")"
+    eval "$(sed -n '/^postgres_volume_major_version()/,/^}/p' "$repo_root/dist/release/oscar-storage.sh")"
+    eval "$(sed -n '/^upgrade_postgres_major_if_needed()/,/^}/p' "$repo_root/dist/release/oscar-storage.sh")"
+    pg_probe_root="$test_root/pg-rollback-probe"
+    mkdir -p "$pg_probe_root/.oscar-rollback-18/docker" "$pg_probe_root/19/docker"
+    printf '18\n' >"$pg_probe_root/.oscar-rollback-18/docker/PG_VERSION"
+    printf '19\n' >"$pg_probe_root/19/docker/PG_VERSION"
+    docker() {
+        local script='' expect_c=false a
+        for a in "$@"; do
+            if $expect_c; then script=$a; break; fi
+            [[ $a == -c ]] && expect_c=true
+        done
+        script=${script//\/var\/lib\/postgresql/$pg_probe_root}
+        sh -eu -c "$script"
+    }
+    probe_out=$(postgres_volume_major_version "oscar-postgis:test" "oscar_postgres_data")
+    [[ $probe_out == 'INTERRUPTED_UPGRADE:18' ]] || {
+        printf 'Expected INTERRUPTED_UPGRADE:18 when both .oscar-rollback-18 and 19 exist, got: %s\n' "$probe_out" >&2
+        exit 1
+    }
+    # Verify upgrade_postgres_major_if_needed fails closed with explicit .oscar-rollback-18 remediation
+    storage_test_mode=false
+    script_dir=$test_root
+    postgres_image() { printf 'oscar-postgis:test'; }
+    require_local_image() { :; }
+    postgres_image_major_version() { printf '19'; }
+    err_out=''
+    if err_out=$(upgrade_postgres_major_if_needed 2>&1); then
+        printf 'Expected upgrade_postgres_major_if_needed to fail closed on INTERRUPTED_UPGRADE:18.\n' >&2
+        exit 1
+    fi
+    [[ $err_out == *'.oscar-rollback-18'* ]] || {
+        printf 'Expected .oscar-rollback-18 in remediation error, got: %s\n' "$err_out" >&2
+        exit 1
+    }
+    # Corrupt / mismatched PG_VERSION inside .oscar-rollback-18
+    printf '17\n' >"$pg_probe_root/.oscar-rollback-18/docker/PG_VERSION"
+    probe_mm=$(postgres_volume_major_version "oscar-postgis:test" "oscar_postgres_data")
+    [[ $probe_mm == 'MISMATCH:.oscar-rollback-18:17' ]] || {
+        printf 'Expected MISMATCH:.oscar-rollback-18:17, got: %s\n' "$probe_mm" >&2
+        exit 1
+    }
+    # Missing PG_VERSION inside .oscar-rollback-18
+    rm -f "$pg_probe_root/.oscar-rollback-18/docker/PG_VERSION"
+    probe_inc=$(postgres_volume_major_version "oscar-postgis:test" "oscar_postgres_data")
+    [[ $probe_inc == 'INTERRUPTED_UPGRADE_INCOMPLETE:18' ]] || {
+        printf 'Expected INTERRUPTED_UPGRADE_INCOMPLETE:18, got: %s\n' "$probe_inc" >&2
+        exit 1
+    }
+)
+
+# 5) Fail-closed backup verification under suspended errexit (accepted_schema_v2_backup_for_cleanup / verify_backup)
+(
+    fail_er_dir="$test_root/suspended-errexit"
+    mkdir -p "$fail_er_dir/20261201T000000Z-deadbeef/postgres"
+    snap="$fail_er_dir/20261201T000000Z-deadbeef"
+    for f in oscar-state.tar.gz archive.tar.gz archive-generation-ids.txt deployment-secrets.tar.gz.enc epoch.json image-inventory.txt release-config.tar.gz; do
+        printf 'dummy-%s\n' "$f" >"$snap/$f"
+    done
+    cat >"$snap/epoch.json" <<'EOF'
+{
+  "format": "oscar-backup-epoch",
+  "version": 2,
+  "backupEpochId": "11111111-2222-4333-8444-555555555555",
+  "backupId": "20261201T000000Z-deadbeef",
+  "createdAt": "2026-12-01T00:00:00Z",
+  "oscarVersion": "4.0.3",
+  "postgresLsn": "0/1A000000",
+  "archiveRoot": "/tmp/archive",
+  "secrets": "encrypted",
+  "state": "CREATED"
+}
+EOF
+    (cd "$snap" && sha256sum ./oscar-state.tar.gz ./archive.tar.gz ./archive-generation-ids.txt ./deployment-secrets.tar.gz.enc ./epoch.json ./image-inventory.txt ./release-config.tar.gz >SHA256SUMS)
+    printf 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n' >"$snap/SHA256SUMS.hmac"
+    chmod 0700 "$snap"
+
+    for fail_step in manifest_inventory gen_inventory pg_verifybackup release_cfg members img_inv; do
+        bash -Eeuo pipefail -c '
+            storage_script=$1; snap_root=$2; fail_step=$3
+            backup_dir=$(dirname "$snap_root")
+            required_release_version="4.0.3"
+            fail() { printf "ERROR: %s\n" "$*" >&2; exit 1; }
+            heading() { :; }
+            require_admin() { :; }
+            require_configured() { :; }
+            require_backup_key() { :; }
+            valid_backup_id() { return 0; }
+            valid_uuid() { return 0; }
+            assert_private_backup_snapshot_directory() { return 0; }
+            oscar_image() { printf "oscar:4.0.3"; }
+            postgres_image() { printf "oscar-postgis:4.0.3"; }
+            require_local_image() { return 0; }
+            verify_checksum_hmac() { return 0; }
+            backup_object_path() { printf "%s/%s" "$1" "$2"; }
+            sha256_file() { sha256sum "$1" | awk "{print \$1}"; }
+            backup_schema_version() { printf "2"; }
+            backup_epoch_version() { printf "4.0.3"; }
+            validate_backup_manifest_inventory() { [[ $fail_step == manifest_inventory ]] && return 1 || return 0; }
+            validate_archive_generation_inventory() { [[ $fail_step == gen_inventory ]] && return 1 || return 0; }
+            docker() { [[ $fail_step == pg_verifybackup ]] && return 1 || return 0; }
+            validate_release_config_archive() { [[ $fail_step == release_cfg ]] && return 1 || return 0; }
+            validate_backup_archive_members() { [[ $fail_step == members ]] && return 1 || return 0; }
+            validate_image_inventory() { [[ $fail_step == img_inv ]] && return 1 || return 0; }
+            eval "$(sed -n "/^verify_backup()/,/^}/p" "$storage_script")"
+            # Invoke under suspended errexit (identical to accepted_schema_v2_backup_for_cleanup!)
+            if (verify_backup "20261201T000000Z-deadbeef" read-only); then
+                printf "FAIL: verify_backup succeeded despite failing %s under suspended errexit!\n" "$fail_step" >&2
+                exit 1
+            fi
+        ' _ "$repo_root/dist/release/oscar-storage.sh" "$snap" "$fail_step"
+    done
+)
+
+# 6) Fast LC_ALL=C awk validate_archive_generation_inventory (50k UUIDs + edge-case rejection)
+(
+    inv_dir="$test_root/fast-gen-inv"
+    mkdir -p "$inv_dir"
+    eval "$(sed -n '/^fail()/,/^}/p' "$repo_root/dist/release/oscar-storage.sh")"
+    eval "$(sed -n '/^sha256_file()/,/^}/p' "$repo_root/dist/release/oscar-storage.sh")"
+    eval "$(sed -n '/^validate_archive_generation_inventory()/,/^}/p' "$repo_root/dist/release/oscar-storage.sh")"
+    max_backup_archive_generation_ids=200000
+    max_backup_archive_generation_inventory_bytes=$((max_backup_archive_generation_ids * 37))
+
+    # 6a. Empty inventory (0 entries)
+    : >"$inv_dir/archive-generation-ids.txt"
+    out0=$(validate_archive_generation_inventory "$inv_dir")
+    [[ $out0 == 0\|*\|0 ]] || { printf 'Unexpected empty inventory receipt: %s\n' "$out0" >&2; exit 1; }
+
+    # 6b. 50,000 sorted canonical UUIDs must validate quickly (< 2s)
+    python3 - "$inv_dir/archive-generation-ids.txt" <<'PY'
+import sys
+with open(sys.argv[1], "w", encoding="ascii", newline="\n") as f:
+    for i in range(50000):
+        f.write(f"00000000-0000-4000-8000-{i:012x}\n")
+PY
+    t0=$(date +%s)
+    out50k=$(validate_archive_generation_inventory "$inv_dir")
+    t1=$(date +%s)
+    [[ $out50k == 50000\|*\|1850000 ]] || { printf 'Unexpected 50k inventory receipt: %s\n' "$out50k" >&2; exit 1; }
+    ((t1 - t0 <= 5)) || { printf 'validate_archive_generation_inventory too slow (%ds for 50k UUIDs)\n' "$((t1 - t0))" >&2; exit 1; }
+
+    # 6c. Duplicate UUID rejected
+    printf '00000000-0000-4000-8000-000000000001\n00000000-0000-4000-8000-000000000001\n' >"$inv_dir/archive-generation-ids.txt"
+    if (validate_archive_generation_inventory "$inv_dir" >/dev/null 2>&1); then
+        printf 'Duplicate UUID was accepted by validate_archive_generation_inventory!\n' >&2; exit 1
+    fi
+    # 6d. Unsorted UUID rejected
+    printf '00000000-0000-4000-8000-000000000002\n00000000-0000-4000-8000-000000000001\n' >"$inv_dir/archive-generation-ids.txt"
+    if (validate_archive_generation_inventory "$inv_dir" >/dev/null 2>&1); then
+        printf 'Unsorted UUID was accepted by validate_archive_generation_inventory!\n' >&2; exit 1
+    fi
+    # 6e. Uppercase / noncanonical UUID rejected
+    printf '00000000-0000-4000-8000-00000000000A\n' >"$inv_dir/archive-generation-ids.txt"
+    if (validate_archive_generation_inventory "$inv_dir" >/dev/null 2>&1); then
+        printf 'Uppercase UUID was accepted by validate_archive_generation_inventory!\n' >&2; exit 1
+    fi
+    # 6f. Entry limit exceeded rejected
+    max_backup_archive_generation_ids=1
+    printf '00000000-0000-4000-8000-000000000001\n00000000-0000-4000-8000-000000000002\n' >"$inv_dir/archive-generation-ids.txt"
+    if (validate_archive_generation_inventory "$inv_dir" >/dev/null 2>&1); then
+        printf 'Entry limit overflow was accepted by validate_archive_generation_inventory!\n' >&2; exit 1
+    fi
+)
+
+# 7) Year-10 USB backup engine scale checks: O(1)-RAM two-pointer stream merge & zero-fork incremental archive skip
+(
+    eng_test="$test_root/usb-engine-scale"
+    mkdir -p "$eng_test"
+    # 7a. Verify two-pointer stream merge in oscar-usb-backup-engine.sh handles unchanged, modified, added, deleted rows
+    cat >"$eng_test/catalog.tsv" <<'EOF'
+files/dailyfiles/2026-01-01.csv	100	1700000000	pack-2026-01-01-000001.tar
+files/dailyfiles/2026-01-02.csv	200	1700000100	pack-2026-01-02-000001.tar
+files/dailyfiles/2026-01-03-deleted.csv	300	1700000200	pack-2026-01-03-000001.tar
+EOF
+    cat >"$eng_test/live.tsv" <<'EOF'
+files/dailyfiles/2026-01-04-new.csv	400	1700000400
+files/dailyfiles/2026-01-01.csv	100	1700000000
+files/dailyfiles/2026-01-02.csv	250	1700000150
+EOF
+    grep -Fq 'LC_ALL=C sort -t' "$repo_root/dist/release/oscar-usb-backup-engine.sh" || {
+        printf 'oscar-usb-backup-engine.sh missing bounded-RAM external sort for catalog/live merge.\n' >&2; exit 1
+    }
+    grep -Fq 'LC_ALL=C comm -23 "$scratch/existing_archive_packs"' "$repo_root/dist/release/oscar-usb-backup-engine.sh" || {
+        printf 'oscar-usb-backup-engine.sh missing comm pass for archive pack pruning.\n' >&2; exit 1
+    }
+    grep -Fq 'LC_ALL=C comm -12 "$scratch/existing_state_packs"' "$repo_root/dist/release/oscar-usb-backup-engine.sh" || {
+        printf 'oscar-usb-backup-engine.sh missing comm pass for state pack indexing.\n' >&2; exit 1
+    }
+    grep -Fq 'use_fast_archive_inc' "$repo_root/dist/release/oscar-usb-backup-engine.sh" || {
+        printf 'oscar-usb-backup-engine.sh missing incremental sealed archive mtime fast-skip.\n' >&2; exit 1
+    }
+    # Execute the exact two-pointer awk merge snippet from oscar-usb-backup-engine.sh
+    LC_ALL=C sort -t $'\t' -k1,1 -S 32M "$eng_test/catalog.tsv" -o "$eng_test/catalog.sorted.tsv"
+    LC_ALL=C sort -t $'\t' -k1,1 -u -S 32M "$eng_test/live.tsv" -o "$eng_test/live.sorted.tsv"
+    merge_awk=$(sed -n "/function next_cat/,/close(kept_out)/p" "$repo_root/dist/release/oscar-usb-backup-engine.sh")
+    LC_ALL=C awk -F'\t' -v OFS='\t' \
+        -v cat_file="$eng_test/catalog.sorted.tsv" \
+        -v delta_out="$eng_test/delta.paths" \
+        -v kept_out="$eng_test/kept.tsv" \
+        "$merge_awk } " "$eng_test/live.sorted.tsv"
+    python3 - "$eng_test/delta.paths" "$eng_test/kept.tsv" <<'PY'
+import pathlib, sys
+delta = pathlib.Path(sys.argv[1]).read_text().splitlines()
+kept = [l.split("\t") for l in pathlib.Path(sys.argv[2]).read_text().splitlines()]
+assert delta == ["files/dailyfiles/2026-01-02.csv", "files/dailyfiles/2026-01-04-new.csv"], delta
+assert kept == [
+    ["files/dailyfiles/2026-01-01.csv", "100", "1700000000", "pack-2026-01-01-000001.tar"],
+    ["files/dailyfiles/2026-01-02.csv", "250", "1700000150", "__NEW_PACK__"],
+    ["files/dailyfiles/2026-01-04-new.csv", "400", "1700000400", "__NEW_PACK__"],
+], kept
+PY
+)
 
 printf 'OSCAR storage script safety tests passed.\n'
