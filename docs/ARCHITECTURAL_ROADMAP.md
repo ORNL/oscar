@@ -1,6 +1,6 @@
 # OSCAR Architectural Roadmap, Governance & Feature Blueprints
 
-This document provides the engineering roadmap, multi-repository collaboration rules, incorporated release ledger (`v3.10.0`–`v4.0.0`), and forward infrastructure roadmap for **OSCAR** across all 9 `ORNL/*` repositories. It is written for **both human developers and AI coding agents** (`Antigravity` / `Gemini`, `Codex`, `Claude Code`, `Cursor`, `GitHub Copilot`); pair it with [`../AGENTS.md`](../AGENTS.md), [`STORAGE_ARCHITECTURE.md`](STORAGE_ARCHITECTURE.md), and [`REGRESSION_AND_RELEASE_CERTIFICATION.md`](REGRESSION_AND_RELEASE_CERTIFICATION.md).
+This document provides the engineering roadmap, multi-repository collaboration rules, incorporated release ledger (`v3.10.0`–`v4.0.4`), and forward infrastructure roadmap for **OSCAR** across all 9 `ORNL/*` repositories. It is written for **both human developers and AI coding agents** (`Antigravity` / `Gemini`, `Codex`, `Claude Code`, `Cursor`, `GitHub Copilot`); pair it with [`../AGENTS.md`](../AGENTS.md), [`STORAGE_ARCHITECTURE.md`](STORAGE_ARCHITECTURE.md), and [`REGRESSION_AND_RELEASE_CERTIFICATION.md`](REGRESSION_AND_RELEASE_CERTIFICATION.md).
 
 ---
 
@@ -22,6 +22,8 @@ Progress across **Incorporated** and **Planned** work is tracked in two synchron
      - [`ORNL/oscar#84`](https://github.com/ORNL/oscar/issues/84), [`ORNL/osh-addons#19`](https://github.com/ORNL/osh-addons/issues/19), [`ORNL/osh-addons#21`](https://github.com/ORNL/osh-addons/issues/21), & [`ORNL/osh-oakridge-modules#63`](https://github.com/ORNL/osh-oakridge-modules/issues/63) — Split-at-Export (`RAW_TELEMETRY` + `RAW_EVENTS -> DAILY_EVENTS -> MONTHLY_EVENTS`), 26 Summary Counters, Non-Blocking `< 60 s` Upgrade Migration, `O(1)` Overlay-Fingerprinted CQL Count Cache, and Per-Stream Vehicle Search Watermarks
    - [**Milestone `#6` — Self-Contained 50-Lane Regression Test Node Blueprint**](https://github.com/ORNL/oscar/milestone/6)
      - [`ORNL/oscar#87`](https://github.com/ORNL/oscar/issues/87) — Dedicated Bare-Metal Ubuntu Server 24.04 LTS 50-Lane Staging & Certification Runner (co-located emulators, `DOCKER-USER` LAN isolation, ZFS instant snapshots, `oscar-self-test`, Tailscale-ready)
+   - [**Milestone `#11` — Planned for `v4.1.0`: Predictive Subsystem Health ("Check Engine Light") & Collapsed Dashboard Exception Strip**](https://github.com/ORNL/oscar/milestone/11)
+     - [`ORNL/oscar#146`](https://github.com/ORNL/oscar/issues/146) — Scale-Safe Hourly Lane Health Rollups, Cross-Lane Peer-Median Drift/Flapping/Gamma-High DTC Engine, Smart Re-Arming Dismiss/Snooze, Collapsed Dashboard Exception Strip, `/health` Check-Engine Console, `/lane-view` Overlay Trend, `/national-view` Roll-Ups, and Streaming Maintenance Report
 2. **`ORNL` GitHub Projects v2 Kanban Board (`OSCAR Platform Roadmap & Release Tracker`):**
    - Synchronized deterministically from repository state via [`../tools/sync-project-board.mjs`](../tools/sync-project-board.mjs):
      ```bash
@@ -224,9 +226,79 @@ OSCAR `4.0.0` consolidates platform runtime modernization, Dual-LTS OS support, 
   - Protected CA-issued gateway TLS certificates in `oscar-setup.sh` (`refresh-tls` / `initialize_tls`) and `oscar-setup.ps1` (`Initialize-Tls`) via sandboxed RFC2253 subject/issuer inspection (including RFC 5280 empty-Subject SAN-only certs), fail-closed expiry & key-match checks, `--certificate`/`--private-key` requiring `--tls-mode import`, and zero `.env` mutation on early exit or failed refresh.
   - Added interrupted PostgreSQL major-version upgrade detection (`.oscar-rollback-[0-9]*` + `docker/PG_VERSION` validation) in `oscar-storage.{sh,ps1}` and explicit `|| fail` guards under suspended `errexit` across `oscar-storage.sh` backup verification helpers.
 
+### Incorporated `v4.0.4` (`Beignet`) Round-2 10-Year Scale, Standalone Desktop Workstation USB & Mature Docs Ledger
+
+- **Streaming Year-10 Reports, Monthly Sharded Cargo UFF & `O(1)` Command Cursors (`ORNL/osh-addons#34`, `ORNL/osh-oakridge-modules#83`, `ORNL/oscar-viewer#74`):** Eliminated remaining multi-year memory/latency cliffs uncovered during Round-2 10-year 50-lane torture (`6/6` phases PASS): streaming untruncated multi-year `CSV`/`JSON`/`XLSX` report generation, `10,000`-row PDF detail cap with transparent Viewer banners and monthly Event PDF rollups, monthly sharded Cargo UFF index (`500,000` default / `1`–`2,000,000` cap), `O(1)` keyset cursor streaming + `commandstream_id` projection in `PostgisCommandStatusStore`, mandatory HTTPS-only remote node connections (`ORNL/oscar-viewer#73`), and `X-OSCAR-Object-Size` download telemetry.
+- **Standalone All-in-One Desktop Workstation Bare-Metal Autoinstall USB (`ORNL/oscar#144`, `#145`):** Extended both Linux (`create-autoinstall-usb.sh`) and Windows (`create-autoinstall-usb.ps1`) Bare-Metal Autoinstall USB Creators (plus Technician Handover One-Sheet PDFs) with `--profile server|desktop` (`-InstallProfile server|desktop`), adding a 100% air-gapped single-PC workstation mode (`ubuntu-desktop-minimal`, dedicated non-`sudo`/non-`docker` `oscarop` browser user, 1-click **OSCAR Console** launcher, automatic Firefox Snap enterprise TLS policy sync, bundled offline `openssh-server` `.deb` closure, and `8 GiB` UEFI FAT32 layout).
+- **Zero-Hardlink Portable 10-Year Seeder & Mature-Product Documentation Audit (`ORNL/oscar-regression#50`, `ORNL/oscar#144`):** Committed the complete parameterized Round-2 10-year 50-lane seeder & torture suite (`Files.copy` zero-hardlink `FICLONE` reflinks) with a mandatory feature/dataset sync checklist, and audited all 5 documentation repositories against a 7-pillar mature-product editorial standard (`0` errors, `0` warnings).
+
 ---
 
-## 8. Future Architectural Readiness Beyond `v4.0.0` (Design Horizon Only — Not Implemented in `v4.0.0`)
+## 8. Planned `v4.1.0+` Feature Tracks & Future Architectural Readiness (Design Horizon — Not Yet Implemented)
+
+### 8.1 Planned `v4.1.0` Track — Predictive Subsystem Health ("Check Engine Light" Diagnostics) & Collapsed Dashboard Exception Strip
+
+- **Tracking Milestone & Issue:** [Milestone `#11`](https://github.com/ORNL/oscar/milestone/11) · [`ORNL/oscar#146`](https://github.com/ORNL/oscar/issues/146)
+- **Target Repositories:** `ORNL/osh-oakridge-modules` (hourly rollup engine, DTC evaluator, diagnostics API & maintenance report), `ORNL/oscar-viewer` (collapsed Dashboard exception strip, `/health` Check-Engine console, `/lane-view` baseline trend chart, `/national-view` roll-up, `/report` export, 4-locale i18n), `ORNL/oscar` (config defaults, docs & 4-language manuals), `ORNL/oscar-regression` (synthetic drift/flapping/interference scenarios in `tools/ten-year-seeder/` & regression checks).
+- **Operational Problem Solved:** Point-in-time fault alerts (lane Offline, Tamper active, Gamma High) clear as soon as a transient condition ends, masking chronic field hardware degradation: thermally drifting PMTs or HV electronics tracking diurnal/seasonal ambient temperatures, corroded flapping tamper microswitches, dirty or misaligned occupancy photo-eyes producing sub-second ghost occupancies, intermittent cameras, and recurring external X-ray/NII interference causing repeated Gamma High faults.
+
+#### 1. 50-Lane / 10-Year Scale-Safe Storage & Compute Invariants
+To preserve OSCAR's non-negotiable 10-year invariants (**zero growing SQL indexes**, **`<= 2` concurrent DuckDB sessions**, sub-second `/health` and `/` loads), diagnostic evaluation **must never** run ad-hoc DuckDB scans over raw 1 Hz `gammaCounts` or `neutronCounts` on UI page load:
+- **Incremental Hourly Lane Health Rollup (`oscar_lane_hourly_health` / append-only hourly rollup stream):**
+  - Maintained incrementally in memory inside `OSCARServiceModule` as observations stream past and flushed once per UTC hour (**1 compact record per lane per hour** = `50 × 24 × 365 = 438,000` rows/year ≈ `~36 MiB` compressed Parquet over 10 years, with a bounded rolling hot window such as `90 days` ≈ `108,000` tiny rows for instant `O(1)` baseline evaluation).
+  - Per-lane, per-hour summary fields:
+    - Radiometric baseline & dispersion: `gamma_bg_mean`, `gamma_bg_p50`, `gamma_bg_p95`, `gamma_bg_stddev`, `gamma_fano_ratio` ($\sigma^2 / \mu$), `neutron_bg_mean`, `neutron_bg_stddev`, `sample_count`.
+    - Switch & occupancy dynamics: `occupancy_count`, `occupancy_median_duration_s`, `ghost_occupancy_lt_1s_count`, `extended_occupancy_count`, `tamper_transition_count`, `tamper_active_seconds`.
+    - Connectivity & fault counters: `rpm_disconnect_count`, `rpm_offline_seconds`, `camera_drop_count`, `camera_offline_seconds`, `gamma_high_count`, `gamma_low_count`, `neutron_high_count`, `neutron_low_count`.
+- **Cross-Lane Peer-Median Normalization (Separating Hardware Faults from Weather/Radon):**
+  - Compare each lane's 24-hour diurnal swing (`max(hourly_mean) - min(hourly_mean)`) and rolling `7 d / 30 d / 90 d` baseline against the **site-wide median of all sibling lanes at the exact same UTC hour**.
+  - Environmental effects (rain/radon washout, barometric shifts, ambient seasonal background) move sibling lanes together; a failing PMT, degraded optical coupling, or failing temperature-compensation circuit moves an **individual lane** out of phase or at `>= 3×` the diurnal amplitude of its site peers.
+- **Change-Point & Dispersion Math:**
+  - Combine rolling EWMA/CUSUM (or Page-Hinkley) change-point detection on `(lane_hourly_mean - site_peer_median)` with **Fano factor ($\sigma^2 / \mu$)** monitoring: healthy Poisson counts track $\sigma^2 / \mu \approx 1.0$; electronic noise bursts or pulsed X-ray interference spike $\sigma^2 / \mu \gg 1$; dead, stuck, or clipped scalers collapse $\sigma^2 / \mu \to 0$.
+
+#### 2. Unified Diagnostic Trouble Code (DTC / "Check Engine Light") Catalog
+One backend diagnostic evaluator produces structured, versioned DTC records (`code`, `severity`, `subsystemType`, `laneUid`, `cameraUid?`, `firstSeenAt`, `lastSeenAt`, `occurrenceCount`, `windowDays`, `observedSummary`, `possibleCauses[]`, `recommendedAction`, `evidenceLinks`, `trendSeries`, `state`). Every message strictly separates **observed telemetry** from **carefully hedged possible causes** so OSCAR never overclaims hardware root causes it cannot directly measure:
+
+| DTC Code | Subsystem | Trigger Condition (Rolling Window) | Plain-Language Diagnostic Framing (Non-Definitive) |
+| --- | --- | --- | --- |
+| `DIAG-GAMMA-DIURNAL` | Gamma Detector | 24 h diurnal background swing `>= 3×` site peer median across `>= 3` consecutive days | Observed diurnal gamma baseline oscillation exceeding site peer lanes — *possible temperature-sensitive PMT/HV drift, loose optical coupling, or localized environmental exposure; inspect trend and run calibration check.* |
+| `DIAG-GAMMA-DRIFT` | Gamma Detector | Sustained step change or monotonic baseline shift (`>= 15%` relative to `30–90 d` peer-normalized baseline) | Observed sustained shift in average gamma background — *possible PMT gain aging, HV drift, or nearby shielding/cargo staging change; inspect detector calibration.* |
+| `DIAG-GAMMA-NOISE` | Gamma Detector | Hourly Fano factor ($\sigma^2 / \mu$) chronically elevated (`> 3.0`) or collapsed (`< 0.15`) | Observed abnormal gamma count variance — *possible detector electronics/preamp noise, intermittent HV arcing, or stuck/clipped scaler; inspect raw count history.* |
+| `DIAG-GAMMA-HIGH-REPEAT` | Gamma Detector | Repeated `Gamma High` faults (`>= 5×` in `7 d` or `>= 3×` in `24 h`) with rapid baseline recovery | Repeated Gamma High faults — *possible external X-ray/NII interference or detector electronics malfunction; inspect associated fault timestamps and adjacent scanning activity.* |
+| `DIAG-NEUTRON-DRIFT` | Neutron Detector | Sustained shift, zero-count dropout, or repeated `Neutron High/Low` faults relative to peer baseline | Observed abnormal neutron background or repeated neutron faults — *possible He-3/tube HV fault, noise pickup, or cable degradation; inspect neutron fault log.* |
+| `DIAG-TAMPER-FLAP` | Tamper Switch | High tamper transition rate (`>= 5` open/close cycles in `24 h`) with short dwell durations | Flapping tamper switch activity — *possible corroded/misaligned door microswitch or wiring fault rather than sustained enclosure access; inspect cabinet switch.* |
+| `DIAG-OCC-FLAP` | Occupancy Sensor | Elevated sub-1-second ghost occupancies or rapid beam chatter relative to lane baseline | Flapping occupancy sensor — *possible dirty, misaligned, or failing photo-eye/loop detector; inspect beam alignment and optics.* |
+| `DIAG-RPM-FLAP` | RPM Network / Controller | Repeated RPM connect/disconnect cycles (`>= 6` in `24 h`) | Intermittent RPM connectivity — *possible failing Ethernet drop, switch port, power supply brownout, or RPM controller reset; inspect connection history.* |
+| `DIAG-CAM-OUTAGE` | Lane Camera | Chronic camera stream drops or prolonged camera offline state | Persistent or recurring camera outage — *possible camera power/PoE fault, RTSP stream stall, or network link drop; inspect camera status history.* |
+
+#### 3. Dismissable Persistent Errors with Smart Re-Arming
+Operators need to acknowledge known persistent site conditions (such as a portal lane adjacent to an active cargo X-ray bay) without blinding OSCAR to worsening failures:
+- **State Machine:** `ACTIVE` → `SNOOZED` (`24 h` / `7 d` / `30 d` timer) or `DISMISSED_AT_BASELINE` (with required/optional maintenance note and RBAC `operator`/`admin` authorization) → `RESOLVED` (automatically once clear across the recovery window, or manually after service).
+- **Smart Auto-Re-Arm:** A dismissed/snoozed indicator stays visible under a **Dismissed / Maintenance History** filter for auditability and **automatically re-arms to `ACTIVE`** if: (a) the fault rate exceeds `2×` the acknowledged baseline rate, (b) severity escalates (`ADVISORY -> MAINTENANCE -> CRITICAL`), or (c) a distinct DTC code fires on the same lane/subsystem.
+
+#### 4. Unified Five-Surface UI & Reporting Integration (Single Source of Truth)
+All five surfaces consume the same authenticated diagnostics API (`GET /sensorhub/oscar/diagnostics/subsystems`, `POST /sensorhub/oscar/diagnostics/subsystems/{id}/acknowledge`) with zero duplicated client-side scan logic:
+1. **Collapsed Dashboard Lane Status Bar (Exception Strip on `/`):**
+   - When an operator hides/collapses the **Lane Status** widget on `/`, the collapsed header button/bar acts as a zero-clutter **Exception Strip** surfacing **only noteworthy issues** with crisp icons and counts—for example: a red camera icon + `2` when 2 cameras are down, a red RPM icon + count when lanes are offline, a tamper icon + count, and an amber wrench/check-engine icon + count for active unacknowledged maintenance indicators (showing a quiet green nominal pill when all counters are `0`).
+   - Clicking any badge opens a compact summary popover listing the exact affected lanes/subsystems with one-click deep-links into `/health` (pre-filtered to that issue) or `/lane-view`.
+2. **Status of Health (`/health`):**
+   - Keeps live RPM/camera/tamper/UPS status on top and adds a **Subsystem Maintenance & Drift ("Check Engine")** console listing active and dismissed DTCs, inline `7 d / 30 d / 90 d` hourly baseline sparklines overlaid against the site peer median, linked fault-history timestamps, RBAC-gated Acknowledge/Snooze/Dismiss controls, and one-click links into filtered `/event-log` and Lane Status history.
+3. **Lane Details (`/lane-view`):**
+   - Displays an active Check-Engine ribbon for that lane plus a long-term hourly gamma/neutron baseline chart overlaying the lane against the site peer median so technicians visually confirm diurnal thermal tracking, gradual gain drift, or post-repair stabilization.
+4. **National View (`/national-view`) & Custom Dashboards (`/dashboards`):**
+   - Extends `nationalSummary` with lightweight per-site roll-up counters (`activeMaintenanceIndicators`, `offlineCameras`, `offlineRpms`) so federated multi-site coordinators spot degrading ports without transferring raw telemetry, and exposes an opt-in **Subsystem Maintenance** widget on `/dashboards`.
+5. **Report Generator (`/report`):**
+   - Adds a streaming **Subsystem Health & Maintenance History** report (`CSV` / `JSON` / `PDF`) packaging uptime, flapping rates, baseline drift curves, linked fault timestamps, and operator acknowledgement/service notes into an exportable field-service evidence packet.
+
+#### 5. Acceptance & 10-Year Seeder Gates Before `v4.1.0` Merge
+- Zero new growing SQL indexes; `0` DuckDB sessions opened on `/`, `/health`, or `/national-view` loads.
+- Full 4-locale parity (`en`, `es`, `fr`, `el`) across backend diagnostic catalogs, Viewer UI, and localized manuals.
+- Synthetic diurnal thermal-drift lane, flapping tamper/occupancy lane, and recurring X-ray Gamma High lane modeled directly in `ORNL/oscar-regression/tools/ten-year-seeder/` and verified by automated regression + 10-year cold-cache latency checks.
+- Updated operator manual screenshots and a dedicated workflow video guide (`ORNL/oscar-video-guides`).
+
+---
+
+### 8.2 Tactical Mobility & TAK Interoperability Readiness (Beyond `v4.0.0`)
 
 OSCAR `4.0.0`'s storage catalog, spatial bounds, and gateway streaming layer are intentionally structured to support future field-event mobile deployments without breaking `4.0.0+` in-place upgrades:
 
