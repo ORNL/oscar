@@ -1,6 +1,8 @@
-# Ubuntu 24.04 LTS Declarative Templates & Bare-Metal Autoinstall USB Creator
+# Ubuntu 24.04 & 26.04 LTS Bare-Metal Autoinstall USB Creator & Declarative Templates
 
-This directory contains the cross-platform **OSCAR Bare-Metal Ubuntu 24.04 Offline Autoinstall USB Creator** (**GUI + TUI + CLI** for both **Windows 11** and **Ubuntu**) along with declarative templates for off-site staging, bare-metal USB installs, and completely air-gapped sites with no internet or DHCP.
+**Ubuntu Server 24.04 / 26.04 LTS Bare-Metal Autoinstall USB** is the **preferred production deployment method** for OSCAR: a deterministic, hardened, air-gap-ready appliance build with Docker CE, UFW firewall, 100% LVM storage layout, optional LUKS2/SSH hardening, native UPS readiness, offline bundle support, and a printable Technician Handover One-Sheet PDF — eliminating OS drift and VM/WSL overhead.
+
+This directory contains the cross-platform **OSCAR Bare-Metal Ubuntu 24.04 / 26.04 LTS Offline Autoinstall USB Creator** (**GUI + TUI + CLI** for both **Windows 11** and **Ubuntu**) along with declarative templates for off-site staging, bare-metal USB installs, and completely air-gapped sites with no internet or DHCP.
 
 For the complete step-by-step field manual (written for users with no prior Ubuntu or OSCAR experience, including USB installer links and unknown camera/RPM discovery), read [UBUNTU_FIELD_SETUP_GUIDE.md](../../../docs/UBUNTU_FIELD_SETUP_GUIDE.md).
 

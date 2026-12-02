@@ -1,6 +1,6 @@
 # Cargo Non-Intrusive Inspection (WCO UFF 2.0 & 3.0) Integration Guide
 
-OSCAR 4.0.3 integrates natively with commercial Cargo Non-Intrusive Inspection (NII) X-ray portals and mobile/rail scanners that publish **World Customs Organization (WCO) Unified File Format (`UFF 2.0` and `UFF 3.0.0`)** `.uff` inspection packages.
+OSCAR 4.0.4 integrates natively with commercial Cargo Non-Intrusive Inspection (NII) X-ray portals and mobile/rail scanners that publish **World Customs Organization (WCO) Unified File Format (`UFF 2.0` and `UFF 3.0.0`)** `.uff` inspection packages.
 
 > **Zero-Clutter Shipped Default:** Most radiation portal deployments operate standalone RPMs and cameras without an NII X-ray scanner on day one. Cargo UFF share integration ships **disabled by default** (`enabled = false`). When disabled, OSCAR renders **zero extra buttons, columns, or banners** across the Dashboard, Event Log, Lane View, Navbar, and Event Details, and runs **zero background threads or network polls**. Operators at any site can still inspect individual `.uff` packages on demand at any time through the existing **Upload Files** button in **Secondary Inspection**.
 
@@ -8,7 +8,7 @@ OSCAR 4.0.3 integrates natively with commercial Cargo Non-Intrusive Inspection (
 
 ## 1. Supported Standards & Commercial Share Topologies
 
-OSCAR 4.0.3 parses both major WCO Unified File Format generations inside a single unified model without external native binaries:
+OSCAR 4.0.4 parses both major WCO Unified File Format generations inside a single unified model without external native binaries:
 
 | Capability | WCO `UFF 2.0` | WCO `UFF 3.0.0` |
 | --- | --- | --- |
@@ -32,18 +32,18 @@ OSCAR connects read-only to either:
 
 ---
 
-## 2. Random-Access Indexing & Remote-Link Latency Architecture
+## 2. Random-Access Sharded Indexing & Remote-Link Latency Architecture
 
-Commercial `.uff` archives typically range from `8 MB` to `60 MB+` per cargo scan. Downloading complete archives during directory scans or over remote links would introduce unacceptable disk and network load. OSCAR eliminates that overhead at three layers:
+Commercial `.uff` archives typically range from `8 MB` to `60 MB+` per cargo scan. Downloading complete archives during directory scans or over remote links would introduce unacceptable disk and network load. OSCAR 4.0.4 eliminates that overhead at three layers:
 
-1. **Trailing-64 KiB ZIP/ZIP64 Central Directory Reader (`UffZipReader`) & Year-10 Non-Blocking Async Indexer (`CargoUffManager`):**
-   - Over SMBv2/SMBv3, OSCAR reads only the final `64 KiB` End-of-Central-Directory (EOCD / ZIP64 EOCD) block of each `.uff` file and streams only the `~2 KiB` `<uuid>.xml` entry into an XXE-hardened SAX/DOM parser.
-   - Both SMB and local directory walkers traverse **newest-first** (descending modification time and filename) up to a configurable **`50,000`-file default cap** (`OSCAR_UFF_MAX_INDEXED_FILES` environment variable or `-Doscar.uff.maxIndexedFiles`, bounded to `1,000–100,000`), ensuring recent cargo scans are always indexed first even on multi-year port NAS shares.
-   - `save-config` and manual index refreshes run **asynchronously** on a lazy daemon thread (`OSCAR-uff-indexer`, stopped cleanly when Cargo UFF is disabled or OSCAR shuts down) so HTTP administration requests return immediately (`< 2 s`) without blocking Jetty worker threads. Public and admin status APIs report live progress and truncation telemetry (`indexing`, `refreshInProgress`, `indexedCount`, `discoveredTotal`, `maxIndexedFiles`, `truncated`).
-   - Incremental `(relativePath, sizeBytes, mtimeMillis)` metadata is persisted via streaming compact GZIP (`/var/lib/oscar/extensions/uff/index-cache.json.gz`, with seamless read fallback for legacy uncompressed `index-cache.json`), keeping cold indexing fast (`< 1 s` for 160 scans; full `12,000`-file SMB shares complete asynchronously without blocking) and warm refreshes `< 15 ms`.
+1. **Trailing-64 KiB ZIP/ZIP64 Reader & Monthly Sharded NDJSON.gz + Bloom Index (`UffZipReader`, `CargoUffManager`, `UffShardIndexStore`, `UffBloomFilter`):**
+   - **Minimal SMB reads:** Over SMBv2/SMBv3, OSCAR reads only the final `64 KiB` End-of-Central-Directory (EOCD / ZIP64 EOCD) block of each `.uff` archive and streams only the `~2 KiB` `<uuid>.xml` manifest into an XXE-hardened SAX/DOM parser.
+   - **Monthly sharded index & bounded RAM (`55,000+` archives):** Index metadata is partitioned into atomic (`0600`) monthly gzipped NDJSON shards under `/var/lib/oscar/extensions/uff/index/shards/YYYY-MM.ndjson.gz` (plus `undated.ndjson.gz`) and a top-level `index/manifest.json.gz` (with seamless legacy read fallback for `index-cache.json.gz` / `index-cache.json`). Steady-state heap retains at most `50,000` hot `UffSummaryRecord` entries (`~15 MiB`), while older monthly shards live on disk represented in heap solely by a compact `ShardHeader` and a `32 KiB` `UffBloomFilter` (exact, `>= 3`-char substring, and 1-edit fuzzy OCR `first3 || last3` zero-false-negative shard pruning). Verified at **`55,000` SMBv3 `.uff` archives indexed in `66 s`** (`truncated=false`, `748 ms` `4096×1200` 16-bit X-ray canvas render).
+   - **Newest-first discovery, configurable cap & UI warning banners:** Both SMB and local walkers traverse **newest-first** (descending modification time and filename) up to **`OSCAR_UFF_MAX_INDEXED_FILES`** (or `-Doscar.uff.maxIndexedFiles`), defaulting to **`500,000` files** (bounded `1`–`2,000,000`). Unchanged historical subdirectories (`>= 24 h` old, re-verified every `6 h`) skip redundant SMB walks so warm refreshes finish in `< 15 ms`. Whenever a share exceeds `OSCAR_UFF_MAX_INDEXED_FILES` (`truncated=true`) or a search exceeds `resultsLimit`, OSCAR surfaces localized (`en`, `es`, `fr`, `el`) operator warning banners in **Runtime Extensions -> Cargo UFF (`/extensions`)** and the **Cargo UFF Share Browser** alongside status telemetry (`indexing`, `refreshInProgress`, `indexedCount`, `hotIndexedCount`, `shardCount`, `discoveredTotal`, `maxIndexedFiles`, `truncated`).
+   - **Non-blocking daemon indexing:** `save-config` and manual refreshes execute asynchronously on a lazy daemon thread (`OSCAR-uff-indexer`, stopped cleanly when disabled or on shutdown) so HTTP administration calls return in `< 2 s`.
 2. **Progressive Two-Stage Radiograph Streaming (`CargoUffViewerDialog` + `Tiff16Decoder`):**
    - **Stage 0 (`< 200 ms` over LAN or remote Zero-Trust links):** Displays the archive's lightweight `preview.jpg` alongside parsed customs declaration, scanner metadata, and OCR candidates immediately.
-   - **Stage 1 (Full 16-Bit Diagnostic Upgrade):** Streams the `uint16` TIFF (`xray/*.tif`) and palettized `HEMD` PNG (`xray/*_hemd.png`) on demand and renders interactive `0–65,535` Window/Level, Log-Attenuation, and `Z_eff` material stripping at `60 fps` on the browser GPU (`WebGL2` `R16UI` integer texture shader with automatic 2D Canvas `Uint32Array[65536]` LUT fallback).
+   - **Stage 1 (Full 16-Bit Diagnostic Upgrade):** Streams the `uint16` TIFF (`xray/*.tif`) and palettized `HEMD` PNG (`xray/*_hemd.png`) on demand (guarded by `X-OSCAR-Object-Size` bucket size headers and client decompression bounds) and renders interactive `0–65,535` Window/Level, Log-Attenuation, and `Z_eff` material stripping at `60 fps` on the browser GPU (`WebGL2` `R16UI` integer texture shader with automatic 2D Canvas `Uint32Array[65536]` LUT fallback).
 3. **Zero-Download Adjudication Staging (`stage-for-adjudication`):**
    - Linking an SMB `.uff` scan to an alarm adjudication writes a `< 4 KB` `uff-link-<uuid>.uffref.json` descriptor into `buckets/adjudication` (plus any embedded Manifest `.pdf` and `.n42` spectrum for immediate Sandia WebID / offline nuclide analysis), leaving the multi-megabyte radiograph archive on the NAS while allowing 1-click 16-bit reopening from the **Adjudication Log**.
 

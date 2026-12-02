@@ -48,4 +48,4 @@ node tools/validate-release-metadata.js
 (cd web/oscar-viewer && npm run validate:locales && npm run lint && npm run build && npm run test:component)
 ```
 
-- **Mandatory Release Sign-Off Gate (`ORNL/oscar-regression`):** Never certify an `ORNL/oscar` `v3.x.y` release using `smoke` or `--scenario` subsets alone. Every release sign-off requires an **unfiltered `./scripts/run-regression.sh full` `PASS` (`0` incorrect checks)** on the 50-lane Ubuntu 24.04 LTS certification portal plus Windows 11 + WSL 2 upgrade and multi-host soak verification.
+- **Mandatory Release Sign-Off Gate (`ORNL/oscar-regression`):** Never certify an `ORNL/oscar` `v4.x.y` release using `smoke` or `--scenario` subsets alone. Every release sign-off requires an **unfiltered `./scripts/run-regression.sh full` `PASS` (`0` incorrect checks)** on the 50-lane Ubuntu 24.04/26.04 LTS certification portal plus Windows 11 + WSL 2 upgrade and multi-host soak verification.

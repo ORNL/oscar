@@ -1,6 +1,6 @@
-# OSCAR 4.0.3 storage architecture
+# OSCAR 4.0.4 storage architecture
 
-OSCAR 4.0.3 separates live operational data, durable RPM source records, retained media, and
+OSCAR 4.0.4 separates live operational data, durable RPM source records, retained media, and
 long-term observation history. PostgreSQL 19.0 + PostGIS 3.7.0 (native versioned
 `PGDATA=/var/lib/postgresql/19/docker` inside `oscar_postgres_data:/var/lib/postgresql`, zero
 anonymous Docker volumes) remains the authoritative hot store and metadata catalog; immutable Apache
@@ -133,103 +133,55 @@ avoids reconstructing a regulatory/source artifact from an already-purged databa
 
 ### PostgreSQL hot store
 
-The 4.0.0 database configuration uses sequential observation IDs, snapshots mutable OSH `DataBlock`
-values via single-pass `SerializerUtils.readDataBlockFromJson()` when accepted, short-circuits
-`archive.liveOnlyOutputNames` (`["dailyFile"]`) in `O(1)` inside `OscarTieredObsStore.add()` before
-`BigId` allocation or JSON serialization, and commits a prepared-statement batch at 10,000 rows or
-the configured `autoCommitPeriod` (one second in the standard configuration). Confirmed routing
-entries in `oscar_obs_storage_route` are cached in memory, multi-row live batches insert directly
-into target `osg_*` child relations (`~1.49 ms` per 64-row batch, bypassing per-row PL/pgSQL parent
-routing triggers), strictly-new live batches skip `reconcileProtectedObservations()`, Java throttles
-`obs_datastreams` range updates (`55 s` cadence), and pgJDBC HikariCP connections enable
-server-prepared statement caching (`prepareThreshold=3`, `preparedStatementCacheQueries=256`,
-`preparedStatementCacheSizeMiB=5`). In Docker Compose (`compose.yaml`), PostgreSQL 19.0 runs with
-SSD/NVMe-tuned asynchronous worker I/O and LZ4 WAL compression (`shm_size: 256m`,
-`shared_buffers=512MB`, `work_mem=32MB`, `random_page_cost=1.1`, `effective_io_concurrency=64`,
-`io_method=worker`, `io_max_workers=6`, `io_combine_limit=256kB`, `max_wal_size=4GB`,
-`checkpoint_timeout=15min`, `wal_compression=lz4`, `archive_mode=off`, `track_io_timing=on`, and
-`shared_preload_libraries=pg_stat_statements`; `:8444` `compose.sandbox.yaml` uses
-`shared_buffers=128MB`, `work_mem=16MB`, `random_page_cost=1.1`, `effective_io_concurrency=32`, and
-`wal_compression=lz4`). A persisted observation becomes durable staging only after that database
-commit succeeds; the primary profile is not a direct-to-Parquet acknowledgement path.
+The `4.0.4` database configuration keeps hot ingestion fast and permanently bounded:
 
-`PARQUET_PRIMARY` is the sole supported tiered storage mode in OSCAR 4.0.3:
-`StorageMode.HOT_RETENTION` is `@Deprecated` and fails closed at startup in
-`TieredArchiveConfig.validate()` and `archiveCutoff()`. When `archive.enabled=true`, persisted
-detector rows route into short-lived LOGGED children keeping only lean routing, export
-(`osg_*_time_id_asc_idx`), and parity indexes (omitting generic payload GIN and mutable-event
-indexes). When `archive.enabled=false` under `PARQUET_PRIMARY` (as in the `:8444` Hands-On Training
-Sandbox), OSCAR supports full ephemeral CRUD without creating staging partitions or legacy GIN
-indexes. Ordinary non-tiered PostGIS stores remain unaffected.
-
-The allocator raises its startup high-water from both live rows and every cataloged archive state
-for the same store/scope. Archive activation and sealing take an exclusive transaction-scoped store
-lock; observation batches and logical mutations take its shared form and then acquire affected
-observation locks in ascending numeric order. File export stays outside that critical section. This
-preserves public IDs and makes a hot-to-cold ownership transition atomic with concurrent writes,
-overlays, tombstones, and stage retirement without introducing a global runtime mutex.
-
-PostgreSQL remains the catalog of record for systems, datastreams, schemas, event locators,
-archive generations, integrity receipts, overlays, tombstones, retention holds, deletion plans,
-media references, and backup epochs. An archive object is not query-visible merely because a file
-exists; it must be `ACTIVE` or `SEALED` in this catalog.
-
-Each backup epoch stores only the canonical generation inventory's count, byte length, and
-SHA-256. The exact sorted UUID list remains an HMAC-authenticated file in that recovery point.
-Backup creation and verification stream the bounded list rather than constructing a PostgreSQL
-UUID array, avoiding unbounded launcher memory and permanent per-backup TOAST growth while retaining
-collision-safe identity and portable inspection.
-
-New recovery points use backup schema v2 and omit the former cumulative WAL archive. They are built
-as `<id>.partial`, verified before publication, and committed only when the launcher atomically
-replaces the four-line HMAC-authenticated `CURRENT` pointer. The previous current snapshot remains
-authoritative until that commit. Schema-v1 media retain an explicit compatibility verifier/restore
-path and are never silently treated as v2.
-The one-snapshot invariant is steady state: replacement temporarily needs space for old and new,
-and the next locked command reconciles non-current debris only after authenticating both `CURRENT`
-and the accepted schema-v2 contents selected for deletion. A finalized name or deletion-tombstone
-name is not authorization by itself. Legacy schema-v1, failed, partial, unauthenticated, unaccepted,
-and partially removed candidates are preserved with warnings. If no pointer exists, one uniquely
-accepted schema-v2 recovery point is adopted by reconstructing authenticated `CURRENT`; multiple
-accepted candidates are preserved and require operator review. Interrupted legacy deletion
-tombstones are restored, while old uncommitted-v2 or incomplete deletion tombstones are preserved
-because their remaining contents cannot prove deletion authorization. Unsafe or acceptance-invalid
-`CURRENT` entries fail closed before cleanup.
-
-Catalog schema v5 adds content-addressed `DataRecord` schema deduplication (`oscar_obs_schema_catalog`,
-referenced via `schema_sha256` with `schema_json = NULL` in `oscar_obs_overlay` and
-`oscar_obs_latest`), durable retention-hold resolution provenance, and makes holds part of the
-logical mutation boundary. A removal holds the shared store/per-observation locks, takes a shared
-hold-table lock in the same transaction, and materializes only exact observation holds plus held
-generations whose ID blocks are candidates for that bounded ID set. CLI hold creation/release uses
-a conflicting table-writer lock. This prevents archived tombstoning or cold purge from
-racing a successful hold without loading every generation hold in the store.
+- **Direct child batching & live-only short-circuit:** Uses sequential observation IDs, snapshots mutable OSH `DataBlock` values via single-pass `SerializerUtils.readDataBlockFromJson()`, short-circuits `archive.liveOnlyOutputNames` (`["dailyFile"]`) in `O(1)` inside `OscarTieredObsStore.add()` (`0` PG/WAL/Parquet rows), caches confirmed `oscar_obs_storage_route` entries in memory, inserts multi-row live batches directly into target `osg_*` 30-minute `LOGGED` child relations (`~1.49 ms` / 64-row batch; 10,000 rows or `1 s` flush), throttles `obs_datastreams` range updates (`55 s`), and enables pgJDBC server-prepared statement caching (`prepareThreshold=3`, `preparedStatementCacheQueries=256`, `preparedStatementCacheSizeMiB=5`).
+- **NVMe-tuned PostgreSQL 19.0 + PostGIS 3.7.0 (`compose.yaml`):** Runs with `shm_size: 256m`, `shared_buffers=512MB`, `work_mem=32MB`, `random_page_cost=1.1`, `effective_io_concurrency=64`, `io_method=worker`, `io_max_workers=6`, `io_combine_limit=256kB`, `max_wal_size=4GB`, `checkpoint_timeout=15min`, `wal_compression=lz4`, `archive_mode=off`, `track_io_timing=on`, and `pg_stat_statements` (`compose.sandbox.yaml` uses `128MB` shared buffers and `16MB` `work_mem`). Persisted observations become durable staging only after the database commit succeeds.
+- **Exclusive `PARQUET_PRIMARY` mode:** `StorageMode.HOT_RETENTION` is `@Deprecated` and fails closed at startup in `TieredArchiveConfig.validate()`. When `archive.enabled=true`, staging children carry only lean routing, export (`osg_*_time_id_asc_idx`), and parity indexes (no generic payload GIN indexes). When `archive.enabled=false` (as in `:8444` `oscar-sandbox`), OSCAR supports ephemeral CRUD without staging partitions or legacy GIN indexes.
+- **Race-free ownership & `O(1)` streaming command status:** Startup raises the sequential ID high-water from both live rows and all cataloged archive states. Archive activation/sealing take an exclusive transaction-scoped store lock while live mutations take its shared form plus ascending per-observation locks (keeping file export outside the critical section). For multi-year adjudication reports, `PostgisCommandStatusStore` streams `commandstatus` records in `O(1)` RAM via keyset cursors instead of heap-buffering full result sets (`532,950` rows in `13–19 s`).
+- **Authoritative catalog & `v5` schema deduplication:** PostgreSQL remains the catalog of record for systems, datastreams, schemas, event locators, archive generations, integrity receipts, overlays, tombstones, holds, deletion plans, and backup epochs (`oscar_backup_epoch` stores compact count/bytes/SHA-256 receipts rather than `uuid[]` TOAST arrays). Schema `v5` deduplicates `DataRecord` JSON via `oscar_obs_schema_catalog` and enforces retention holds atomically inside the logical removal transaction boundary. See [Backup and restore](BACKUP_RESTORE.md) for the schema-v2 `CURRENT` recovery-point contract.
 
 ### Parquet cold tier
 
 Parquet is OSCAR's primary cold observation tier, not a backup. It depends on the PostgreSQL catalog,
 overlays, tombstones, and application state and therefore must be captured with those components in
-a coordinated snapshot. All **25** persisted operational and evidentiary observation streams in
-`archive.outputNames` (`gammaCounts`, `gammaThreshold`, `neutronCounts`, `setupGamma`,
-`setupNeutron`, `speed`, `backgroundReport`, `foregroundReport`, `status`, `emlContextual`,
-`emlScanContextual`, `emlAnalysis`, `connectionStatus`, `occupancyStatus`, `tamper`, `occupancy`,
-`adjudication`, `report`, `siteStatistics`, `nationalSummary`, `vehicleOcr`, `location`, `alarm`,
-`KromekDetectorRadiometricsV1Report`, `KromekSerialRadiometricStatusReport` — while `"dailyFile"`
-lives in `archive.liveOnlyOutputNames: ["dailyFile"]`, with automatic in-memory startup upgrade of
-unmodified pre-`4.0` 26-output lists in `TieredArchiveConfig.validate()` and 100% read compatibility
-for historical `dailyFile` and `RAW_GATED` Parquet archives) are routed through 30-minute `osg_*`
-stage partitions and cold-tiered to ZSTD Parquet, leaving only static singleton configuration
-streams (`sensorLocation`, `adjudicationCodes`, `siteInfo`, ~52 rows total) in `ONLY oscar.obs`. When an archived `occupancy` is adjudicated, `AdjudicationControl` appends a new
-`adjudication` observation and updates the archived `occupancy` via `oscar_obs_overlay` +
-`oscar_obs_latest` without rewriting Parquet, while `oscar_tombstone` scopes tombstones by
-`datastream_id` (with startup backfill of legacy `NULL` tombstones) so `resultTime=latest` pushdown
-applies to any datastream without active overlays or tombstones. Meanwhile, `oscar_obs_latest` serves `< 0.5 ms` `resultTime=latest` / `phenomenonTime=latest` queries for sparse and high-rate streams alike, backed by the fixed-size `O(datastreams)` `oscar_archive_stream_catalog` (`min_window_start`, `max_window_end`, `has_telemetry_profile`) and the partial descending index `oscar_archive_generation_window_end_desc_idx (store_key, id_scope, window_end DESC, id) WHERE state IN ('ACTIVE','SEALED')`. Whenever `oscar_obs_latest` points to a stream's newest generation (`sc.max_window_end <= g.window_end`), `loadVerifiedColdLatestByDataStream` short-circuits both catalog anti-joins to **`0` generation rows scanned** (`~0.3 ms` across 51 active + long-offline streams over 17,520 generations), while `latestWindowEnd` (`~0.095 ms`) and descending `candidatesInitialClusters` pagination (`~0.032 ms`) seek `oscar_archive_generation_window_end_desc_idx` directly.
+a coordinated snapshot.
+
+All **25** persisted operational and evidentiary observation streams in `archive.outputNames`
+(`gammaCounts`, `gammaThreshold`, `neutronCounts`, `setupGamma`, `setupNeutron`, `speed`,
+`backgroundReport`, `foregroundReport`, `status`, `emlContextual`, `emlScanContextual`,
+`emlAnalysis`, `connectionStatus`, `occupancyStatus`, `tamper`, `occupancy`, `adjudication`,
+`report`, `siteStatistics`, `nationalSummary`, `vehicleOcr`, `location`, `alarm`,
+`KromekDetectorRadiometricsV1Report`, `KromekSerialRadiometricStatusReport`) route through 30-minute
+`osg_*` stage partitions and cold-tier to ZSTD Parquet. Only static singleton configuration streams
+(`sensorLocation`, `adjudicationCodes`, `siteInfo`, ~52 rows total) remain in `ONLY oscar.obs`.
+`"dailyFile"` lives in `archive.liveOnlyOutputNames: ["dailyFile"]`; `TieredArchiveConfig.validate()`
+automatically upgrades unmodified pre-`4.0` 26-output lists in memory at startup while keeping 100%
+read compatibility for historical `dailyFile` and `RAW_GATED` Parquet archives.
+
+When an archived `occupancy` is adjudicated, `AdjudicationControl` appends a new `adjudication`
+observation and updates the archived `occupancy` via `oscar_obs_overlay` + `oscar_obs_latest`
+without rewriting Parquet. `oscar_tombstone` scopes tombstones by `datastream_id` (with startup
+backfill of legacy `NULL` tombstones), so `resultTime=latest` pushdown applies to any datastream
+without active overlays or tombstones. `oscar_obs_latest` serves `< 0.5 ms` `resultTime=latest` and
+`phenomenonTime=latest` queries for sparse and high-rate streams alike, backed by the fixed-size
+`O(datastreams)` `oscar_archive_stream_catalog` (`min_window_start`, `max_window_end`,
+`has_telemetry_profile`) and the partial descending index
+`oscar_archive_generation_window_end_desc_idx (store_key, id_scope, window_end DESC, id) WHERE state IN ('ACTIVE','SEALED')`.
+Whenever `oscar_obs_latest` points to a stream's newest generation (`sc.max_window_end <= g.window_end`),
+`loadVerifiedColdLatestByDataStream` short-circuits both catalog anti-joins to **`0` generation rows
+scanned** (`~0.3 ms` across 51 active + long-offline streams over 17,520 generations). Meanwhile,
+`latestWindowEnd` (`~0.095 ms`) and descending `candidatesInitialClusters` pagination (`~0.032 ms`)
+seek `oscar_archive_generation_window_end_desc_idx` directly.
 
 To keep PostgreSQL catalog and index growth flat across 10+ years of write-once `RAW_TELEMETRY` (`48` files/day = `175,200` generations over 10 years on 50 lanes), `oscar_archive_schema` is **sparse-signal** for `RAW_TELEMETRY`:
 - **Deduplicated Stream Sets (`oscar_archive_stream_set`):** At `RAW_TELEMETRY` activation, the sorted `(datastream_id[], schema_sha256[])` tuple is content-addressed into `oscar_archive_stream_set` (~1–5 rows total over 10 years, `< 48 KiB`), referenced by a 4-byte `oscar_archive_generation.telemetry_stream_set_id` FK plus `telemetry_summary_complete = true`. PostgreSQL evaluates stream-set membership **once per query** (`InitPlan`, `< 0.01 ms`) and resolves cold telemetry schemas purely in PostgreSQL via `oscar_archive_stream_set` + `oscar_archive_schema_blob` (**zero `schemas.json.gz` disk opens** on normal reads, while retaining `generation-<uuid>.schemas.json.gz` on disk as an immutable, SHA-256-verified recovery sidecar).
 - **Sparse Fault & Spatial Rows (`oscar_archive_schema`):** All-zero, non-spatial `RAW_TELEMETRY` streams (~99.93% of telemetry stream-generation pairs) write **zero rows** to `oscar_archive_schema`, cutting 10-year `oscar_archive_schema` + index size by **~99.9%** (`~18 GiB` -> `~13–25 MiB`, fitting permanently inside `shared_buffers`). Any telemetry stream carrying a non-zero alarm/fault/tamper/occupancy signal or WGS-84 spatial envelope still writes a sparse `summary_version = 2` row, and `oscar_archive_schema` retains full rows for all `RAW_EVENTS`, `DAILY_EVENTS`, `MONTHLY_EVENTS`, and legacy generations. As a result, `StatisticsOutput`, `ReportDataAggregator`, and Dashboard/Event Log/StatusTable alarm, tamper, & fault counts (`26` counters including `Fault - Neutron High` and RS-350 `alarmCategoryCode`) still sum interior unmutated generations in SQL in `< 1 ms` with **0 DuckDB opens** across 10 years (including exact disjoint cross-property `tamperStatus = true OR alarmState = 'Fault - ...'` pushdown), while `row_count`-dependent expressions (`Filter.INCLUDE`, unqualified `adjudicatedIdsCount = 0`, and non-alarm telemetry CQL) are guarded by `JsonCqlEvaluator.isZeroExprOnOmittedTelemetryRow(...)` so omitted telemetry rows are never falsely pruned.
 
-Every summary lookup keeps `s.generation_id = ANY (?::uuid[])` chunked in `2,048`-UUID batches so bounded `7d`/`15d`/`30d` windows stay strictly `O(window_size)` across 10 years (`175,200+` `RAW_TELEMETRY` generations); pure event-stream queries restrict catalog scans via `oscar_archive_generation_time_idx` to `EVENT_QUERY_PROFILES` (`RAW_GATED`, `RAW_EVENTS`, `DAILY_EVENTS`, `MONTHLY_EVENTS`, verified in `O(1)` via `oscar_archive_stream_catalog.has_telemetry_profile`); plain unfiltered `LIMIT`-bounded reads slice `candidatesInitialClusters` by `row_count` so DuckDB opens only the minimum prefix of Parquet files needed; nightly `reindexMutableTables()` bloat-gates `oscar_archive_schema` once it exceeds `256 MiB` (`>= 50,000` dead tuples or `>= 10%` dead ratio); and `PostgisCommandStoreImpl` prunes all completed non-`adjudicationControl` transient commands (`fileControl`, `hlsControl`, `requestReport`, `statsRequest`, relay controls, etc.) older than 24 hours.
+Bounded catalog maintenance and read-path guards:
+- **Chunked summary lookups:** Every summary lookup chunks `s.generation_id = ANY (?::uuid[])` into `2,048`-UUID batches so `7d`/`15d`/`30d` windows stay strictly `O(window_size)` across 10 years (`175,200+` `RAW_TELEMETRY` generations).
+- **Event-profile pruning & `LIMIT` slicing:** Pure event-stream queries restrict catalog scans via `oscar_archive_generation_time_idx` to `EVENT_QUERY_PROFILES` (`RAW_GATED`, `RAW_EVENTS`, `DAILY_EVENTS`, `MONTHLY_EVENTS`, verified in `O(1)` via `oscar_archive_stream_catalog.has_telemetry_profile`). Plain unfiltered `LIMIT`-bounded reads slice `candidatesInitialClusters` by `row_count` so DuckDB opens only the minimum prefix of Parquet files needed.
+- **Bloat-gated maintenance & transient command pruning:** Nightly `reindexMutableTables()` bloat-gates `oscar_archive_schema` once it exceeds `256 MiB` (`>= 50,000` dead tuples or `>= 10%` dead ratio). `PostgisCommandStoreImpl` prunes completed non-`adjudicationControl` transient commands (`fileControl`, `hlsControl`, `requestReport`, `statsRequest`, relay controls, etc.) older than 24 hours.
 
 ### Multi-Year PostgreSQL Catalog Footprint (50-Lane Measured Reference)
 
@@ -352,13 +304,13 @@ Re-compacting `1 Hz` telemetry creates `2.0x` write amplification (`~560–680 G
 
 #### Projected 50-Lane Steady-State Footprint (1-Year, 5-Year & 10-Year Horizon)
 
-| Metric | Legacy Unsplit (`RAW_GATED` 30m) | `4.0.3 (Beignet)` Split-at-Export + Sparse Catalog + Live-Only `dailyFile` + Zero-Spill (Measured & Projected) |
+| Metric | Legacy Unsplit (`RAW_GATED` 30m) | `4.0.4 (Beignet)` Split-at-Export + Sparse Catalog + Live-Only `dailyFile` + Zero-Spill (Measured & Projected) |
 | :--- | :--- | :--- |
 | Telemetry write amplification & PG temp spills | `1.0x` (or `2.0x` if re-compacted); `~128 MiB/30m` PG spill (`~22.4 TB` / 10 yrs) | **`1.0x` (written once, never rewritten — saves `~560–680 GiB` rewrites) + `0.00 MiB` PG temp spill (saves `~22.4 TB` NVMe spill writes over 10 yrs)** |
 | Event files per year (50 lanes) | `17,520` mixed files/year | **`~12` `MONTHLY_EVENTS` + `~30` `DAILY_EVENTS` + `<= 48` `RAW_EVENTS`** |
 | Event files over 5 / 10 years (50 lanes) | `87,600` / `175,200` mixed files | **`~60` (`~8–10 GiB`) / `~120` `MONTHLY_EVENTS` (`~15–20 GiB` ZSTD total, all Bloom-indexed; `<= 198` event catalog rows via `EVENT_QUERY_PROFILES`)** |
 | Telemetry files per day / 10-yr size (50 lanes) | `66–141` size-capped fragments/day | **`48` right-sized `3.25 MiB` `RAW_TELEMETRY` files/day (`156 MiB/day`, `~56 GiB/yr` measured -> `~560–680 GiB` over 10 yrs; `~54–66 GiB` over 10 yrs on 5 lanes, `-35.4%` rows via live-only `dailyFile`)** |
-| `oscar_archive_schema` annual / 10-yr growth | High churn + dead-tuple bloat (`~18–36 GiB` / 10 yrs pre-`4.0.3`) | **Sparse-signal telemetry + `oscar_archive_stream_set` (`-99.9%`): `1.27 MiB/yr` (`~13–25 MiB` over 10 yrs on 50 lanes; `< 5 MiB` over 10 yrs on 5–6 lanes)** — fits permanently inside `shared_buffers`, with `ocr_bloom = NULL` on telemetry, bloat-gated nightly reindex `>= 256 MiB`, and chunked `ANY(?::uuid[])` at `<= 2,048` |
+| `oscar_archive_schema` annual / 10-yr growth | High churn + dead-tuple bloat (`~18–36 GiB` / 10 yrs pre-`4.0.4`) | **Sparse-signal telemetry + `oscar_archive_stream_set` (`-99.9%`): `1.27 MiB/yr` (`~13–25 MiB` over 10 yrs on 50 lanes; `< 5 MiB` over 10 yrs on 5–6 lanes)** — fits permanently inside `shared_buffers`, with `ocr_bloom = NULL` on telemetry, bloat-gated nightly reindex `>= 256 MiB`, and chunked `ANY(?::uuid[])` at `<= 2,048` |
 | Certified 50-lane latencies (`236.1M`-row staging / live 50L) | `40–150 ms` latest/cold; `329 s` `StatisticsOutput`; `580 ms` `off=1.5M` | **`12.2–28.1 ms` ConSys p50 (`15.5–31.7 ms` p95), `39.91×` Nginx gzip, `11.0 ms` live `dailyfile-slice`, `265–332 ms` O(1) across `1.747M` alarms (`off=405..1.5M`), `26 ms` scoped `off=300`, `17 s` 31-day `StatisticsOutput`** |
 
 #### Developer Anti-Regression Rules for Summary Pushdown & Cold Queries
@@ -377,19 +329,17 @@ When extending CQL filters, statistics, reports, or Parquet archive code:
   Any new nullable column added to `oscar_archive_schema` must use
   `COALESCE(s.<col>, COALESCE(s.row_count, 0))` as its `upperBoundExpr` and
   `(s.summary_populated AND s.<col> IS NOT NULL)` as its `exactReadyExpr`.
-  Because `ModuleRegistry.loadAllModules` enforces a hard `60-second` datastore
-  startup timeout, **never** run unbounded full-table `UPDATE oscar_archive_schema`
-  or multi-generation DuckDB scans synchronously inside `ArchiveCatalog.migrate()`
-  or `OscarTieredObsStore` startup: gate inline backfills to `<= 64` generations
-  and drain larger multi-week/multi-year upgrades newest-first in bounded committed
-  batches (`backfillPendingSchemaUpgradeColumnsBatch(128)` combining schema-blob
-  zero-fills into one pass per batch, then targeted DuckDB
-  `read_parquet(..., filename=true, union_by_name=true)` registered in
-  `DuckDbResourcePolicy.AdmissionController.isBackgroundCountOperation`) on the
-  `oscar-base-summary-backfill` daemon thread, latching completed phases via the additive
-  `summary_backfill_flags` bitmask on `oscar_archive_generation` (`SCHEMA_VERSION = 5`, zero
-  growing indexes, `< 1 ms` caught-up steady-state probe) and writing compact
-  `summary_version = 2` metadata without full-table rescans.
+  Because `ModuleRegistry.loadAllModules` enforces a hard `60-second` datastore startup timeout,
+  **never** run unbounded full-table `UPDATE oscar_archive_schema` or multi-generation DuckDB scans
+  synchronously inside `ArchiveCatalog.migrate()` or `OscarTieredObsStore` startup. Gate inline
+  backfills to `<= 64` generations and drain larger multi-week/multi-year upgrades newest-first on
+  the `oscar-base-summary-backfill` daemon thread in bounded committed batches
+  (`backfillPendingSchemaUpgradeColumnsBatch(128)`). Each batch combines schema-blob zero-fills into
+  one pass, runs targeted DuckDB `read_parquet(..., filename=true, union_by_name=true)` scans under
+  `DuckDbResourcePolicy.AdmissionController.isBackgroundCountOperation`, latches completed phases
+  via `summary_backfill_flags` on `oscar_archive_generation` (`SCHEMA_VERSION = 5`, zero growing
+  indexes, `< 1 ms` caught-up steady-state probe), and writes compact `summary_version = 2` metadata
+  without full-table rescans.
 - **Keep DuckDB interactive headroom, overlay maintenance, and PostgreSQL `/dev/shm` bounded:**
   During archive export and background scans, `DuckDbResourcePolicy` reserves one interactive
   DuckDB permit (`activeLifecycleCount` capped below the 2-session global ceiling) so user queries
@@ -435,38 +385,11 @@ DuckDB `1.5.6.0` is embedded in OSCAR for archive reads. There is no required FD
 or external query service. An exported generation can also be inspected with ordinary DuckDB or other
 Parquet tools; see [Archive format](ARCHIVE_FORMAT.md).
 
-Every embedded DuckDB connection—export, post-write verification, activation staging, hot/cold
-parity, cold result streaming, metadata scans, and counts—uses the same bounded
-resource policy. The 4.0.0 production defaults are 256 MiB of DuckDB memory, two worker threads,
-and 4 GiB (`4,096 MiB`) of spill per operation, with at most two embedded sessions admitted
-process-wide. Inside that hard 2-session cap, `DuckDbResourcePolicy` maintains a bounded 2-slot
-reusable read-session pool (`90 s` idle TTL) for interactive and background cold reads, automatically
-discarding and recreating any session that encounters cancellation, `SQLException`, or dirty temp
-state while keeping export and compaction writes on dedicated `openFileBacked(...)` sessions. A
-fair first-in/first-out gate waits up to 30 seconds and then fails busy; all independently
-configured archive stores share the gate, and the smallest cap registered by an active or waiting
-store governs admission. This prevents overlapping queries and background jobs from multiplying
-the per-session native-memory and spill envelopes without bound. Each admitted operation receives
-a new unguessable child beneath `/var/lib/oscar/duckdb-tmp`; the connection is closed before that
-child is recursively removed. The first embedded DuckDB session in a process also acquires and
-holds an operating-system lease at `/var/lib/oscar/duckdb-tmp/.oscar-duckdb.lock`. The lease is a
-real, non-symbolic-link regular file with POSIX mode `0600`; it prevents a second process or
-classloader from treating live operation directories as abandoned. While holding that lease,
-first-open recovery removes only direct child directories whose names match OSCAR's canonical
-`<operation>-<lowercase UUID>` form. It never follows symbolic links or removes unrelated entries.
-Streaming archive readers check cancellation between rows as well as cancelling the active JDBC
-statement, so shutdown can interrupt both a blocked DuckDB call and result iteration. A hard process
-failure can leave operation children, but the next successful owner reclaims those recognized
-children before opening a session.
-OSCAR rejects a scratch root that contains, equals, or is contained by the immutable archive root.
-On POSIX filesystems both the scratch parent and operation child must be mode `0700`; the lease must
-be mode `0600`. Existing broader permissions are rejected instead of silently changing
-administrator-managed permissions. The
-Linux container used on both Ubuntu and Windows supplies these POSIX semantics. A non-container,
-non-POSIX embedding must enforce an equivalent owner-only ACL. The spill directory is excluded
-from coordinated backups. Because that exclusion is deliberately exact, the only permitted scratch
-path inside persistent `/var/lib/oscar` state is `/var/lib/oscar/duckdb-tmp`; a custom scratch path
-must be outside `/var/lib/oscar` and remain disjoint from the archive.
+Every embedded DuckDB connection — export, verification, parity, cold queries, metadata scans, and counts — shares one bounded resource policy (`4.0.4` defaults: `256 MiB` RAM, `2` threads, `4 GiB` spill per operation, and a process-wide cap of **`2` concurrent sessions** with a `30 s` fair FIFO wait):
+
+- **Reusable read-session pool:** Inside the 2-session cap, `DuckDbResourcePolicy` keeps a 2-slot reusable read-only session pool (`90 s` idle TTL), discarding any session that hits cancellation, `SQLException`, or dirty temp state, while export and compaction writes use dedicated `openFileBacked(...)` sessions.
+- **Private spill isolation & `.oscar-duckdb.lock` lease:** Each operation gets a mode-`0700` unguessable child beneath `/var/lib/oscar/duckdb-tmp` (removed on close; excluded from coordinated backups). The first DuckDB session holds a regular, non-symlink mode-`0600` OS lease at `/var/lib/oscar/duckdb-tmp/.oscar-duckdb.lock`; on crash recovery it removes only direct `<operation>-<lowercase UUID>` children without following symlinks.
+- **Disjointness & cancellation safety:** Scratch roots must be disjoint from the archive root (the only permitted scratch path inside `/var/lib/oscar` is `/var/lib/oscar/duckdb-tmp`), broader permissions are rejected fail-closed, and streaming readers check shutdown cancellation both on JDBC statements and between rows.
 
 ### Direct daily-file journal
 
@@ -590,7 +513,7 @@ policy to hot, cold, exported, and backup copies.
 
 ## 4.0.0 clean-start baseline & forward compatibility boundary
 
-OSCAR 4.0.3 establishes the permanent clean-start storage profile:
+OSCAR 4.0.4 establishes the permanent clean-start storage profile:
 
 - `OscarTieredObsSystemDatabaseConfig` with exclusive `PARQUET_PRIMARY` (`StorageMode.HOT_RETENTION`
   is `@Deprecated` and fails closed at startup), sequential IDs, batched commit-durable PostgreSQL

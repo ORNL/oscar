@@ -1383,106 +1383,236 @@ sha256_file() {
     else shasum --algorithm 256 "$1" | awk '{print $1}'; fi
 }
 
+readonly _oscar_builtin_archive_object_path_def=$(declare -f archive_object_path)
+readonly _oscar_builtin_sha256_file_def=$(declare -f sha256_file)
+
 file_mtime_epoch() {
     if stat -c %Y "$1" >/dev/null 2>&1; then stat -c %Y "$1"; else stat -f %m "$1"; fi
 }
 
 audit_archive_filesystem() (
     local reject_partials=${1:-false}
-    local root_real entry relative modified now failures=0 fresh_partials=0
-    local catalog_file scan_file find_file unregistered_file raw_catalog_file
+    local root_real entry relative modified now failures=0 fresh_partials=0 scan_failures=0 unreg_count=0 scan_counts=''
+    local catalog_file scan_file find_file find_lines_file unregistered_file raw_catalog_file
     root_real=$(realpath "$archive_dir") || fail "Archive root is unavailable: $archive_dir"
     [[ -d $root_real && ! -L $archive_dir ]] || fail "Archive root is not a regular directory: $archive_dir"
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/oscar-archive-audit.XXXXXX")
     catalog_file=$scratch/catalog
     scan_file=$scratch/scan
     find_file=$scratch/find
+    find_lines_file=$scratch/find-lines
     unregistered_file=$scratch/unregistered
     raw_catalog_file=$scratch/catalog-read
     : >"$catalog_file"
     : >"$scan_file"
     : >"$find_file"
-    trap 'case $scratch in "${TMPDIR:-/tmp}"/oscar-archive-audit.*) rm -rf -- "$scratch" ;; esac' EXIT HUP INT TERM
+    : >"$find_lines_file"
+    cleanup_audit_scratch() {
+        trap '' HUP INT TERM
+        case $scratch in "${TMPDIR:-/tmp}"/oscar-archive-audit.*) rm -rf -- "$scratch" ;; esac
+    }
+    trap cleanup_audit_scratch EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     load_catalog_paths() {
-        local path
         : >"$raw_catalog_file"
         psql_admin --quiet --tuples-only --no-align --command \
             "SELECT relative_path FROM oscar_archive_object WHERE state IN ('ACTIVE','DELETING') ORDER BY relative_path;" \
             >"$raw_catalog_file"
-        while IFS= read -r path; do
-            [[ -n $path ]] || continue
-            valid_relative_path "$path" && valid_archive_object_path "$path" ||
-                fail "Catalog contains an object path outside the approved archive layout: $path"
-            printf '%s\n' "$path" >>"$catalog_file"
-        done <"$raw_catalog_file"
+        LC_ALL=C awk '
+            BEGIN {
+                d = "[0-9]"; d2 = d d; d4 = d2 d2
+                h = "[0-9a-fA-F]"; h4 = h h h h; h8 = h4 h4; h12 = h8 h4
+                date_re = d4 "-" d2 "-" d2
+                uuid_re = h8 "-" h4 "-" h4 "-" h4 "-" h12
+                rel_re = "^[A-Za-z0-9][A-Za-z0-9._/+=-]*$"
+                obj_re = "^datasets/observations/date=" date_re "/profile=[A-Za-z0-9_-]+/generation-" uuid_re "\\.(parquet|schemas\\.json\\.gz|manifest\\.json)$"
+            }
+            $0 == "" { next }
+            {
+                if ($0 !~ rel_re || substr($0, 1, 1) == "/" || index($0, "//") > 0 || index("/" $0 "/", "/../") > 0 || $0 !~ obj_re) {
+                    printf "ERROR: Catalog contains an object path outside the approved archive layout: %s\n", $0 > "/dev/stderr"
+                    exit 2
+                }
+                print $0
+            }
+        ' "$raw_catalog_file" >>"$catalog_file" ||
+            fail 'Catalog contains an object path outside the approved archive layout.'
     }
 
     load_catalog_paths
     now=$(date +%s)
     # Do not feed find through process substitution: failures in that producer are
     # otherwise invisible to set -e and could make an incomplete scan look clean.
-    find "$root_real" -mindepth 1 -print0 >"$find_file"
-    while IFS= read -r -d '' entry; do
-        if [[ -L $entry || (! -f $entry && ! -d $entry) ]]; then
-            printf 'Unsafe non-regular archive entry: %s\n' "$entry" >&2
-            failures=$((failures + 1))
-            continue
-        fi
-        relative=${entry#"$root_real"/}
-        # The administrator-owned root identity is host metadata, not an
-        # archive object. The command dispatcher authenticates it before any
-        # live archive operation; recognize only this exact root-level name
-        # here before applying the deliberately narrower object-path grammar.
-        if [[ $relative == .oscar-storage-root ]]; then
-            [[ -f $entry ]] || {
-                printf 'Archive root identity marker is not a regular file: %s\n' "$entry" >&2
-                failures=$((failures + 1))
+    if find "$root_real" -maxdepth 0 -printf '' >/dev/null 2>&1; then
+        find "$root_real" -mindepth 1 -printf '%y\t%T@\t%P\0' >"$find_file"
+        # Convert NUL record separators to LF and remap any embedded LF inside
+        # filenames to 0x1F (rejected by rel_re) so POSIX/mawk handles every
+        # entry in one O(N) pass without NUL truncation or newline injection.
+        LC_ALL=C tr '\000\012' '\012\037' <"$find_file" >"$find_lines_file"
+        scan_counts=$(LC_ALL=C awk \
+            -v root_real="$root_real" \
+            -v reject_partials="$reject_partials" \
+            -v now="$now" \
+            -v scan_file="$scan_file" '
+            BEGIN {
+                d = "[0-9]"; d2 = d d; d4 = d2 d2
+                h = "[0-9a-fA-F]"; h4 = h h h h; h8 = h4 h4; h12 = h8 h4
+                date_re = d4 "-" d2 "-" d2
+                uuid_re = h8 "-" h4 "-" h4 "-" h4 "-" h12
+                rel_re = "^[A-Za-z0-9][A-Za-z0-9._/+=-]*$"
+                dir_date_re = "^datasets/observations/date=" date_re "$"
+                dir_prof_re = "^datasets/observations/date=" date_re "/profile=[A-Za-z0-9_-]+$"
+                obj_re = "^datasets/observations/date=" date_re "/profile=[A-Za-z0-9_-]+/generation-" uuid_re "\\.(parquet|schemas\\.json\\.gz|manifest\\.json)$"
+                partial_re = "^datasets/observations/date=" date_re "/profile=[A-Za-z0-9_-]+/generation-" uuid_re "\\.(parquet|schemas\\.json\\.gz|manifest\\.json)\\.partial.*$"
+                mtime_re = "^-?[0-9]+(\\.[0-9]+)?$"
+                failures = 0
+                fresh = 0
             }
-            continue
-        fi
-        valid_relative_path "$relative" || {
-            printf 'Unsafe archive filesystem path: %s\n' "$entry" >&2
-            failures=$((failures + 1))
-            continue
-        }
-        if [[ -d $entry ]]; then
-            valid_archive_directory_path "$relative" || {
-                printf 'Archive directory is outside the approved datasets layout: %s\n' "$relative" >&2
-                failures=$((failures + 1))
-            }
-            continue
-        fi
-        case ${entry##*/} in
-            *.partial*)
-                valid_archive_partial_path "$relative" || {
-                    printf 'Archive partial is outside the approved generation-object layout: %s\n' "$relative" >&2
-                    failures=$((failures + 1))
-                    continue
+            {
+                t1 = index($0, "\t")
+                if (t1 < 2) {
+                    printf "Unsafe archive filesystem entry record\n" > "/dev/stderr"
+                    failures++
+                    next
                 }
-                if [[ $reject_partials == true ]]; then
-                    printf 'Archive partial exists while writers are quiesced: %s\n' "$relative" >&2
-                    failures=$((failures + 1))
-                    continue
-                fi
-                modified=$(file_mtime_epoch "$entry") || fail "Cannot read archive partial modification time: $entry"
-                if ((now - modified >= 7200)); then
-                    printf 'Stale archive partial (at least two hours old): %s\n' "$relative" >&2
-                    failures=$((failures + 1))
-                else
-                    printf 'Archive partial is still within the two-hour in-progress window: %s\n' "$relative" >&2
-                    fresh_partials=$((fresh_partials + 1))
-                fi
+                rest = substr($0, t1 + 1)
+                t2 = index(rest, "\t")
+                if (t2 < 2) {
+                    printf "Unsafe archive filesystem entry record\n" > "/dev/stderr"
+                    failures++
+                    next
+                }
+                ftype = substr($0, 1, t1 - 1)
+                mtime_str = substr(rest, 1, t2 - 1)
+                rel = substr(rest, t2 + 1)
+                entry = root_real "/" rel
+                if (ftype != "f" && ftype != "d") {
+                    printf "Unsafe non-regular archive entry: %s\n", entry > "/dev/stderr"
+                    failures++
+                    next
+                }
+                if (rel == ".oscar-storage-root") {
+                    if (ftype != "f") {
+                        printf "Archive root identity marker is not a regular file: %s\n", entry > "/dev/stderr"
+                        failures++
+                    }
+                    next
+                }
+                if (rel !~ rel_re || substr(rel, 1, 1) == "/" || index(rel, "//") > 0 || index("/" rel "/", "/../") > 0) {
+                    printf "Unsafe archive filesystem path: %s\n", entry > "/dev/stderr"
+                    failures++
+                    next
+                }
+                if (ftype == "d") {
+                    if (!(rel == "datasets" || rel == "datasets/observations" || rel ~ dir_date_re || rel ~ dir_prof_re)) {
+                        printf "Archive directory is outside the approved datasets layout: %s\n", rel > "/dev/stderr"
+                        failures++
+                    }
+                    next
+                }
+                base = rel
+                sub(/^.*\//, "", base)
+                if (index(base, ".partial") > 0) {
+                    if (rel !~ partial_re) {
+                        printf "Archive partial is outside the approved generation-object layout: %s\n", rel > "/dev/stderr"
+                        failures++
+                        next
+                    }
+                    if (reject_partials == "true") {
+                        printf "Archive partial exists while writers are quiesced: %s\n", rel > "/dev/stderr"
+                        failures++
+                        next
+                    }
+                    if (mtime_str !~ mtime_re) {
+                        printf "ERROR: Cannot read archive partial modification time: %s\n", entry > "/dev/stderr"
+                        exit 3
+                    }
+                    split(mtime_str, mp, ".")
+                    modified = mp[1] + 0
+                    if (now - modified >= 7200) {
+                        printf "Stale archive partial (at least two hours old): %s\n", rel > "/dev/stderr"
+                        failures++
+                    } else {
+                        printf "Archive partial is still within the two-hour in-progress window: %s\n", rel > "/dev/stderr"
+                        fresh++
+                    }
+                    next
+                }
+                if (rel !~ obj_re) {
+                    printf "Archive file is outside the approved generation-object layout: %s\n", rel > "/dev/stderr"
+                    failures++
+                    next
+                }
+                print rel > scan_file
+            }
+            END {
+                printf "%d %d\n", failures + 0, fresh + 0
+            }
+        ' "$find_lines_file") || fail 'Archive filesystem audit failed.'
+        read -r scan_failures fresh_partials <<<"$scan_counts"
+        failures=$((failures + scan_failures))
+    else
+        find "$root_real" -mindepth 1 -print0 >"$find_file"
+        while IFS= read -r -d '' entry; do
+            if [[ -L $entry || (! -f $entry && ! -d $entry) ]]; then
+                printf 'Unsafe non-regular archive entry: %s\n' "$entry" >&2
+                failures=$((failures + 1))
                 continue
-                ;;
-        esac
-        valid_archive_object_path "$relative" || {
-            printf 'Archive file is outside the approved generation-object layout: %s\n' "$relative" >&2
-            failures=$((failures + 1))
-            continue
-        }
-        printf '%s\n' "$relative" >>"$scan_file"
-    done <"$find_file"
+            fi
+            relative=${entry#"$root_real"/}
+            if [[ $relative == .oscar-storage-root ]]; then
+                [[ -f $entry ]] || {
+                    printf 'Archive root identity marker is not a regular file: %s\n' "$entry" >&2
+                    failures=$((failures + 1))
+                }
+                continue
+            fi
+            valid_relative_path "$relative" || {
+                printf 'Unsafe archive filesystem path: %s\n' "$entry" >&2
+                failures=$((failures + 1))
+                continue
+            }
+            if [[ -d $entry ]]; then
+                valid_archive_directory_path "$relative" || {
+                    printf 'Archive directory is outside the approved datasets layout: %s\n' "$relative" >&2
+                    failures=$((failures + 1))
+                }
+                continue
+            fi
+            case ${entry##*/} in
+                *.partial*)
+                    valid_archive_partial_path "$relative" || {
+                        printf 'Archive partial is outside the approved generation-object layout: %s\n' "$relative" >&2
+                        failures=$((failures + 1))
+                        continue
+                    }
+                    if [[ $reject_partials == true ]]; then
+                        printf 'Archive partial exists while writers are quiesced: %s\n' "$relative" >&2
+                        failures=$((failures + 1))
+                        continue
+                    fi
+                    modified=$(file_mtime_epoch "$entry") || fail "Cannot read archive partial modification time: $entry"
+                    if ((now - modified >= 7200)); then
+                        printf 'Stale archive partial (at least two hours old): %s\n' "$relative" >&2
+                        failures=$((failures + 1))
+                    else
+                        printf 'Archive partial is still within the two-hour in-progress window: %s\n' "$relative" >&2
+                        fresh_partials=$((fresh_partials + 1))
+                    fi
+                    continue
+                    ;;
+            esac
+            valid_archive_object_path "$relative" || {
+                printf 'Archive file is outside the approved generation-object layout: %s\n' "$relative" >&2
+                failures=$((failures + 1))
+                continue
+            }
+            printf '%s\n' "$relative" >>"$scan_file"
+        done <"$find_file"
+    fi
 
     # A generation may commit between the first catalog read and the scan. Merge a
     # second read so a just-activated final object is not misreported as an orphan.
@@ -1490,11 +1620,14 @@ audit_archive_filesystem() (
     LC_ALL=C sort -u "$catalog_file" -o "$catalog_file"
     LC_ALL=C sort -u "$scan_file" -o "$scan_file"
     LC_ALL=C comm -23 "$scan_file" "$catalog_file" >"$unregistered_file"
-    while IFS= read -r relative; do
-        [[ -n $relative ]] || continue
-        printf 'Unregistered archive object: %s\n' "$relative" >&2
-        failures=$((failures + 1))
-    done <"$unregistered_file"
+    unreg_count=$(LC_ALL=C awk '
+        $0 != "" {
+            printf "Unregistered archive object: %s\n", $0 > "/dev/stderr"
+            n++
+        }
+        END { printf "%d\n", n + 0 }
+    ' "$unregistered_file")
+    failures=$((failures + unreg_count))
     ((failures == 0)) || fail "$failures archive filesystem reconciliation failure(s); no files were changed"
     ((fresh_partials == 0)) || printf '%s recent archive partial(s) reported but not treated as stale.\n' "$fresh_partials"
 )
@@ -2242,13 +2375,13 @@ create_backup() (
                  echo "Reserved OSCAR image-owned state path is not the expected symlink: $entry" >&2; exit 1
              fi
          done
-         tar --exclude="./archive" --exclude="./backups" --exclude="./duckdb-tmp" --exclude="./lib" --exclude="./web" \
+         tar --hard-dereference --exclude="./archive" --exclude="./backups" --exclude="./duckdb-tmp" --exclude="./lib" --exclude="./web" \
              --exclude="./rules" --exclude="./models" --exclude="./documentation" --exclude="./trusted_certificates" \
              --exclude="./config" --exclude="./logback.xml" --exclude="./.cache" -C /state -I "gzip -1" -cf /output.tar.gz .'
     docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
         --user 10001:10001 --entrypoint sh --volume "$archive_dir:/archive:ro" \
         --volume "$work/archive.tar.gz:/output.tar.gz" "$image" -eu -c \
-        "tar --exclude='./.oscar-storage-root' -C /archive -I 'gzip -1' -cf /output.tar.gz ."
+        "tar --hard-dereference --exclude='./.oscar-storage-root' -C /archive -I 'gzip -1' -cf /output.tar.gz ."
     : >"$work/deployment-secrets.tar.gz.enc"
     chmod 0600 "$work/deployment-secrets.tar.gz.enc"
     local remote_access_src
@@ -3012,9 +3145,13 @@ archive_hold() {
 
 archive_verify() (
     require_configured
-    local partial_mode=${1:-allow-recent-partials} failures=0 row_type generation kind object_count object_state
+    local partial_mode=${1:-allow-recent-partials} failures=0 catalog_failures=0 bad_hash_lines=0 hash_mismatches=0 hash_rc=0
+    local row_type generation kind object_count object_state
     local relative expected generation_object_path generation_sha generation_manifest_path
-    local actual path catalog_sql catalog_snapshot catalog_after scratch has_stream_set schema_count_sql
+    local actual path root_real catalog_sql catalog_snapshot catalog_after scratch has_stream_set schema_count_sql
+    local expected_objects expected_sorted expected_paths_sorted fs_files_nul fs_files_lines anomalous_paths verified_paths verified_paths_nul
+    local actual_hashes actual_formatted actual_sorted failed_paths
+    local -a hash_cmd
     [[ $partial_mode == allow-recent-partials || $partial_mode == reject-partials ]] ||
         fail "Unknown archive verification partial mode: $partial_mode"
     has_stream_set=$(psql_admin --tuples-only --no-align --command \
@@ -3083,68 +3220,280 @@ archive_verify() (
          ORDER BY generation_id, row_type, kind, relative_path, object_sha;"
     umask 077
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/oscar-archive-verify.XXXXXX")
-    trap 'case $scratch in "${TMPDIR:-/tmp}"/oscar-archive-verify.*) rm -rf -- "$scratch" ;; esac' EXIT HUP INT TERM
+    cleanup_verify_scratch() {
+        trap '' HUP INT TERM
+        case $scratch in "${TMPDIR:-/tmp}"/oscar-archive-verify.*) rm -rf -- "$scratch" ;; esac
+    }
+    trap cleanup_verify_scratch EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     catalog_snapshot=$scratch/catalog-before
     catalog_after=$scratch/catalog-after
+    expected_objects=$scratch/expected-objects
+    expected_sorted=$scratch/expected-sorted
+    expected_paths_sorted=$scratch/expected-paths-sorted
+    fs_files_nul=$scratch/fs-files-nul
+    fs_files_lines=$scratch/fs-files-lines
+    anomalous_paths=$scratch/anomalous-paths
+    verified_paths=$scratch/verified-paths
+    verified_paths_nul=$scratch/verified-paths-nul
+    actual_hashes=$scratch/actual-hashes
+    actual_formatted=$scratch/actual-formatted
+    actual_sorted=$scratch/actual-sorted
+    failed_paths=$scratch/failed-paths
+    : >"$expected_objects"
+    : >"$actual_hashes"
+    : >"$actual_formatted"
+    : >"$failed_paths"
     # One PostgreSQL statement provides a canonical catalog snapshot. Repeating
     # it after hashing/filesystem reconciliation detects background activation
     # and any concurrent purge without routinely stopping OSCAR.
     psql_admin --tuples-only --no-align --field-separator=$'\x1f' --command "$catalog_sql" \
         >"$catalog_snapshot"
-    while IFS=$'\x1f' read -r row_type generation kind object_count object_state relative expected \
-        generation_object_path generation_sha generation_manifest_path; do
-        [[ -n $generation ]] || continue
-        case $row_type in
-            REQUIRED)
-                if ! valid_uuid "$generation" ||
-                   [[ $kind != OBSERVATIONS_PARQUET && $kind != GENERATION_MANIFEST && $kind != DATASTREAM_SCHEMAS ]] ||
-                   [[ $object_count != 1 || $object_state != ACTIVE || ! $expected =~ ^[0-9a-f]{64}$ ||
-                      -z $generation_object_path || ! $generation_sha =~ ^[0-9a-f]{64}$ ||
-                      -z $generation_manifest_path ]] ||
-                   [[ $kind == OBSERVATIONS_PARQUET &&
-                      ($relative != "$generation_object_path" || $expected != "$generation_sha") ]] ||
-                   [[ $kind == GENERATION_MANIFEST && $relative != "$generation_manifest_path" ]]; then
-                    printf 'Incomplete query-visible archive generation: generation=%s kind=%s count=%s state=%s\n' \
-                        "$generation" "$kind" "$object_count" "$object_state" >&2
-                    failures=$((failures+1))
+
+    if [[ $(declare -f archive_object_path) == "$_oscar_builtin_archive_object_path_def" &&
+          $(declare -f sha256_file) == "$_oscar_builtin_sha256_file_def" ]] &&
+       find "$archive_dir" -maxdepth 0 -printf '' >/dev/null 2>&1; then
+        # Single-pass O(N) catalog validation (POSIX/mawk/gawk compatible, zero per-row
+        # Bash regex loops at Year-10 525k+ object scale).
+        catalog_failures=$(LC_ALL=C awk -v out_file="$expected_objects" '
+            BEGIN {
+                FS = "\037"
+                H = "[0-9a-fA-F]"; H3 = H H H; H4 = H3 H; H8 = H4 H4; H12 = H8 H4
+                uuid_re = "^" H8 "-" H4 "-[1-5]" H3 "-[89abAB]" H3 "-" H12 "$"
+                h = "[0-9a-f]"; h4 = h h h h; h8 = h4 h4; h16 = h8 h8
+                sha_re = "^" h16 h16 h16 h16 "$"
+                pos_int_re = "^[1-9][0-9]*$"
+                rel_re = "^[A-Za-z0-9][A-Za-z0-9._/+=-]*$"
+                failures = 0
+            }
+            {
+                row_type = $1
+                generation = $2
+                kind = $3
+                object_count = $4
+                object_state = $5
+                relative = $6
+                expected = $7
+                gen_obj_path = $8
+                gen_sha = $9
+                gen_manifest_path = $10
+                if (generation == "") next
+                if (row_type == "REQUIRED") {
+                    if (generation !~ uuid_re ||
+                        (kind != "OBSERVATIONS_PARQUET" && kind != "GENERATION_MANIFEST" && kind != "DATASTREAM_SCHEMAS") ||
+                        object_count != "1" || object_state != "ACTIVE" || expected !~ sha_re ||
+                        gen_obj_path == "" || gen_sha !~ sha_re || gen_manifest_path == "" ||
+                        (kind == "OBSERVATIONS_PARQUET" && (relative != gen_obj_path || expected != gen_sha)) ||
+                        (kind == "GENERATION_MANIFEST" && relative != gen_manifest_path)) {
+                        printf "Incomplete query-visible archive generation: generation=%s kind=%s count=%s state=%s\n", \
+                            generation, kind, object_count, object_state > "/dev/stderr"
+                        failures++
+                        next
+                    }
+                } else if (row_type == "ADDITIONAL") {
+                    if (generation !~ uuid_re || kind == "" || object_count != "1" ||
+                        object_state != "ACTIVE" || expected !~ sha_re) {
+                        printf "Unsafe additional archive catalog row: generation=%s kind=%s\n", \
+                            generation, kind > "/dev/stderr"
+                        failures++
+                        next
+                    }
+                } else if (row_type == "INVALID_OWNER") {
+                    printf "Active archive object belongs to a non-query-visible generation: generation=%s kind=%s\n", \
+                        generation, kind > "/dev/stderr"
+                    failures++
+                    next
+                } else if (row_type == "RELATIONAL") {
+                    if (generation !~ uuid_re || kind != "ID_BLOCK_AND_SCHEMAS" ||
+                        object_count != "1" || object_state != "MATCH" || relative !~ pos_int_re) {
+                        printf "Invalid archive relational metadata: generation=%s blocks=%s bounds=%s schemas=%s\n", \
+                            generation, object_count, object_state, relative > "/dev/stderr"
+                        failures++
+                    }
+                    next
+                } else {
+                    printf "Unsafe archive catalog snapshot row type: %s\n", row_type > "/dev/stderr"
+                    failures++
+                    next
+                }
+                if (relative !~ rel_re || substr(relative, 1, 1) == "/" || index(relative, "//") > 0 || index("/" relative "/", "/../") > 0) {
+                    printf "ERROR: Catalog contains unsafe object path: %s\n", relative > "/dev/stderr"
+                    failures++
+                    next
+                }
+                printf "%s\t%s\n", relative, expected > out_file
+            }
+            END {
+                printf "%d\n", failures + 0
+            }
+        ' "$catalog_snapshot") || fail 'Archive catalog snapshot validation failed.'
+        failures=$((failures + catalog_failures))
+
+        if [[ -s $expected_objects ]]; then
+            root_real=$(realpath "$archive_dir") || fail "Archive root is unavailable: $archive_dir"
+            [[ -d $root_real && ! -L $archive_dir ]] || fail "Archive root is not a regular directory: $archive_dir"
+
+            # Non-following lstat tree walk confirms every verified file exists,
+            # is a regular non-symlink file, and lies under real non-symlink
+            # directories strictly confined inside root_real — eliminating
+            # 1.5M+ per-file realpath forks before batched SHA-256 hashing.
+            find "$root_real" -mindepth 1 -type f -printf '%P\0' >"$fs_files_nul"
+            LC_ALL=C tr '\000\012' '\012\037' <"$fs_files_nul" >"$fs_files_lines"
+            LC_ALL=C sort -u "$fs_files_lines" -o "$fs_files_lines"
+            LC_ALL=C cut -f1 "$expected_objects" | LC_ALL=C sort -u >"$expected_paths_sorted"
+            LC_ALL=C comm -23 "$expected_paths_sorted" "$fs_files_lines" >"$anomalous_paths"
+            LC_ALL=C comm -12 "$expected_paths_sorted" "$fs_files_lines" >"$verified_paths"
+
+            while IFS= read -r relative; do
+                [[ -n $relative ]] || continue
+                if ! path=$(archive_object_path "$relative" false); then
+                    printf '%s\n' "$relative" >>"$failed_paths"
+                    failures=$((failures + 1))
                     continue
                 fi
-                ;;
-            ADDITIONAL)
-                if ! valid_uuid "$generation" || [[ -z $kind || $object_count != 1 ||
-                   $object_state != ACTIVE || ! $expected =~ ^[0-9a-f]{64}$ ]]; then
-                    printf 'Unsafe additional archive catalog row: generation=%s kind=%s\n' \
+                actual=$(sha256_file "$path")
+                printf '%s  %s\n' "$actual" "$relative" >>"$actual_hashes"
+            done <"$anomalous_paths"
+
+            if [[ -s $verified_paths ]]; then
+                LC_ALL=C tr '\012' '\000' <"$verified_paths" >"$verified_paths_nul"
+                if command -v sha256sum >/dev/null 2>&1; then
+                    hash_cmd=(sha256sum --)
+                else
+                    hash_cmd=(shasum --algorithm 256 --)
+                fi
+                hash_rc=0
+                (cd "$root_real" && xargs -0 "${hash_cmd[@]}" <"$verified_paths_nul") >>"$actual_hashes" || hash_rc=$?
+                if ((hash_rc != 0)); then
+                    printf 'Batched archive SHA-256 verification exited with status %d.\n' "$hash_rc" >&2
+                    failures=$((failures + 1))
+                fi
+            fi
+
+            bad_hash_lines=$(LC_ALL=C awk -v out_file="$actual_formatted" '
+                BEGIN {
+                    h = "[0-9a-f]"; h4 = h h h h; h8 = h4 h4; h16 = h8 h8
+                    sha_re = "^" h16 h16 h16 h16 "$"
+                    bad = 0
+                }
+                {
+                    digest = substr($0, 1, 64)
+                    sep = substr($0, 65, 2)
+                    rel = substr($0, 67)
+                    if (digest !~ sha_re || (sep != "  " && sep != " *") || rel == "") {
+                        printf "Malformed checksum output line: %s\n", $0 > "/dev/stderr"
+                        bad++
+                        next
+                    }
+                    printf "%s\t%s\n", rel, digest > out_file
+                }
+                END {
+                    printf "%d\n", bad + 0
+                }
+            ' "$actual_hashes") || fail 'Archive checksum output parsing failed.'
+            failures=$((failures + bad_hash_lines))
+
+            LC_ALL=C sort -t $'\t' -k1,1 "$expected_objects" >"$expected_sorted"
+            LC_ALL=C sort -t $'\t' -k1,1 -u "$actual_formatted" >"$actual_sorted"
+            hash_mismatches=$(LC_ALL=C awk \
+                -v actual_file="$actual_sorted" \
+                -v failed_file="$failed_paths" '
+                BEGIN {
+                    FS = "\t"
+                    mismatches = 0
+                    while ((getline fp < failed_file) > 0) {
+                        if (fp != "") failed[fp] = 1
+                    }
+                    close(failed_file)
+                    have_act = ((getline act_line < actual_file) > 0)
+                    if (have_act) {
+                        t = index(act_line, "\t")
+                        act_rel = substr(act_line, 1, t - 1)
+                        act_sha = substr(act_line, t + 1)
+                    }
+                }
+                {
+                    rel = $1
+                    exp_sha = $2
+                    if (rel in failed) next
+                    while (have_act && act_rel < rel) {
+                        have_act = ((getline act_line < actual_file) > 0)
+                        if (have_act) {
+                            t = index(act_line, "\t")
+                            act_rel = substr(act_line, 1, t - 1)
+                            act_sha = substr(act_line, t + 1)
+                        }
+                    }
+                    if (!have_act || act_rel != rel || act_sha != exp_sha) {
+                        printf "Checksum mismatch: %s\n", rel > "/dev/stderr"
+                        mismatches++
+                    }
+                }
+                END {
+                    close(actual_file)
+                    printf "%d\n", mismatches + 0
+                }
+            ' "$expected_sorted") || fail 'Archive checksum comparison failed.'
+            failures=$((failures + hash_mismatches))
+        fi
+    else
+        while IFS=$'\x1f' read -r row_type generation kind object_count object_state relative expected \
+            generation_object_path generation_sha generation_manifest_path; do
+            [[ -n $generation ]] || continue
+            case $row_type in
+                REQUIRED)
+                    if ! valid_uuid "$generation" ||
+                       [[ $kind != OBSERVATIONS_PARQUET && $kind != GENERATION_MANIFEST && $kind != DATASTREAM_SCHEMAS ]] ||
+                       [[ $object_count != 1 || $object_state != ACTIVE || ! $expected =~ ^[0-9a-f]{64}$ ||
+                          -z $generation_object_path || ! $generation_sha =~ ^[0-9a-f]{64}$ ||
+                          -z $generation_manifest_path ]] ||
+                       [[ $kind == OBSERVATIONS_PARQUET &&
+                          ($relative != "$generation_object_path" || $expected != "$generation_sha") ]] ||
+                       [[ $kind == GENERATION_MANIFEST && $relative != "$generation_manifest_path" ]]; then
+                        printf 'Incomplete query-visible archive generation: generation=%s kind=%s count=%s state=%s\n' \
+                            "$generation" "$kind" "$object_count" "$object_state" >&2
+                        failures=$((failures+1))
+                        continue
+                    fi
+                    ;;
+                ADDITIONAL)
+                    if ! valid_uuid "$generation" || [[ -z $kind || $object_count != 1 ||
+                       $object_state != ACTIVE || ! $expected =~ ^[0-9a-f]{64}$ ]]; then
+                        printf 'Unsafe additional archive catalog row: generation=%s kind=%s\n' \
+                            "$generation" "$kind" >&2
+                        failures=$((failures+1))
+                        continue
+                    fi
+                    ;;
+                INVALID_OWNER)
+                    printf 'Active archive object belongs to a non-query-visible generation: generation=%s kind=%s\n' \
                         "$generation" "$kind" >&2
                     failures=$((failures+1))
                     continue
-                fi
-                ;;
-            INVALID_OWNER)
-                printf 'Active archive object belongs to a non-query-visible generation: generation=%s kind=%s\n' \
-                    "$generation" "$kind" >&2
-                failures=$((failures+1))
-                continue
-                ;;
-            RELATIONAL)
-                if ! valid_uuid "$generation" || [[ $kind != ID_BLOCK_AND_SCHEMAS ||
-                   $object_count != 1 || $object_state != MATCH ||
-                   ! $relative =~ ^[1-9][0-9]*$ ]]; then
-                    printf 'Invalid archive relational metadata: generation=%s blocks=%s bounds=%s schemas=%s\n' \
-                        "$generation" "$object_count" "$object_state" "$relative" >&2
+                    ;;
+                RELATIONAL)
+                    if ! valid_uuid "$generation" || [[ $kind != ID_BLOCK_AND_SCHEMAS ||
+                       $object_count != 1 || $object_state != MATCH ||
+                       ! $relative =~ ^[1-9][0-9]*$ ]]; then
+                        printf 'Invalid archive relational metadata: generation=%s blocks=%s bounds=%s schemas=%s\n' \
+                            "$generation" "$object_count" "$object_state" "$relative" >&2
+                        failures=$((failures+1))
+                    fi
+                    continue
+                    ;;
+                *)
+                    printf 'Unsafe archive catalog snapshot row type: %s\n' "$row_type" >&2
                     failures=$((failures+1))
-                fi
-                continue
-                ;;
-            *)
-                printf 'Unsafe archive catalog snapshot row type: %s\n' "$row_type" >&2
-                failures=$((failures+1))
-                continue
-                ;;
-        esac
-        if ! path=$(archive_object_path "$relative" false); then failures=$((failures+1)); continue; fi
-        actual=$(sha256_file "$path")
-        if [[ $actual != "$expected" ]]; then printf 'Checksum mismatch: %s\n' "$relative" >&2; failures=$((failures+1)); fi
-    done <"$catalog_snapshot"
+                    continue
+                    ;;
+            esac
+            if ! path=$(archive_object_path "$relative" false); then failures=$((failures+1)); continue; fi
+            actual=$(sha256_file "$path")
+            if [[ $actual != "$expected" ]]; then printf 'Checksum mismatch: %s\n' "$relative" >&2; failures=$((failures+1)); fi
+        done <"$catalog_snapshot"
+    fi
     if [[ $partial_mode == reject-partials ]]; then
         audit_archive_filesystem true
     else

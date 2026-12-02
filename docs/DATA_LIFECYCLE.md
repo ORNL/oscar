@@ -1,4 +1,4 @@
-# OSCAR 4.0.3 data lifecycle and retention policy
+# OSCAR 4.0.4 data lifecycle and retention policy
 
 This document defines when OSCAR data changes form, when it may be removed, and which safety gates
 apply. It complements the [storage architecture](STORAGE_ARCHITECTURE.md) and the operational
@@ -16,7 +16,7 @@ deployment hosts. macOS deployment and storage operations fail closed; it is not
 | Operational, evidentiary, status, report, EML, mobile & OCR observations (25 persisted outputs) | Commit first via direct child multi-row batched inserts (`~1.49 ms` / 64-row batch) to a LOGGED UTC-aligned 30-minute PostgreSQL staging child (`osg_*`); make the closed window Parquet-eligible after five minutes and run the zero-spill export worker (`0.00 MiB` temp spill off `osg_*_time_id_asc_idx`) every minute | Valid Parquet/schema/manifest objects, zero-temp-table `UNNEST + sha256` catalog activation, object checksum, single-connection `verifyHotColdParity()` parity, and populated `oscar_obs_latest`, `oscar_archive_schema` (26 summary counters), and `oscar_event_locator` | Yes; detach and drop the complete child transactionally (`NO INHERIT` + `DROP TABLE`), at most eight per cycle. Mutations to archived `occupancy` rows (when adjudicated) are recorded in `oscar_obs_overlay` and synchronized with `oscar_obs_latest` |
 | Static singleton configuration observations (`sensorLocation`, `adjudicationCodes`, `siteInfo`) | Remain hot in the parent `ONLY oscar.obs` table (`immutable=false`, ~52 rows total across 50 lanes); prior `adjudicationCodes` rows are deduplicated on startup | Existing application policy and active `oscar_retention_hold` checks | No; never moved to stage partitions |
 | Transient operational health (`connectionStatus`, `occupancyStatus`) & live-only `dailyFile` (`liveOnlyOutputNames`) | `connectionStatus` and `occupancyStatus` route through 30-minute `osg_*` `PARQUET_PRIMARY` stage partitions into ZSTD Parquet with latest state cached in `oscar_obs_latest` (camera `connectionStatus` heartbeats coalesced to 15-minute intervals while state transitions publish immediately); `"dailyFile"` is in `archive.liveOnlyOutputNames` and short-circuits in `O(1)` before `BigId` allocation or DB writes (`0` PostgreSQL, WAL, or Parquet rows) while streaming live over ConSys MQTT and persisting in `DailyFileJournalService` | For `connectionStatus` / `occupancyStatus`: verified Parquet export + whole-partition drop (`DatabasePurger` short-circuits row-wise deletes in `PARQUET_PRIMARY` so zero `oscar_tombstone` rows are created); for `dailyFile`: no database rows are written | Yes; retired via `O(1)` `NO INHERIT` + `DROP TABLE` for staged health streams (`0` DB rows for `dailyFile`) |
-| Transient operational vs. audit commands (`cmd` & `commandstatus`) | Stored in PostgreSQL command tables | Completed non-`adjudicationControl` commands (`fileControl`, `hlsControl`, etc.) > 24h old; `adjudicationControl` streams excluded and protected by immutability triggers | Yes for completed non-`adjudicationControl` commands > 24h old (with automatic `VACUUM (FULL, ANALYZE)` reclamation); No for `adjudicationControl` audit commands (retained permanently) |
+| Transient operational vs. audit commands (`cmd` & `commandstatus`) | Stored in PostgreSQL command tables (`PostgisCommandStatusStore` streams multi-year status rows in `O(1)` RAM via keyset cursors for 10-year adjudication reports) | Completed non-`adjudicationControl` commands (`fileControl`, `hlsControl`, etc.) > 24h old; `adjudicationControl` streams excluded and protected by immutability triggers | Yes for completed non-`adjudicationControl` commands > 24h old (with non-blocking `VACUUM (ANALYZE, PARALLEL 0)` reclamation); No for `adjudicationControl` audit commands (retained permanently) |
 | Raw RPM daily-file source & daily setup parameter sync (`SG1`–`SG3`, `SN1`–`SN2`) | Append immediately; publish prior day after rollover; Rapiscan daily setup records (`SG1`–`SG3` and `SN1`–`SN2`) update live `RapiscanConfig` parameters in memory and coalesce changes into `config.json` via `RapiscanConfigSaver` | Valid immutable CSV, v1 manifest, `PUBLISHED` ledger, 30 days after the later of day close or actual publication, and exact sealed-journal replay parity; sites may additionally require verified backup confirmation | Yes for eligible private sealed segments; published daily files and `config.json` are not pressure-cleanup candidates |
 | Alarm source MP4 | Immediately eligible for an asynchronous attempt to publish exactly five JPEGs | Exactly five verified JPEGs and manifest, then 24-hour rollback grace and no hold | Yes, on a later successful retention pass |
 | Secondary retained JPEGs (`FIRST`, `QUARTER`, `THREE_QUARTERS`, `LAST`) | Pruned to the `MIDDLE` (`frame-03.jpg`) representative frame after `secondaryFrameRetentionDays` (30 by default) | Source MP4 already deleted (`SOURCE_DELETED`), no active manifest hold, and `frame-03.jpg` re-verified against its SHA-256 and byte count | Yes, on a later media-maintenance pass (`secondaryFrameRetentionDays > 0`) |
@@ -45,7 +45,7 @@ workflows, adjudications, reports, archive control state, and observations not s
 primary cold tier. For allowlisted immutable outputs, a successful commit to a LOGGED PostgreSQL
 child is the durable staging boundary; OSCAR does not acknowledge those observations through a direct-to-Parquet path.
 Parquet is the primary cold tier, not a backup, and only output names listed in
-`archive.outputNames` are persisted and cold-tiered. The 4.0.0 default list of **25** persisted
+`archive.outputNames` are persisted and cold-tiered. The `4.0.0+` default list of **25** persisted
 outputs is:
 
 ```text
@@ -86,7 +86,11 @@ journal (`~11 ms` live latency) and historical published CSVs via `/buckets/dail
 in memory at startup while keeping historical `dailyFile` and `RAW_GATED` Parquet generations 100%
 readable (`union_by_name=true`).
 
-Only static singleton configuration streams (`sensorLocation`, `adjudicationCodes`, and `siteInfo`, ~52 rows total across a 50-lane deployment) remain permanently in `ONLY oscar.obs`. After verified stage retirement, Parquet is the durable long-term representation of all 25 persisted operational, evidentiary, and mobile-detector streams (paired with independently published daily CSVs and manifests for `dailyFile`), while PostgreSQL retains `oscar_obs_latest` (one row per datastream referencing deduplicated `oscar_archive_schema_blob` for `< 0.5 ms` `resultTime=latest` / `phenomenonTime=latest` lookups), `oscar_archive_stream_catalog` (`O(datastreams)` stream time-bounds & telemetry-profile flags keeping cold `latest` verification `O(1)` even for offline lanes), `oscar_archive_stream_set` (~1–5 deduplicated telemetry stream-set rows referenced by a 4-byte `telemetry_stream_set_id` FK so clean all-zero non-spatial `RAW_TELEMETRY` streams omit `oscar_archive_schema` rows completely — cutting 10-year `oscar_archive_schema` + index footprint by ~99.9%), `oscar_archive_schema` (full 26-counter summaries + 256-byte `ocr_bloom` on event tiers plus sparse rows for faulted or spatial `RAW_TELEMETRY` streams so 10-year alarm/fault/tamper/adjudication counts stay `< 1 ms` with 0 DuckDB opens), `oscar_event_locator` (`event_id` index), `oscar_obs_overlay` (for adjudicated or re-adjudicated archived occupancies, folded into `DAILY_EVENTS` / `MONTHLY_EVENTS`), and datastream-scoped `oscar_tombstone`. Active `ARCHIVE_GENERATION` and `OBSERVATION` retention holds resolve datastream membership transparently across both `oscar_archive_stream_set` and `oscar_archive_schema`.
+Only static singleton configuration streams (`sensorLocation`, `adjudicationCodes`, and `siteInfo`, ~52 rows total across 50 lanes) remain permanently in `ONLY oscar.obs`. After verified stage retirement, Parquet holds all 25 persisted streams (paired with immutable daily CSVs/manifests for `dailyFile`), while PostgreSQL keeps compact catalog tables:
+
+- **`oscar_obs_latest` & `oscar_archive_stream_catalog`:** One latest-observation row per datastream (deduplicated via `oscar_archive_schema_blob`) plus `O(datastreams)` time-bound/profile flags for `< 0.5 ms` `resultTime=latest` lookups even for long-offline lanes.
+- **`oscar_archive_stream_set` & sparse `oscar_archive_schema`:** Content-addressed telemetry stream sets (~1–5 rows over 10 years, 4-byte `telemetry_stream_set_id` FK) eliminate `~99.9%` of `oscar_archive_schema` rows on clean all-zero non-spatial `RAW_TELEMETRY` windows, while retaining full 26-counter summaries + `256`-byte `ocr_bloom` on event tiers and sparse rows for faulted or spatial telemetry (`< 1 ms` counts with `0` DuckDB opens).
+- **`oscar_event_locator`, `oscar_obs_overlay` & `oscar_tombstone`:** Direct `event_id` lookups, cold adjudication updates folded into `DAILY_EVENTS`/`MONTHLY_EVENTS`, and datastream-scoped logical deletions. Active `ARCHIVE_GENERATION` and `OBSERVATION` retention holds resolve datastream membership transparently across both `oscar_archive_stream_set` and `oscar_archive_schema`.
 
 ### 2. Non-disruptive archive export
 
@@ -105,17 +109,18 @@ The worker is independent of the ingestion thread: it runs once immediately at m
 then at the dedicated primary interval. New observations are committed to PostgreSQL staging first
 and are not individually converted to Parquet. The worker selects a half-open 30-minute UTC window
 `[start, end)` and splits it directly at export into two complementary Parquet V2 profiles:
-`RAW_EVENTS` (the 9 searchable event/summary streams: `occupancy`, `alarm`, `adjudication`,
-`report`, `vehicleOcr`, `emlAnalysis`, `tamper`, `siteStatistics`, `nationalSummary`, with 9
-pre-extracted projected scalar columns and Split-Block Bloom filters) and write-once `RAW_TELEMETRY`
-(the exact complement of all 16 remaining high-rate `1 Hz` persisted telemetry/status/mobile streams,
-including `connectionStatus`, `occupancyStatus`, `location`, and Kromek D5 streams, written once at
-`1.0x` write amplification and never re-compacted). Each export uses a PostgreSQL read-only
-`REPEATABLE READ` snapshot querying pruned `osg_*` child tables directly via
-`o.datastreamid = ANY (ARRAY(SELECT id FROM obs_datastreams ...))` and
-`ORDER BY o.phenomenontime ASC NULLS FIRST, o.id ASC`, streaming straight off `osg_*_time_id_asc_idx`
-with **`0.00 MiB` temporary spill** in 5,000-row pages into a file-backed embedded DuckDB `1.5.6.0`
-staging table via native `DuckDBAppender`. Live inserts continue.
+- `RAW_EVENTS`: the 9 searchable event and summary streams (`occupancy`, `alarm`, `adjudication`,
+  `report`, `vehicleOcr`, `emlAnalysis`, `tamper`, `siteStatistics`, `nationalSummary`), written with
+  9 pre-extracted projected scalar columns and Split-Block Bloom filters.
+- `RAW_TELEMETRY`: the write-once complement of all 16 remaining high-rate `1 Hz` persisted
+  telemetry, status, and mobile streams (including `connectionStatus`, `occupancyStatus`, `location`,
+  and Kromek D5 streams), written once at `1.0x` write amplification and never re-compacted.
+
+Each export uses a PostgreSQL read-only `REPEATABLE READ` snapshot querying pruned `osg_*` child
+tables directly via `o.datastreamid = ANY (ARRAY(SELECT id FROM obs_datastreams ...))` and
+`ORDER BY o.phenomenontime ASC NULLS FIRST, o.id ASC`. Rows stream straight off
+`osg_*_time_id_asc_idx` with **`0.00 MiB` temporary spill** in 5,000-row pages into a file-backed
+embedded DuckDB `1.5.6.0` staging table via native `DuckDBAppender`, while live inserts continue.
 Rows are ordered by `(phenomenontime, id)` and the exporter publishes the largest deterministic
 prefix permitted by the configured row cap and the effective byte cap: the lower of the operator
 setting and `1/2` of DuckDB session memory for `RAW_TELEMETRY` (`128 MiB` with the standard
@@ -203,7 +208,7 @@ its rows in ID order, loads the exact hot IDs in bounded batches, and compares c
 digests. The receipt records expected/actual rows and success or failure. A failed receipt leaves
 all hot data in place.
 
-The shipped 4.0.0 profile sets `deleteHotAfterArchive=true`. In `PARQUET_PRIMARY`, this means
+The shipped `4.0.4` profile sets `deleteHotAfterArchive=true`. In `PARQUET_PRIMARY`, this means
 relation-level retirement rather than row-wise deletion or a rollback-grace overlap. Before a child
 can retire, every row must have an `ACTIVE` or `SEALED` exact owner with a successful
 `HOT_COLD_PARITY` receipt, and the worker re-hashes each authoritative Parquet object. Under the
@@ -320,7 +325,7 @@ recovered journal; a conflicting immutable CSV or manifest is not overwritten.
 
 ### Live-only `dailyFile` delivery & journal slice queries
 
-In the 4.0.0 `PARQUET_PRIMARY` profile, `"dailyFile"` is configured in
+In the `4.0.0+` `PARQUET_PRIMARY` profile, `"dailyFile"` is configured in
 `archive.liveOnlyOutputNames: ["dailyFile"]`:
 
 - **Zero database/Parquet write amplification:** `OscarTieredObsStore.add()` short-circuits
@@ -443,12 +448,12 @@ MP4 exists, is nonzero, and decodes with valid duration and dimensions, and reje
 final or partial file. A non-alarm recording must leave no source behind. Back-to-back alarms and a
 camera reconnect must preserve exact event/lane/camera ownership.
 
-After the test-only retention interval elapses, acceptance requires one complete manifest per source
+After the retention scan processes an eligible clip, acceptance requires one complete manifest per source
 with exactly five independently decodable JPEGs, matching source identity and event/lane/camera
 ledger fields, one successful attempt, and no failure record. The shipped production defaults are
-one retention day and a five-minute query cadence; qualification may use an accelerated profile on
-an isolated disposable site but must still prove the same five-frame and 24-hour source-grace
-contracts.
+zero retention days (`timeToRetention = 0`, immediately eligible after completion) and a five-minute
+query cadence; qualification on an isolated disposable site may use accelerated settings but must
+still prove the same five-frame and 24-hour source-grace contracts.
 
 The retained-media worker captures this profile when OSCAR starts. On a newly initialized
 qualification site, save the accelerated profile and perform a supported OSCAR restart **before**
@@ -465,11 +470,11 @@ migration procedure.
 
 The Viewer requests the authenticated read-only event endpoint under
 `/buckets/videos/media/{eventId}`. A returned media set is shown as five labeled still frames per
-camera. Streaming validation caps the catalog body at 1 MiB, the response at eight cameras
-(`MAX_MEDIA_SETS_PER_EVENT = 8`), each frame at 12 MiB and 20 megapixels, either dimension at
-6,000 pixels, and the aggregate event across all published frames (`cameras × 5` frames prior to
-30-day secondary pruning) at 64 MiB and 120 megapixels — supporting up to `8` cameras per lane at
-`1080p` (`1920×1080`), `4` cameras per lane at `5 MP` (`3072×1728`), or `2` cameras per lane at `4K`
+camera. Streaming validation enforces per-item caps: `1 MiB` for the catalog body, eight cameras per
+event (`MAX_MEDIA_SETS_PER_EVENT = 8`), `12 MiB` and `20 MP` per frame, and `6,000` pixels on either
+dimension. Across all published frames (`cameras × 5` frames before 30-day secondary pruning), the
+aggregate event cap is `64 MiB` and `120 MP`—supporting up to `8` cameras per lane at `1080p`
+(`1920×1080`), `4` cameras per lane at `5 MP` (`3072×1728`), or `2` cameras per lane at `4K`
 (`3840×2160`; see [Live Video](LIVE_VIDEO.md#multi-camera-lanes-and-per-lane-camera-limits)). A frame body is stopped as soon as it exceeds its manifest byte count, even without
 a valid `Content-Length`. Only the currently selected
 frame for each camera is fetched, with at most three event-wide frame requests in flight. A `404`
@@ -493,10 +498,10 @@ preserving 100% of evidentiary events:
    manifest commit marker last so interrupted passes retry cleanly without enumerating or sorting
    the retained-media tree. In parallel, the tiered Parquet cold archive (`telemetryPressureEnabled
    = true`) reclaims oldest write-once `RAW_TELEMETRY` / `DAILY_TELEMETRY` generations older than
-   `365 days` (`telemetryPressureMinAgeDays = 365`, up to `24` generations/cycle, subtracting
+   `365 days` (`telemetryPressureMinimumRetentionDays = 365`, up to `24` generations/cycle, subtracting
    pending `DELETING` bytes) through reader-pin-safe `DELETING -> drainDeletingGenerations()`.
 3. **Critical Pressure Floor (`>= 92%` usage):** If usage reaches `92%`, cold-telemetry pressure
-   relaxes its age floor to `30 days` (`telemetryPressureCriticalMinAgeDays = 30`) while continuing
+   relaxes its age floor to `30 days` (`telemetryPressureCriticalMinimumRetentionDays = 30`) while continuing
    to bound per-cycle work.
 
 Pressure cleanup does **not** scan arbitrary files and **never** deletes uncatalogued legacy

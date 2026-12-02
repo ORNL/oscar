@@ -310,9 +310,12 @@ run_with_timeout() {
     local seconds=$1
     shift
     if command -v timeout >/dev/null 2>&1; then
-        timeout "${seconds}s" "$@"
+        # Redirect stdin from /dev/null: GNU timeout creates a new process group,
+        # so commands such as `docker compose exec -T` that read stdin would
+        # otherwise receive SIGTTIN and freeze indefinitely when invoked from a TTY.
+        timeout --kill-after=10s "${seconds}s" "$@" </dev/null
     else
-        "$@"
+        "$@" </dev/null
     fi
 }
 

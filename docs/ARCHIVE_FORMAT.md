@@ -1,21 +1,24 @@
-# OSCAR 4.0.3 cold archive format
+# OSCAR 4.0.4 cold archive format
 
 OSCAR's cold observation tier is a portable set of ZSTD-compressed Apache Parquet files, JSON
 manifests, gzip-compressed datastream schema snapshots, and a PostgreSQL catalog. OSCAR uses the
 catalog for safe online queries and lifecycle decisions; exported generations can be inspected
-independently with DuckDB or another Parquet-capable tool. This is the primary cold tier (`PARQUET_PRIMARY`,
-the sole supported storage mode in `4.0.0`, with `StorageMode.HOT_RETENTION` `@Deprecated` and
-failing closed at startup) for the configured **25** persisted operational and evidentiary output
-names (`gammaCounts`, `gammaThreshold`, `neutronCounts`, `setupGamma`, `setupNeutron`, `speed`,
-`backgroundReport`, `foregroundReport`, `status`, `emlContextual`, `emlScanContextual`, `emlAnalysis`,
-`connectionStatus`, `occupancyStatus`, `tamper`, `occupancy`, `adjudication`, `report`,
-`siteStatistics`, `nationalSummary`, `vehicleOcr`, `location`, `alarm`,
-`KromekDetectorRadiometricsV1Report`, `KromekSerialRadiometricStatusReport` — while `"dailyFile"`
-lives in `archive.liveOnlyOutputNames: ["dailyFile"]` and relies on `DailyFileJournalService` plus
-read-only compatibility for any historical pre-`4.0` `dailyFile` Parquet generations), not a backup
-and not an export of every PostgreSQL table. A
-recoverable system snapshot must also include the matching catalog, overlays/tombstones, application
-state, and other coordinated payloads.
+independently with DuckDB or another Parquet-capable tool.
+
+`PARQUET_PRIMARY` is the sole supported storage mode in `4.0.0+` (`StorageMode.HOT_RETENTION` is
+`@Deprecated` and fails closed at startup). It persists the **25** configured operational and
+evidentiary output names: `gammaCounts`, `gammaThreshold`, `neutronCounts`, `setupGamma`,
+`setupNeutron`, `speed`, `backgroundReport`, `foregroundReport`, `status`, `emlContextual`,
+`emlScanContextual`, `emlAnalysis`, `connectionStatus`, `occupancyStatus`, `tamper`, `occupancy`,
+`adjudication`, `report`, `siteStatistics`, `nationalSummary`, `vehicleOcr`, `location`, `alarm`,
+`KromekDetectorRadiometricsV1Report`, and `KromekSerialRadiometricStatusReport`. Meanwhile,
+`"dailyFile"` lives in `archive.liveOnlyOutputNames: ["dailyFile"]` and relies on
+`DailyFileJournalService`, while retaining read-only compatibility for historical pre-`4.0`
+`dailyFile` Parquet generations.
+
+The Parquet archive is a cold observation tier—not a backup and not an export of every PostgreSQL
+table. A recoverable system snapshot must also include the matching catalog, overlays/tombstones,
+application state, and other coordinated payloads.
 
 See [Storage architecture](STORAGE_ARCHITECTURE.md) for the system context and
 [Storage operations](STORAGE_OPERATIONS.md) for the supported verification, export, and deletion
