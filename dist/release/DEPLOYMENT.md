@@ -152,7 +152,7 @@ The menu accepts the same command and options shown below. For example, enter `i
 | Identify physical NIC ports | Not applicable | `sudo bash oscar.sh identify-nics --watch` |
 | Stage / apply / roll back static site IPs | Not applicable | `sudo bash oscar.sh stage-site-network` / `apply-site-network` / `rollback-network` |
 | Discover unknown RPM & camera IPs | Not applicable | `sudo bash oscar.sh discover-devices --interface NIC` |
-| Refresh self-signed TLS SANs after IP change | `oscar.bat refresh-tls` | `sudo bash oscar.sh refresh-tls` |
+| Refresh self-signed TLS SANs after IP change | `.\oscar.bat refresh-tls` | `sudo bash oscar.sh refresh-tls` |
 | Break-glass admin password recovery | `oscar.bat reset-admin-password` | `sudo bash oscar.sh reset-admin-password` |
 | Verify offline media | `oscar.bat verify` | `sudo bash oscar.sh verify` |
 | Start / Stop / Restart | `oscar.bat start\|stop\|restart` | `sudo bash oscar.sh start\|stop\|restart` |

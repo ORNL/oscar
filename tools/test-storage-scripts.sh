@@ -4421,7 +4421,7 @@ assert_contains 'RequiredReleaseVersion = \$releaseVersionLine' "$powershell_scr
 assert_contains 'Confirm-BackupArchiveMembers' "$powershell_script"
 assert_contains '^[[:space:]]+Confirm-ArchiveObjects -RejectPartials$' "$powershell_script"
 assert_contains 'for entry in lib web rules models documentation trusted_certificates config logback\.xml; do' "$powershell_script"
-assert_contains "tar --exclude='\./archive' --exclude='\./backups' --exclude='\./duckdb-tmp' --exclude='\./lib' --exclude='\./web' --exclude='\./rules' --exclude='\./models' --exclude='\./documentation'" "$powershell_script"
+assert_contains "tar --hard-dereference --exclude='\./archive' --exclude='\./backups' --exclude='\./duckdb-tmp' --exclude='\./lib' --exclude='\./web' --exclude='\./rules' --exclude='\./models' --exclude='\./documentation'" "$powershell_script"
 assert_contains 'Confirm-ImageInventory \$Root -CompareCurrent' "$powershell_script"
 assert_contains 'Enter-StorageAdminLock' "$powershell_script"
 assert_contains "'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL'" "$powershell_script"
