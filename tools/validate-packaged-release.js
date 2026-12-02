@@ -117,6 +117,7 @@ const expected = [
     'documentation/RADIATION_DETECTOR_DRIVER_GUIDE.md',
     'documentation/TRAINING_SANDBOX_GUIDE.md',
     'documentation/LANE_WEBRELAY_GUIDE.md',
+    'documentation/UPS_MONITORING_GUIDE.md',
     'documentation/RPM_EDGE_PROXY_GUIDE.md',
     'documentation/daily-file-journal-v1.md',
     'documentation/retained-media-v1.md',
