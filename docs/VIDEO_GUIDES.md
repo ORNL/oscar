@@ -15,8 +15,8 @@ Every module starts immediately at `00:00` with the workflow action, runs under 
 | Accessibility | Embedded MP4 `mov_text` soft captions + standalone `.vtt` and `.srt` files + 3-to-4-step Markdown blocks |
 
 > **Interactive HTML5 Player & In-App Contextual Video Assistance:**
-> - **Source checkouts:** With submodules initialized, open `docs/video-guides/index.html` in any browser to watch all 35 modules with synchronized closed captions enabled by default.
-> - **Running OSCAR 4.0.3 deployments (offline-ready):** All 35 MP4 recordings and 4-language (`en`, `es`, `fr`, `el`) WebVTT/SRT captions (`280` subtitle tracks) are bundled directly in the OSCAR web root (`osh-node-oscar/web/video-guides/`) and served over TLS with HTTP byte-range streaming, automatic locale subtitle track selection, and zero idle network load:
+> - **Source checkouts:** With submodules initialized, open `docs/video-guides/index.html` in any browser to watch all 36 modules with synchronized closed captions enabled by default.
+> - **Running OSCAR 4.0.3 deployments (offline-ready):** All 36 MP4 recordings and 4-language (`en`, `es`, `fr`, `el`) WebVTT/SRT captions (`288` subtitle tracks) are bundled directly in the OSCAR web root (`osh-node-oscar/web/video-guides/`) and served over TLS with HTTP byte-range streaming, automatic locale subtitle track selection, and zero idle network load:
 >   - **OSCAR Viewer (`Guided Walkthrough` & `?` Help Dialog):** Click `Guided Walkthrough` or `?` on any console page to watch route-matched workflow videos inline with closed captions, trigger per-card/per-glossary video walkthroughs, or open the full local catalog at `/video-guides/index.html`.
 >   - **SensorHub Admin (`/sensorhub/admin`):** Open any supported module's **README** tab (`OSCAR Service`, `Lane Sensor System`, `Rapiscan RPM`, `FFmpeg Video`, or `Durable Daily File Journal`) and expand the collapsed `Video guide (#XX)` disclosures on demand.
 
@@ -59,6 +59,7 @@ Every module starts immediately at `00:00` with the workflow action, runs under 
 | 33 | [Configure & Monitor Mobile Radiation Detectors (RS-350 & Kromek D5)](#33-mobile-radiation-detectors) ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/33-mobile-radiation-detectors.mp4)) | Track C | 48s | 2331.7 KiB | [VTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/33-mobile-radiation-detectors.vtt) · [SRT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/33-mobile-radiation-detectors.srt) |
 | 34 | [Launch the Training Sandbox & Start Your First Guided Academy Lab](#34-start-training-sandbox-and-academy) ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/34-start-training-sandbox-and-academy.mp4)) | Track C | 46s | 3991.9 KiB | [VTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/34-start-training-sandbox-and-academy.vtt) · [SRT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/34-start-training-sandbox-and-academy.srt) |
 | 35 | [Deploy, Connect & Manage the Zero-Trust Federation Hub](#35-federation-hub-setup-site-connect-and-patching) ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/35-federation-hub-setup-site-connect-and-patching.mp4)) | Track A | 71s | 2628 KiB | [VTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/35-federation-hub-setup-site-connect-and-patching.vtt) · [SRT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/35-federation-hub-setup-site-connect-and-patching.srt) |
+| 36 | [Configure Native UPS Monitoring, Power-Loss Alerts & Graceful Controlled Shutdown](#36-ups-monitoring-and-controlled-shutdown) ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/36-ups-monitoring-and-controlled-shutdown.mp4)) | Track A | 57.0s | 2736.4 KiB | [VTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/36-ups-monitoring-and-controlled-shutdown.vtt) · [SRT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/36-ups-monitoring-and-controlled-shutdown.srt) |
 
 ## Track A — CLI Deployment, Upgrades & Storage Lifecycle
 
@@ -109,6 +110,18 @@ Initialize the self-hosted Docker Compose Zero-Trust Hub (Headscale + Caddy + Au
 2. Open the authenticated **Hub Control Center (`https://hub.example.org/`)** under **Sites & Tunnels** to monitor live WireGuard status, register new sites, or reveal Zero-Click SSO setup values.
 3. Open **Users & Invites**, click **+ Invite User / Tester**, pick their OSCAR role, and copy or send the ready-to-send **2-step Passkey + Video #34 onboarding email**.
 4. Open **Updates & Backups** to verify container health, apply ORNL-tested security releases protected by the **Breaking-Change Guard & automatic rollback**, or download/restore atomic Hub backups — all reachable in 1 click from OSCAR `/users`.
+
+<a id="36-ups-monitoring-and-controlled-shutdown"></a>
+### 36. Configure Native UPS Monitoring, Power-Loss Alerts & Graceful Controlled Shutdown
+
+Enable OSCAR's native host UPS monitor (NUT, apcupsd, USB HID sysfs, or Windows Win32_Battery) with read-only container telemetry, dry-run the PostgreSQL CHECKPOINT-protected ordered shutdown sequence, and verify live /health and global power-loss alert banners across OSCAR Viewer.
+
+- **Video:** [Watch `36-ups-monitoring-and-controlled-shutdown.mp4` (57.0s, 2736.4 KiB)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/36-ups-monitoring-and-controlled-shutdown.mp4) · [WebVTT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/36-ups-monitoring-and-controlled-shutdown.vtt) · [SRT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/36-ups-monitoring-and-controlled-shutdown.srt)
+
+1. Configure host UPS protection with `sudo bash oscar.sh ups configure --driver auto --min-battery-pct 20 --min-runtime-seconds 300` (or `.\oscar.bat ups configure` on Windows) and verify the ordered drain plan via `oscar.sh ups shutdown --dry-run`.
+2. Open **Status of Health (`/health`)** to verify live read-only UPS telemetry (`ONLINE`, battery charge %, estimated runtime, and load %) and expand **UPS details & shutdown policy**.
+3. During a utility outage (`ON_BATTERY`), OSCAR raises a compact single-row power-loss warning banner across every Viewer page while updating battery charge and runtime live.
+4. When battery reaches the threshold (`LOW_BATTERY` / `SHUTTING_DOWN`), OSCAR escalates to a critical shutdown banner, stops `gateway` and `oscar`, flushes PostgreSQL with `CHECKPOINT;`, stops `postgres`, and syncs disks cleanly.
 
 ## Track B — SensorHub Admin Configuration
 

@@ -235,3 +235,18 @@ Because OSCAR coordinates 9 repositories around strict 50-lane scale, `PARQUET_P
    - Any new standalone guide under `docs/*.md` must be added to **both** `into("osh-node-oscar/documentation")` and `into("documentation")` in `build.gradle`, `tools/validate-release-metadata.js`, and `tools/validate-packaged-release.js`.
 6. **Coordinate Cross-Repo CI with Identical Branch Names:**
    - Use the **exact same branch name** across `ORNL/oscar`, `ORNL/osh-addons`, `ORNL/osh-oakridge-modules`, and `ORNL/oscar-viewer` (for example `feat/my-new-sensor`) so submodule CI workflows automatically build against the matching `ORNL/oscar` composite branch.
+
+---
+
+## 7. Portable 10-Year 50-Lane Scale Torture Fixture & UPS / Bounded-Bucket Checks
+
+Beyond live 50-lane emulator certification, [`ORNL/oscar-regression/tools/ten-year-seeder`](https://github.com/ORNL/oscar-regression/tree/main/tools/ten-year-seeder) provides a reusable generator and verification harness (`verify-ten-year-torture.mjs`) that builds and tests a portable **10-year, 50-lane operational Btrfs loop fixture** with `< 2 s` copy-on-write `@baseline` snapshot rollbacks (`27/27 PASS`, `0` errors on OSCAR 4.0.3):
+
+- **Realistic 10-Year Scale & Operational Signatures:** `50` fixed RPM lanes (`1,067` datastreams) plus phased mobile RS-350/RadSeeker/Aspect expansions spanning 10 years (`175,361` `oscar_archive_generation` rows across `MONTHLY_EVENTS` + `RAW_TELEMETRY`, `~15M` occupancies, `~1.05M` alarms, `532,926` permanent `adjudicationControl` commands/statuses, `170k+` dailyfile manifests, `1.5M+` retained 5-JPEG media manifests, `12,000` reports, `12,000` Cargo UFF 2.0/3.0 archives over SMBv3, and `181` users), including an 18-month-offline lane (`Lane 42`), seasonal gamma drift, adjacent Cargo NII shine surges, and recurring ISO 6346 transits.
+- **Verified Year-10 Performance & Hardening Gates (`27/27 PASS`, `0` errors):**
+  - Cold-cache boot `< 25 s` (`0` `ERROR` lines across `oscar`, `postgres`, and `gateway`).
+  - 18-month-offline `resultTime=latest` (`< 150 ms`), 10-year full-span alarm & fault `/observations/count` (`< 1,000 ms`, `0` DuckDB opens), and 6-year wide `RAW_TELEMETRY` CQL + unscoped `?bbox=` spatial queries (`< 2,000 ms`).
+  - Simulated pre-v4.0.3 `summary_backfill_flags = 0` upgrade across `175k` generations (`< 15 s` via `O(N)` keyset scan) and `< 5 ms` `MATERIALIZED` transient command purge alongside `532k` permanent adjudication commands.
+  - Non-blocking asynchronous 12,000-file Cargo UFF SMBv3 indexing (`save-config` `< 2 s`, newest-first completion with `truncated: false`).
+  - **Bounded Bucket Listing & High-Cardinality Protection:** Confirms `GET /sensorhub/buckets/videos`, `/dailyfiles`, and `/ocr` without `?prefix=` fail closed with `HTTP 400` in `< 200 ms`, while `GET /sensorhub/buckets/reports` returns a bounded `1,000`-item cursor page (`X-OSCAR-Truncated: true`, `X-OSCAR-Next-Cursor`).
+  - **Native UPS Diagnostics & Host Script Verification:** Confirms `GET /sensorhub/oscar/diagnostics/ups-status` returns `HTTP 200` with `Cache-Control: no-store` and valid schema, appears in `SupportBundleHandler` ZIPs (`backend/ups-status.json` + `storage.ups`), and passes host CLI `tools/test-ups-monitoring.sh` (`simulate`, `poll`, `status`, `shutdown --dry-run`, atomic publish, and symlink rejection). See [UPS_MONITORING_GUIDE.md](UPS_MONITORING_GUIDE.md).

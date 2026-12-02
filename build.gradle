@@ -119,13 +119,14 @@ distributions{
                     include 'TRAINING_SANDBOX_GUIDE.md'
                     include 'LANE_WEBRELAY_GUIDE.md'
                     include 'RPM_EDGE_PROXY_GUIDE.md'
+                    include 'UPS_MONITORING_GUIDE.md'
                     filesMatching('STORAGE_ARCHITECTURE.md') {
                         filter { line ->
                             line.replace('../include/osh-oakridge-modules/docs/', '')
                                 .replace('https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/', '')
                         }
                     }
-                    filesMatching(['RELEASE_NOTES_AND_UPGRADE_GUIDE.md', 'EML_INTEGRATION.md', 'LIVE_VIDEO.md', 'CUSTOM_WIDGET_DASHBOARDS_GUIDE.md', 'VEHICLE_OCR_GUIDE.md', 'IDENTITY_AND_FEDERATION_GUIDE.md', 'UBUNTU_FIELD_SETUP_GUIDE.md', 'CONTINUAL_AND_USB_BACKUP_GUIDE.md', 'PLUGGABLE_EXTENSIONS_GUIDE.md', 'CARGO_UFF_INTEGRATION.md', 'RADIATION_DETECTOR_DRIVER_GUIDE.md', 'TRAINING_SANDBOX_GUIDE.md', 'LANE_WEBRELAY_GUIDE.md', 'RPM_EDGE_PROXY_GUIDE.md']) {
+                    filesMatching(['RELEASE_NOTES_AND_UPGRADE_GUIDE.md', 'EML_INTEGRATION.md', 'LIVE_VIDEO.md', 'CUSTOM_WIDGET_DASHBOARDS_GUIDE.md', 'VEHICLE_OCR_GUIDE.md', 'IDENTITY_AND_FEDERATION_GUIDE.md', 'UBUNTU_FIELD_SETUP_GUIDE.md', 'CONTINUAL_AND_USB_BACKUP_GUIDE.md', 'PLUGGABLE_EXTENSIONS_GUIDE.md', 'CARGO_UFF_INTEGRATION.md', 'RADIATION_DETECTOR_DRIVER_GUIDE.md', 'TRAINING_SANDBOX_GUIDE.md', 'LANE_WEBRELAY_GUIDE.md', 'RPM_EDGE_PROXY_GUIDE.md', 'UPS_MONITORING_GUIDE.md']) {
                         filter { line ->
                             line.replace('../dist/release/ubuntu/', '../../ubuntu/')
                                 .replace('../dist/release/', '')
@@ -186,13 +187,14 @@ distributions{
                     include 'TRAINING_SANDBOX_GUIDE.md'
                     include 'LANE_WEBRELAY_GUIDE.md'
                     include 'RPM_EDGE_PROXY_GUIDE.md'
+                    include 'UPS_MONITORING_GUIDE.md'
                     filesMatching('STORAGE_ARCHITECTURE.md') {
                         filter { line ->
                             line.replace('../include/osh-oakridge-modules/docs/', '')
                                 .replace('https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/', '')
                         }
                     }
-                    filesMatching(['RELEASE_NOTES_AND_UPGRADE_GUIDE.md', 'EML_INTEGRATION.md', 'LIVE_VIDEO.md', 'CUSTOM_WIDGET_DASHBOARDS_GUIDE.md', 'VEHICLE_OCR_GUIDE.md', 'IDENTITY_AND_FEDERATION_GUIDE.md', 'UBUNTU_FIELD_SETUP_GUIDE.md', 'CONTINUAL_AND_USB_BACKUP_GUIDE.md', 'PLUGGABLE_EXTENSIONS_GUIDE.md', 'CARGO_UFF_INTEGRATION.md', 'RADIATION_DETECTOR_DRIVER_GUIDE.md', 'TRAINING_SANDBOX_GUIDE.md', 'LANE_WEBRELAY_GUIDE.md', 'RPM_EDGE_PROXY_GUIDE.md']) {
+                    filesMatching(['RELEASE_NOTES_AND_UPGRADE_GUIDE.md', 'EML_INTEGRATION.md', 'LIVE_VIDEO.md', 'CUSTOM_WIDGET_DASHBOARDS_GUIDE.md', 'VEHICLE_OCR_GUIDE.md', 'IDENTITY_AND_FEDERATION_GUIDE.md', 'UBUNTU_FIELD_SETUP_GUIDE.md', 'CONTINUAL_AND_USB_BACKUP_GUIDE.md', 'PLUGGABLE_EXTENSIONS_GUIDE.md', 'CARGO_UFF_INTEGRATION.md', 'RADIATION_DETECTOR_DRIVER_GUIDE.md', 'TRAINING_SANDBOX_GUIDE.md', 'LANE_WEBRELAY_GUIDE.md', 'RPM_EDGE_PROXY_GUIDE.md', 'UPS_MONITORING_GUIDE.md']) {
                         filter { line ->
                             line.replace('../dist/release/ubuntu/', '../ubuntu/')
                                 .replace('../dist/release/', '')
