@@ -1,6 +1,6 @@
-# OSCAR 4.0.3 backup, restore, and recovery
+# OSCAR 4.0.4 backup, restore, and recovery
 
-OSCAR 4.0.3 can create one coordinated recovery snapshot of the PostgreSQL cluster, application
+OSCAR 4.0.4 can create one coordinated recovery snapshot of the PostgreSQL cluster, application
 state, primary Parquet cold tier, release configuration, and encrypted deployment credentials.
 Fresh installations default to `OSCAR_BACKUP_MODE=disabled`; backup creation, verification, restore,
 and the retired prune command remain unavailable until an administrator explicitly changes the
@@ -25,8 +25,8 @@ The current snapshot is stored under `${OSCAR_BACKUP_DIR}/<backup-id>`, where th
 | Object | Contents |
 | --- | --- |
 | `postgres/` | Plain-format `pg_basebackup` of the complete PostgreSQL cluster, with required WAL streamed into the backup |
-| `oscar-state.tar.gz` | Mutable `/var/lib/oscar` application state, including saved SensorHub configuration (`config.json` PBKDF2 user/role records), `.moduledata/oscar-identity.json` (WebAuthn Passkey public keys, user Operational View scopes, Federation Service Tokens, OIDC/tunnel policy, and SHA-256 persistent session digests), journal, daily files, videos/JPEGs, reports, and adjudication artifacts; excludes the separately captured archive path, reproducible transient DuckDB scratch at `/var/lib/oscar/duckdb-tmp`, any legacy embedded backup mountpoint, and the verified image-owned links (`lib`, `web`, `rules`, `documentation`, `trusted_certificates`, `config`, and `logback.xml`) that the restored image recreates |
-| `archive.tar.gz` | Complete configured `/var/lib/oscar/archive` data tree, excluding the host-local `.oscar-storage-root` identity |
+| `oscar-state.tar.gz` | Mutable `/var/lib/oscar` application state, including saved SensorHub configuration (`config.json` PBKDF2 user/role records), `.moduledata/oscar-identity.json` (WebAuthn Passkey public keys, user Operational View scopes, Federation Service Tokens, OIDC/tunnel policy, and SHA-256 persistent session digests), journal, daily files, videos/JPEGs, reports, and adjudication artifacts; archived with `tar --hard-dereference` across both Linux and Windows so any host-local hardlinks serialize safely as regular files while excluding the separately captured archive path, transient `/var/lib/oscar/duckdb-tmp`, `/var/lib/oscar/.cache`, any legacy backup mountpoint, and verified image-owned links (`lib`, `web`, `rules`, `models`, `documentation`, `trusted_certificates`, `config`, `logback.xml`) |
+| `archive.tar.gz` | Complete configured `/var/lib/oscar/archive` data tree archived with `tar --hard-dereference` across both Linux and Windows, excluding the host-local `.oscar-storage-root` identity |
 | `deployment-secrets.tar.gz.enc` | `.env`, `secrets/`, `tls/`, and (when configured under the deployment storage root) `remote-access/` (`tunnel.env`, optional `tunnel-auth-key.txt`, and persistent WireGuard `tailscaled.state`), encrypted with AES-256-CBC and PBKDF2 using the external backup key |
 | `release-config.tar.gz` | Non-secret Compose, image-build, sample environment, and release documentation files |
 | `epoch.json` | Backup UUID, backup ID, UTC creation time, OSCAR version, PostgreSQL LSN, archive root, and creation state |
@@ -134,7 +134,7 @@ scale. The automated restore returns PostgreSQL to the consistent endpoint inclu
 
 Compose enables PostgreSQL data checksums for **new** clusters and WAL compression, but explicitly
 runs PostgreSQL with `archive_mode=off`. It sets no external archive command or timeout and mounts no
-host WAL directory. OSCAR 4.0.3 supports restore only to the consistency endpoint carried by the
+host WAL directory. OSCAR 4.0.4 supports restore only to the consistency endpoint carried by the
 selected base backup; it does not provide point-in-time recovery to an arbitrary timestamp or LSN.
 The restore promotes the recovered cluster onto a fresh timeline without consulting an external WAL
 archive.
@@ -146,8 +146,7 @@ sorted without duplicates, have exactly 37 bytes per UUID record, and remain wit
 entry/byte bounds. Both launchers stream this file while calculating its receipt; they do not read
 the complete list into memory or construct an SQL UUID-array literal. A backup with no active or
 sealed generations uses a valid empty file (count and bytes zero, with the standard SHA-256 of empty
-content). The epoch must identify the exact running OSCAR
-4.0.0 release, not merely any semantic version. Before destructive restore, OSCAR also compares the current
+content). The epoch must identify the exact running OSCAR `4.0.4` release, not merely any semantic version. Before destructive restore, OSCAR also compares the current
 application, PostgreSQL, and gateway image names, immutable IDs, and required release labels with
 the authenticated inventory. Exact names, content-addressed IDs, and required labels are hard
 gates. Repository digests are recorded as registry provenance, but a difference is only warned
@@ -172,22 +171,20 @@ sudo bash oscar.sh upgrade --backup-mode single --backup-dir /srv/oscar-backups
 ```
 
 The workflow creates the external key and administrator-owned backup root. The backup root is never
-mounted into a long-running service. PostgreSQL has no external WAL bind. A legacy
-`OSCAR_WAL_ARCHIVE_DIR` value/root may be retained unchanged only to avoid deleting a previous
-deployment's data; schema-v1 authentication uses the payload inside its snapshot and does not read
-that host root. Disabled or v2 operation must not delete legacy data.
+mounted into a long-running service, and PostgreSQL runs with `archive_mode=off` and no external
+WAL bind (any legacy compatibility WAL root is left untouched).
 Confirm the selected mode, services, and durable paths:
 
 ```sh
 sudo bash oscar.sh status
-grep -E '^(OSCAR_BACKUP_MODE|OSCAR_ARCHIVE_DIR|OSCAR_WAL_ARCHIVE_DIR|OSCAR_BACKUP_DIR|OSCAR_BACKUP_KEY_FILE)=' .env
+grep -E '^(OSCAR_BACKUP_MODE|OSCAR_ARCHIVE_DIR|OSCAR_BACKUP_DIR|OSCAR_BACKUP_KEY_FILE)=' .env
 ```
 
 Windows:
 
 ```powershell
 .\oscar.bat status
-Get-Content .env | Select-String '^OSCAR_(BACKUP_MODE|ARCHIVE|WAL_ARCHIVE|BACKUP|BACKUP_KEY_FILE)'
+Get-Content .env | Select-String '^OSCAR_(BACKUP_MODE|ARCHIVE_DIR|BACKUP_DIR|BACKUP_KEY_FILE)='
 ```
 
 The Ubuntu storage commands require root; Windows storage commands require Administrator Windows
@@ -245,10 +242,8 @@ Expected stages are:
 1. validate `single` mode, storage identities, and any existing authenticated `CURRENT` before
    mutating services or backup data;
 2. gateway/OSCAR quiesce if they were running;
-3. active archive-object checksum verification and catalog/filesystem reconciliation while writers
-   remain quiesced (the already-authenticated root-level `.oscar-storage-root` is host metadata and
-   is excluded from the archive-object inventory);
-4. streamed `pg_basebackup --wal-method=stream` plus application-state and cold-tier snapshots;
+3. active archive-object checksum verification (`O(N)` batched `xargs -0 sha256sum` on Linux, verifying `525k` 10-year archive files in `~51 s`) and catalog/filesystem reconciliation while writers remain quiesced (`.oscar-storage-root` is host metadata and excluded from the archive-object inventory);
+4. streamed `pg_basebackup --wal-method=stream` plus `tar --hard-dereference` application-state and cold-tier snapshots (`0` hardlinks in emitted archives across Linux and Windows);
 5. encrypted configuration/secrets and release metadata;
 6. schema-v2 epoch/checksum generation, HMAC authentication, private-permission enforcement, and
    read-only verification inside `<backup-id>.partial`;
@@ -260,51 +255,17 @@ Expected stages are:
    snapshots that independently pass full core and acceptance verification, then service resume and
    health wait.
 
-There is one logical current snapshot. A second successful backup does not create a retention chain:
-it commits the new snapshot through `CURRENT` and then cleans the prior fully authenticated and
-accepted schema-v2 snapshot. Schema-v1, failed, `.partial`, unverified, unaccepted, unknown, or
-unauthenticated directories are preserved with warnings rather than selected or deleted merely
-because of age or name. Keep independent off-host copies under site policy; they are not managed by
-the local `CURRENT` pointer.
+There is one logical current snapshot. A second successful backup commits the new snapshot through
+`CURRENT` and then removes the prior fully authenticated and accepted schema-v2 snapshot. Keep
+independent off-host copies under site policy; they are not managed by local `CURRENT`.
 
-"One current snapshot" describes steady state, not peak disk use. During replacement the backup
-root must have room for both the old snapshot and the complete new candidate until `CURRENT`
-commits. A crash can also leave a published non-current snapshot or private staging debris. If
-`CURRENT` exists, the next locked storage command requires both its authenticated pointer and its
-fully authenticated schema-v2 acceptance receipts before reconciling anything. Every non-current
-final directory or deletion tombstone must independently pass the same core and acceptance checks
-before removal; a name alone never authorizes recursive deletion. Schema-v1, failed, partial,
-unauthenticated, and unaccepted candidates are preserved with warnings. If no `CURRENT` exists and
-exactly one fully accepted schema-v2 candidate exists, the launcher reconstructs authenticated
-`CURRENT` for it instead of erasing the only recovery point. Multiple accepted candidates are all
-preserved and the command stops for operator review. Interrupted legacy schema-v1 deletion
-tombstones are restored; old `.deleting-uncommitted-v2-*` and incomplete deletion tombstones are
-preserved because their remaining contents cannot prove deletion authorization. A malformed,
-non-regular, reparse-point, dangling, or acceptance-invalid `CURRENT` entry fails closed before any
-candidate is changed.
+Key capacity and crash-reconciliation rules:
 
-The cleanup trap attempts to resume services if a stage fails. Always run `status` after a failed
-backup and inspect both OSCAR and PostgreSQL logs. If structural verification succeeds but the
-journal-confirmation bridge fails, the published candidate can retain a structurally valid,
-authenticated `VERIFIED` core, but it is not an accepted or restorable schema-v2 recovery point.
-The command still fails, services are resumed, the previous authenticated `CURRENT` remains
-authoritative, and no unconfirmed lane/day becomes segment-deletion eligible. Correct the journal
-inconsistency or let a later successful backup establish the missing protection rather than
-fabricating a receipt.
-
-The confirmation bridge does not relax the backup root's administrator-only protection. It first
-revalidates the exact authenticated `oscar-state.tar.gz` member inventory in a networkless,
-read-only, capability-free container. A separate one-shot extractor can read only that root-owned
-archive and a new private snapshot directory; it cannot see the backup root. On Ubuntu, the
-capability-free extractor is followed by an administrator-side ownership handoff. On Windows, the
-extractor receives only the `CHOWN` capability needed for the same handoff. The Java confirmation
-then runs as OSCAR UID/GID `10001:10001` with the snapshot mounted read-only. The snapshot is always
-removed and previously running application services are resumed on success or failure. On Windows
-Docker Desktop (WSL 2), extracting and cleaning up a multi-hundred-thousand-file `oscar-state.tar.gz`
-snapshot across the Windows NTFS bind mount (`9P` bridge) is small-file metadata bound rather than
-throughput bound—expect ~2–3 hours total backup wall time for ~300,000 retained-media/journal entries
-(~18–20 GiB total snapshot size), whereas `restore` extracts `oscar-state.tar.gz` directly into the
-Linux `oscar_oscar_state` named volume inside WSL 2 and completes much faster.
+- **Peak space during replacement:** "One current snapshot" describes steady state, not peak disk use. Size `${OSCAR_BACKUP_DIR}` for both the existing snapshot and the complete new candidate until `CURRENT` commits.
+- **Fail-closed crash reconciliation:** If a crash leaves a published non-current snapshot or staging debris, the next locked storage command requires a valid authenticated `CURRENT` plus full schema-v2 acceptance receipts before removing any stale candidate. Every candidate is independently verified before removal; schema-v1, failed, `.partial`, unauthenticated, unaccepted, or incomplete deletion directories are preserved with warnings.
+- **Bootstrap `CURRENT` adoption:** If no `CURRENT` exists yet and exactly one fully accepted schema-v2 candidate is present, the launcher reconstructs authenticated `CURRENT` for it; multiple accepted candidates stop for operator review. A malformed, non-regular, reparse-point, dangling, or acceptance-invalid `CURRENT` fails closed before mutating anything.
+- **Cleanup trap & confirmation-bridge failures:** A cleanup trap attempts to resume services if a stage fails; always check `status` and logs afterward. If structural verification passes but daily-file journal confirmation fails, the candidate stays unaccepted, the prior `CURRENT` remains authoritative, and no unconfirmed lane/day becomes deletion-eligible.
+- **Hardened confirmation bridge & Windows WSL 2 wall time:** The confirmation bridge revalidates `oscar-state.tar.gz` in a networkless, read-only, capability-free container before extracting to a private temporary snapshot (read-only as UID/GID `10001:10001` for Java confirmation) and removing it afterward. On Windows Docker Desktop (WSL 2), extracting a multi-hundred-thousand-file `oscar-state.tar.gz` across the NTFS `9p` bind mount is small-file metadata bound (~2–3 hours for ~300k files / ~18–20 GiB), whereas `restore` extracts directly into the Linux `oscar_oscar_state` named volume and finishes much faster. (For zero-downtime multi-year backups, use [Continual & USB NVMe Backup](CONTINUAL_AND_USB_BACKUP_GUIDE.md).)
 
 ## Verify or re-verify a backup
 
@@ -336,10 +297,11 @@ Verification:
   Desktop payloads without granting write access or weakening mode-0600/0700 host permissions,
   and no live database container is required;
 - decrypts the secret/configuration archive into a disposable utility-container path;
-- validates every tar payload without extracting it into the deployment: member names cannot be
+- validates every tar payload without extracting it into the deployment (`validate-storage-archive.sh`): member names cannot be
   absolute, contain `..`, use backslash traversal, contain control characters, alias another path,
-  repeat a name, or create file/directory prefix collisions, and only regular files/directories are
-  allowed (links, devices, FIFOs, sockets, and unknown types are rejected);
+  repeat a name, or create file/directory prefix collisions, and **only regular files (`-`) and directories (`d`) are
+  allowed** — hardlinks (`h`), symlinks (`l`), devices, FIFOs, sockets, and unknown types fail closed
+  (`oscar-storage.{sh,ps1}` pass `--hard-dereference` at creation time so legitimate host-local hardlinks archive cleanly as regular files);
 - confines tar-listing scratch data to a private, root-only `/tmp` tmpfs capped at 256 MiB in the
   otherwise read-only, networkless, capability-free validator container. Scratch exhaustion fails
   verification before extraction or a `VERIFIED` marker and leaves no host-side temporary files;
@@ -363,10 +325,10 @@ authenticated `CURRENT` pointer. This prevents inspection or restoration of an o
 point from mutating current journal eligibility or the committed local snapshot. Single-snapshot
 atomic `CURRENT` rotation handles snapshot replacement automatically once a new snapshot is accepted.
 Re-verification proves the authenticated snapshot has not changed; the quiesced archive/catalog
-reconciliation is a mandatory invariant of creating that authenticated 4.0.0 snapshot, not a
+reconciliation is a mandatory invariant of creating that authenticated `4.0.0+` snapshot, not a
 comparison against the current live deployment.
 
-For a newly created 4.0.0 backup, successful verification proves authenticated structural integrity
+For a newly created `4.0.4` backup, successful verification proves authenticated structural integrity
 at that time and confirms the locally configured OSCAR/PostgreSQL utility images can read it; it
 does not by itself complete schema-v2 acceptance. A
 directory without `SHA256SUMS.hmac` is rejected rather than promoted into the verified retention
@@ -416,7 +378,7 @@ that payload because streamed `postgres/pg_wal` is sufficient. Before
 stopping or replacing anything,
 the command requires the same valid backup ID twice, authenticates/verifies the backup, validates the
 release-configuration archive, and proves that the current `.env`, backup epoch, and backed-up
-`.env.example` all identify exactly OSCAR 4.0.3. It also requires every exact image resolved by the
+`.env.example` all identify exactly OSCAR 4.0.4. It also requires every exact image resolved by the
 current Compose configuration to exist locally; restore never substitutes or pulls a different tag.
 
 A restore attempt does not change the recovery point's lifecycle state. An accepted recovery point
@@ -451,7 +413,7 @@ Windows:
 The restore workflow:
 
 1. verifies the backup again;
-2. validates exact 4.0.0 release identity and local image availability again after verification;
+2. validates exact `4.0.4` release identity and local image availability again after verification;
 3. decrypts the backed-up `.env`, `secrets/`, and `tls/` into a private staging directory, merges
    the target-local environment bindings, and validates the entire staged replacement set;
 4. for schema v1 only, authenticates its required legacy WAL payload but does not stage, merge, or
@@ -532,7 +494,7 @@ restore, review container image provenance, endpoint identity, and TLS acceptanc
 - `image-inventory.txt` enforces exact OCI image `sha256` ID parity (`application_id`,
   `postgres_id`, and `gateway_id`) during `restore`. Load the exact `offline-images.tar` (or
   digest-pinned images) that produced the backup—or upgrade the source deployment to the target
-  host's exact 4.0.0 release bundle before taking the migration backup—so image IDs match bit-for-bit.
+  host's exact `4.0.4` release bundle before taking the migration backup—so image IDs match bit-for-bit.
 - Source TLS material (`tls/server.crt` and `tls/server.key`) and application credentials are
   restored, while the target `OSCAR_HOSTNAME`, `OSCAR_HTTPS_PORT`, and `OSCAR_TLS_SANS` bindings in
   `.env` remain authoritative. If the replacement host uses a new IP address or DNS name that is not
@@ -610,7 +572,7 @@ and approver.
 
 ## Recovery boundary: no PITR
 
-OSCAR 4.0.3 does not continuously archive PostgreSQL WAL and does not support point-in-time recovery.
+OSCAR 4.0.4 does not continuously archive PostgreSQL WAL and does not support point-in-time recovery.
 The supported target is the consistency endpoint inside one verified coordinated snapshot. Physical
 PostgreSQL base backups (`pg_basebackup`) are bound to their PostgreSQL major version (`PG_VERSION`)
 and restore directly into native `/var/lib/postgresql/<major>/docker` inside `oscar_postgres_data`;
@@ -625,8 +587,8 @@ old pointer; after the new snapshot is accepted and journal-confirmed, an atomic
 replacement commits it. Cleanup may then remove the prior non-current fully accepted schema-v2
 snapshot. This order prevents a failed backup or crash from leaving zero authenticated recovery points.
 
-Manual snapshot pruning is unnecessary under this one-snapshot `CURRENT` model; retired retention
-settings (`OSCAR_BACKUP_RETENTION_COUNT`, `OSCAR_BACKUP_AUTO_PRUNE`) are not part of OSCAR 4.0.3.
+Manual snapshot pruning is unnecessary under this one-snapshot `CURRENT` model; legacy multi-snapshot retention
+settings are not part of OSCAR 4.0.4.
 Never hand-edit `CURRENT` or delete a pointed-to snapshot.
 
 Define a policy that retains enough **verified, off-host** snapshot copies to meet recovery

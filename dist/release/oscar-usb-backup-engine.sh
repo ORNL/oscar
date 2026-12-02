@@ -340,7 +340,7 @@ cmd_pack_sync() {
     yesterday_utc=$(date -u -d 'yesterday' +%Y-%m-%d 2>/dev/null || date -u +%Y-%m-%d)
 
     local full_scan_interval=${OSCAR_USB_FULL_STATE_SCAN_INTERVAL_SECONDS:-86400}
-    local scan_start_epoch last_full_epoch=0 last_inc_epoch=0 prev_snap_id='' prev_live_gz=''
+    local scan_start_epoch last_full_epoch=0 last_inc_epoch=0 prev_snap_id='' prev_live_gz='' prev_pack_index=''
     scan_start_epoch=$(date -u +%s)
     [[ -f "$state_packs/.last-full-scan-epoch" ]] && last_full_epoch=$(tr -d '[:space:]' <"$state_packs/.last-full-scan-epoch" || echo 0)
     [[ -f "$state_packs/.last-inc-scan-epoch" ]] && last_inc_epoch=$(tr -d '[:space:]' <"$state_packs/.last-inc-scan-epoch" || echo 0)
@@ -348,6 +348,9 @@ cmd_pack_sync() {
         prev_snap_id=$(awk -F= '$1 == "snapshot_id" { print $2; exit }' "$backup_root/LATEST" | tr -d '\r[:space:]')
         if [[ -n $prev_snap_id && -s "$backup_root/snapshots/$prev_snap_id/live-immutable-paths.txt.gz" ]]; then
             prev_live_gz="$backup_root/snapshots/$prev_snap_id/live-immutable-paths.txt.gz"
+        fi
+        if [[ -n $prev_snap_id && -s "$backup_root/snapshots/$prev_snap_id/pack-index.txt" ]]; then
+            prev_pack_index="$backup_root/snapshots/$prev_snap_id/pack-index.txt"
         fi
     fi
 
@@ -482,7 +485,7 @@ cmd_pack_sync() {
         "extensions/maps-storage"
     )
 
-    local imm_file_count=0 state_scan_kind=full rel_root
+    local imm_file_count=0 state_scan_kind=full rel_root created_state_pack=''
     if [[ $use_fast_incremental == true ]]; then
         state_scan_kind=incremental
         : >"$scratch/recent.tsv"
@@ -499,43 +502,41 @@ cmd_pack_sync() {
             cp -f -- "$prev_live_gz" "$work/live-immutable-paths.txt.gz"
             imm_file_count=$(wc -l <"$catalog_file" | tr -d '[:space:]')
         else
-            # Load only the small recent delta set in memory and stream catalog.tsv once
-            awk -F'\t' -v OFS='\t' \
+            # Read-only scan of catalog.tsv against the small recent delta set:
+            # avoids rewriting a multi-hundred-MiB catalog on pure-append ticks
+            # and eliminates the redundant sed pass when an existing row changes.
+            LC_ALL=C awk -F'\t' -v OFS='\t' \
                 -v delta_out="$scratch/delta.paths" \
                 -v new_only_out="$scratch/new_only.paths" \
-                -v kept_out="$scratch/kept.tsv" '
+                -v new_only_tsv="$scratch/new_only.tsv" \
+                -v mod_only_out="$scratch/mod_only.paths" '
                 FILENAME == ARGV[1] {
                     rec_size[$1] = $2
                     rec_mtime[$1] = $3
                     rec_present[$1] = 1
                     next
                 }
-                {
-                    p = $1; sz = $2; mt = $3; pk = $4
-                    if (p in rec_present) {
-                        if (rec_size[p] == sz && rec_mtime[p] == mt) {
-                            print p, sz, mt, pk > kept_out
-                        } else {
-                            print p > delta_out
-                            print p, rec_size[p], rec_mtime[p], "__NEW_PACK__" > kept_out
-                        }
-                        delete rec_present[p]
-                    } else {
-                        print p, sz, mt, pk > kept_out
+                ($1 in rec_present) {
+                    p = $1
+                    if (rec_size[p] != $2 || rec_mtime[p] != $3) {
+                        print p > delta_out
+                        print p > mod_only_out
                     }
+                    delete rec_present[p]
                 }
                 END {
                     for (p in rec_present) {
                         print p > delta_out
                         print p > new_only_out
-                        print p, rec_size[p], rec_mtime[p], "__NEW_PACK__" > kept_out
+                        print p, rec_size[p], rec_mtime[p] > new_only_tsv
                     }
                 }
             ' "$scratch/recent.tsv" "$catalog_file"
 
             [[ -f "$scratch/delta.paths" ]] || : >"$scratch/delta.paths"
             [[ -f "$scratch/new_only.paths" ]] || : >"$scratch/new_only.paths"
-            [[ -f "$scratch/kept.tsv" ]] || : >"$scratch/kept.tsv"
+            [[ -f "$scratch/new_only.tsv" ]] || : >"$scratch/new_only.tsv"
+            [[ -f "$scratch/mod_only.paths" ]] || : >"$scratch/mod_only.paths"
 
             if [[ -s "$scratch/delta.paths" ]]; then
                 local next_seq=1 existing_last
@@ -552,8 +553,41 @@ cmd_pack_sync() {
                 }
                 mv -f -- "$state_packs/$new_pack.tmp" "$state_packs/$new_pack"
                 printf '%s  %s\n' "$(sha256_file "$state_packs/$new_pack")" "$new_pack" >"$state_packs/$new_pack.sha256"
-                sed "s/__NEW_PACK__/$new_pack/g" "$scratch/kept.tsv" >"$catalog_file.tmp"
-                mv -f -- "$catalog_file.tmp" "$catalog_file"
+                created_state_pack=$new_pack
+                if [[ ! -s "$scratch/mod_only.paths" ]]; then
+                    # Pure-append fast path: zero catalog rewrite and zero USB flash write amplification!
+                    LC_ALL=C awk -F'\t' -v OFS='\t' -v pk="$new_pack" '{ print $1, $2, $3, pk }' \
+                        "$scratch/new_only.tsv" >>"$catalog_file"
+                else
+                    # Single-pass in-place update directly to catalog.tsv.tmp (no kept.tsv / sed pass)
+                    LC_ALL=C awk -F'\t' -v OFS='\t' -v pk="$new_pack" '
+                        FILENAME == ARGV[1] {
+                            rec_size[$1] = $2
+                            rec_mtime[$1] = $3
+                            rec_present[$1] = 1
+                            next
+                        }
+                        {
+                            p = $1
+                            if (p in rec_present) {
+                                if (rec_size[p] == $2 && rec_mtime[p] == $3) {
+                                    print p, $2, $3, $4
+                                } else {
+                                    print p, rec_size[p], rec_mtime[p], pk
+                                }
+                                delete rec_present[p]
+                            } else {
+                                print p, $2, $3, $4
+                            }
+                        }
+                        END {
+                            for (p in rec_present) {
+                                print p, rec_size[p], rec_mtime[p], pk
+                            }
+                        }
+                    ' "$scratch/recent.tsv" "$catalog_file" >"$catalog_file.tmp"
+                    mv -f -- "$catalog_file.tmp" "$catalog_file"
+                fi
             fi
             if [[ -s "$scratch/new_only.paths" ]]; then
                 # RFC 1952 multi-member gzip append: zero decompression of historical paths!
@@ -565,7 +599,7 @@ cmd_pack_sync() {
                 cp -f -- "$prev_live_gz" "$work/live-immutable-paths.txt.gz"
             fi
             imm_file_count=$(wc -l <"$catalog_file" | tr -d '[:space:]')
-            rm -f -- "$scratch/kept.tsv" "$scratch/delta.paths" "$scratch/new_only.paths"
+            rm -f -- "$scratch/delta.paths" "$scratch/new_only.paths" "$scratch/new_only.tsv" "$scratch/mod_only.paths"
         fi
         rm -f -- "$scratch/recent.tsv" "$scratch/since.marker"
         printf '%s\n' "$scan_start_epoch" >"$state_packs/.last-inc-scan-epoch"
@@ -663,8 +697,17 @@ cmd_pack_sync() {
     fi
 
     # Record only state packs actively referenced by catalog.tsv, and garbage-collect unreferenced state packs on full sweeps.
-    # Single sorted comm pass avoids per-pack grep/awk forks at Year-10 pack counts.
-    cut -f4 "$catalog_file" | LC_ALL=C sort -u >"$scratch/referenced_state_packs"
+    # On incremental ticks, derive active packs in O(packs) from the prior pack-index plus any newly created pack,
+    # avoiding a multi-hundred-MiB catalog.tsv column sort on every 15-minute tick.
+    if [[ $use_fast_incremental == true && -n $prev_pack_index ]]; then
+        awk '$2 ~ /^packs\/state\/pack-.*\.tar$/ { sub(/^packs\/state\//, "", $2); print $2 }' \
+            "$prev_pack_index" >"$scratch/referenced_state_packs.raw"
+        [[ -n $created_state_pack ]] && printf '%s\n' "$created_state_pack" >>"$scratch/referenced_state_packs.raw"
+        LC_ALL=C sort -u "$scratch/referenced_state_packs.raw" >"$scratch/referenced_state_packs"
+        rm -f -- "$scratch/referenced_state_packs.raw"
+    else
+        cut -f4 "$catalog_file" | LC_ALL=C sort -u >"$scratch/referenced_state_packs"
+    fi
     find "$state_packs" -maxdepth 1 -type f -name 'pack-*.tar' -printf '%f\n' 2>/dev/null |
         LC_ALL=C sort -u >"$scratch/existing_state_packs"
     local sp sp_base sp_sha
@@ -863,8 +906,9 @@ cmd_verify_snapshot() {
         if [[ $deep == true ]]; then
             [[ $(sha256_file "$full_pack") == "$expected_sha" ]] || fail "Deep SHA-256 mismatch in pack: $rel_pack"
         elif [[ -f "$full_pack.sha256" ]]; then
-            local recorded_sha
-            recorded_sha=$(awk '{print $1; exit}' "$full_pack.sha256")
+            local recorded_sha=''
+            IFS=' ' read -r recorded_sha _ <"$full_pack.sha256" || true
+            recorded_sha=${recorded_sha%$'\r'}
             [[ $recorded_sha == "$expected_sha" ]] || fail "Pack sidecar SHA-256 mismatch: $rel_pack"
         fi
     done <"$snap_dir/pack-index.txt"

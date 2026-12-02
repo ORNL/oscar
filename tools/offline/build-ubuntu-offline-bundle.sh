@@ -104,7 +104,7 @@ for target_spec in "${ubuntu_lts_targets[@]}"; do
     lts_ver=${target_spec%%:*}
     lts_code=${target_spec##*:}
     deb_cache="${output_root}/.cache/ubuntu-${lts_ver}-x86_64"
-    if ! compgen -G "${deb_cache}/docker/*.deb" >/dev/null; then
+    if ! compgen -G "${deb_cache}/docker/*.deb" >/dev/null || ! compgen -G "${deb_cache}/host-tools/openssh-server_*.deb" >/dev/null; then
         printf '==> Resolving Ubuntu %s LTS (%s amd64) offline Docker & host-tool .deb closure...\n' "$lts_ver" "$lts_code"
         rm -rf "${deb_cache}/docker" "${deb_cache}/host-tools"
         mkdir -p "${deb_cache}/docker" "${deb_cache}/host-tools"
@@ -114,14 +114,20 @@ for target_spec in "${ubuntu_lts_targets[@]}"; do
             "ubuntu:${lts_ver}" bash -Eeuo pipefail -c '
                 export DEBIAN_FRONTEND=noninteractive
                 apt-get update -qq
-                apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg systemd python3 openssh-server ufw iproute2 >/dev/null
+                mkdir -p /tmp/dl-docker/partial /tmp/dl-tools/partial
+                apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg systemd python3 ufw iproute2 >/dev/null
+                # Download openssh-server and its dependency closure BEFORE installing it in the
+                # builder container so air-gapped Ubuntu Desktop installs (whose ISO omits
+                # openssh-server) receive OpenSSH offline via prepare-host --offline.
+                apt-get install -y --no-install-recommends --download-only -o Dir::Cache::archives=/tmp/dl-tools \
+                    openssh-server >/dev/null
+                apt-get install -y -qq --no-install-recommends openssh-server >/dev/null
                 install -m 0755 -d /etc/apt/keyrings
                 curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
                 chmod a+r /etc/apt/keyrings/docker.asc
                 echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${OSCAR_UBUNTU_CODENAME} stable" > /etc/apt/sources.list.d/docker.list
                 apt-get update -qq
 
-                mkdir -p /tmp/dl-docker/partial /tmp/dl-tools/partial
                 apt-get install -y --no-install-recommends --download-only -o Dir::Cache::archives=/tmp/dl-docker \
                     docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
                     iptables libltdl7 pigz >/dev/null

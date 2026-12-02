@@ -35,8 +35,11 @@ if grep -q $'\r$' "$pkg_root/create-autoinstall-usb.sh"; then
 fi
 
 # Verify --help and --list-drives work from the standalone extracted folder (outside full OSCAR tree)
-bash "$pkg_root/create-autoinstall-usb.sh" --help | grep -Fq -- '--gui'
-bash "$pkg_root/create-autoinstall-usb.sh" --list-drives | grep -Fq 'Protected OS / OSCAR / backup disks'
+help_out=$(bash "$pkg_root/create-autoinstall-usb.sh" --help)
+grep -Fq -- '--gui' <<<"$help_out"
+grep -Fq -- '--profile' <<<"$help_out"
+list_out=$(bash "$pkg_root/create-autoinstall-usb.sh" --list-drives)
+grep -Fq 'Protected OS / OSCAR / backup disks' <<<"$list_out"
 
 # Verify --render-user-data-only with --password-file + LUKS2 + --require-sudo-password + SSH keys only
 printf 'StrongPortalAdmin!2026\n' > "$work_dir/pw.txt"
@@ -213,6 +216,7 @@ assert b"xref\n" in raw and b"startxref\n" in raw and raw.endswith(b"%%EOF\n"), 
 text = raw.decode("latin-1")
 for needle in [
     "TECHNICIAN ONE-SHEET",
+    r"Ubuntu Server \(Headless -- Dedicated Portal\)",
     "portal-gate-01",
     "siteadmin",
     r"P@ss\(word\)\\#2026!Lin",
@@ -227,6 +231,278 @@ for needle in [
     "FIELD DEPLOYMENT SIGN-OFF",
 ]:
     assert needle in text, f"Missing expected One-Sheet PDF token: {needle}"
+PY
+
+# Verify Standalone All-in-One Workstation (--profile desktop) user-data, validation, GRUB patching, and One-Sheet PDF
+printf 'OperatorDesk(Pass)\\!2026\n' > "$work_dir/op-pw.txt"
+bash "$pkg_root/create-autoinstall-usb.sh" \
+    --profile desktop \
+    --hostname desktop-station-01 \
+    --username siteadmin \
+    --password-file "$work_dir/pw.txt" \
+    --operator-user oscarop \
+    --operator-password-file "$work_dir/op-pw.txt" \
+    --ssh-key-file "$work_dir/id_ed25519.pub" \
+    --render-user-data-only "$work_dir/rendered-desktop-user-data.yaml"
+
+python3 - "$work_dir/rendered-desktop-user-data.yaml" "$work_dir/desktop-late-stubs" <<'PY'
+import os, pathlib, re, stat, subprocess, sys, yaml
+
+raw_text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+assert "OperatorDesk(Pass)\\!2026" not in raw_text, "Plaintext operator password leaked into rendered desktop user-data!"
+
+doc = yaml.safe_load(raw_text)
+ai = doc["autoinstall"]
+assert ai["source"]["id"] == "ubuntu-desktop-minimal", f"Unexpected source.id: {ai['source']}"
+assert ai["network"]["renderer"] == "NetworkManager", f"Missing NetworkManager renderer: {ai['network']}"
+assert ai["ssh"]["install-server"] is False, f"Desktop ssh.install-server must be False: {ai['ssh']}"
+
+late_cmds = [c for c in ai["late-commands"] if isinstance(c, str)]
+joined_late = "\n".join(late_cmds)
+
+for needle in [
+    "/etc/oscar/install-profile",
+    'useradd -m -s /bin/bash -c "OSCAR Local Operator" oscarop',
+    "chpasswd -e",
+    "/home/siteadmin/.ssh/authorized_keys",
+    "/usr/local/bin/oscar-open-console",
+    "/usr/share/applications/oscar-console.desktop",
+    "/etc/skel/Desktop/OSCAR-Console.desktop",
+    "/home/oscarop/Desktop/OSCAR-Console.desktop",
+    "/home/siteadmin/Desktop/OSCAR-First-Boot-Setup.desktop",
+    "gnome-terminal -- /usr/local/bin/oscar-wizard",
+    "/etc/dconf/profile/user",
+    "/etc/dconf/db/local.d/00-oscar-workstation",
+    "sleep-inactive-ac-type='nothing'",
+    "sleep-inactive-ac-timeout=0",
+    "/etc/firefox/policies/policies.json",
+    "OverrideFirstRunPage",
+    "DontCheckDefaultBrowser",
+    "ManagedBookmarks",
+    "https://desktop-station-01/",
+    "https://desktop-station-01/sensorhub/admin",
+]:
+    assert needle in joined_late, f"Missing expected desktop late-command content: {needle}"
+
+# Verify SHA-512 crypt hash for oscarop is staged via chpasswd -e
+assert re.search(r"^oscarop:\$6\$[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$", joined_late, re.M), (
+    "Missing valid SHA-512 chpasswd -e entry for oscarop"
+)
+
+# Verify oscarop is NEVER added to sudo, adm, or docker
+for bad_re in [
+    r"(?:usermod|useradd|adduser)\b[^\n]*\b(?:sudo|adm|docker)\b[^\n]*\boscarop\b",
+    r"(?:usermod|useradd|adduser)\b[^\n]*\boscarop\b[^\n]*\b(?:sudo|adm|docker)\b",
+    r"oscarop\s+ALL=",
+]:
+    assert not re.search(bad_re, joined_late), f"Forbidden privilege grant for oscarop matched: {bad_re}"
+
+# Verify every desktop bash -euc late-command passes /bin/sh -c single-arg delivery and bash -n syntax check
+stub_dir = pathlib.Path(sys.argv[2])
+stub_dir.mkdir()
+for name in ("bash", "curtin", "sh"):
+    stub = stub_dir / name
+    stub.write_text('#!/bin/sh\nprintf "%s\\n" "$(basename "$0")" >>"$STUB_LOG"\n'
+                    'for a in "$@"; do last=$a; done\nprintf "%s" "$last" >"$STUB_LAST"\n')
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+log, last = stub_dir / "calls.log", stub_dir / "last-arg"
+
+desktop_bash_cmds = [c for c in late_cmds if "oscar-open-console" in c]
+assert len(desktop_bash_cmds) == 1, f"Expected 1 desktop bash -euc block, found {len(desktop_bash_cmds)}"
+log.write_text("")
+env = dict(os.environ, PATH=f"{stub_dir}:/usr/bin:/bin", STUB_LOG=str(log), STUB_LAST=str(last))
+res = subprocess.run(["/bin/sh", "-c", desktop_bash_cmds[0]], env=env, capture_output=True, text=True)
+assert res.returncode == 0 and log.read_text().split() == ["curtin"], f"Desktop bash late-command broke outer sh: {res.stderr}"
+inner_bash = last.read_text()
+syn = subprocess.run(["bash", "-n"], input=inner_bash, capture_output=True, text=True)
+assert syn.returncode == 0, f"Desktop inner bash script failed bash -n: {syn.stderr}"
+
+dconf_cmds = [c for c in late_cmds if "00-oscar-workstation" in c]
+assert len(dconf_cmds) == 1, f"Expected 1 desktop dconf late-command, found {len(dconf_cmds)}"
+log.write_text("")
+res2 = subprocess.run(["/bin/sh", "-c", dconf_cmds[0]], env=env, capture_output=True, text=True)
+assert res2.returncode == 0 and log.read_text().split() == ["curtin"], f"Desktop dconf late-command broke outer sh: {res2.stderr}"
+inner_sh = last.read_text()
+assert "sleep-inactive-ac-type='nothing'" in inner_sh, f"dconf single quotes stripped by outer sh: {inner_sh}"
+syn2 = subprocess.run(["/bin/sh", "-n"], input=inner_sh, capture_output=True, text=True)
+assert syn2.returncode == 0, f"Desktop dconf inner sh failed sh -n: {syn2.stderr}"
+PY
+
+# Verify --profile desktop auto-generates a valid $6$ operator hash when no operator password flag is supplied
+bash "$pkg_root/create-autoinstall-usb.sh" \
+    --profile desktop \
+    --hostname desktop-station-02 \
+    --username siteadmin \
+    --render-user-data-only "$work_dir/rendered-desktop-autogen.yaml"
+grep -Eq '^      oscarop:\$6\$[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$' "$work_dir/rendered-desktop-autogen.yaml"
+
+# Verify --profile desktop fail-closed validations
+if bash "$pkg_root/create-autoinstall-usb.sh" \
+    --profile desktop \
+    --operator-user oscaradmin \
+    --render-user-data-only "$work_dir/should-fail-1.yaml" >/dev/null 2>&1; then
+    printf 'FAIL: --profile desktop --operator-user oscaradmin (matching admin user) must fail closed.\n' >&2
+    exit 1
+fi
+if bash "$pkg_root/create-autoinstall-usb.sh" \
+    --profile desktop \
+    --username siteadmin \
+    --operator-user siteadmin \
+    --render-user-data-only "$work_dir/should-fail-2.yaml" >/dev/null 2>&1; then
+    printf 'FAIL: --profile desktop with operator user equal to custom admin user must fail closed.\n' >&2
+    exit 1
+fi
+if bash "$pkg_root/create-autoinstall-usb.sh" \
+    --profile desktop \
+    --operator-user root \
+    --render-user-data-only "$work_dir/should-fail-3.yaml" >/dev/null 2>&1; then
+    printf 'FAIL: --profile desktop --operator-user root must fail closed.\n' >&2
+    exit 1
+fi
+if bash "$pkg_root/create-autoinstall-usb.sh" \
+    --profile bogus \
+    --render-user-data-only "$work_dir/should-fail-4.yaml" >/dev/null 2>&1; then
+    printf 'FAIL: Invalid --profile value must fail closed.\n' >&2
+    exit 1
+fi
+printf 'short9chr\n' > "$work_dir/short-op.txt"
+if bash "$pkg_root/create-autoinstall-usb.sh" \
+    --profile desktop \
+    --operator-password-file "$work_dir/short-op.txt" \
+    --render-user-data-only "$work_dir/should-fail-5.yaml" >/dev/null 2>&1; then
+    printf 'FAIL: --operator-password-file shorter than 10 chars must fail closed.\n' >&2
+    exit 1
+fi
+printf 'GoodPrefix\x07CtrlChar!\n' > "$work_dir/ctrl-op.txt"
+if bash "$pkg_root/create-autoinstall-usb.sh" \
+    --profile desktop \
+    --operator-password-file "$work_dir/ctrl-op.txt" \
+    --render-user-data-only "$work_dir/should-fail-6.yaml" >/dev/null 2>&1; then
+    printf 'FAIL: --operator-password-file containing control chars must fail closed.\n' >&2
+    exit 1
+fi
+if bash "$pkg_root/create-autoinstall-usb.sh" \
+    --profile desktop \
+    --operator-password-hash 'not-a-sha512-hash' \
+    --render-user-data-only "$work_dir/should-fail-7.yaml" >/dev/null 2>&1; then
+    printf 'FAIL: Invalid --operator-password-hash must fail closed.\n' >&2
+    exit 1
+fi
+
+# Verify --patch-grub-cfg-only on BOTH realistic Ubuntu Desktop and Server grub.cfg files + idempotency
+cat > "$work_dir/desktop-grub.cfg" <<'EOF'
+set timeout=30
+
+loadfont unicode
+
+menuentry "Try or Install Ubuntu" {
+	set gfxpayload=keep
+	linux	/casper/vmlinuz quiet splash ---
+	initrd	/casper/initrd
+}
+menuentry "Ubuntu (HWE kernel)" {
+	set gfxpayload=keep
+	linux	/casper/hwe-vmlinuz quiet splash ---
+	initrd	/casper/hwe-initrd
+}
+EOF
+
+cat > "$work_dir/server-grub.cfg" <<'EOF'
+set timeout=30
+
+menuentry "Try or Install Ubuntu Server" {
+	set gfxpayload=keep
+	linux	/casper/vmlinuz  ---
+	initrd	/casper/initrd
+}
+EOF
+
+bash "$pkg_root/create-autoinstall-usb.sh" --patch-grub-cfg-only "$work_dir/desktop-grub.cfg"
+cp -f "$work_dir/desktop-grub.cfg" "$work_dir/desktop-grub-pass1.cfg"
+bash "$pkg_root/create-autoinstall-usb.sh" --patch-grub-cfg-only "$work_dir/desktop-grub.cfg"
+cmp -s "$work_dir/desktop-grub-pass1.cfg" "$work_dir/desktop-grub.cfg" || {
+    printf 'FAIL: --patch-grub-cfg-only was not idempotent on desktop grub.cfg.\n' >&2
+    exit 1
+}
+
+bash "$pkg_root/create-autoinstall-usb.sh" --patch-grub-cfg-only "$work_dir/server-grub.cfg"
+cp -f "$work_dir/server-grub.cfg" "$work_dir/server-grub-pass1.cfg"
+bash "$pkg_root/create-autoinstall-usb.sh" --patch-grub-cfg-only "$work_dir/server-grub.cfg"
+cmp -s "$work_dir/server-grub-pass1.cfg" "$work_dir/server-grub.cfg" || {
+    printf 'FAIL: --patch-grub-cfg-only was not idempotent on server grub.cfg.\n' >&2
+    exit 1
+}
+
+python3 - "$work_dir/desktop-grub.cfg" "$work_dir/server-grub.cfg" <<'PY'
+import pathlib, sys
+
+quirks = (
+    "autoinstall ds=nocloud "
+    "usb-storage.quirks=0bda:9210:u,152d:0583:u,174c:2362:u,152d:0562:u,152d:0578:u "
+    "usbcore.quirks=0bda:9210:k,152d:0583:k,174c:2362:k,152d:0562:k,152d:0578:k"
+)
+
+desk = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+assert "set timeout=5" in desk and "set timeout=30" not in desk, f"Desktop timeout not patched: {desk}"
+assert desk.count("autoinstall") == 2, f"Expected exactly 2 autoinstall entries in desktop grub.cfg: {desk}"
+assert f"/casper/vmlinuz quiet splash {quirks} ---" in desk, f"Desktop vmlinuz line malformed: {desk}"
+assert f"/casper/hwe-vmlinuz quiet splash {quirks} ---" in desk, f"Desktop hwe-vmlinuz line malformed: {desk}"
+
+srv = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+assert "set timeout=5" in srv and "set timeout=30" not in srv, f"Server timeout not patched: {srv}"
+assert srv.count("autoinstall") == 1, f"Expected exactly 1 autoinstall entry in server grub.cfg: {srv}"
+assert f"/casper/vmlinuz {quirks} ---" in srv, f"Server vmlinuz line malformed: {srv}"
+PY
+
+# Verify --profile desktop --render-one-sheet-pdf-only produces valid 0600 PDF with Desktop profile & operator account
+printf 'mock-desktop-iso\n' > "$work_dir/ubuntu-24.04.5-desktop-amd64.iso"
+bash "$pkg_root/create-autoinstall-usb.sh" \
+    --profile desktop \
+    --iso "$work_dir/ubuntu-24.04.5-desktop-amd64.iso" \
+    --offline-bundle "$work_dir/oscar-${version}-ubuntu-x86_64-offline-full.zip" \
+    --hostname desktop-station-01 \
+    --username siteadmin \
+    --password-file "$work_dir/pdf-linux-pw.txt" \
+    --operator-user oscarop \
+    --operator-password-file "$work_dir/op-pw.txt" \
+    --render-one-sheet-pdf-only "$work_dir/handover-desktop.pdf"
+
+[[ -s "$work_dir/handover-desktop.pdf" ]] || { printf 'FAIL: Missing generated Desktop One-Sheet PDF.\n' >&2; exit 1; }
+desktop_pdf_mode=$(stat -c '%a' "$work_dir/handover-desktop.pdf")
+[[ $desktop_pdf_mode == "600" ]] || { printf 'FAIL: Desktop One-Sheet PDF permissions must be 600 (got %s).\n' "$desktop_pdf_mode" >&2; exit 1; }
+
+python3 - "$work_dir/handover-desktop.pdf" <<'PY'
+import pathlib, sys
+
+raw = pathlib.Path(sys.argv[1]).read_bytes()
+assert raw.startswith(b"%PDF-1.4\n"), "Desktop PDF missing %PDF-1.4 header"
+assert b"xref\n" in raw and b"startxref\n" in raw and raw.endswith(b"%%EOF\n"), "Desktop PDF invalid xref/EOF"
+text = raw.decode("latin-1")
+for needle in [
+    "Ubuntu Desktop + Local Firefox \\(Standalone Workstation\\)",
+    "Local Operator Desktop",
+    "oscarop",
+    r"OperatorDesk\(Pass\)\\!2026",
+    "Non-sudo, non-docker local browser account",
+    "FIELD DEPLOYMENT SIGN-OFF",
+]:
+    assert needle in text, f"Missing expected Desktop One-Sheet PDF token: {needle}"
+PY
+
+# Verify pre-hashed operator password displays (pre-hashed) on Desktop One-Sheet PDF
+sample_op_hash=$(openssl passwd -6 'PreHashedOperator!2026')
+bash "$pkg_root/create-autoinstall-usb.sh" \
+    --profile desktop \
+    --hostname desktop-station-03 \
+    --username siteadmin \
+    --operator-user oscarop \
+    --operator-password-hash "$sample_op_hash" \
+    --render-one-sheet-pdf-only "$work_dir/handover-desktop-hashed.pdf"
+python3 - "$work_dir/handover-desktop-hashed.pdf" <<'PY'
+import pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_bytes().decode("latin-1")
+assert "\\(pre-hashed\\)" in text, "Missing (pre-hashed) label in Desktop One-Sheet PDF"
+assert "PreHashedOperator!2026" not in text, "Plaintext leaked!"
 PY
 
 # Verify separated EXIT/signal traps and double-SIGINT cleanup immunity across autoinstall USB creator & firstboot wizard

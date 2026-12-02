@@ -264,6 +264,71 @@ assert lines[3] == "compose-stop:postgres", lines
 PY
 pass "Ordered shutdown publishes SHUTTING_DOWN, stops gateway -> oscar -> PG CHECKPOINT (POSIX read) -> postgres"
 
+# 7b. Verify run_with_timeout redirects stdin from /dev/null under an interactive PTY so
+#     GNU timeout's child process group can never freeze on SIGTTIN during docker compose exec -T.
+grep -Fq 'timeout --kill-after=10s "${seconds}s" "$@" </dev/null' "$repo_root/dist/release/oscar-ups.sh" || \
+    fail "oscar-ups.sh run_with_timeout must use timeout --kill-after=10s ... </dev/null to prevent PTY SIGTTIN hangs"
+python3 - "$rel_dir/oscar-ups.sh" "$etc_dir/ups.env" "$sysfs_dir" "$mock_bin" "$sd_log" <<'PY'
+import os, pty, select, subprocess, sys, time
+
+ups_sh, ups_env, sysfs_dir, mock_bin, sd_log = sys.argv[1:6]
+# Wrap mock docker so `exec` explicitly reads stdin (reproducing `docker compose exec -T` TTY read)
+docker_path = os.path.join(mock_bin, "docker")
+with open(docker_path, "r", encoding="utf-8") as f:
+    orig = f.read()
+wrapped = orig.replace(
+    "        exec)\n",
+    "        exec)\n            cat >/dev/null\n",
+)
+with open(docker_path, "w", encoding="utf-8") as f:
+    f.write(wrapped)
+os.chmod(docker_path, 0o755)
+open(sd_log, "w").close()
+
+master_fd, slave_fd = pty.openpty()
+env = os.environ.copy()
+env.update({
+    "PATH": f"{mock_bin}:{env.get('PATH', '')}",
+    "OSCAR_UPS_CONFIG_FILE": ups_env,
+    "OSCAR_UPS_SYSFS_ROOT": sysfs_dir,
+    "OSCAR_UPS_SKIP_SYSTEMD": "1",
+    "OSCAR_UPS_ALLOW_NONROOT": "1",
+})
+proc = subprocess.Popen(
+    ["bash", ups_sh, "shutdown", "--no-host-poweroff", "--reason", "pty-sigttin-test"],
+    stdin=slave_fd,
+    stdout=slave_fd,
+    stderr=slave_fd,
+    env=env,
+    preexec_fn=os.setsid,
+    close_fds=True,
+)
+os.close(slave_fd)
+out = bytearray()
+deadline = time.monotonic() + 15.0
+while time.monotonic() < deadline:
+    r, _, _ = select.select([master_fd], [], [], 0.2)
+    if r:
+        try:
+            chunk = os.read(master_fd, 4096)
+            if chunk:
+                out.extend(chunk)
+        except OSError:
+            pass
+    if proc.poll() is not None:
+        break
+os.close(master_fd)
+if proc.poll() is None:
+    proc.kill()
+    raise SystemExit(f"oscar-ups.sh shutdown hung under interactive PTY (SIGTTIN regression): {out.decode('utf-8', 'replace')}")
+if proc.returncode != 0:
+    raise SystemExit(f"oscar-ups.sh shutdown failed under PTY (rc={proc.returncode}): {out.decode('utf-8', 'replace')}")
+with open(sd_log, "r", encoding="utf-8") as f:
+    steps = f.read().splitlines()
+assert len(steps) == 4 and "CHECKPOINT;" in steps[2], f"Unexpected PTY shutdown steps: {steps}"
+PY
+pass "Interactive PTY shutdown completed without SIGTTIN hang (docker compose exec -T stdin guarded)"
+
 # 8. install-agent / remove-agent systemd unit generation (mock systemctl)
 cat >"$mock_bin/systemctl" <<'EOF'
 #!/usr/bin/env bash

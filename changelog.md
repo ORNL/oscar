@@ -1,6 +1,37 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.0.4 (Beignet) 2026-12-02
+
+**OSCAR 4.0.4 (Beignet)** delivers end-to-end **10-year 50-lane operational scale hardening** verified across all 6 Round-2 torture phases (55,000-file Cargo UFF SMBv3 indexing, all 6 report types × 1yr/10yr × 4 formats + Playwright browser torture, coordinated 10-year backup/verify/isolated restore + 4-tick USB backup, 35-minute live 50-lane ingestion + hot/cold adjudication churn crossing `:05`/`:35` boundaries with `0.00 MiB` PostgreSQL temp spill, live 50-lane mid-write UPS controlled shutdown + 5 recovery invariants, and 2-node federation deduplication/revocation). Existing `4.0.0`–`4.0.3` deployments upgrade cleanly in place via 1-Click Browser GUI System Update (`Users & Access -> System Update`), `sudo bash oscar.sh update apply`, or clean-directory `oscar upgrade`.
+
+### Performance & 10-Year Scale Hardening
+
+- **`O(1)` Streaming Multi-Year Reports & Keyset `CommandStatus` Queries (`ORNL/osh-addons`, `ORNL/osh-oakridge-modules`):**
+  - Replaced heap-buffered `PostgisCommandStatusStore` queries with `O(1)`-RAM keyset-cursor streaming (`PostgisCommandStatusStreamingTest`, live PG `TestPostgisCommandStore`), enabling 10-year `ADJUDICATION` and `ADJUDICATION_DETAILS` reports (`532,950` rows) to stream directly to disk with **zero truncation** in CSV (`123.0 MiB` in `13.0 s`), JSON (`244.5 MiB` in `14.1 s`), and streaming OOXML XLSX (`XlsxWorkbookWriter`, `49.8 MiB` in `19.1 s`), while PDF detail tables enforce a global `10,000`-row cap with an operator warning callout and multi-year `EVENT` PDFs automatically roll up to monthly buckets (`5` pages).
+  - Enabled historical lane discovery across `10`-year retired/offline lanes in `ReportDataAggregator` and bounded HLS control handler registries in `HLSControl`.
+- **Sharded Monthly Cargo UFF Bloom Index (`55,000+` `.uff` Archives, `ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`):**
+  - Added monthly sharded `UffShardIndexStore` (`extensions/uff/index/shards/YYYY-MM.ndjson.gz`) with per-shard container-ID Bloom filters (`UffBloomFilter`) and persisted `manifest.json.gz`, indexing `55,000` SMBv3 WCO UFF 2.0/3.0.0 archives in **`66 s`** (`truncated=false`, `748 ms` 16-bit `4096×1200` X-ray canvas render) while surfacing clear operator warning banners whenever `OSCAR_UFF_MAX_INDEXED_FILES` truncates indexing.
+- **Operator Cap-Transparency Banners & Bucket Size Safety (`ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`):**
+  - Added `X-OSCAR-Object-Size` response headers and bounded preview checks across `BucketServlet` / `DefaultObjectHandler`, plus 4-locale (`en`, `es`, `fr`, `el`) cap/truncation notice banners in Reports (`/report`), Runtime Extensions -> Cargo UFF (`/extensions`), Cargo UFF Picker, Event Log, Bulk Adjudication, Daily File Table, and Alarm Stats Widget.
+- **Fast `O(N)` Batched Archive Verification & Incremental USB Backup (`ORNL/oscar`):**
+  - Replaced per-generation `sha256sum` process forks in `oscar-storage.sh` `archive_verify` and `audit_archive_filesystem` with batched `xargs` hashing (`525,573` 10-year archive files verified in **`50.9–103 s`** instead of multi-hour per-file forks; `2,000` generations / `6,000` files in `176 ms`).
+  - Optimized `oscar-usb-backup-engine.sh` incremental ticks with a pure-append `catalog.tsv` fast path (eliminating redundant multi-hundred-MiB catalog rewrites and USB NVMe write amplification on new-file ticks), `O(packs)` prior-index state-pack derivation, and zero-fork Bash `read` sidecar SHA-256 verification (`30×` faster across 3,657 Year-10 packs).
+  - Added `--hard-dereference` parity to `oscar-storage.{sh,ps1}` backup `tar` creation so host-local hardlinks inside `/var/lib/oscar` archive cleanly as regular files while `validate-storage-archive.sh` keeps rejecting untrusted hardlink (`h`) archives fail-closed.
+
+### Added
+
+- **Standalone All-in-One Workstation (`desktop`) Bare-Metal Autoinstall USB Profile (`dist/release/ubuntu/create-autoinstall-usb.{sh,ps1}`, `dist/release/oscar-setup.sh`):**
+  - Added optional `desktop` profile (`-InstallProfile server|desktop` on Windows GUI/TUI/CLI; `--profile server|desktop` on Ubuntu, defaulting to headless `server` for dedicated portals) targeting single-PC sites with Ubuntu Desktop 24.04/26.04 LTS (`ubuntu-desktop-minimal`, `NetworkManager`, `16+ GiB` USB, ISO-vs-profile verification, and idempotent GRUB patching across both Server and Desktop `quiet splash` boot lines).
+  - Automatically provisions a dedicated non-`sudo`/non-`docker` local browser user (`oscarop`, rejecting admin/`root` collisions), 1-click **OSCAR Console** and **OSCAR First-Boot Setup** desktop launchers, GNOME AC no-sleep `dconf` policy, automatic local Firefox Snap TLS trust (`/etc/firefox/policies/policies.json`), and Desktop profile + operator credentials on the local-only Technician Handover One-Sheet PDF.
+
+### Fixed
+
+- **UPS Controlled Shutdown Interactive TTY `SIGTTIN` Deadlock (`dist/release/oscar-ups.sh`):** Fixed `run_with_timeout()` to invoke `timeout --kill-after=10s "${seconds}s" "$@" </dev/null` so GNU `timeout`'s background process group can never stall on `SIGTTIN` during `docker compose exec -T postgres psql -c "CHECKPOINT;"` when run from an interactive TTY/SSH session (verified via live PTY regression test in `tools/test-ups-monitoring.sh` and live 50-lane mid-write `9.0 s` shutdown + clean PG checkpoint in Round-2 Phase 5).
+- **Windows TLS `refresh-tls` CA Protection & Rollback Guard Parity (`dist/release/oscar-setup.ps1`, `dist/release/oscar.bat`):** Brought Windows 11 PowerShell TLS refresh and interrupted `.oscar-rollback-*` safety guards to full parity with Linux `oscar-setup.sh` (`tools/test-storage-powershell.ps1`).
+- **IP-Literal WebAuthn Console Error Elimination (`sensorhub-security-basic-session/.../login.js`):** Skipped automatic WebAuthn conditional probing on raw IPv4/IPv6 hostnames (rejected per W3C WebAuthn RP ID rules), eliminating spurious HTTP 400 console errors on LAN/loopback IP logins.
+- **Viewer `/national-view` Empty-Cache Fallback & Service Worker Null-Guard (`web/oscar-viewer`):** Fixed `observation[0]` `TypeError` on `/national-view` when no cached `siteStatistics` observation exists yet (falling back cleanly to `executeStatisticsCommand`), removed nested `<Snackbar>` wrappers that dismissed error banners early, and null-guarded `registration` in `Navbar.tsx` service-worker setup.
+
 ## 4.0.3 (Beignet) 2026-12-01
 
 **OSCAR 4.0.3 (Beignet)** eliminates 99.93% of long-term PostgreSQL cold-archive catalog (`oscar_archive_schema` + index) growth while keeping 10-year `latest` and paginated queries sub-millisecond (`O(1)` / `O(log N)`), restores full `/sensorhub/admin` EML plugin upload and Training Sandbox `:8444` HSTS browser compatibility after the `4.0.2` security hardening pass, bumps the transitive Viewer `cross-spawn` dev dependency (`GHSA-ghv9-86vm-4v8m`), and integrates four community bugfix PRs (`#117`–`#120`) covering Ubuntu first-boot initialization, RPM edge proxy safety, USB backup reliability, and Windows PowerShell tooling. Existing `4.0.0`–`4.0.2` deployments upgrade cleanly in place via 1-Click Browser GUI System Update (`Users & Access -> System Update`), `sudo bash oscar.sh update apply`, or clean-directory `oscar upgrade`.

@@ -1,6 +1,6 @@
 # Live Video
 
-OSCAR 4.0.3 starts Lane Details video only after the HLS stream has received a decodable H.264 keyframe. Until that point, the Viewer shows **Preparing live video** instead of presenting an empty player. If preparation or playback cannot recover within the bounded retry period, the Viewer shows a localized error and a **Retry** action.
+OSCAR 4.0.4 starts Lane Details video only after the HLS stream has received a decodable H.264 keyframe. Until that point, the Viewer shows **Preparing live video** instead of presenting an empty player. If preparation or playback cannot recover within the bounded retry period, the Viewer shows a localized error and a **Retry** action.
 
 > **Companion Video Guides:** Watch [Module 11 — Inspect Live Lane Camera Stream & Gamma/Neutron Waveforms (`11-live-lane-video-and-charts.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/11-live-lane-video-and-charts.mp4) and [Module 13 — Adjudicate Event with 5-Frame Media, Daily File & Report (`13-event-details-adjudication-and-daily-file.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/13-event-details-adjudication-and-daily-file.mp4) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md#11-live-lane-video-and-charts).
 
@@ -66,43 +66,16 @@ The live-video panel has three explicit states:
 | Playing | The browser loaded the playlist and is advancing decoded video. |
 | Live video could not be played | Preparation or playback exhausted its bounded recovery attempts. Select **Retry** after checking the camera and network. |
 
-The Viewer retries transient playlist and media failures without repeatedly issuing start commands, runs `hls.js` transmuxing on the main thread (`enableWorker: false`) for deterministic static-export CSP compatibility, and schedules automatic playback recovery retries (`[5 s, 15 s, 30 s, 60 s]`) if a stream encounters a terminal playback error while the panel remains open (in addition to the manual **Retry** action). On the server, `HlsStreamHandler` tracks both playlist commands and generated `.ts` media segments so its idle reaper never terminates an active viewer stream that is continuously reading segments. After a terminal failure, selecting **Retry** waits for the old start attempt to settle, sends one stop command, and then issues one fresh start command. Leaving Lane Details, changing lanes, or unmounting the player releases that viewer's lease and sends the normal stop command; when another operator is actively watching the same lane, OSCAR keeps the shared HLS muxer running until the last active viewer leaves or times out. Stopping while OSCAR is still waiting for the first keyframe is treated as a successful cancellation: native resources are finalized, incomplete HLS artifacts are removed, and queued packets cannot leak into a later restart. Actual packet-write or cleanup failures are still reported.
+- **Viewer recovery & CSP-safe playback:** The Viewer retries transient playlist/media failures without duplicating start commands, runs `hls.js` transmuxing on the main thread (`enableWorker: false`) for static-export CSP compatibility, and schedules automatic recovery retries (`[5 s, 15 s, 30 s, 60 s]`) on terminal playback errors alongside the manual **Retry** button.
+- **Shared multi-operator HLS leases:** `HlsStreamHandler` tracks both playlist commands and `.ts` segment reads so active viewers are never reaped mid-stream. Leaving Lane Details or switching lanes releases that viewer's lease; when another operator is watching the same lane, the shared HLS muxer remains active until the last viewer leaves or times out.
+- **Clean retry & cancellation:** Selecting **Retry** waits for the prior start attempt to settle, issues one stop, then issues one fresh start. Stopping while waiting for the first keyframe cancels cleanly, releases native resources, removes incomplete HLS files, and prevents queued packets from leaking into a later restart (real packet-write or cleanup errors still report).
 
 ## Occupancy recording integrity
 
-MP4 occupancy recordings use a bounded FIFO for each configured camera. Start, close, and cancel
-commands for one camera therefore execute in request order, while different cameras can still make
-progress independently. Each start creates a generation-qualified name of the form
-`<timestamp>-g<generation>.mp4`; a later reconnect or occupancy must never overwrite or claim that
-path.
-
-An MP4 OPEN remains pending until that exact recording generation successfully muxes its first
-keyframe. OSCAR drops preceding mid-GOP packets, waits at most five seconds, and accepts the command
-only while the same generation is still active. Stop, packet-write failure, timeout, or a stale
-generation wakes and rejects the wait, cancels the output, and removes its hidden partial. Because
-the per-camera FIFO queues CLOSE behind OPEN, a short occupancy can still save the first decodable
-keyframe instead of finalizing a header-only, zero-packet clip. This adds only one volatile readiness
-read to the steady-state packet path after the gate has opened.
-
-The close operation's validated result is authoritative. OSCAR attaches only that returned path to
-the alarm that requested it, and verifies its exact lane, camera, and recording generation. It does
-not rediscover the clip by scanning a directory or by reading a mutable current-filename field.
-Blank, duplicate, stale-generation, cross-camera, invalid-extension, missing, empty, or unfinalized
-results fail closed instead of being published in `videoPaths`.
-
-An occupancy that does not become an alarm explicitly cancels and removes its unpublished camera
-recordings. A close timeout quarantines that camera's command queue from new recording work, but
-OSCAR continues to observe the underlying close result. If the close completes after the owning
-occupancy has been invalidated, the validated late path is removed instead of becoming an orphan.
-Camera reconnects, overlapping lifecycle callbacks, and concurrent listener registration/removal
-use generation gates and race-safe listener collections so a callback cannot migrate to a later
-occupancy.
-
-The eight-second command watchdog starts only after a command reaches the head of its per-camera
-FIFO, any pre-submission alarm/save decision resolves, and the camera operation is actually
-submitted. It counts neither legitimate FIFO wait nor the bounded decision wait. Each active
-operation remains bounded independently, genuinely hung operations still quarantine the queue,
-and the four-command pending cap prevents unbounded growth.
+- **Per-camera FIFO & generation-qualified paths:** Each camera serializes `OPEN`, `CLOSE`, and `CANCEL` commands in its own bounded FIFO (up to 4 pending commands) while different cameras progress independently. Every start writes to `<timestamp>-g<generation>.mp4` so reconnects or later occupancies never overwrite or claim an earlier clip.
+- **Keyframe-gated `OPEN`:** `OPEN` stays pending until that exact generation muxes its first keyframe (dropping pre-keyframe mid-GOP packets, waiting at most `5 s`). Stop, write error, timeout, or stale generation cancels the output and removes its hidden partial. Because `CLOSE` queues behind `OPEN`, short occupancies still save their leading decodable keyframe instead of an empty header-only clip.
+- **Authoritative `CLOSE` binding:** OSCAR attaches only the validated path returned by `CLOSE`, verifying exact lane, camera, and generation rather than scanning directories. Blank, duplicate, stale, cross-camera, missing, empty, or unfinalized paths fail closed rather than entering `videoPaths`.
+- **Non-alarm cleanup & timeout quarantine:** Non-alarm occupancies cancel and remove unpublished clips. A `CLOSE` timeout quarantines that camera's FIFO from new recordings while still observing the underlying close so any late-arriving path is deleted rather than orphaned. The `8 s` watchdog starts only after a command reaches the FIFO head and any pre-submission alarm decision resolves.
 
 ## Acceptance test
 
@@ -125,7 +98,7 @@ and the four-command pending cap prevents unbounded growth.
 | --- | --- |
 | Preparing lasts longer than expected | Check camera connectivity, confirm the stream is H.264, and measure the source keyframe interval. A long GOP directly increases worst-case startup time. |
 | Live video could not be played | Restore camera/network reachability, inspect FFmpeg reconnect logs, and select **Retry**. |
-| Player remains at `0:00` | Confirm the deployed OSCAR 4.0.3 image includes the keyframe-gated HLS and Viewer recovery fixes; inspect the first segment for a leading keyframe and valid H.264 parameter sets. |
+| Player remains at `0:00` | Confirm the deployed OSCAR 4.0.4 image includes the keyframe-gated HLS and Viewer recovery fixes; inspect the first segment for a leading keyframe and valid H.264 parameter sets. |
 | Emulator playback is slow to start | Run the emulator asset-preparation and validation scripts, then recreate the publisher containers. Runtime publishing should continue to use stream copy rather than live transcoding. |
 | Recordings fail after a live-video change | Treat this as a regression. Live HLS and MP4 share camera input but have separate output rules; run the recording acceptance test before release. |
 | Alarm recording preparation times out | Confirm the camera produces an H.264 keyframe within five seconds and that the packet path has no write failure. OSCAR deliberately rejects the OPEN and removes the hidden partial instead of attaching a zero-packet MP4. |

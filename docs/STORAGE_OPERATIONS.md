@@ -1,7 +1,7 @@
-# OSCAR 4.0.3 storage operations
+# OSCAR 4.0.4 storage operations
 
 This is the administrator runbook for OSCAR's PostgreSQL hot store, primary Parquet cold tier,
-direct daily journal, retained media, and optional single coordinated snapshot. Commands assume the extracted 4.0.0
+direct daily journal, retained media, and optional single coordinated snapshot. Commands assume the extracted `4.0.4`
 release directory is the current directory.
 
 For design rationale see [Storage architecture](STORAGE_ARCHITECTURE.md). For exact state
@@ -34,7 +34,7 @@ fallback.
    `%ProgramData%\OSCAR\StorageLocks` (Windows), so a
    clean-release upgrade cannot evade an older process's lock.
 
-## Standard 4.0.0 configuration
+## Standard 4.0.4 configuration
 
 New installations receive these defaults from `dist/config/standard/config.json`:
 
@@ -77,22 +77,17 @@ New installations receive these defaults from `dist/config/standard/config.json`
 | Backup mode | `disabled` | Backup creation, verification, restore, and retired prune command require explicit `single` opt-in |
 | Local recovery snapshots | 1 authenticated current snapshot | New schema-v2 snapshot commits through `CURRENT`; a prior snapshot is cleaned only after commit and independent full acceptance verification |
 
-The one-snapshot value is steady state. Creating its replacement temporarily requires capacity for
-the old snapshot and the complete new candidate until authenticated `CURRENT` commits. A crash may
-leave non-current or private staging debris; the next locked storage command first requires an
-authenticated, fully accepted schema-v2 `CURRENT`. It removes only non-current candidates whose
-contents independently pass the same core and acceptance checks. Schema-v1, failed, partial,
-unauthenticated, unaccepted, and incomplete deletion candidates are preserved with warnings. Before
-the first `CURRENT` exists, exactly one fully accepted schema-v2 candidate is adopted by rebuilding
-authenticated `CURRENT`; multiple accepted candidates are preserved and stop the command for
-operator review. An unsafe, dangling, or acceptance-invalid `CURRENT` entry stops cleanup without
-candidate mutation.
+The one-snapshot value is steady state: creating a replacement temporarily requires space for both
+the old snapshot and the complete new candidate until authenticated `CURRENT` commits, and crash
+reconciliation verifies every candidate independently before removing stale schema-v2 directories.
+See [Backup and restore](BACKUP_RESTORE.md#create-a-backup) for the complete `CURRENT` pointer and
+crash-reconciliation contract.
 
 `delegateObservationLifecycleToDatabase=true` disables the old occupancy-gated high-volume purge so
 the tiered database owns gamma/neutron lifecycle. It does not disable connection-status maintenance
 or manifest-gated daily-file compatibility cleanup.
 
-`PARQUET_PRIMARY` is the sole supported tiered storage mode in OSCAR 4.0.3 (`StorageMode.HOT_RETENTION`
+`PARQUET_PRIMARY` is the sole supported tiered storage mode in OSCAR 4.0.4 (`StorageMode.HOT_RETENTION`
 is `@Deprecated` and fails closed at startup; `:8444` `oscar-sandbox` runs `PARQUET_PRIMARY` with
 `enabled=false`). PostgreSQL is still the short-lived commit-durable staging layer for the 25
 persisted outputs, and remains the system of record for mutable occupancy/alarm overlays,
@@ -116,7 +111,7 @@ ZIP became active.
 
 ## New installation and storage paths
 
-For a new 4.0.0 production system, keep the live archive on durable monitored storage. Backup mode
+For a new `4.0.4` production system, keep the live archive on durable monitored storage. Backup mode
 is disabled until an administrator deliberately selects a safe absolute backup path that does not
 overlap the release or archive roots. A separate physical drive is recommended for failure
 isolation, but it is not required:
@@ -128,71 +123,13 @@ OSCAR_BACKUP_DIR=/absolute/path/to/oscar-storage/backups
 OSCAR_BACKUP_KEY_FILE=./secrets/backup-key.txt
 ```
 
-The absolute storage roots are managed host paths, not backup payload placement instructions.
-Archive is the live service bind. PostgreSQL runs with `archive_mode=off`, no archive command, and no
-external WAL bind. An existing `OSCAR_WAL_ARCHIVE_DIR` binding is retained only as an inactive
-compatibility location; fresh deployments do not add one. After `single` opt-in, the administrator-owned backup root is never mounted
-into a long-running service and is exposed only to narrowly scoped one-shot helpers.
-During either same-host or cross-host restore, OSCAR preserves those target roots along with the
-target deployment ID, platform, and HTTPS endpoint while it restores source data, credentials, TLS
-material, and portable configuration. A backup created under another host's storage paths therefore
-cannot redirect the target after restore.
+Key root and credential rules:
 
-The credential settings shown above are different: `./secrets` and `./tls` are always canonical;
-when `single` is selected, `./secrets/backup-key.txt` is canonical too. Backup, safety-copy, and
-atomic install operations use those release-relative locations. Setup/upgrade, backup, and restore
-reject custom active values before starting services or changing data. See [Backup and restore](BACKUP_RESTORE.md#same-host-and-cross-host-environment-policy).
-
-Initialization converts the shipped sibling defaults into absolute paths under an `oscar-storage`
-directory next to the versioned release directory and persists those absolute values in `.env`.
-Fresh `disabled` mode creates only the service-owned archive root; it does not create the backup
-root, backup key, or legacy-WAL compatibility root. Explicit `single` mode additionally creates the
-administrator-owned backup root and generates the external backup key. Neither mode creates,
-mounts, or writes the retired legacy-WAL compatibility root; an existing root is preserved
-unchanged. Both modes initialize a new PostgreSQL cluster with data checksums and start
-the services. A site may select different absolute paths through the supported setup options.
-Custom relative paths are rejected because they would resolve against a different directory after
-a clean-release upgrade.
-
-When moving to a later release, copy the existing `.env`; do not replace its absolute storage roots
-or backup-mode policy with the new `.env.example` values. The new release will reuse the archive,
-preserve legacy WAL and backup data, and continue using the selected external backup root even when
-it is extracted into a different sibling directory. Confirm that Compose mounts only the archive,
-then confirm `OSCAR_BACKUP_MODE` and `OSCAR_BACKUP_DIR` directly from `.env` before upgrading.
-
-Each active storage root must be a dedicated directory at least two path components below its
-filesystem/volume root. The archive and backup roots must not equal, contain, or overlap one
-another; neither may be inside or broad enough to contain the versioned release directory, and neither
-may contain the administrator's home/profile directory. Existing path components must not be
-symbolic links, junctions, or reparse points. On Windows 11, active storage roots must reside on
-`NTFS` volumes so `oscar-storage.ps1` can enforce `SYSTEM`, `Administrators`, and `docker-users`
-DACLs (`exFAT` and `FAT32` are rejected for managed roots; format external USB off-host carriers as
-`NTFS` and run `.\oscar.bat prepare-host` so USB selective suspend is disabled). Both
-launchers enforce these rules before privileged storage work and again after initialization creates
-the directories. This protects purge and restore operations from a typo such as `/`, `C:\`, a parent
-mount, or a redirected path.
-
-The Ubuntu launcher resolves its own release directory to a physical path and rejects a symlinked
-launcher file before reading deployment configuration. The Windows launcher rejects every junction,
-symbolic link, or other reparse point in its launcher/release path and resolves each storage root
-through its nearest existing physical ancestor before containment comparisons. A release-directory
-alias therefore cannot hide an active archive or backup root located inside the release (or a release
-located inside one of those roots).
-
-Each active root also has an administrator-owned `.oscar-storage-root` identity with format
-`oscar-storage-root-identity`, version `1`, the deployment UUID, root kind (`archive` or `backup`),
-and claim time. A missing marker on a nonempty active root,
-a foreign deployment UUID, a swapped root kind, unsafe ownership/ACL, or a symlink/reparse-point
-marker is a hard failure. The Ubuntu archive root is a root-owned service-group directory mode
-`1770`; the sticky bit protects the root-owned marker. The
-backup root is root-only mode `0700`. Windows uses a protected administrator ACL; `docker-users`
-has the read/execute access required by the confined Docker helper and must be treated as a
-Docker-engine-equivalent privileged group. Backup commands require `OSCAR_BACKUP_MODE=single` and
-validate the applicable roots and Docker-volume identities. `backup-verify` may run with services
-offline, but not while the deployment policy is disabled. It publishes/replaces `VERIFIED` and
-normalizes permissions; any optional live-catalog write is separately volume-ownership-gated.
-Empty new roots are claimed automatically during `oscar init` or `oscar upgrade` when enabling
-`single` backup mode.
+- **Live archive vs. opt-in backup roots:** `OSCAR_ARCHIVE_DIR` is the live service bind mount. PostgreSQL runs with `archive_mode=off` and no external WAL bind (any pre-existing legacy WAL path is preserved untouched and never mounted). After `single` opt-in, the administrator-owned backup root (`OSCAR_BACKUP_DIR`) is never mounted into a long-running service and is exposed only to narrowly scoped one-shot helpers. Same-host and cross-host restores preserve target storage roots, deployment ID, platform, and HTTPS endpoint so recovery media cannot redirect the target host.
+- **Canonical credential paths:** `./secrets`, `./tls`, and (in `single` mode) `./secrets/backup-key.txt` are canonical and release-relative; setup, upgrade, backup, and restore reject custom active paths. See [Backup and restore](BACKUP_RESTORE.md#same-host-and-cross-host-environment-policy).
+- **Sibling defaults & upgrade preservation:** `init` resolves the shipped sibling defaults into absolute paths under `../oscar-storage` and writes them to `.env` (custom relative paths are rejected). Fresh `disabled` mode creates only the archive root; `single` mode also creates the backup root and `secrets/backup-key.txt`. When upgrading to a new release directory, copy the existing `.env` intact rather than copying `.env.example` values, and verify with `docker compose config`.
+- **Containment, symlink & NTFS ACL safety:** Each active root must sit at least two path components below its filesystem/volume root, must not overlap the release directory, another root, or the administrator home directory, and must contain no symlinks, junctions, or reparse points. On Windows 11, managed roots require `NTFS` (`exFAT` and `FAT32` are rejected). Both `oscar-storage.sh` and `oscar-storage.ps1` resolve physical release paths and reject symlinked/reparse-point launchers.
+- **`.oscar-storage-root` identity markers:** Each active root carries an administrator-owned version-1 `.oscar-storage-root` marker binding `OSCAR_DEPLOYMENT_ID` and root kind (`archive` or `backup`). Ubuntu enforces root ownership with mode `1770` (archive, sticky bit) and `0700` (backup); Windows enforces protected administrator ACLs plus `docker-users` read/execute (treat `docker-users` as Docker-equivalent privilege). Every live storage command validates root markers and Docker volume ownership; only offline-capable `backup-verify` in `single` mode can run without live volumes (gating optional live-catalog writes on volume ownership).
 
 Ubuntu:
 
@@ -212,7 +149,7 @@ rename, force, ownership, and PostgreSQL semantics.
 
 ### Clean-start `4.0.0` baseline & continual `4.0.0+` upgrades
 
-OSCAR 4.0.3 establishes the clean-start global foundation: native versioned PostgreSQL 19.0 +
+OSCAR 4.0.4 establishes the clean-start global foundation: native versioned PostgreSQL 19.0 +
 PostGIS 3.7.0 (`PGDATA=/var/lib/postgresql/19/docker`, `--data-checksums`, zero anonymous volumes),
 single-pass streaming `PARQUET_PRIMARY` with WGS-84 spatial catalog envelopes, JDK 25 LTS, and
 Dual-LTS Ubuntu 24.04 / 26.04 + Windows 11 support. In-place `oscar upgrade` enforces a fail-closed
@@ -226,7 +163,7 @@ If an early pre-4.0 pilot site has history that local policy requires preserving
 1. freeze retention/deletion changes;
 2. take and verify the existing pilot system's supported export/backup;
 3. retain the old pilot deployment read-only for policy lookup;
-4. initialize OSCAR 4.0.3 on clean state (`oscar init`);
+4. initialize OSCAR 4.0.4 on clean state (`oscar init`);
 5. validate lane configuration, storage workflows, and backups; and
 6. preserve the old pilot system until retention and audit owners accept the cutover.
 
@@ -334,27 +271,12 @@ owner. Unrelated entries and symbolic links are not cleanup targets and should b
 
 ## Archive health inspection
 
-`archive status` reports generation counts, rows, and Parquet bytes grouped by state/profile, then
-the number of active holds. `archive verify` first expands every `ACTIVE` or `SEALED` generation
-against the three required kinds and fails unless there is exactly one active
-`OBSERVATIONS_PARQUET`, `GENERATION_MANIFEST`, and `DATASTREAM_SCHEMAS` row with a path and SHA-256;
-the Parquet row must also repeat the generation's authoritative `object_path` and `sha256`, and the
-manifest row must repeat its `manifest_path`. The same snapshot verifies exact relational metadata for
-every query-visible generation: one matching `oscar_archive_id_block`, plus valid `oscar_archive_stream_set`
-membership (and sparse-row confinement) for sparse `RAW_TELEMETRY` generations or at least one
-`oscar_archive_schema` row for event/compacted/legacy generations. It then resolves and hashes those exact required files.
-This prevents stale generation metadata or a missing catalog row from escaping verification
-merely because there was no object row to iterate. Required and supplemental objects come from one
-canonically ordered PostgreSQL snapshot. After hashing and filesystem reconciliation, the command
-recaptures the same snapshot and requires byte-for-byte equality; a concurrent activation or purge
-therefore fails with an explicit retry instead of certifying a mixed instant. Both commands also reconcile the complete physical
-archive root without changing it. The administrator-owned `.oscar-storage-root` is the only
-top-level exemption; all archive data must have the approved `datasets/...` shape. An unexpected
-top-level object, empty/unapproved directory, absent `datasets` tree accompanied by other content,
-unregistered final file, or still-present `DELETED` object fails the command before backup.
-Symlinks/reparse points and non-regular entries also fail. A `.partial` younger than the archive
-job's two-hour stale window is reported as possible in-progress work; at or beyond two hours it
-fails as stale. Investigate ownership and job state—these commands never auto-delete an orphan.
+`archive status` reports generation counts, rows, and Parquet bytes grouped by state/profile plus the number of active holds. `archive verify` performs four coordinated integrity checks without mutating archive files:
+
+- **Catalog & relational completeness:** Expands every `ACTIVE` or `SEALED` generation against all three required object kinds (`OBSERVATIONS_PARQUET`, `GENERATION_MANIFEST`, `DATASTREAM_SCHEMAS`), requiring matching authoritative paths/SHA-256 digests, one matching `oscar_archive_id_block`, and valid `oscar_archive_stream_set` membership (or `oscar_archive_schema` rows for event/compacted/legacy generations).
+- **`O(N)` batched SHA-256 verification:** Resolves and hashes every required file in batched `xargs -0 sha256sum` passes (`oscar-storage.sh`), verifying **`525,573` 10-year archive files in `~51 s`** (`2,000` generations / `6,000` files in `176 ms`) instead of per-file subprocess forks.
+- **Snapshot consistency:** Captures the PostgreSQL catalog snapshot before and after hashing and filesystem reconciliation, requiring byte-for-byte equality so concurrent activation or purge triggers an explicit retry instead of certifying a mixed instant.
+- **Fail-closed filesystem reconciliation (`audit_archive_filesystem`):** Audits the entire physical archive root in a single `find ... -printf ... | LC_ALL=C awk` pass (`O(N)`). Only `.oscar-storage-root` is exempt at the root; all archive data must match the `datasets/observations/date=YYYY-MM-DD/profile=.../generation-<uuid>.*` layout. Unexpected files, empty/unapproved directories, unregistered final files, lingering `DELETED` files, symlinks/reparse points, non-regular entries, and stale `.partial` files (`>= 2 hours` old) fail verification without auto-deleting anything (fresh `< 2 h` `.partial` files are reported as possible in-progress work).
 
 For deeper inspection, use the bootstrap account inside the private PostgreSQL container. This does
 not expose port 5432 on the host.
@@ -790,7 +712,7 @@ with compressed media bytes. Treat an abrupt cardinality increase as an operatio
 high-watermark backup before adopting a materially larger retention window. In disabled mode,
 confirm backup-command refusal/unchanged state and qualify the site's approved recovery/export
 procedure instead. See
-[Backup and restore](BACKUP_RESTORE.md#verify-a-backup) for the fail-closed limit and response.
+[Backup and restore](BACKUP_RESTORE.md#verify-or-re-verify-a-backup) for the fail-closed limit and response.
 
 PostgreSQL database and major relations:
 
@@ -854,16 +776,19 @@ Track at least:
 
 ## Year-10 50-lane scale & host-script hardening
 
-OSCAR 4.0.3 includes end-to-end multi-year operational scale and host-safety hardening verified against a 10-year 50-lane operational dataset (`175,361` generations, `~15M` occupancies, `532k+` permanent adjudications, `1.5M+` media manifests, and `12,000` Cargo UFF archives):
+OSCAR 4.0.4 is certified across all 6 Round-2 torture phases against a 10-year 50-lane operational dataset (`175,191` generations, `9.69M` occupancies, `580k+` alarms, `532,950` permanent adjudications, `563k+` media sets, and `55,000` Cargo UFF archives):
 
-- **`O(N)` Keyset `summary_backfill_flags` Upgrade Scan:** `ArchiveCatalog` replaces repeated `O(N²)` head-of-table scans with keyset cursors over the existing `oscar_archive_generation_window_end_desc_idx` (`window_end DESC, id ASC`) and chunked flag updates (zero new SQL indexes), draining a 175k-generation schema upgrade in `< 15 s`.
-- **Lazy Chunked Multi-Year `RAW_TELEMETRY` & Spatial `?bbox=` Pushdown:** `ArchiveCatalog`, `OscarTieredObsStore`, `JsonCqlEvaluator`, `ParquetArchiveReader`, and `PostgisObsStoreImpl` replace the 2-step `16 -> ALL` catalog cliff with lazy keyset-paginated `32–64`-generation chunks (`candidatesNextChunk`, escalating `> 96` cumulative `RAW_TELEMETRY` files from `cold-query` to `cold-telemetry-wide-query`), prune non-spatial / sparse omitted telemetry via `pruneDisjointSpatialGenerationsAndStreams` and conjunctive CQL WGS-84 bounds, lazily populate JTS `Point(lon, lat)` `phenomenonLocation` on archived spatial observations for `?bbox=` queries, and replace `O(N²)` `sliceWideCluster` overlap scans with an `O(N log N)` sweep-line.
-- **`MATERIALIZED` Transient Command Purge (`cmd_commandstream_idx`):** `PostgisCommandStoreImpl.purgeCompletedTransientCommandsBefore` pre-filters transient command streams via a `MATERIALIZED` CTE over the existing `cmd_commandstream_idx` (`< 5 ms` alongside `532k+` permanent `adjudicationControl` rows), and `SelectCommandStatusFilterQuery` removes unconditional `DISTINCT ON` overhead.
-- **Bounded Cursor-Paginated Buckets & High-Cardinality Protection:** `GET /sensorhub/buckets/<bucket>` enforces `?prefix=&limit=&cursor=` lexicographical pagination (`DEFAULT_LIST_LIMIT = 1,000`, `X-OSCAR-Truncated`, `X-OSCAR-Limit`, `X-OSCAR-Next-Cursor`, deferring `lstat` until after lexicographical sort) and rejects unscoped listings on high-cardinality internal buckets (`videos`, `dailyfiles`, `ocr`) with `HTTP 400`, while `MediaSetStore` and `EvidenceWriter` use bounded paged/date-partitioned sweeps.
-- **Bounded `SlidingOccupancyQuery` Lookback & Report/Identity Hardening:** Missing-checkpoint bootstrap and daily video-retention reconciliation clamp lookback to `30 d` by default (aligned with `secondaryFrameRetentionDays` and widened automatically to `oldestLiveClip - 24 h` via bounded `MediaSetStore.findOldestLiveClipTimestamp()`). `ReportDataAggregator` replaces per-day count loops with a single UTC-date-grouped range scan and streams adjudications with `MAX_PDF_DETAIL_ROWS = 10,000`, while `OscarIdentityStore` coalesces sign-in persistence to a single compact atomic write (`recordAuthSuccessAndCreateSession`).
-- **Throttled `ArchiveCompactionManager` `.partial` Sweep:** Routine lifecycle ticks sweep today, yesterday, and cycle-touched parent directories, throttling full-tree `sweepStaleUnregisteredPartials` walks to once every `6 hours`.
-- **Fast `awk` Generation-Inventory Validation & `O(delta)` USB Backup Engine:** `oscar-storage.sh` validates `archive-generation-ids.txt` in a single-pass `O(1)`-RAM `LC_ALL=C awk` pass (`mawk`/`gawk` compatible), and `oscar-usb-backup-engine.sh` skips unchanged archive files without per-file forks, uses single-pass `comm` pack pruning/indexing, and streams catalog merges via bounded-RAM external sort + `O(1)`-RAM two-pointer merge.
-- **Interrupted PostgreSQL Upgrade (`.oscar-rollback-*`) & CA-Issued TLS Protection:** `oscar-storage.sh` / `oscar-storage.ps1` detect interrupted PostgreSQL major-version upgrades by checking `.oscar-rollback-[0-9]*` before evaluating `PG_VERSION` counts, validating the rollback cluster's `docker/PG_VERSION`, and failing closed with recovery guidance. `oscar-setup.sh` / `oscar-setup.ps1` (`refresh-tls` and `initialize_tls`) inspect existing certificates via sandboxed RFC2253 subject/issuer parsing (including RFC 5280 empty-Subject SAN-only certificates) with fail-closed expiry and key-match checks, refusing to silently overwrite a CA-issued certificate with a self-signed certificate unless `--tls-mode self-signed` is passed explicitly and never mutating `.env` on early exit or failed refresh.
+- **`O(N)` Batched `archive_verify` & `audit_archive_filesystem` (`oscar-storage.sh`):** Batched `xargs -0 sha256sum` hashing and single-pass `LC_ALL=C awk` path validation verify **`525,573` 10-year archive files in `~51 s`** (`2,000` generations / `6,000` files in `176 ms`) instead of multi-hour per-file subprocess forks, while validating `archive-generation-ids.txt` in `O(1)` RAM.
+- **`--hard-dereference` Backup Tar Parity & `0`-Hardlink Archive Safety (`oscar-storage.{sh,ps1}`):** Both Linux and Windows backup tar creation pass `--hard-dereference` when packing `oscar-state.tar.gz` and `archive.tar.gz` so host-local hardlinks serialize cleanly as regular files, while `validate-storage-archive.sh` continues rejecting untrusted hardlink (`h`) archives fail-closed before restore extraction.
+- **Pure-Append `catalog.tsv`, `O(packs)` Indexing & Zero-Fork Sidecar Verification (`oscar-usb-backup-engine.sh`):** Incremental USB NVMe backup ticks append new-only paths directly to `catalog.tsv` without rewriting multi-hundred-MiB catalogs, derive active state packs in `O(packs)` from the prior `pack-index.txt`, and verify `.sha256` sidecars via zero-fork Bash `read` (`30×` faster across `3,657` Year-10 packs; `~23–32 s` per tick).
+- **`O(1)` Streaming Multi-Year Reports, Sharded Cargo UFF Bloom Index & Bucket Safety Headers:** `PostgisCommandStatusStore` uses keyset-cursor streaming so `532,950` 10-year adjudication rows export untruncated in `13–19 s` (CSV, JSON, streaming `XlsxWorkbookWriter` XLSX) while PDF enforces a global `10,000`-row cap + operator callout. Cargo UFF persists monthly sharded NDJSON.gz + `32 KiB` Bloom filters (`55,000` files in `66 s`, `OSCAR_UFF_MAX_INDEXED_FILES` cap + UI banner), and `BucketServlet` / `DefaultObjectHandler` emit `X-OSCAR-Object-Size` safety headers alongside cursor-paginated `?prefix=&limit=&cursor=` bucket listings (`DEFAULT_LIST_LIMIT = 1,000`, `HTTP 400` on unscoped `videos`/`dailyfiles`/`ocr`).
+- **Query, Catalog & Maintenance Scale Guards:**
+  - `O(N)` keyset `summary_backfill_flags` scan over `oscar_archive_generation_window_end_desc_idx` (drains 175k generations in `< 15 s`, zero new SQL indexes).
+  - Lazy keyset-paginated `32–64`-generation `RAW_TELEMETRY` chunks (`candidatesNextChunk`), conjunctive WGS-84 `?bbox=` pruning, and `O(N log N)` sweep-line overlap clustering.
+  - `MATERIALIZED` CTE transient command purge over `cmd_commandstream_idx` (`< 5 ms` alongside `532k+` permanent `adjudicationControl` rows), `30 d` bounded `SlidingOccupancyQuery` lookback (widened to `oldestLiveClip - 24 h`), throttled `6 h` full-tree `.partial` sweeps, and coalesced atomic `OscarIdentityStore` sign-in writes.
+- **Host Operational Guards (Linux & Windows Parity):**
+  - TTY-safe `timeout --kill-after=10s ... </dev/null` UPS shutdown in `oscar-ups.sh` (`9.0 s` live 50-lane mid-write shutdown, immune to interactive TTY `SIGTTIN` stalls).
+  - Interrupted PostgreSQL upgrade detection (`.oscar-rollback-[0-9]*` check with `docker/PG_VERSION` validation before startup) and CA-issued TLS protection (`refresh-tls` / `initialize_tls` never silently overwrite a CA-issued certificate with self-signed TLS or mutate `.env` on failure) with full Linux/Windows parity (`oscar-setup.{sh,ps1}`, `oscar-storage.{sh,ps1}`).
 
 ## Failure modes and recovery
 
@@ -887,7 +812,7 @@ OSCAR 4.0.3 includes end-to-end multi-year operational scale and host-safety har
 | Retained-media lane parent cannot be resolved | No new manifest; source and retry state remain | Verify the RPM/camera systems are members of the intended OSH lane and that the deployed PostgreSQL datastore supports `getParent`; do not relabel an existing manifest by hand |
 | Media publication fails | Partial set stays invisible; source preserved; retry ledger records failure | Check FFmpeg, source integrity, filesystem/rename/space; allow idempotent retry |
 | Pressure cleanup cannot reach target | Protected data stays; error is logged | Add capacity or perform approved cold/media retention; never remove journal/adjudication files ad hoc |
-| PostgreSQL reports archiver activity or an external WAL mount | Deployment drifted from the 4.0.0 profile | Stop rollout, preserve legacy data, restore `archive_mode=off`/no-WAL-bind configuration through the supported release, and requalify backup/restore |
+| PostgreSQL reports archiver activity or an external WAL mount | Deployment drifted from the `4.0.0+` profile | Stop rollout, preserve legacy data, restore `archive_mode=off`/no-WAL-bind configuration through the supported release, and requalify backup/restore |
 | Interrupted PostgreSQL major-version upgrade (`.oscar-rollback-*` present) | Storage commands fail closed before starting PostgreSQL | Follow the printed remediation guidance to inspect the validated rollback `docker/PG_VERSION` and either complete recovery or restore from the verified backup before restarting |
 | CA-issued gateway TLS certificate expired during `init`/`upgrade`/`refresh-tls` | Refuses to replace CA certificate silently with self-signed cert; `.env` remains unchanged | Renew and import via `--tls-mode import --certificate FILE --private-key FILE` (or pass `--tls-mode self-signed` explicitly to revert) |
 | Backup fails | `.partial` or finalized-but-unverified directory remains; services are resumed where possible | Check `status`, preserve diagnostics, correct the cause, then re-verify or run a new backup |

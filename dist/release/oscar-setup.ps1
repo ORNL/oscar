@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('init', 'check', 'host-check', 'prepare-host', 'verify', 'start', 'stop', 'restart', 'status', 'logs', 'support-bundle', 'reset-admin-password', 'upgrade', 'backup', 'backup-verify', 'restore', 'archive', 'ups', 'help')]
+    [ValidateSet('init', 'check', 'host-check', 'prepare-host', 'verify', 'start', 'stop', 'restart', 'status', 'logs', 'support-bundle', 'refresh-tls', 'reset-admin-password', 'upgrade', 'backup', 'backup-verify', 'restore', 'archive', 'ups', 'help')]
     [string]$Command = 'help',
     [string]$StorageAction,
     [string]$HoldAction,
@@ -431,6 +431,117 @@ function Write-ClientAccessInstructions([string[]]$Names) {
     Write-Host 'Copy only server.crt to clients; never copy tls\server.key.'
     Write-Host 'DNS names must resolve to this host on each client. Direct IP URLs require that IP in the list above.'
     Write-Host "The gateway listens on host interfaces. Permit inbound TCP $Port only from approved LAN/Tailscale clients; permit TCP 80 only when the hostname redirect is required."
+}
+
+function Get-ExistingTlsCertificateInfo([string]$TlsDirectory, [string]$Image, [string[]]$RequestedSans = @()) {
+    $certInspectScript = @'
+if [ ! -f /tls/server.crt ] || [ ! -f /tls/server.key ]; then
+    printf 'CERT_PARSE=missing\n'
+    exit 0
+fi
+if ! openssl x509 -in /tls/server.crt -noout >/dev/null 2>&1; then
+    printf 'CERT_PARSE=fail\n'
+    exit 0
+fi
+printf 'CERT_PARSE=ok\n'
+subject=$(openssl x509 -in /tls/server.crt -noout -subject -nameopt RFC2253 2>/dev/null | sed 's/^subject=[[:space:]]*//')
+issuer=$(openssl x509 -in /tls/server.crt -noout -issuer -nameopt RFC2253 2>/dev/null | sed 's/^issuer=[[:space:]]*//')
+not_after=$(openssl x509 -in /tls/server.crt -noout -enddate 2>/dev/null | sed 's/^notAfter=[[:space:]]*//')
+printf 'SUBJECT=%s\n' "$subject"
+printf 'ISSUER=%s\n' "$issuer"
+printf 'NOT_AFTER=%s\n' "$not_after"
+# Treat any certificate with a non-empty issuer that differs from its subject
+# (including RFC 5280 SAN-only certificates with an empty Subject DN) as CA-issued.
+if [ -n "$issuer" ] && [ "$subject" = "$issuer" ]; then
+    printf 'ORIGIN=self-signed\n'
+elif [ -n "$issuer" ]; then
+    printf 'ORIGIN=ca-issued\n'
+else
+    printf 'ORIGIN=unknown\n'
+fi
+if openssl x509 -in /tls/server.crt -noout -checkend 0 >/dev/null 2>&1; then
+    printf 'EXPIRED=no\n'
+else
+    printf 'EXPIRED=yes\n'
+fi
+if openssl x509 -in /tls/server.crt -pubkey -noout >/tmp/cert.pub 2>/dev/null &&
+   openssl pkey -in /tls/server.key -pubout >/tmp/key.pub 2>/dev/null &&
+   cmp -s /tmp/cert.pub /tmp/key.pub; then
+    printf 'KEY_MATCH=yes\n'
+else
+    printf 'KEY_MATCH=no\n'
+fi
+missing=''
+while [ "$#" -gt 0 ]; do
+    san=$1
+    shift
+    [ -n "$san" ] || continue
+    case "$san" in
+        *:*) check_flag=-checkip ;;
+        *)
+            if printf '%s' "$san" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+                check_flag=-checkip
+            else
+                check_flag=-checkhost
+            fi
+            ;;
+    esac
+    res=$(openssl x509 -in /tls/server.crt -noout "$check_flag" "$san" 2>/dev/null || true)
+    case "$res" in
+        *' does match certificate') ;;
+        *)
+            if [ -z "$missing" ]; then missing=$san; else missing="$missing,$san"; fi
+            ;;
+    esac
+done
+printf 'MISSING_SANS=%s\n' "$missing"
+'@
+    $sanArgs = @($RequestedSans | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $inspectLines = @(Get-DockerShellInputOutput $certInspectScript (@('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--workdir', '/', '--user', '0:0', '--entrypoint', 'sh', '--volume', "${TlsDirectory}:/tls:ro", $Image, '-seu', '--') + $sanArgs))
+    $parseState = 'fail'
+    $origin = 'unknown'
+    $expired = $true
+    $keyMatch = $false
+    $subject = ''
+    $issuer = ''
+    $notAfter = ''
+    $missingSans = @()
+
+    foreach ($inspLine in $inspectLines) {
+        $trimmedLine = ([string]$inspLine).TrimEnd([char[]]@([char]13, [char]10))
+        $eqIdx = $trimmedLine.IndexOf('=')
+        if ($eqIdx -lt 1) { continue }
+        $key = $trimmedLine.Substring(0, $eqIdx)
+        $val = $trimmedLine.Substring($eqIdx + 1)
+        switch -CaseSensitive ($key) {
+            'CERT_PARSE' { $parseState = $val }
+            'ORIGIN' { $origin = $val }
+            'EXPIRED' { $expired = ($val -cne 'no') }
+            'KEY_MATCH' { $keyMatch = ($val -ceq 'yes') }
+            'SUBJECT' { $subject = $val }
+            'ISSUER' { $issuer = $val }
+            'NOT_AFTER' { $notAfter = $val }
+            'MISSING_SANS' {
+                if (-not [string]::IsNullOrWhiteSpace($val)) {
+                    $missingSans = @($val -split ',' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                } else {
+                    $missingSans = @()
+                }
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        ParseOk     = ($parseState -ceq 'ok')
+        ParseState  = $parseState
+        Origin      = $origin
+        Expired     = $expired
+        KeyMatch    = $keyMatch
+        Subject     = $subject
+        Issuer      = $issuer
+        NotAfter    = $notAfter
+        MissingSans = @($missingSans)
+    }
 }
 
 function Set-EnvValue([string]$Name, [string]$Value) {
@@ -994,41 +1105,8 @@ function Initialize-Tls([string]$Name, [string[]]$Names) {
 
     if ($hasCertificate -and ($TlsMode -eq 'self-signed')) {
         $image = Get-OscarImage
-        $certInspectScript = @'
-if ! openssl x509 -in /tls/server.crt -noout >/dev/null 2>&1; then
-    printf 'PARSE=fail\n'
-    exit 0
-fi
-printf 'PARSE=ok\n'
-subject=$(openssl x509 -in /tls/server.crt -noout -subject -nameopt RFC2253 2>/dev/null | sed 's/^subject=[[:space:]]*//')
-issuer=$(openssl x509 -in /tls/server.crt -noout -issuer -nameopt RFC2253 2>/dev/null | sed 's/^issuer=[[:space:]]*//')
-if [ -n "$issuer" ] && [ "$subject" = "$issuer" ]; then
-    printf 'ORIGIN=self-signed\n'
-elif [ -n "$issuer" ]; then
-    printf 'ORIGIN=ca-issued\n'
-else
-    printf 'ORIGIN=unknown\n'
-fi
-if openssl x509 -in /tls/server.crt -noout -checkend 0 >/dev/null 2>&1; then
-    printf 'EXPIRED=no\n'
-else
-    printf 'EXPIRED=yes\n'
-fi
-printf 'ISSUER=%s\n' "$issuer"
-'@
-        $inspectLines = @(Get-DockerShellInputOutput $certInspectScript @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--workdir', '/', '--user', '0:0', '--entrypoint', 'sh', '--volume', "${tlsDirectory}:/tls:ro", $image, '-seu'))
-        $certParse = 'fail'
-        $certOrigin = 'unknown'
-        $certExpired = 'yes'
-        $certIssuer = ''
-        foreach ($inspLine in $inspectLines) {
-            $trimmedLine = ([string]$inspLine).Trim()
-            if ($trimmedLine.StartsWith('PARSE=')) { $certParse = $trimmedLine.Substring(6) }
-            elseif ($trimmedLine.StartsWith('ORIGIN=')) { $certOrigin = $trimmedLine.Substring(7) }
-            elseif ($trimmedLine.StartsWith('EXPIRED=')) { $certExpired = $trimmedLine.Substring(8) }
-            elseif ($trimmedLine.StartsWith('ISSUER=')) { $certIssuer = $trimmedLine.Substring(7) }
-        }
-        if ($certParse -cne 'ok') {
+        $certInfo = Get-ExistingTlsCertificateInfo $tlsDirectory $image
+        if (-not $certInfo.ParseOk) {
             if ($TlsModeExplicit) {
                 Write-Host 'Existing TLS certificate is unreadable; regenerating a new 10-year self-signed certificate per explicit -TlsMode self-signed.'
                 Remove-Item -LiteralPath $certificate, $privateKey -Force
@@ -1037,8 +1115,8 @@ printf 'ISSUER=%s\n' "$issuer"
             } else {
                 throw 'Existing TLS certificate could not be parsed. Import a valid CA certificate (-TlsMode import -CertificatePath FILE -PrivateKeyPath FILE) or pass -TlsMode self-signed explicitly to replace it.'
             }
-        } elseif ($certExpired -ceq 'yes') {
-            if ($certOrigin -ceq 'self-signed') {
+        } elseif ($certInfo.Expired) {
+            if ($certInfo.Origin -ceq 'self-signed') {
                 Write-Host 'Existing self-signed TLS certificate has expired; regenerating a new 10-year certificate.'
                 Remove-Item -LiteralPath $certificate, $privateKey -Force
                 $hasCertificate = $false
@@ -1049,8 +1127,9 @@ printf 'ISSUER=%s\n' "$issuer"
                 $hasCertificate = $false
                 $hasPrivateKey = $false
             } else {
-                $issuerDisplay = if ($certIssuer) { $certIssuer } else { 'unknown' }
-                throw "Existing CA-issued TLS certificate (issuer: $issuerDisplay) has expired. Refusing to replace it silently with a self-signed certificate. Renew via '-TlsMode import -CertificatePath FILE -PrivateKeyPath FILE' or pass '-TlsMode self-signed' explicitly to revert."
+                $issuerDisplay = if ($certInfo.Issuer) { $certInfo.Issuer } else { 'unknown' }
+                $notAfterDisplay = if ($certInfo.NotAfter) { $certInfo.NotAfter } else { 'unknown' }
+                throw "Existing CA-issued TLS certificate (issuer: $issuerDisplay, notAfter: $notAfterDisplay) has expired. Refusing to replace it silently with a self-signed certificate. Renew via '-TlsMode import -CertificatePath FILE -PrivateKeyPath FILE' or pass '-TlsMode self-signed' explicitly to revert."
             }
         }
     }
@@ -2193,6 +2272,127 @@ fi
     Write-Host "Support bundle written to: $targetZip" -ForegroundColor Green
 }
 
+function Invoke-RefreshTls {
+    if ((-not [string]::IsNullOrWhiteSpace($CertificatePath) -or -not [string]::IsNullOrWhiteSpace($PrivateKeyPath)) -and ($TlsMode -cne 'import')) {
+        throw '-CertificatePath and -PrivateKeyPath require -TlsMode import.'
+    }
+    Assert-Administrator
+    Assert-DeploymentPathsSafe
+    Assert-Docker
+    try {
+        Assert-Configured
+    } catch {
+        throw "Run init before refreshing the TLS certificate. $($_.Exception.Message)"
+    }
+
+    $effectiveHostname = if (-not [string]::IsNullOrWhiteSpace($Hostname)) { $Hostname.Trim() } else { Get-ConfiguredEnvValue 'OSCAR_HOSTNAME' }
+    if ([string]::IsNullOrWhiteSpace($effectiveHostname)) { $effectiveHostname = 'oscar.local' }
+    if (-not (Test-ValidHostname $effectiveHostname)) {
+        throw "Invalid hostname or IP address: $effectiveHostname"
+    }
+
+    $configuredPortText = Get-ConfiguredEnvValue 'OSCAR_HTTPS_PORT'
+    $parsedPort = 0
+    if (-not [string]::IsNullOrWhiteSpace($configuredPortText) -and [int]::TryParse($configuredPortText.Trim(), [ref]$parsedPort) -and $parsedPort -ge 1 -and $parsedPort -le 65535) {
+        $Port = $parsedPort
+    } else {
+        $Port = 443
+    }
+
+    $resolvedTlsSans = @(Get-TlsSubjectAlternativeNames $effectiveHostname)
+    $tlsDirectory = Join-Path $ScriptRoot 'tls'
+    $tlsCertFile = Join-Path $tlsDirectory 'server.crt'
+    $tlsKeyFile = Join-Path $tlsDirectory 'server.key'
+
+    # Protect CA-issued certificates before mutating .env, ACLs, or tls/ files.
+    if (-not $TlsModeExplicit) {
+        try {
+            $certInfo = Get-ExistingTlsCertificateInfo $tlsDirectory (Get-OscarImage) $resolvedTlsSans
+        } catch {
+            throw "Could not inspect the existing TLS certificate: $($_.Exception.Message)"
+        }
+        if (-not $certInfo.ParseOk) {
+            throw 'Existing TLS certificate could not be parsed. Import a replacement with -TlsMode import -CertificatePath FILE -PrivateKeyPath FILE or pass -TlsMode self-signed explicitly.'
+        }
+        if ($certInfo.Origin -ceq 'ca-issued') {
+            $issuerDisplay = if ($certInfo.Issuer) { $certInfo.Issuer } else { 'unknown' }
+            $notAfterDisplay = if ($certInfo.NotAfter) { $certInfo.NotAfter } else { 'unknown' }
+            if ($certInfo.Expired -or -not $certInfo.KeyMatch) {
+                $caProblems = New-Object System.Collections.Generic.List[string]
+                if ($certInfo.Expired) {
+                    $caProblems.Add("certificate is expired (notAfter: $notAfterDisplay)")
+                }
+                if (-not $certInfo.KeyMatch) {
+                    $caProblems.Add('certificate public key does not match tls\server.key')
+                }
+                $caProblemSummary = [string]::Join('; ', $caProblems.ToArray())
+                throw "Existing CA-issued TLS certificate (issuer: $issuerDisplay) cannot be preserved because ${caProblemSummary}. Refusing to overwrite a CA-issued certificate automatically. Renew with '-TlsMode import -CertificatePath FILE -PrivateKeyPath FILE', or pass '-TlsMode self-signed' explicitly to revert to a self-signed certificate."
+            }
+            Write-Host "Existing TLS certificate is CA-issued (issuer: $issuerDisplay, expires: $notAfterDisplay); preserving it untouched."
+            if (@($certInfo.MissingSans).Count -gt 0) {
+                Write-Warning "Existing CA-issued TLS certificate does not cover requested SAN(s): $($certInfo.MissingSans -join ',')"
+            }
+            Write-Host 'To replace it with a renewed CA certificate, run:'
+            Write-Host "  .\oscar.bat refresh-tls -Hostname $effectiveHostname -TlsMode import -CertificatePath C:\path\to\fullchain.pem -PrivateKeyPath C:\path\to\privkey.pem"
+            Write-Host 'To intentionally revert to a self-signed certificate, pass -TlsMode self-signed explicitly.'
+            return
+        }
+    }
+
+    $backupDirectory = Join-Path ([IO.Path]::GetTempPath()) ('oscar-tls-refresh-' + [Guid]::NewGuid().ToString('N'))
+    $backupCertFile = Join-Path $backupDirectory 'server.crt'
+    $backupKeyFile = Join-Path $backupDirectory 'server.key'
+    try {
+        if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+            $administrators = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+            $systemSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
+            $acl = New-Object Security.AccessControl.DirectorySecurity
+            $acl.SetAccessRuleProtection($true, $false)
+            $inheritance = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+            $propagation = [Security.AccessControl.PropagationFlags]::None
+            $allow = [Security.AccessControl.AccessControlType]::Allow
+            $full = [Security.AccessControl.FileSystemRights]::FullControl
+            foreach ($principal in @($identity.User, $systemSid, $administrators)) {
+                [void]$acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($principal, $full, $inheritance, $propagation, $allow)))
+            }
+            [void][IO.Directory]::CreateDirectory($backupDirectory, $acl)
+        } else {
+            New-Item -ItemType Directory -Path $backupDirectory | Out-Null
+        }
+        Copy-Item -LiteralPath $tlsCertFile -Destination $backupCertFile -Force
+        Copy-Item -LiteralPath $tlsKeyFile -Destination $backupKeyFile -Force
+        Enable-SetupDockerFileAccess
+        try {
+            Remove-Item -LiteralPath $tlsCertFile, $tlsKeyFile -Force
+            Initialize-Tls $effectiveHostname $resolvedTlsSans
+        } catch {
+            $refreshError = $_.Exception.Message
+            if (Test-Path -LiteralPath $tlsCertFile) { Remove-Item -LiteralPath $tlsCertFile -Force -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $tlsKeyFile) { Remove-Item -LiteralPath $tlsKeyFile -Force -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $backupCertFile) { Copy-Item -LiteralPath $backupCertFile -Destination $tlsCertFile -Force }
+            if (Test-Path -LiteralPath $backupKeyFile) { Copy-Item -LiteralPath $backupKeyFile -Destination $tlsKeyFile -Force }
+            try { Protect-DeploymentFiles } catch {}
+            throw "Failed to refresh TLS certificate; restored previous certificate/key. $refreshError"
+        }
+    } finally {
+        if (Test-Path -LiteralPath $backupDirectory) {
+            Remove-Item -LiteralPath $backupDirectory -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Set-EnvValue 'OSCAR_HOSTNAME' $effectiveHostname
+    Protect-DeploymentFiles
+    if (-not $SkipHostsEntry) { Add-LocalHostsMapping $effectiveHostname }
+    $gatewayRunningCheck = @()
+    try { $gatewayRunningCheck = @(Get-ComposeOutput @('ps', '--status', 'running', 'gateway')) } catch { $gatewayRunningCheck = @() }
+    if ([bool]($gatewayRunningCheck | Where-Object { $_ -match '\bgateway\b' })) {
+        Invoke-Compose @('up', '--detach', '--force-recreate', '--no-deps', '--no-build', '--pull', 'never', '--wait', 'gateway')
+    }
+    Write-Host "TLS certificate refreshed for $effectiveHostname." -ForegroundColor Green
+    Write-ClientAccessInstructions $resolvedTlsSans
+}
+
 function Show-Help {
     @'
 OSCAR deployment administration
@@ -2211,6 +2411,9 @@ OSCAR deployment administration
   .\oscar.bat upgrade [-BackupMode disabled|single] [-BackupDir ABSOLUTE_PATH]
   .\oscar.bat logs [-Service all|oscar|postgres|gateway] [-Tail 200] [-Follow]
   .\oscar.bat support-bundle [-Tail 2500] [-Destination PATH]
+  .\oscar.bat refresh-tls [-Hostname oscar.local] [-TlsMode self-signed|import]
+      [-CertificatePath FILE -PrivateKeyPath FILE] [-TlsSan DNS_OR_IP[,DNS_OR_IP...]]
+      [-NoAutoNetworkSans] [-AddHostsEntry] [-SkipHostsEntry]
   .\oscar.bat reset-admin-password [-User admin] [-MustChange] [-PasswordStdin]
   .\oscar.bat backup
   .\oscar.bat backup-verify -BackupId ID
@@ -2432,6 +2635,9 @@ try {
         'support-bundle' {
             $effectiveSupportTail = if ($PSBoundParameters.ContainsKey('Tail')) { $Tail } else { 2500 }
             Export-HostSupportBundle $effectiveSupportTail (-not [string]::IsNullOrWhiteSpace($Destination))
+        }
+        'refresh-tls' {
+            Invoke-RefreshTls
         }
         'reset-admin-password' {
             if ($PSBoundParameters.ContainsKey('Password') -or -not [string]::IsNullOrEmpty($Password)) {

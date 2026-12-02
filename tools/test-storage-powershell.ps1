@@ -121,6 +121,68 @@ try {
     Assert-True ($hardenedText.Contains('"StrongBareMetalLuks!2026"')) 'Hardened rendered user-data did not inject LUKS2 full-disk encryption passphrase.'
     Assert-True ($hardenedText -match 'password:\s*"\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}"') 'Hardened rendered user-data did not inject a valid SHA-512 ($6$) password hash from -PasswordFile.'
 
+    # Verify Standalone Ubuntu Desktop + Local Firefox Workstation autoinstall profile & GRUB patcher
+    $opPassFixture = Join-Path $temporaryRoot 'operator-password.txt'
+    [IO.File]::WriteAllText($opPassFixture, "LocalOpPass!2026`r`n")
+    $desktopUserData = Join-Path $temporaryRoot 'rendered-user-data-desktop'
+    & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+        -File $autoinstallUsbScript `
+        -InstallProfile 'desktop' `
+        -Hostname 'workstation-01' `
+        -Username 'siteadmin' `
+        -PasswordFile $adminPassFixture `
+        -OperatorUser 'oscarop' `
+        -OperatorPasswordFile $opPassFixture `
+        -SshKeyFile $sshPubFixture `
+        -RenderUserDataOnly $desktopUserData | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) 'create-autoinstall-usb.ps1 desktop -RenderUserDataOnly exited non-zero.'
+    $desktopBytes = [IO.File]::ReadAllBytes($desktopUserData)
+    Assert-True (-not ($desktopBytes -contains [byte]13)) 'Desktop rendered cloud-init user-data must use pure LF line endings (no CR).'
+    $desktopText = [IO.File]::ReadAllText($desktopUserData)
+    Assert-True ($desktopText.Contains('id: ubuntu-desktop-minimal') -and -not $desktopText.Contains('id: ubuntu-server')) 'Desktop rendered user-data did not switch source id to ubuntu-desktop-minimal.'
+    Assert-True ($desktopText.Contains('renderer: NetworkManager')) 'Desktop rendered user-data is missing NetworkManager renderer.'
+    Assert-True ($desktopText.Contains('install-server: false') -and -not $desktopText.Contains('install-server: true')) 'Desktop rendered user-data did not set ssh.install-server: false.'
+    Assert-True ($desktopText.Contains('/etc/oscar/install-profile')) 'Desktop rendered user-data is missing /etc/oscar/install-profile marker.'
+    Assert-True ($desktopText.Contains('useradd -m -s /bin/bash -c "OSCAR Local Operator" "oscarop"')) 'Desktop rendered user-data did not create non-privileged oscarop user.'
+    Assert-True ($desktopText -match 'oscarop:\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}') 'Desktop rendered user-data did not embed SHA-512 hash for oscarop via chpasswd -e.'
+    Assert-True (-not ($desktopText -match 'usermod[^\n]*oscarop|oscarop[^\n]*(sudo|docker|adm)|NOPASSWD:[^\n]*oscarop')) 'Desktop rendered user-data must never grant sudo, adm, or docker privileges to oscarop.'
+    Assert-True ($desktopText.Contains('/home/siteadmin/.ssh/authorized_keys')) 'Desktop rendered user-data did not install admin SSH authorized_keys.'
+    Assert-True ($desktopText.Contains('/usr/local/bin/oscar-open-console')) 'Desktop rendered user-data is missing oscar-open-console launcher.'
+    Assert-True ($desktopText.Contains('/usr/share/applications/oscar-console.desktop') -and $desktopText.Contains('/etc/skel/Desktop/OSCAR-Console.desktop') -and $desktopText.Contains('/home/oscarop/Desktop/OSCAR-Console.desktop') -and $desktopText.Contains('/home/siteadmin/Desktop/OSCAR-First-Boot-Setup.desktop')) 'Desktop rendered user-data is missing required desktop launcher files.'
+    Assert-True ($desktopText.Contains('/etc/dconf/profile/user') -and $desktopText.Contains('/etc/dconf/db/local.d/00-oscar-workstation') -and $desktopText.Contains("sleep-inactive-ac-type='nothing'") -and $desktopText.Contains('sleep-inactive-ac-timeout=0')) 'Desktop rendered user-data is missing GNOME AC no-sleep dconf policy.'
+    Assert-True ($desktopText.Contains('/etc/firefox/policies/policies.json') -and $desktopText.Contains('"OverrideFirstRunPage": ""') -and $desktopText.Contains('"DontCheckDefaultBrowser": true') -and $desktopText.Contains('"ManagedBookmarks"')) 'Desktop rendered user-data is missing baseline Firefox policies.json.'
+
+    $desktopSameUserOut = Join-Path $temporaryRoot 'rendered-user-data-desktop-collide'
+    $desktopCollideProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', $autoinstallUsbScript,
+        '-InstallProfile', 'desktop',
+        '-OperatorUser', 'oscaradmin',
+        '-RenderUserDataOnly', $desktopSameUserOut) -Wait -PassThru -WindowStyle Hidden
+    Assert-True ($desktopCollideProc.ExitCode -ne 0 -and -not (Test-Path -LiteralPath $desktopSameUserOut)) 'create-autoinstall-usb.ps1 -InstallProfile desktop accepted -OperatorUser colliding with Linux admin oscaradmin.'
+
+    $serverGrubPath = Join-Path $temporaryRoot 'server-grub.cfg'
+    $desktopGrubPath = Join-Path $temporaryRoot 'desktop-grub.cfg'
+    [IO.File]::WriteAllText($serverGrubPath, "set timeout=30`nmenuentry `"Ubuntu Server`" {`n    linux /casper/vmlinuz ---`n    initrd /casper/initrd`n}`nmenuentry `"HWE`" {`n    linux /casper/hwe-vmlinuz ---`n}`n", (New-Object Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText($desktopGrubPath, "set timeout=30`nmenuentry `"Try or Install Ubuntu`" {`n    linux /casper/vmlinuz quiet splash ---`n    initrd /casper/initrd`n}`n", (New-Object Text.UTF8Encoding($false)))
+    foreach ($gp in @($serverGrubPath, $desktopGrubPath)) {
+        & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+            -File $autoinstallUsbScript -PatchGrubCfgOnly $gp | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) "create-autoinstall-usb.ps1 -PatchGrubCfgOnly failed on $gp."
+    }
+    $serverGrubOnce = [IO.File]::ReadAllText($serverGrubPath)
+    $desktopGrubOnce = [IO.File]::ReadAllText($desktopGrubPath)
+    Assert-True ($serverGrubOnce.Contains('set timeout=5') -and -not $serverGrubOnce.Contains('set timeout=30')) 'Server grub.cfg timeout was not updated to 5.'
+    Assert-True ($serverGrubOnce.Contains('linux /casper/vmlinuz autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u') -and $serverGrubOnce.Contains('linux /casper/hwe-vmlinuz autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u')) 'Server grub.cfg kernel lines were not patched with autoinstall ds=nocloud and USB quirks.'
+    Assert-True ($desktopGrubOnce.Contains('set timeout=5') -and $desktopGrubOnce.Contains('linux /casper/vmlinuz quiet splash autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u') -and $desktopGrubOnce.Contains('usbcore.quirks=0bda:9210:k')) 'Desktop grub.cfg quiet splash line was not patched with autoinstall ds=nocloud and USB quirks.'
+    foreach ($gp in @($serverGrubPath, $desktopGrubPath)) {
+        & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+            -File $autoinstallUsbScript -PatchGrubCfgOnly $gp | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) "Second idempotent -PatchGrubCfgOnly run failed on $gp."
+    }
+    Assert-True (([IO.File]::ReadAllText($serverGrubPath)) -ceq $serverGrubOnce) 'Server grub.cfg patching is not idempotent.'
+    Assert-True (([IO.File]::ReadAllText($desktopGrubPath)) -ceq $desktopGrubOnce) 'Desktop grub.cfg patching is not idempotent.'
+
     $resetCliRejectProcess = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
         '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
         '-File', $setupScript, '-Command', 'reset-admin-password', '-Password', 'LeakedCliPassword!2026') -Wait -PassThru -WindowStyle Hidden
@@ -1829,6 +1891,38 @@ public static class OscarLongPathTestHelper {
         Assert-True ($pdfLatin1.Contains($expectedPdfToken)) "Generated Windows One-Sheet PDF is missing expected token: $expectedPdfToken"
     }
 
+    # Verify Desktop Standalone Workstation Technician Handover One-Sheet PDF rendering
+    $pdfDeskIsoFile = Join-Path $pdfTestDir 'ubuntu-24.04.5-desktop-amd64.iso'
+    $pdfOpPwFile = Join-Path $pdfTestDir 'op-pw.txt'
+    $pdfDeskOutFile = Join-Path $pdfTestDir 'handover-onesheet-desktop.pdf'
+    [IO.File]::WriteAllText($pdfDeskIsoFile, "mock-desktop-iso`n", $Utf8NoBom)
+    [IO.File]::WriteAllText($pdfOpPwFile, "OpDesk(Pass)\2026!`n", $Utf8NoBom)
+    & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+        -File $autoinstallUsbScript `
+        -InstallProfile 'desktop' `
+        -OperatorUser 'oscarop' `
+        -OperatorPasswordFile $pdfOpPwFile `
+        -IsoPath $pdfDeskIsoFile `
+        -OfflineBundlePath $pdfBundleFile `
+        -Hostname 'workstation-01' `
+        -Username 'siteadmin' `
+        -PasswordFile $pdfLinuxPwFile `
+        -RenderOneSheetPdfOnly $pdfDeskOutFile | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) "create-autoinstall-usb.ps1 desktop -RenderOneSheetPdfOnly failed with exit code $LASTEXITCODE."
+    Assert-True (Test-Path -LiteralPath $pdfDeskOutFile -PathType Leaf) 'Desktop Technician Handover One-Sheet PDF was not created.'
+    $pdfDeskLatin1 = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($pdfDeskOutFile))
+    Assert-True ($pdfDeskLatin1.StartsWith("%PDF-1.4`n") -and $pdfDeskLatin1.Contains("xref`n") -and $pdfDeskLatin1.Contains("startxref`n") -and $pdfDeskLatin1.EndsWith("%%EOF`n")) 'Generated Desktop Windows One-Sheet PDF is missing valid PDF 1.4 structure.'
+    foreach ($expectedDeskPdfToken in @(
+        'Ubuntu Desktop + Local Firefox \(Standalone Workstation\)',
+        'workstation-01',
+        'oscarop',
+        'OpDesk\(Pass\)\\2026!',
+        'Local Firefox auto-trusts OSCAR TLS',
+        'NEVER written to the USB drive',
+        'FIELD DEPLOYMENT SIGN-OFF')) {
+        Assert-True ($pdfDeskLatin1.Contains($expectedDeskPdfToken)) "Generated Desktop Windows One-Sheet PDF is missing expected token: $expectedDeskPdfToken"
+    }
+
     # Verify ten-year scale hardening in compose.yaml and Windows USB backup / host-check scripts.
     $composeText = [IO.File]::ReadAllText($composeFile)
     $oscarSvcMatch = [regex]::Match($composeText, '(?ms)^  oscar:\r?\n(.*?)(?=^  postgres:\r?\n)')
@@ -2040,6 +2134,389 @@ public static class OscarLongPathTestHelper {
         $ctrlRejected = $false
         try { Assert-SafeOperatorPath "C:\safe`npath" '-Path' | Out-Null } catch { $ctrlRejected = $_.Exception.Message.Contains('control characters') }
         Assert-True $ctrlRejected 'Assert-SafeOperatorPath must reject control characters.'
+    }
+
+    # Verify Windows refresh-tls parity: static/AST checks, real CLI fail-fast,
+    # Get-ExistingTlsCertificateInfo parsing, CA-issued protection (9a-9i),
+    # unparseable cert, rollback on failure, and running vs stopped gateway.
+    Assert-True ($setupFunctions.ContainsKey('Get-ExistingTlsCertificateInfo')) 'oscar-setup.ps1 is missing Get-ExistingTlsCertificateInfo.'
+    Assert-True ($setupFunctions.ContainsKey('Invoke-RefreshTls')) 'oscar-setup.ps1 is missing Invoke-RefreshTls.'
+    Assert-True ($setupSource.Contains("'refresh-tls'") -and
+        $setupSource.Contains('.\oscar.bat refresh-tls') -and
+        $setupSource.Contains('Invoke-RefreshTls')) `
+        'oscar-setup.ps1 is missing refresh-tls parameter validation, help, or dispatch.'
+    $inspectTlsStart = $setupSource.IndexOf('function Get-ExistingTlsCertificateInfo', [StringComparison]::Ordinal)
+    $inspectTlsEnd = $setupSource.IndexOf('function Set-EnvValue', $inspectTlsStart, [StringComparison]::Ordinal)
+    Assert-True ($inspectTlsStart -ge 0 -and $inspectTlsEnd -gt $inspectTlsStart) 'Could not isolate Get-ExistingTlsCertificateInfo in oscar-setup.ps1.'
+    $inspectTlsSource = $setupSource.Substring($inspectTlsStart, $inspectTlsEnd - $inspectTlsStart)
+    foreach ($requiredInspectToken in @(
+        'CERT_PARSE=missing',
+        'CERT_PARSE=fail',
+        'CERT_PARSE=ok',
+        'ORIGIN=self-signed',
+        'ORIGIN=ca-issued',
+        'ORIGIN=unknown',
+        'KEY_MATCH=yes',
+        'MISSING_SANS=',
+        'while [ "$#" -gt 0 ]',
+        '-checkip',
+        '-checkhost',
+        ' does match certificate')) {
+        Assert-True ($inspectTlsSource.Contains($requiredInspectToken)) "Get-ExistingTlsCertificateInfo is missing expected token: $requiredInspectToken"
+    }
+
+    $batBytes = [IO.File]::ReadAllBytes((Join-Path $repoRoot 'dist\release\oscar.bat'))
+    $batText = [Text.Encoding]::ASCII.GetString($batBytes)
+    Assert-True ($batText.Contains("echo   refresh-tls`r`n")) 'oscar.bat menu is missing refresh-tls.'
+    Assert-True (-not $batText.Replace("`r`n", '').Contains("`n")) 'oscar.bat must preserve strict CRLF line endings.'
+    $deploymentDoc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\DEPLOYMENT.md'))
+    Assert-True ($deploymentDoc.Contains('| Refresh self-signed TLS SANs after IP change | `.\oscar.bat refresh-tls` |')) `
+        'DEPLOYMENT.md is missing Windows refresh-tls table parity.'
+
+    $refreshFailFastProcess = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', $setupScript, '-Command', 'refresh-tls', '-CertificatePath', 'C:\nonexistent\server.crt') -Wait -PassThru -WindowStyle Hidden
+    Assert-True ($refreshFailFastProcess.ExitCode -ne 0) 'oscar-setup.ps1 refresh-tls accepted -CertificatePath without -TlsMode import.'
+
+    & {
+        . $setupScript -Command help | Out-Null
+
+        $refreshRoot = Join-Path $temporaryRoot 'refresh-tls-fixture'
+        $refreshTlsDir = Join-Path $refreshRoot 'tls'
+        $refreshSecretsDir = Join-Path $refreshRoot 'secrets'
+        $refreshImportDir = Join-Path $refreshRoot 'import-certs'
+        New-Item -ItemType Directory -Path $refreshTlsDir, $refreshSecretsDir, $refreshImportDir -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $refreshRoot '.env.example'), "OSCAR_VERSION=4.0.3`n", $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $refreshSecretsDir 'oscar-admin-password.txt'), "admin-pw-123456`n", $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $refreshSecretsDir 'oscar-db-password.txt'), "db-pw-123456`n", $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $refreshSecretsDir 'postgres-bootstrap-password.txt'), "pg-pw-123456`n", $Utf8NoBom)
+        $importCrtFile = Join-Path $refreshImportDir 'import-ca.crt'
+        $importKeyFile = Join-Path $refreshImportDir 'import-ca.key'
+        [IO.File]::WriteAllText($importCrtFile, "IMPORTED-CA-CERT-V2`n", $Utf8NoBom)
+        [IO.File]::WriteAllText($importKeyFile, "IMPORTED-CA-KEY-V2`n", $Utf8NoBom)
+
+        $ScriptRoot = $refreshRoot
+        $NonInteractive = $true
+        $NoAutoNetworkSans = $true
+        $TlsSan = @()
+
+        $script:MockInspectLines = @()
+        $script:MockInspectCalls = 0
+        $script:LastInspectArgs = @()
+        $script:MockAclCalls = New-Object System.Collections.Generic.List[string]
+        $script:MockHostsCalls = New-Object System.Collections.Generic.List[string]
+        $script:MockComposeCalls = New-Object System.Collections.Generic.List[string]
+        $script:MockGatewayRunning = $false
+        $script:MockFailKeyPairCheck = $false
+        $script:RefreshMessages = New-Object System.Collections.Generic.List[string]
+        $script:RefreshWarnings = New-Object System.Collections.Generic.List[string]
+
+        function Reset-RefreshFixture([string]$CrtBody, [string]$KeyBody, [string]$EnvHostname = 'oscar-site.local', [string]$EnvPort = '8443') {
+            $envContent = @(
+                'OSCAR_VERSION=4.0.3',
+                'OSCAR_DEPLOYMENT_ID=11111111-2222-4333-8444-555555555555',
+                "OSCAR_HOSTNAME=$EnvHostname",
+                "OSCAR_HTTPS_PORT=$EnvPort",
+                'OSCAR_TIMEZONE=UTC',
+                'OSCAR_ARCHIVE_DIR=C:\oscar-storage\archive',
+                'OSCAR_BACKUP_MODE=disabled',
+                'OSCAR_SECRETS_DIR=./secrets',
+                'OSCAR_TLS_DIR=./tls'
+            ) -join "`n"
+            [IO.File]::WriteAllText((Join-Path $refreshRoot '.env'), "$envContent`n", $Utf8NoBom)
+            $crtPath = Join-Path $refreshTlsDir 'server.crt'
+            $keyPath = Join-Path $refreshTlsDir 'server.key'
+            if (Test-Path -LiteralPath $crtPath) { Remove-Item -LiteralPath $crtPath -Force }
+            if (Test-Path -LiteralPath $keyPath) { Remove-Item -LiteralPath $keyPath -Force }
+            [IO.File]::WriteAllText($crtPath, $CrtBody, $Utf8NoBom)
+            [IO.File]::WriteAllText($keyPath, $KeyBody, $Utf8NoBom)
+            (Get-Item -LiteralPath $crtPath).IsReadOnly = $true
+            (Get-Item -LiteralPath $keyPath).IsReadOnly = $true
+            $script:MockInspectCalls = 0
+            $script:LastInspectArgs = @()
+            $script:MockAclCalls.Clear()
+            $script:MockHostsCalls.Clear()
+            $script:MockComposeCalls.Clear()
+            $script:MockGatewayRunning = $false
+            $script:MockFailKeyPairCheck = $false
+            $script:RefreshMessages.Clear()
+            $script:RefreshWarnings.Clear()
+        }
+
+        function Assert-Administrator {}
+        function Assert-Docker {}
+        function Enable-SetupDockerFileAccess { [void]$script:MockAclCalls.Add('enable') }
+        function Protect-DeploymentFiles { [void]$script:MockAclCalls.Add('protect') }
+        function Add-LocalHostsMapping([string]$Name) { [void]$script:MockHostsCalls.Add($Name) }
+        function Write-Host {
+            param([Parameter(Position = 0)]$Object, [ConsoleColor]$ForegroundColor)
+            [void]$script:RefreshMessages.Add([string]$Object)
+        }
+        function Write-Warning([string]$Message) { [void]$script:RefreshWarnings.Add($Message) }
+        function Get-ComposeOutput([string[]]$Arguments) {
+            if ($script:MockGatewayRunning) {
+                return @('NAME                SERVICE             STATUS', 'oscar-gateway-1     gateway             Up 2 minutes (healthy)')
+            }
+            return @('NAME                SERVICE             STATUS')
+        }
+        function Invoke-Compose([string[]]$Arguments) {
+            [void]$script:MockComposeCalls.Add([string]::Join(' ', $Arguments))
+        }
+        function Get-DockerShellInputOutput([string]$InputText, [string[]]$Arguments) {
+            if ($InputText.Contains('CERT_PARSE=')) {
+                $script:MockInspectCalls++
+                $script:LastInspectArgs = @($Arguments)
+                return @($script:MockInspectLines)
+            }
+            if ($InputText.Contains('cmp -s /tmp/cert.pub /tmp/key.pub')) {
+                if ($script:MockFailKeyPairCheck) { throw 'Injected TLS key-pair mismatch failure.' }
+                return @()
+            }
+            throw "Unexpected Get-DockerShellInputOutput in refresh-tls test: $InputText"
+        }
+        function Invoke-External([string]$Program, [string[]]$Arguments) {
+            if ($Program -ceq 'docker' -and ($Arguments -contains 'req') -and ($Arguments -contains '-x509')) {
+                $subjIdx = [Array]::IndexOf($Arguments, '-subj')
+                $subjVal = if ($subjIdx -ge 0) { $Arguments[$subjIdx + 1] } else { '/CN=unknown' }
+                [IO.File]::WriteAllText((Join-Path $refreshTlsDir 'server.crt'), "GENERATED-SELF-SIGNED:$subjVal`n", $Utf8NoBom)
+                [IO.File]::WriteAllText((Join-Path $refreshTlsDir 'server.key'), "GENERATED-SELF-KEY:$subjVal`n", $Utf8NoBom)
+                return
+            }
+            if ($Program -ceq 'docker' -and ($Arguments -contains 'chmod') -and ($Arguments -contains '0444')) {
+                (Get-Item -LiteralPath (Join-Path $refreshTlsDir 'server.crt')).IsReadOnly = $true
+                (Get-Item -LiteralPath (Join-Path $refreshTlsDir 'server.key')).IsReadOnly = $true
+                return
+            }
+            throw "Unexpected Invoke-External in refresh-tls test: $Program $($Arguments -join ' ')"
+        }
+        function Get-DockerOutput([string[]]$Arguments) {
+            if ($Arguments -contains '-fingerprint') { return 'sha256 Fingerprint=AA:BB:CC:DD' }
+            if ($Arguments -contains '-checkip') {
+                $idx = [Array]::IndexOf($Arguments, '-checkip')
+                return "IP $($Arguments[$idx + 1]) does match certificate"
+            }
+            if ($Arguments -contains '-checkhost') {
+                $idx = [Array]::IndexOf($Arguments, '-checkhost')
+                return "Hostname $($Arguments[$idx + 1]) does match certificate"
+            }
+            throw "Unexpected Get-DockerOutput in refresh-tls test: $($Arguments -join ' ')"
+        }
+
+        # Unit test: Get-ExistingTlsCertificateInfo parses RFC 2253 DNs (with embedded '='), SANs, missing, and fail
+        $script:MockInspectLines = @(
+            'CERT_PARSE=ok',
+            'SUBJECT=CN=oscar-site.local,O=ORNL',
+            'ISSUER=CN=Test Site CA,O=ORNL',
+            'NOT_AFTER=Dec 31 23:59:59 2030 GMT',
+            'ORIGIN=ca-issued',
+            'EXPIRED=no',
+            'KEY_MATCH=yes',
+            'MISSING_SANS=other-host.local,10.0.0.5'
+        )
+        $parsedInfo = Get-ExistingTlsCertificateInfo $refreshTlsDir 'oscar:4.0.3' @('oscar-site.local', 'other-host.local', '10.0.0.5')
+        Assert-True ($parsedInfo.ParseOk -and $parsedInfo.Origin -ceq 'ca-issued' -and -not $parsedInfo.Expired -and $parsedInfo.KeyMatch -and
+            $parsedInfo.Subject -ceq 'CN=oscar-site.local,O=ORNL' -and $parsedInfo.Issuer -ceq 'CN=Test Site CA,O=ORNL' -and
+            $parsedInfo.NotAfter -ceq 'Dec 31 23:59:59 2030 GMT' -and
+            (($parsedInfo.MissingSans -join ',') -ceq 'other-host.local,10.0.0.5')) `
+            'Get-ExistingTlsCertificateInfo did not parse certificate metadata accurately.'
+        Assert-True ((($script:LastInspectArgs -join '|').Contains('-seu|--|oscar-site.local|other-host.local|10.0.0.5'))) `
+            'Get-ExistingTlsCertificateInfo did not pass requested SANs after sh -seu --.'
+
+        # 9a. -CertificatePath/-PrivateKeyPath without -TlsMode import fails fast without touching .env or tls/
+        Reset-RefreshFixture "CA-CERT-9A`n" "CA-KEY-9A`n"
+        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
+        $Hostname = 'other-host.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
+        $CertificatePath = $importCrtFile; $PrivateKeyPath = $importKeyFile; $SkipHostsEntry = $true
+        $rejected9a = $false
+        try { Invoke-RefreshTls } catch { $rejected9a = $_.Exception.Message.Contains('-TlsMode import') }
+        Assert-True ($rejected9a -and $script:MockInspectCalls -eq 0 -and
+            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "CA-CERT-9A`n")) `
+            '9a: -CertificatePath without -TlsMode import did not fail fast cleanly.'
+
+        # 9b. Valid CA-issued cert preserved untouched, 1 inspect call, warns on uncovered SAN, never mutates .env or calls compose
+        Reset-RefreshFixture "CA-CERT-9B`n" "CA-KEY-9B`n"
+        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
+        $Hostname = 'other-host.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
+        $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $false
+        $script:MockGatewayRunning = $true
+        $script:MockInspectLines = @(
+            'CERT_PARSE=ok', 'SUBJECT=CN=oscar-site.local', 'ISSUER=CN=Test Site CA,O=ORNL',
+            'NOT_AFTER=Dec 31 23:59:59 2030 GMT', 'ORIGIN=ca-issued', 'EXPIRED=no', 'KEY_MATCH=yes',
+            'MISSING_SANS=other-host.local'
+        )
+        Invoke-RefreshTls
+        $msg9b = $script:RefreshMessages -join "`n"
+        $warn9b = $script:RefreshWarnings -join "`n"
+        Assert-True ($script:MockInspectCalls -eq 1 -and
+            $script:MockAclCalls.Count -eq 0 -and $script:MockComposeCalls.Count -eq 0 -and $script:MockHostsCalls.Count -eq 0 -and
+            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "CA-CERT-9B`n") -and
+            $msg9b.Contains('preserving it untouched') -and
+            $msg9b.Contains('.\oscar.bat refresh-tls -Hostname other-host.local -TlsMode import') -and
+            $msg9b.Contains('-TlsMode self-signed') -and
+            $warn9b.Contains('other-host.local')) `
+            '9b: Valid CA-issued cert was not preserved cleanly with SAN warning and Windows renewal instructions.'
+
+        # 9c. RFC 5280 empty-Subject SAN-only CA-issued cert detected as ca-issued and preserved untouched
+        Reset-RefreshFixture "EMPTY-SUBJ-CA-9C`n" "EMPTY-SUBJ-KEY-9C`n"
+        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
+        $Hostname = 'another.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
+        $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $true
+        $script:MockInspectLines = @(
+            'CERT_PARSE=ok', 'SUBJECT=', 'ISSUER=CN=Test Site CA,O=ORNL',
+            'NOT_AFTER=Dec 31 23:59:59 2030 GMT', 'ORIGIN=ca-issued', 'EXPIRED=no', 'KEY_MATCH=yes', 'MISSING_SANS=another.local'
+        )
+        Invoke-RefreshTls
+        Assert-True (([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "EMPTY-SUBJ-CA-9C`n") -and
+            ($script:RefreshMessages -join "`n").Contains('CA-issued')) `
+            '9c: Empty-Subject RFC 5280 SAN-only CA-issued cert was not preserved.'
+
+        # 9d. Expired CA-issued cert fails closed without mutating .env or tls/
+        Reset-RefreshFixture "EXPIRED-CA-9D`n" "EXPIRED-KEY-9D`n"
+        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
+        $Hostname = 'another.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
+        $script:MockInspectLines = @(
+            'CERT_PARSE=ok', 'SUBJECT=CN=oscar-site.local', 'ISSUER=CN=Test Site CA,O=ORNL',
+            'NOT_AFTER=Jan  1 00:00:00 2021 GMT', 'ORIGIN=ca-issued', 'EXPIRED=yes', 'KEY_MATCH=yes', 'MISSING_SANS='
+        )
+        $err9d = ''
+        try { Invoke-RefreshTls } catch { $err9d = $_.Exception.Message }
+        Assert-True ($err9d.Contains('expired') -and $err9d.Contains('Jan  1 00:00:00 2021 GMT') -and
+            $script:MockAclCalls.Count -eq 0 -and
+            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "EXPIRED-CA-9D`n")) `
+            "9d: Expired CA-issued cert did not fail closed without mutations: $err9d"
+
+        # 9e. Valid CA-issued cert with mismatched key (and combined expired+mismatched) fails closed without mutating .env or tls/
+        Reset-RefreshFixture "MISMATCH-CA-9E`n" "WRONG-KEY-9E`n"
+        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
+        $Hostname = 'another.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
+        $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $true
+        $script:MockInspectLines = @(
+            'CERT_PARSE=ok', 'SUBJECT=CN=oscar-site.local', 'ISSUER=CN=Test Site CA,O=ORNL',
+            'NOT_AFTER=Dec 31 23:59:59 2030 GMT', 'ORIGIN=ca-issued', 'EXPIRED=no', 'KEY_MATCH=no', 'MISSING_SANS='
+        )
+        $err9e = ''
+        try { Invoke-RefreshTls } catch { $err9e = $_.Exception.Message }
+        Assert-True ($err9e.Contains('public key does not match') -and
+            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "MISMATCH-CA-9E`n")) `
+            "9e: Mismatched CA key did not fail closed without mutations: $err9e"
+
+        $script:MockInspectLines = @(
+            'CERT_PARSE=ok', 'SUBJECT=CN=oscar-site.local', 'ISSUER=CN=Test Site CA,O=ORNL',
+            'NOT_AFTER=Jan  1 00:00:00 2021 GMT', 'ORIGIN=ca-issued', 'EXPIRED=yes', 'KEY_MATCH=no', 'MISSING_SANS='
+        )
+        $err9eBoth = ''
+        try { Invoke-RefreshTls } catch { $err9eBoth = $_.Exception.Message }
+        Assert-True ($err9eBoth.Contains('expired') -and $err9eBoth.Contains('public key does not match') -and
+            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore)) `
+            "9e: Combined expired+mismatched CA cert did not name both problems: $err9eBoth"
+
+        # Unparseable cert fails closed without mutating .env or tls/
+        Reset-RefreshFixture "CORRUPT-CERT`n" "CORRUPT-KEY`n"
+        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
+        $Hostname = 'another.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
+        $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $true
+        $script:MockInspectLines = @('CERT_PARSE=fail')
+        $errUnparseable = ''
+        try { Invoke-RefreshTls } catch { $errUnparseable = $_.Exception.Message }
+        Assert-True ($errUnparseable.Contains('could not be parsed') -and
+            $script:MockAclCalls.Count -eq 0 -and
+            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "CORRUPT-CERT`n")) `
+            "Unparseable cert did not fail closed without mutations: $errUnparseable"
+
+        # 9f. Explicit -TlsMode import replaces ReadOnly CA cert/key, updates .env, uses OSCAR_HTTPS_PORT=8443
+        Reset-RefreshFixture "OLD-CA-9F`n" "OLD-KEY-9F`n" 'oscar-site.local' '8443'
+        $Hostname = 'new-import.local'; $TlsMode = 'import'; $TlsModeExplicit = $true
+        $CertificatePath = $importCrtFile; $PrivateKeyPath = $importKeyFile; $SkipHostsEntry = $true
+        $script:MockGatewayRunning = $false
+        Invoke-RefreshTls
+        Assert-True (([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "IMPORTED-CA-CERT-V2`n") -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.key')) -ceq "IMPORTED-CA-KEY-V2`n") -and
+            ((Get-ConfiguredEnvValue 'OSCAR_HOSTNAME') -ceq 'new-import.local') -and
+            ($script:MockAclCalls -join '|') -ceq 'enable|protect' -and
+            $script:MockComposeCalls.Count -eq 0 -and
+            ($script:RefreshMessages -join "`n").Contains('https://new-import.local:8443/')) `
+            '9f: Explicit -TlsMode import did not replace ReadOnly CA cert, update .env, and respect OSCAR_HTTPS_PORT.'
+
+        # 9g. Explicit -TlsMode self-signed replaces CA cert with self-signed cert and updates .env
+        Reset-RefreshFixture "OLD-CA-9G`n" "OLD-KEY-9G`n"
+        $Hostname = 'reverted-self.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $true
+        $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $true
+        Invoke-RefreshTls
+        Assert-True (([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "GENERATED-SELF-SIGNED:/CN=reverted-self.local`n") -and
+            ((Get-ConfiguredEnvValue 'OSCAR_HOSTNAME') -ceq 'reverted-self.local')) `
+            '9g: Explicit -TlsMode self-signed did not replace CA cert and update .env.'
+
+        # 9h + running gateway: Existing self-signed cert refreshes without -TlsMode, falls back to OSCAR_HOSTNAME, adds hosts entry, recreates running gateway
+        Reset-RefreshFixture "OLD-SELF-9H`n" "OLD-SELF-KEY-9H`n" 'persisted-host.local' '443'
+        $Hostname = ''; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
+        $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $false
+        $script:MockGatewayRunning = $true
+        $script:MockInspectLines = @(
+            'CERT_PARSE=ok', 'SUBJECT=CN=persisted-host.local', 'ISSUER=CN=persisted-host.local',
+            'NOT_AFTER=Dec 31 23:59:59 2030 GMT', 'ORIGIN=self-signed', 'EXPIRED=no', 'KEY_MATCH=yes', 'MISSING_SANS='
+        )
+        Invoke-RefreshTls
+        Assert-True (([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "GENERATED-SELF-SIGNED:/CN=persisted-host.local`n") -and
+            ((Get-ConfiguredEnvValue 'OSCAR_HOSTNAME') -ceq 'persisted-host.local') -and
+            ($script:MockHostsCalls -join '|') -ceq 'persisted-host.local' -and
+            $script:MockComposeCalls.Count -eq 1 -and
+            $script:MockComposeCalls[0] -ceq 'up --detach --force-recreate --no-deps --no-build --pull never --wait gateway') `
+            '9h: Existing self-signed refresh did not fall back to OSCAR_HOSTNAME, update hosts, and force-recreate running gateway.'
+
+        # Stopped gateway: self-signed refresh does NOT invoke compose up when gateway is stopped
+        Reset-RefreshFixture "OLD-SELF-STOPPED`n" "OLD-SELF-KEY-STOPPED`n" 'stopped-host.local' '443'
+        $Hostname = 'stopped-host.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
+        $SkipHostsEntry = $true; $script:MockGatewayRunning = $false
+        $script:MockInspectLines = @(
+            'CERT_PARSE=ok', 'SUBJECT=CN=stopped-host.local', 'ISSUER=CN=stopped-host.local',
+            'NOT_AFTER=Dec 31 23:59:59 2030 GMT', 'ORIGIN=self-signed', 'EXPIRED=no', 'KEY_MATCH=yes', 'MISSING_SANS='
+        )
+        Invoke-RefreshTls
+        Assert-True ($script:MockComposeCalls.Count -eq 0 -and $script:MockHostsCalls.Count -eq 0) `
+            'Stopped-gateway refresh-tls unexpectedly called compose or Add-LocalHostsMapping.'
+
+        # Rollback on failure: failure after partial ReadOnly 0444 writes restores exact previous cert/key, protects files, and leaves .env untouched
+        Reset-RefreshFixture "ORIGINAL-CERT-ROLLBACK`n" "ORIGINAL-KEY-ROLLBACK`n" 'before-fail.local' '443'
+        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
+        $Hostname = 'after-fail.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $true
+        $SkipHostsEntry = $true; $script:MockFailKeyPairCheck = $true
+        $rollbackErr = ''
+        try { Invoke-RefreshTls } catch { $rollbackErr = $_.Exception.Message }
+        Assert-True ($rollbackErr.Contains('restored previous certificate/key') -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "ORIGINAL-CERT-ROLLBACK`n") -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.key')) -ceq "ORIGINAL-KEY-ROLLBACK`n") -and
+            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
+            ($script:MockAclCalls -join '|') -ceq 'enable|protect' -and
+            $script:MockComposeCalls.Count -eq 0) `
+            "Rollback on refresh-tls failure did not restore ReadOnly cert/key and preserve .env: $rollbackErr"
+
+        # 9i. Initialize-Tls refuses to silently replace expired CA-issued cert, but regenerates expired self-signed cert
+        Reset-RefreshFixture "EXPIRED-CA-INIT-9I`n" "EXPIRED-CA-KEY-9I`n"
+        $TlsMode = 'self-signed'; $TlsModeExplicit = $false
+        $script:MockInspectLines = @(
+            'CERT_PARSE=ok', 'SUBJECT=CN=oscar-site.local', 'ISSUER=CN=Test Site CA,O=ORNL',
+            'NOT_AFTER=Jan  1 00:00:00 2021 GMT', 'ORIGIN=ca-issued', 'EXPIRED=yes', 'KEY_MATCH=yes', 'MISSING_SANS='
+        )
+        $initCaRejected = $false
+        try { Initialize-Tls 'oscar-site.local' @('oscar-site.local') } catch { $initCaRejected = $_.Exception.Message.Contains('Refusing to replace it silently') }
+        Assert-True ($initCaRejected -and ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "EXPIRED-CA-INIT-9I`n")) `
+            '9i: Initialize-Tls silently replaced an expired CA-issued certificate.'
+
+        Reset-RefreshFixture "EXPIRED-SELF-INIT-9I`n" "EXPIRED-SELF-KEY-9I`n"
+        $TlsMode = 'self-signed'; $TlsModeExplicit = $false
+        $script:MockInspectLines = @(
+            'CERT_PARSE=ok', 'SUBJECT=CN=oscar-site.local', 'ISSUER=CN=oscar-site.local',
+            'NOT_AFTER=Jan  1 00:00:00 2021 GMT', 'ORIGIN=self-signed', 'EXPIRED=yes', 'KEY_MATCH=yes', 'MISSING_SANS='
+        )
+        Initialize-Tls 'oscar-site.local' @('oscar-site.local')
+        Assert-True ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "GENERATED-SELF-SIGNED:/CN=oscar-site.local`n") `
+            '9i: Initialize-Tls did not regenerate an expired self-signed certificate.'
     }
 
     Write-Host 'OSCAR Windows PowerShell 5.1 storage safety tests passed.' -ForegroundColor Green

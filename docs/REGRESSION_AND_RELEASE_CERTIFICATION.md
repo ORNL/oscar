@@ -1,6 +1,6 @@
 # OSCAR End-to-End Regression Suite & Release Certification Guide
 
-[`ORNL/oscar-regression`](https://github.com/ORNL/oscar-regression) provides automated end-to-end functional, fault-injection, multi-pass vehicle OCR, `PARQUET_PRIMARY` storage-lifecycle, destructive backup/restore, and 24/7 UI endurance validation for OSCAR 4.0.3 test deployments.
+[`ORNL/oscar-regression`](https://github.com/ORNL/oscar-regression) provides automated end-to-end functional, fault-injection, multi-pass vehicle OCR, `PARQUET_PRIMARY` storage-lifecycle, destructive backup/restore, and 24/7 UI endurance validation for OSCAR 4.0.4 test deployments.
 
 For a captioned 1080p walkthrough, watch [Module 22 (`22-regression-suite-setup-and-certification.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/22-regression-suite-setup-and-certification.mp4) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md).
 
@@ -54,23 +54,23 @@ chmod 600 .env
 | `OPERATIONAL_VIEW_WORKFLOW` | `required` | Validates all 7 Operational Views (`east-gate`, `west-gate`, `north-gate`, `south-gate`, `pedestrian`, `entrance`, `exit`) |
 | `EVENT_UUID_WORKFLOW` | `required` *(or `auto` / `disabled`)* | Gates Event UUID search, direct links, view-scoping, and PDF/QR preservation |
 | `ALARM_TRANSFER_CAMERA_WORKFLOW` | `required` *(or `auto` / `disabled`)* | Gates deterministic `640x480` QR Version 23 camera-scan and permission recovery |
-| `VEHICLE_OCR_WORKFLOW` | `required` *(or `auto` / `disabled`)* | Gates PP-OCRv3 container/plate auto-fill (`EXPECTED_VEHICLE_OCR_CONTAINER=EGHU3972694` or `ANY`), `Compare Passes`, Linked Adjudication, and `VEHICLE_INCIDENT` reports |
+| `VEHICLE_OCR_WORKFLOW` | `required` *(or `auto` / `disabled`)* | Gates hybrid ONNX (`CenterNet` + `PP-OCRv3` / `PARSeq` + `DBNet`) container/plate auto-fill (`EXPECTED_VEHICLE_OCR_CONTAINER=EGHU3972694` or `ANY`), `Compare Passes`, Linked Adjudication, and `VEHICLE_INCIDENT` reports |
 | `SPECTROSCOPIC_WORKFLOW` | `auto` *(or `required` / `disabled`)* | Uploads local `.spe` / `.n42` files from `spectroscopic-files/`, verifying `N42 Report` and Sandia WebID |
 | `CARGO_UFF_WORKFLOW` | `auto` *(or `required` / `disabled`)* | Verifies zero UI clutter when Cargo UFF is disabled, exercises local `.uff` upload + 16-bit `uint16` TIFF/HEMD viewer controls, tests live SMBv2/v3 share connection (`CARGO_UFF_SMB_SHARE`), scanner/time-window browsing, Tier-1 UUID omnibox lookup, 1-char fuzzy OCR correlation, and zero-download adjudication staging, and restores `uff.enabled = false` in `finally` |
 | `EML_WORKFLOW` | `auto` *(or `required` / `disabled`)* | Uploads `OSCAR_EML_PLUGIN_PATH` (`.jar`) and verifies `Code 9999: EML Non-Threat` auto-adjudication |
-| `STORAGE_WORKFLOW` | `required` | Gates OSCAR 4.0.3 `PARQUET_PRIMARY`, 5-JPEG retention, atomic publisher, and schema checks |
+| `STORAGE_WORKFLOW` | `required` | Gates OSCAR 4.0.4 `PARQUET_PRIMARY`, 5-JPEG retention, atomic publisher, and schema checks |
 | `OSCAR_BACKUP_MODE` | `disabled` *(or `single`)* | Certifies fail-closed disabled backups or single-snapshot backup behavior (`STORAGE_BACKUP_WORKFLOW`) |
 | `OSCAR_SSH_TARGET` | `oscar@oscar-test.example.org` | SSH host used for the remote mutation lease, Docker resource sampling, and storage probes |
-| `OSCAR_RELEASE_DIR` | `/srv/oscar-test/oscar-4.0.0` | Canonical non-symlinked release path on `OSCAR_SSH_TARGET` |
+| `OSCAR_RELEASE_DIR` | `/srv/oscar-test/oscar-4.0.4` | Canonical non-symlinked release path on `OSCAR_SSH_TARGET` |
 | `OSCAR_STORAGE_TARGET_ACK` | `<host>\|<ssh>\|<dir>\|DISPOSABLE-STORAGE` | **Safety interlock #4:** Required before any storage probe executes |
 
 ### Rebinding After Deploying a New Release Directory
 
-Whenever you unpack and deploy a new OSCAR 4.0.3 build into a clean versioned folder, preview and apply the release rebind helper (which verifies the running container provenance over strict SSH without touching secrets):
+Whenever you unpack and deploy a new OSCAR 4.0.4 build into a clean versioned folder, preview and apply the release rebind helper (which verifies the running container provenance over strict SSH without touching secrets):
 
 ```sh
-./scripts/rebind-active-release.sh --build-label 4.0.0
-./scripts/rebind-active-release.sh --apply --build-label 4.0.0
+./scripts/rebind-active-release.sh --build-label 4.0.4
+./scripts/rebind-active-release.sh --apply --build-label 4.0.4
 ```
 
 ---
@@ -87,7 +87,7 @@ Whenever you unpack and deploy a new OSCAR 4.0.3 build into a clean versioned fo
 | **`restore-drill`** | `OSCAR_BACKUP_MODE=single STORAGE_WORKFLOW=required STORAGE_BACKUP_WORKFLOW=required npm run test:restore-drill` | Destructive isolated single-snapshot backup, database/state/archive canary mutation, streamed-WAL base-backup restore, and timeline-promotion proof (requires the 4 `OSCAR_RESTORE_*_ACK` interlocks) |
 | **`ui-endurance`** | `./scripts/run-ui-endurance.sh` | Continuous never-reloaded 24/7 Wallboard Watcher + PWA Service Worker notification + scoped/unscoped adjudication soak loop |
 
-> **Non-Negotiable Release Sign-Off Rule:** `smoke` and `--scenario` filters are fast iteration and post-upgrade sanity checks only — they **never** certify an `ORNL/oscar` release (`v3.x.y`). Every release sign-off requires an unfiltered `./scripts/run-regression.sh full` `PASS` (`0` incorrect checks, `0` runtime errors, `0` restarts, `0` OOMs) on the 50-lane Ubuntu 24.04 LTS emulator-backed portal alongside live Ubuntu 24.04 LTS + Windows 11 WSL 2 upgrade acceptance and multi-host soak verification.
+> **Non-Negotiable Release Sign-Off Rule:** `smoke` and `--scenario` filters are fast iteration and post-upgrade sanity checks only — they **never** certify an `ORNL/oscar` release (`v4.x.y`). Every release sign-off requires an unfiltered `./scripts/run-regression.sh full` `PASS` (`0` incorrect checks, `0` runtime errors, `0` restarts, `0` OOMs) on the 50-lane Ubuntu 24.04 LTS emulator-backed portal alongside live Ubuntu 24.04 LTS + Windows 11 WSL 2 upgrade acceptance and multi-host soak verification.
 
 ### Targeted Scenario Filtering (`--scenario`)
 
@@ -127,7 +127,7 @@ npm run test:full -- --scenario rpm-faults,vehicle-ocr,adjudication
 | Full | `lane-webrelay` | Arms loopback ControlByWeb WebRelay-Quad `R1–R4`, verifies `AUTO` suppression on `Code 9999` / `Code 9998`, pulses `R3`/`R4` on actionable alarms, validates `MUTED`/`PASS_THROUGH`/`MANUAL` modal controls, and confirms fail-safe `0,0,0,0` release |
 | Full | `multi-node-federation` | Registers a federated peer node with a scoped `Bearer` service token, executes cross-node Vehicle ID search + `VEHICLE_INCIDENT` export + linked adjudication, and verifies clean peer removal |
 | Full | `eml-auto-adjudication` | EML VM-250 `.jar` upload, per-lane toggle, and `Code 9999: EML Non-Threat` auto-adjudication |
-| Full | `vehicle-ocr` | Live PP-OCRv3 ISO 6346 container read, auto-fill, `Compare Passes`, Linked Adjudication, and `VEHICLE_INCIDENT` PDF |
+| Full | `vehicle-ocr` | Live hybrid ONNX ISO 6346 container read, auto-fill, `Compare Passes`, Linked Adjudication, and `VEHICLE_INCIDENT` PDF |
 | Full | `extended-occupancy` | `>= 150 s` occupancy fault (`Fault - Extended Occupancy`) and `Code 9998` gamma-only auto-adjudication |
 | Full | `adjudication-report` | Post-adjudication report verification confirming new disposition and isotope counts |
 | Full | `storage-lifecycle` | Natural `30`-min staging partition -> `5`-min delay -> ZSTD Parquet parity proof -> whole-child retirement |
@@ -235,18 +235,20 @@ Because OSCAR coordinates 9 repositories around strict 50-lane scale, `PARQUET_P
    - Any new standalone guide under `docs/*.md` must be added to **both** `into("osh-node-oscar/documentation")` and `into("documentation")` in `build.gradle`, `tools/validate-release-metadata.js`, and `tools/validate-packaged-release.js`.
 6. **Coordinate Cross-Repo CI with Identical Branch Names:**
    - Use the **exact same branch name** across `ORNL/oscar`, `ORNL/osh-addons`, `ORNL/osh-oakridge-modules`, and `ORNL/oscar-viewer` (for example `feat/my-new-sensor`) so submodule CI workflows automatically build against the matching `ORNL/oscar` composite branch.
+7. **Keep the 10-Year Operational Seeder & Golden Dataset Synchronized (`ORNL/oscar-regression/tools/ten-year-seeder`):**
+   - Any feature that adds or modifies PostgreSQL tables/columns/triggers, Parquet archive profiles, datastreams/controlstreams, `commandstatus.result` payloads, bucket files/sidecars, reports, Viewer pages/banners, host operational scripts (`oscar-storage`, `oscar-usb-backup`, `oscar-ups`), or federation endpoints **must** update `tools/ten-year-seeder` (`OscarTenYearSeeder`, `EventAndBucketsGenerator`, `expand_round2_uff_and_adj.py`, `verify-ten-year-torture.mjs`, `verify-round2-reports-and-ui.mjs`, and `run-round2-torture.sh`) and refresh the golden Btrfs baseline snapshot before release sign-off. Never create POSIX hardlinks (`Files.createLink`) in seeded state directories — use `Files.copy` / Btrfs `copy_file_range` / `FICLONE` so every seeded file has a distinct inode (`nlink = 1`) compatible with `validate-storage-archive.sh`.
 
 ---
 
 ## 7. Portable 10-Year 50-Lane Scale Torture Fixture & UPS / Bounded-Bucket Checks
 
-Beyond live 50-lane emulator certification, [`ORNL/oscar-regression/tools/ten-year-seeder`](https://github.com/ORNL/oscar-regression/tree/main/tools/ten-year-seeder) provides a reusable generator and verification harness (`verify-ten-year-torture.mjs`) that builds and tests a portable **10-year, 50-lane operational Btrfs loop fixture** with `< 2 s` copy-on-write `@baseline` snapshot rollbacks (`27/27 PASS`, `0` errors on OSCAR 4.0.3):
+Beyond live 50-lane emulator certification, [`ORNL/oscar-regression/tools/ten-year-seeder`](https://github.com/ORNL/oscar-regression/tree/main/tools/ten-year-seeder) provides a reusable generator (`OscarTenYearSeeder` + `expand_round2_uff_and_adj.py`), portable Btrfs snapshot helpers (`snapshot-10yr.sh`, `compose.ten-year.yaml`), and full Round-2 torture harness (`run-round2-torture.sh`, `verify-ten-year-torture.mjs`, `verify-round2-reports-and-ui.mjs`, `sim_50lane_rapiscan.py`) that build and certify a **10-year, 50-lane operational Btrfs fixture** with `< 2 s` copy-on-write snapshot rollbacks (**all 6 Round-2 phases 100% PASS on OSCAR 4.0.4**):
 
-- **Realistic 10-Year Scale & Operational Signatures:** `50` fixed RPM lanes (`1,067` datastreams) plus phased mobile RS-350/RadSeeker/Aspect expansions spanning 10 years (`175,361` `oscar_archive_generation` rows across `MONTHLY_EVENTS` + `RAW_TELEMETRY`, `~15M` occupancies, `~1.05M` alarms, `532,926` permanent `adjudicationControl` commands/statuses, `170k+` dailyfile manifests, `1.5M+` retained 5-JPEG media manifests, `12,000` reports, `12,000` Cargo UFF 2.0/3.0 archives over SMBv3, and `181` users), including an 18-month-offline lane (`Lane 42`), seasonal gamma drift, adjacent Cargo NII shine surges, and recurring ISO 6346 transits.
-- **Verified Year-10 Performance & Hardening Gates (`27/27 PASS`, `0` errors):**
-  - Cold-cache boot `< 25 s` (`0` `ERROR` lines across `oscar`, `postgres`, and `gateway`).
-  - 18-month-offline `resultTime=latest` (`< 150 ms`), 10-year full-span alarm & fault `/observations/count` (`< 1,000 ms`, `0` DuckDB opens), and 6-year wide `RAW_TELEMETRY` CQL + unscoped `?bbox=` spatial queries (`< 2,000 ms`).
-  - Simulated pre-v4.0.3 `summary_backfill_flags = 0` upgrade across `175k` generations (`< 15 s` via `O(N)` keyset scan) and `< 5 ms` `MATERIALIZED` transient command purge alongside `532k` permanent adjudication commands.
-  - Non-blocking asynchronous 12,000-file Cargo UFF SMBv3 indexing (`save-config` `< 2 s`, newest-first completion with `truncated: false`).
-  - **Bounded Bucket Listing & High-Cardinality Protection:** Confirms `GET /sensorhub/buckets/videos`, `/dailyfiles`, and `/ocr` without `?prefix=` fail closed with `HTTP 400` in `< 200 ms`, while `GET /sensorhub/buckets/reports` returns a bounded `1,000`-item cursor page (`X-OSCAR-Truncated: true`, `X-OSCAR-Next-Cursor`).
-  - **Native UPS Diagnostics & Host Script Verification:** Confirms `GET /sensorhub/oscar/diagnostics/ups-status` returns `HTTP 200` with `Cache-Control: no-store` and valid schema, appears in `SupportBundleHandler` ZIPs (`backend/ups-status.json` + `storage.ups`), and passes host CLI `tools/test-ups-monitoring.sh` (`simulate`, `poll`, `status`, `shutdown --dry-run`, atomic publish, and symlink rejection). See [UPS_MONITORING_GUIDE.md](UPS_MONITORING_GUIDE.md).
+- **Realistic 10-Year Scale & Operational Signatures:** `50` fixed RPM lanes (`1,067` datastreams) plus mobile `RS-350` backpack & `Kromek D5` walker detectors spanning 10 years (`175,191` `oscar_archive_generation` rows across `MONTHLY_EVENTS` + `RAW_TELEMETRY`, `9,692,902` occupancies, `580,755` alarms, `3,674,981` `oscar_event_locator` rows, `532,950` permanent `adjudicationControl` commands + `commandstatus.result` payloads, `170k+` dailyfile manifests, `563,127` retained media sets with `nlink=1` Btrfs reflinks, `120` multi-MiB ANSI N42.42 spectra, `12,000` reports, `55,000` Cargo UFF 2.0/3.0.0 archives over SMBv3, and `181` users), including an 18-month-offline lane (`Lane 42`), seasonal gamma drift, adjacent Cargo NII shine surges, and `32,085` recurring ISO 6346 `EGHU3972694` transits.
+- **Verified Round-2 Year-10 Certification Gates (All 6 Phases `1, 2, 3, 4, 5, fed` PASS, `0` errors):**
+  - **Phase 1 (`5/5 PASS`):** Sharded `55,000`-file Cargo UFF SMBv3 index completes in `66 s` (`truncated=false`); low-cap (`10,000`) test surfaces `truncated=true` API & localized UI warning banner with `0` console/page/5xx errors; full restore completes in `67 s`.
+  - **Phase 2 (`48/48` Reports + `18/18` Playwright UI PASS):** All 6 report types (`RDS_SITE`, `LANE`, `EVENT`, `ADJUDICATION`, `ADJUDICATION_DETAILS`, `VEHICLE_INCIDENT`) × `1yr`/`10yr` × `PDF`/`CSV`/`JSON`/`XLSX` pass with exact KPI parity — `532,950` 10-year adjudication detail rows stream untruncated in `13–19 s` (CSV `123 MiB`, JSON `244.5 MiB`, XLSX `49.8 MiB`) while PDF enforces the global `10,000`-row cap + warning callout; full browser UI suite passes across `/login`, `/event-log`, `/event-details`, `/national-view`, `/map`, `/health`, `/report`, `/extensions`, and Cargo UFF 16-bit X-ray canvas (`4096×1200` in `748 ms`) with `0` console/page/5xx errors.
+  - **Phase 3 (`100% PASS`):** Coordinated `oscar-storage.sh backup` (`archive_verify=50.9 s` across `525,573` archive files, `pg_basebackup=3.0 s`, `VERIFIED` + `JOURNAL_CONFIRMED`), `backup-verify`, isolated `restore` (`1,308 s`, exact `100%` PG row/timeline/query parity across `3,674,981` locators, `532,950` adjudications, and `580,755` live alarms), and 4-tick `oscar-usb-backup.sh` continual lifecycle (`Tick 0` initial, `Tick 1` quiet `32 s`, `Tick 2` pure-append 25-file delta `23 s`, `Tick 3` full sweep + `--deep` verify `PASS`).
+  - **Phase 4 (`PASS`):** `35`-minute live 50-lane Rapiscan churn (`4,426` occupancies, `439` gamma, `16` neutron, `42` tamper) + hot/cold adjudication mutations crossing two `:05`/`:35` export/compaction boundaries with **`0.00 MiB` PostgreSQL temp spill**, `392` interactive probes (`0` errors, `p50=27.1 ms`, `p95=1,663 ms < 2,500 ms`, `p99=1,758 ms`).
+  - **Phase 5 (`5/5 PASS`):** Live 50-lane mid-write `oscar-ups.sh shutdown --no-host-poweroff` (`9.0 s`, TTY `SIGTTIN`-safe), clean PostgreSQL checkpoint (`checksum_failures=0`), `0` stuck archive jobs, `oscar-storage.sh archive verify` `PASS`, `0` CRC32C dailyfile errors, and full Year-1..Year-10 verification suite `PASS`. See [UPS_MONITORING_GUIDE.md](UPS_MONITORING_GUIDE.md).
+  - **Phase `fed` (`PASS`):** Ephemeral 2-node federation (`59.0 s`) verifying `oscar_fed_` token minting, Bearer cross-node `vehicle-search`, deduplicated `VEHICLE_INCIDENT_JSON` (`distinctNodes=2`, `remoteDeduped=1`), and fail-closed `HTTP 401` immediately after token revocation.
