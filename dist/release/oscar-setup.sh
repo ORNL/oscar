@@ -29,6 +29,9 @@ case "$command_name" in
     ups)
         exec bash "$script_dir/oscar-ups.sh" "$@"
         ;;
+    host-health)
+        exec bash "$script_dir/oscar-host-health.sh" "$@"
+        ;;
     wizard|firstboot-wizard)
         exec bash "$script_dir/ubuntu/oscar-firstboot-wizard.sh" "$@"
         ;;
@@ -103,6 +106,7 @@ OSCAR deployment administration
   sudo ./oscar.sh rpm-proxy start|stop|restart|upgrade|status|logs|validate|disable
   sudo ./oscar.sh ups configure [--driver auto|nut|apcupsd|sysfs] [--target TARGET] [--min-battery-pct 20] [--min-runtime-seconds 300]
   sudo ./oscar.sh ups status|poll|shutdown|install-agent|remove-agent|simulate
+  sudo ./oscar.sh host-health snapshot|status|install|uninstall|remove
   sudo ./oscar.sh archive status|verify
   sudo ./oscar.sh archive hold list
   sudo ./oscar.sh archive hold create --store-key KEY --id-scope INT (--generation UUID | --observation ID) --reason TEXT
@@ -758,7 +762,7 @@ assert_deployment_paths_safe() {
     local directory leaf
     assert_safe_creatable_directory_path "$script_dir"
     [[ -d $script_dir && ! -L $script_dir ]] || fail "Release directory is unsafe: $script_dir"
-    for directory in "$script_dir/secrets" "$script_dir/tls" "$script_dir/ups"; do
+    for directory in "$script_dir/secrets" "$script_dir/tls" "$script_dir/ups" "$script_dir/host-health"; do
         assert_safe_creatable_directory_path "$directory"
         if [[ -e $directory || -L $directory ]]; then
             [[ -d $directory && ! -L $directory ]] || fail "Deployment directory is unsafe: $directory"
@@ -769,7 +773,7 @@ assert_deployment_paths_safe() {
         "$script_dir/secrets/backup-key.txt" "$script_dir/secrets/release-signing-pubkey.pem" \
         "$script_dir/release-signing-pubkey.pem" \
         "$script_dir/tls/server.crt" "$script_dir/tls/server.key" \
-        "$script_dir/ups/status.json"; do
+        "$script_dir/ups/status.json" "$script_dir/host-health/status.json"; do
         if [[ -e $leaf || -L $leaf ]]; then
             [[ -f $leaf && ! -L $leaf ]] || fail "Deployment credential file is unsafe: $leaf"
         fi
@@ -815,6 +819,9 @@ allow_docker_desktop_bind_mount_access() {
     chown "$SUDO_UID:$SUDO_GID" "$script_dir/secrets" "$script_dir/tls"
     if [[ -d $script_dir/ups && ! -L $script_dir/ups ]]; then
         chown "$SUDO_UID:$SUDO_GID" "$script_dir/ups"
+    fi
+    if [[ -d $script_dir/host-health && ! -L $script_dir/host-health ]]; then
+        chown "$SUDO_UID:$SUDO_GID" "$script_dir/host-health"
     fi
 }
 
@@ -1343,6 +1350,14 @@ invoke_ups_subcommand() {
     bash "$script_dir/oscar-ups.sh" "$@"
 }
 
+invoke_host_health_subcommand() {
+    if [[ ${OSCAR_STORAGE_TEST_MODE:-0} == 1 && ${OSCAR_HOST_HEALTH_TEST_ALLOW:-0} != 1 ]]; then
+        return 0
+    fi
+    [[ -f $script_dir/oscar-host-health.sh ]] || return 0
+    bash "$script_dir/oscar-host-health.sh" "$@"
+}
+
 stop_application_tier_ordered() {
     # Compose does not apply depends_on in reverse for `stop`/`restart` and a
     # multi-service stop signals every container concurrently. Keep the
@@ -1465,7 +1480,7 @@ export_host_support_bundle() {
 
     stage_dir=$(mktemp -d "${TMPDIR:-/tmp}/oscar-support-bundle.XXXXXX")
     raw_dir="$stage_dir/raw"
-    mkdir -p "$raw_dir/host" "$raw_dir/docker" "$raw_dir/logs" "$raw_dir/volume/module-logs" "$raw_dir/tls" "$raw_dir/archive" "$raw_dir/ups"
+    mkdir -p "$raw_dir/host" "$raw_dir/docker" "$raw_dir/logs" "$raw_dir/volume/module-logs" "$raw_dir/tls" "$raw_dir/archive" "$raw_dir/ups" "$raw_dir/host-health"
     cleanup_support_stage() { local rc=$?; set +e; trap '' HUP INT TERM; [[ -z ${stage_dir:-} ]] || rm -rf -- "$stage_dir"; return "$rc"; }
     trap cleanup_support_stage EXIT
     trap 'exit 129' HUP
@@ -1511,6 +1526,9 @@ export_host_support_bundle() {
     fi
     if [[ -f $script_dir/ups/status.json && ! -L $script_dir/ups/status.json && -r $script_dir/ups/status.json ]]; then
         cp "$script_dir/ups/status.json" "$raw_dir/ups/status.json" 2>/dev/null || true
+    fi
+    if [[ -f $script_dir/host-health/status.json && ! -L $script_dir/host-health/status.json && -r $script_dir/host-health/status.json ]]; then
+        cp "$script_dir/host-health/status.json" "$raw_dir/host-health/status.json" 2>/dev/null || true
     fi
 
     if [[ -r $script_dir/tls/server.crt && ! -L $script_dir/tls/server.crt ]]; then
@@ -1864,6 +1882,14 @@ if ups_status.is_file() and ups_status.stat().st_size > 0:
     except Exception:
         add_text_entry("ups/status.json", ups_status.read_text(encoding="utf-8", errors="replace"))
 
+host_health_status = raw_dir / "host-health" / "status.json"
+if host_health_status.is_file() and host_health_status.stat().st_size > 0:
+    try:
+        hh_parsed = json.loads(host_health_status.read_text(encoding="utf-8", errors="replace"))
+        entries["host-health/status.json"] = (json.dumps(redact_json(hh_parsed), indent=2) + "\n").encode("utf-8")
+    except Exception:
+        add_text_entry("host-health/status.json", host_health_status.read_text(encoding="utf-8", errors="replace"))
+
 rpm_proxy_dir = raw_dir / "rpm-proxy"
 if rpm_proxy_dir.is_dir():
     for rpf in sorted(rpm_proxy_dir.iterdir()):
@@ -1978,8 +2004,8 @@ case "$command_name" in
         if [[ $target_backup_mode == single && -z $backup_directory_value ]]; then
             fail 'Fresh single-backup mode requires --backup-dir with a safe absolute path that does not overlap the release or archive roots.'
         fi
-        mkdir -p "$script_dir/secrets" "$script_dir/tls" "$script_dir/ups"
-        chmod 0755 "$script_dir/ups"
+        mkdir -p "$script_dir/secrets" "$script_dir/tls" "$script_dir/ups" "$script_dir/host-health"
+        chmod 0755 "$script_dir/ups" "$script_dir/host-health"
         allow_docker_desktop_bind_mount_access
         set_env_value OSCAR_VERSION "$(release_version)"
         set_env_value OSCAR_HTTPS_PORT "$port_value"
@@ -2027,6 +2053,7 @@ case "$command_name" in
             [[ -f "$script_dir/oscar-sandbox.sh" ]] && bash "$script_dir/oscar-sandbox.sh" install-agent >/dev/null 2>&1 || true
             [[ -f "$script_dir/oscar-update.sh" ]] && bash "$script_dir/oscar-update.sh" install-agent >/dev/null 2>&1 || true
             invoke_ups_subcommand install-agent >/dev/null 2>&1 || true
+        invoke_host_health_subcommand install --quiet >/dev/null 2>&1 || true
         fi
         printf '\nOSCAR setup complete: https://%s:%s/sensorhub/admin\n' "$hostname_value" "$port_value"
         print_client_access_instructions
@@ -2034,7 +2061,7 @@ case "$command_name" in
     start)
         require_admin; require_supported_storage_host; require_docker; configured || fail 'Run init before starting OSCAR.'
         assert_deployment_paths_safe
-        mkdir -p "$script_dir/ups" && chmod 0755 "$script_dir/ups"
+        mkdir -p "$script_dir/ups" "$script_dir/host-health" && chmod 0755 "$script_dir/ups" "$script_dir/host-health"
         allow_docker_desktop_bind_mount_access
         assert_deployment_volume_ownership
         assert_deployment_images_available
@@ -2046,6 +2073,7 @@ case "$command_name" in
         [[ -f "$script_dir/oscar-sandbox.sh" ]] && bash "$script_dir/oscar-sandbox.sh" install-agent >/dev/null 2>&1 || true
         [[ -f "$script_dir/oscar-update.sh" ]] && bash "$script_dir/oscar-update.sh" install-agent >/dev/null 2>&1 || true
         invoke_ups_subcommand install-agent >/dev/null 2>&1 || true
+        invoke_host_health_subcommand install --quiet >/dev/null 2>&1 || true
         invoke_remote_access_subcommand sync
         ;;
     stop)
@@ -2056,7 +2084,7 @@ case "$command_name" in
     restart)
         require_admin; require_supported_storage_host; require_docker; configured || fail 'Run init before restarting OSCAR.'
         assert_deployment_paths_safe
-        mkdir -p "$script_dir/ups" && chmod 0755 "$script_dir/ups"
+        mkdir -p "$script_dir/ups" "$script_dir/host-health" && chmod 0755 "$script_dir/ups" "$script_dir/host-health"
         allow_docker_desktop_bind_mount_access
         assert_deployment_volume_ownership
         assert_deployment_images_available
@@ -2069,6 +2097,7 @@ case "$command_name" in
         [[ -f "$script_dir/oscar-sandbox.sh" ]] && bash "$script_dir/oscar-sandbox.sh" install-agent >/dev/null 2>&1 || true
         [[ -f "$script_dir/oscar-update.sh" ]] && bash "$script_dir/oscar-update.sh" install-agent >/dev/null 2>&1 || true
         invoke_ups_subcommand install-agent >/dev/null 2>&1 || true
+        invoke_host_health_subcommand install --quiet >/dev/null 2>&1 || true
         invoke_remote_access_subcommand sync
         ;;
     status)
@@ -2265,7 +2294,7 @@ case "$command_name" in
         if [[ $(configured_backup_mode) == single ]]; then
             [[ -e $script_dir/secrets/backup-key.txt ]] || write_secret "$script_dir/secrets/backup-key.txt" "$(random_password)$(random_password)"
         fi
-        mkdir -p "$script_dir/ups" && chmod 0755 "$script_dir/ups"
+        mkdir -p "$script_dir/ups" "$script_dir/host-health" && chmod 0755 "$script_dir/ups" "$script_dir/host-health"
         allow_docker_desktop_bind_mount_access
         protect_deployment_files
         sync_local_firefox_tls_policy "$(get_env_value OSCAR_HOSTNAME)" "$(get_env_value OSCAR_HTTPS_PORT)" || true
@@ -2283,6 +2312,7 @@ case "$command_name" in
         [[ -f "$script_dir/oscar-sandbox.sh" ]] && bash "$script_dir/oscar-sandbox.sh" install-agent >/dev/null 2>&1 || true
         [[ -f "$script_dir/oscar-update.sh" ]] && bash "$script_dir/oscar-update.sh" install-agent >/dev/null 2>&1 || true
         invoke_ups_subcommand install-agent >/dev/null 2>&1 || true
+        invoke_host_health_subcommand install --quiet >/dev/null 2>&1 || true
         if [[ -f $script_dir/offline-images.tar ]]; then
             invoke_remote_access_subcommand sync
         else

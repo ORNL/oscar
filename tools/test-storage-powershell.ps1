@@ -15,6 +15,8 @@ $sandboxScript = Join-Path $repoRoot 'dist\release\oscar-sandbox.ps1'
 $updateScript = Join-Path $repoRoot 'dist\release\oscar-update.ps1'
 $remoteAccessScript = Join-Path $repoRoot 'dist\release\oscar-remote-access.ps1'
 $rpmProxyScript = Join-Path $repoRoot 'dist\release\oscar-rpm-proxy.ps1'
+$upsScript = Join-Path $repoRoot 'dist\release\oscar-ups.ps1'
+$hostHealthScript = Join-Path $repoRoot 'dist\release\oscar-host-health.ps1'
 $setupScript = Join-Path $repoRoot 'dist\release\oscar-setup.ps1'
 $hostPrepScript = Join-Path $repoRoot 'dist\release\configure-windows-host.ps1'
 $verifyScript = Join-Path $repoRoot 'dist\release\verify-bundle.ps1'
@@ -23,7 +25,7 @@ $offlineBuilderScript = Join-Path $repoRoot 'tools\offline\build-offline-bundle.
 $composeFile = Join-Path $repoRoot 'dist\release\compose.yaml'
 $oscarDockerfile = Join-Path $repoRoot 'dist\release\docker\oscar\Dockerfile'
 $oscarEntrypoint = Join-Path $repoRoot 'dist\release\docker\oscar\entrypoint.sh'
-$releasePowerShellScripts = @($storageScript, $usbBackupScript, $sandboxScript, $updateScript, $remoteAccessScript, $rpmProxyScript, $setupScript, $hostPrepScript, $verifyScript, $autoinstallUsbScript, $offlineBuilderScript)
+$releasePowerShellScripts = @($storageScript, $usbBackupScript, $sandboxScript, $updateScript, $remoteAccessScript, $rpmProxyScript, $upsScript, $hostHealthScript, $setupScript, $hostPrepScript, $verifyScript, $autoinstallUsbScript, $offlineBuilderScript)
 $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ('oscar-storage-ps5-' + [Guid]::NewGuid().ToString('N'))
 $createdDockerGroup = $false
 
@@ -2315,7 +2317,7 @@ $scriptName = Split-Path -Leaf $MyInvocation.MyCommand.Path
 if ($args -contains '-FailExit') { exit 42 }
 exit 0
 '@
-        foreach ($stubName in @('oscar-usb-backup.ps1', 'oscar-remote-access.ps1', 'oscar-sandbox.ps1', 'oscar-update.ps1')) {
+        foreach ($stubName in @('oscar-usb-backup.ps1', 'oscar-remote-access.ps1', 'oscar-sandbox.ps1', 'oscar-update.ps1', 'oscar-host-health.ps1')) {
             [IO.File]::WriteAllText((Join-Path $batStage $stubName), $stubPs1Body, $utf8NoBomBat)
         }
         function Invoke-StagedBat([string]$ArgLine) {
@@ -2350,6 +2352,10 @@ exit 0
             @{ ArgLine = 'training-sandbox s1 s2 s3 s4 s5 s6 s7 s8 s9 s10'; Expected = 'oscar-sandbox.ps1|10|s1|s2|s3|s4|s5|s6|s7|s8|s9|s10'; ExitCode = 0 },
             @{ ArgLine = 'update'; Expected = 'oscar-update.ps1|0|'; ExitCode = 0 },
             @{ ArgLine = 'self-update u1 u2 u3 u4 u5 u6 u7 u8 u9 u10'; Expected = 'oscar-update.ps1|10|u1|u2|u3|u4|u5|u6|u7|u8|u9|u10'; ExitCode = 0 },
+            @{ ArgLine = 'host-health'; Expected = 'oscar-host-health.ps1|0|'; ExitCode = 0 },
+            @{ ArgLine = 'host-health status -Json'; Expected = 'oscar-host-health.ps1|2|status|-Json'; ExitCode = 0 },
+            @{ ArgLine = 'host-health h1 h2 h3 h4 h5 h6 h7 h8 h9 h10'; Expected = 'oscar-host-health.ps1|10|h1|h2|h3|h4|h5|h6|h7|h8|h9|h10'; ExitCode = 0 },
+            @{ ArgLine = 'host-health status -FailExit'; Expected = 'oscar-host-health.ps1|2|status|-FailExit'; ExitCode = 42 },
             @{ ArgLine = 'usb-backup status -FailExit'; Expected = 'oscar-usb-backup.ps1|2|status|-FailExit'; ExitCode = 42 }
         )
         foreach ($bc in $batCases) {
@@ -2706,6 +2712,107 @@ exit 0
         Initialize-Tls 'oscar-site.local' @('oscar-site.local')
         Assert-True ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "GENERATED-SELF-SIGNED:/CN=oscar-site.local`n") `
             '9i: Initialize-Tls did not regenerate an expired self-signed certificate.'
+    }
+
+    # Verify OSCAR v4.1.0 Read-Only Host Health Telemetry Agent (Windows PowerShell 5.1)
+    & {
+        $hhSourceText = [IO.File]::ReadAllText($hostHealthScript)
+        $forbiddenSock = 'docker' + '.sock'
+        Assert-True (-not $hhSourceText.Contains($forbiddenSock)) 'oscar-host-health.ps1 must never reference container daemon sockets.'
+        Assert-True (-not $hhSourceText.Contains('cmd.exe /c')) 'oscar-host-health.ps1 must never invoke cmd.exe /c.'
+
+        $hhStage = Join-Path $temporaryRoot 'host-health-stage'
+        $hhUsbRoot = Join-Path $temporaryRoot 'host-health-usb'
+        $hhSnapDir = Join-Path $hhUsbRoot 'OSCAR-Backup\snapshots\snap-20261203T013000Z'
+        New-Item -ItemType Directory -Path $hhStage, $hhSnapDir -Force | Out-Null
+        $stagedHh = Join-Path $hhStage 'oscar-host-health.ps1'
+        Copy-Item -LiteralPath $hostHealthScript -Destination $stagedHh -Force
+
+        $utf8NoBomHh = New-Object Text.UTF8Encoding($false)
+        $hhUsbCfg = Join-Path $temporaryRoot 'usb-backup-hh.json'
+        $recentIso = [DateTimeOffset]::UtcNow.AddMinutes(-30).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+        [IO.File]::WriteAllText((Join-Path $hhUsbRoot 'OSCAR-Backup\LATEST'), "snapshot_id=snap-20261203T013000Z`n", $utf8NoBomHh)
+        [IO.File]::WriteAllText((Join-Path $hhSnapDir 'epoch.json'), "{`"snapshotId`":`"snap-20261203T013000Z`",`"createdAt`":`"$recentIso`"}`n", $utf8NoBomHh)
+        $usbCfgJson = ([ordered]@{ mode = 'continual'; targetPath = $hhUsbRoot; diskNumber = -1 } | ConvertTo-Json -Compress)
+        [IO.File]::WriteAllText($hhUsbCfg, $usbCfgJson, $utf8NoBomHh)
+
+        $prevAllow = $env:OSCAR_HOST_HEALTH_ALLOW_NONROOT
+        $prevSkip = $env:OSCAR_HOST_HEALTH_SKIP_TASK
+        $prevUsb = $env:OSCAR_HOST_HEALTH_USB_BACKUP_CONFIG
+        $prevDisk = $env:OSCAR_HOST_HEALTH_DISK_PATH
+        try {
+            $env:OSCAR_HOST_HEALTH_ALLOW_NONROOT = '1'
+            $env:OSCAR_HOST_HEALTH_SKIP_TASK = '1'
+            $env:OSCAR_HOST_HEALTH_USB_BACKUP_CONFIG = $hhUsbCfg
+            $env:OSCAR_HOST_HEALTH_DISK_PATH = $hhStage
+
+            $snapProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', $stagedHh, 'snapshot', '-Quiet') -Wait -PassThru -WindowStyle Hidden
+            Assert-True ($snapProc.ExitCode -eq 0) "oscar-host-health.ps1 snapshot failed with exit code $($snapProc.ExitCode)."
+
+            $hhStatusFile = Join-Path $hhStage 'host-health\status.json'
+            Assert-True (Test-Path -LiteralPath $hhStatusFile -PathType Leaf) 'oscar-host-health.ps1 snapshot did not create host-health\status.json.'
+            $leftoverTmps = @(Get-ChildItem -LiteralPath (Join-Path $hhStage 'host-health') -Force -Filter '.status.json.tmp.*' -ErrorAction SilentlyContinue)
+            Assert-True ($leftoverTmps.Count -eq 0) 'oscar-host-health.ps1 left temporary files behind after atomic publish.'
+
+            $parsedHh = ([IO.File]::ReadAllText($hhStatusFile, $utf8NoBomHh)) | ConvertFrom-Json
+            $expectedHhKeys = @(
+                'schemaVersion', 'updatedAt', 'osFamily', 'ssdModel',
+                'nvmeWearPctUsed', 'nvmeAvailableSparePct', 'nvmeMediaErrors',
+                'nvmeUnsafeShutdowns', 'nvmeTempCMax', 'nvmeProjectedEnduranceYrs',
+                'usbBackupWearPctUsed', 'hoursSinceVerifiedBackup', 'backupEnabled',
+                'diskUsedPct', 'diskUsedBytes', 'diskTotalBytes',
+                'cpuTempCMax', 'cpuThermalThrottleCount',
+                'nicLinkSpeedMbps', 'nicRxTxErrors', 'nicRxDropped', 'nicCarrierChanges',
+                'ntpOffsetMs', 'ntpSynced'
+            )
+            $actualHhKeys = @($parsedHh.PSObject.Properties | ForEach-Object { $_.Name })
+            Assert-True ($actualHhKeys.Count -eq $expectedHhKeys.Count) "Host health snapshot expected $($expectedHhKeys.Count) keys, found $($actualHhKeys.Count)."
+            foreach ($k in $expectedHhKeys) {
+                Assert-True ($actualHhKeys -contains $k) "Host health snapshot missing required key '$k'."
+            }
+            Assert-True ([int]$parsedHh.schemaVersion -eq 1) "Expected schemaVersion=1, got $($parsedHh.schemaVersion)."
+            Assert-True ([string]$parsedHh.updatedAt -cmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$') "Invalid updatedAt: $($parsedHh.updatedAt)."
+            Assert-True (-not [string]::IsNullOrWhiteSpace([string]$parsedHh.osFamily)) 'Host health osFamily was empty.'
+            Assert-True ([bool]$parsedHh.backupEnabled -eq $true) 'Host health backupEnabled should be true for continual USB backup fixture.'
+            Assert-True ($null -ne $parsedHh.hoursSinceVerifiedBackup -and [double]$parsedHh.hoursSinceVerifiedBackup -ge 0.2 -and [double]$parsedHh.hoursSinceVerifiedBackup -le 1.0) "Unexpected hoursSinceVerifiedBackup: $($parsedHh.hoursSinceVerifiedBackup)."
+            Assert-True ([int64]$parsedHh.diskTotalBytes -gt 0 -and [int64]$parsedHh.diskUsedBytes -ge 0) 'Host health disk byte totals were not populated.'
+            Assert-True ([double]$parsedHh.diskUsedPct -ge 0.0 -and [double]$parsedHh.diskUsedPct -le 100.0) "Invalid diskUsedPct: $($parsedHh.diskUsedPct)."
+            Assert-True ($parsedHh.ntpSynced -is [bool]) 'Host health ntpSynced must be a boolean.'
+
+            $statusJsonOut = (& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $stagedHh status -Json) -join "`n"
+            Assert-True ($LASTEXITCODE -eq 0) 'oscar-host-health.ps1 status -Json failed.'
+            $statusReparsed = $statusJsonOut | ConvertFrom-Json
+            Assert-True ([int]$statusReparsed.schemaVersion -eq 1) 'status -Json output was not valid host-health JSON.'
+
+            # Verify install + uninstall -PurgeSnapshot lifecycle
+            $instProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', $stagedHh, 'install', '-Quiet') -Wait -PassThru -WindowStyle Hidden
+            Assert-True ($instProc.ExitCode -eq 0 -and (Test-Path -LiteralPath $hhStatusFile -PathType Leaf)) 'oscar-host-health.ps1 install failed.'
+
+            $uninstProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', $stagedHh, 'uninstall', '-PurgeSnapshot', '-Quiet') -Wait -PassThru -WindowStyle Hidden
+            Assert-True ($uninstProc.ExitCode -eq 0 -and -not (Test-Path -LiteralPath $hhStatusFile)) 'oscar-host-health.ps1 uninstall -PurgeSnapshot did not remove status.json.'
+
+            # Verify reparse-point / junction refusal on host-health directory
+            $hhOutside = Join-Path $temporaryRoot 'host-health-outside'
+            New-Item -ItemType Directory -Path $hhOutside -Force | Out-Null
+            Remove-Item -LiteralPath (Join-Path $hhStage 'host-health') -Recurse -Force
+            New-Item -ItemType Junction -Path (Join-Path $hhStage 'host-health') -Target $hhOutside | Out-Null
+            $juncProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', $stagedHh, 'snapshot', '-Quiet') -Wait -PassThru -WindowStyle Hidden
+            Assert-True ($juncProc.ExitCode -ne 0) 'oscar-host-health.ps1 followed a junctioned host-health directory!'
+            Assert-True (-not (Test-Path -LiteralPath (Join-Path $hhOutside 'status.json'))) 'oscar-host-health.ps1 wrote status.json through a directory junction!'
+        } finally {
+            $env:OSCAR_HOST_HEALTH_ALLOW_NONROOT = $prevAllow
+            $env:OSCAR_HOST_HEALTH_SKIP_TASK = $prevSkip
+            $env:OSCAR_HOST_HEALTH_USB_BACKUP_CONFIG = $prevUsb
+            $env:OSCAR_HOST_HEALTH_DISK_PATH = $prevDisk
+        }
     }
 
     Write-Host 'OSCAR Windows PowerShell 5.1 storage safety tests passed.' -ForegroundColor Green

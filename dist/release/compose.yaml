@@ -78,6 +78,7 @@ services:
         source: ${OSCAR_ARCHIVE_DIR:-../oscar-storage/archive}
         target: /var/lib/oscar/archive
       - ./ups:/run/oscar-ups:ro
+      - ./host-health:/run/oscar-host-health:ro
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev

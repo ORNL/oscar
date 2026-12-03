@@ -80,10 +80,11 @@ jobs:
       - name: Verify real-time 50-lane Rapiscan RPM Edge Proxy fan-out and disconnect gating
         run: python3 ./tools/test-rpm-proxy.py
 
-      - name: Verify zero-login GitHub System Update agent and standalone Autoinstall USB Creator
+      - name: Verify zero-login GitHub System Update agent, standalone Autoinstall USB Creator, and Read-Only Host Health agent
         run: |
           ./tools/test-system-update.sh
           ./tools/test-autoinstall-usb-creator.sh
+          ./tools/test-host-health.sh
 
       - name: Build and test the connected release
         run: ./build-all.sh

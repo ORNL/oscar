@@ -1,10 +1,10 @@
 # OSCAR `v4.1.0` Engineering Specification: Predictive Subsystem Health ("Check Engine Light" Diagnostics), Collapsed Exception Strip & Privacy-Preserving Fleet Reliability Export
 
-- **Status:** Planned Blueprint (`v4.1.0`) — Not Yet Implemented in `v4.0.x`
+- **Status:** Implemented Architecture Specification (`v4.1.0`)
 - **Tracking:** [Milestone `#11`](https://github.com/ORNL/oscar/milestone/11) · [`ORNL/oscar#146`](https://github.com/ORNL/oscar/issues/146) · Parent Roadmap: [`ARCHITECTURAL_ROADMAP.md`](ARCHITECTURAL_ROADMAP.md#81-planned-v410-track--predictive-subsystem-health-check-engine-light-diagnostics--collapsed-dashboard-exception-strip)
 - **Target Repositories:** `ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`, `ORNL/oscar`, `ORNL/oscar-regression`, `ORNL/oscar-video-guides`
 
-This document is the complete, implementation-ready engineering specification for OSCAR's long-term predictive maintenance and diagnostic layer. It is structured so human developers and AI coding agents can implement each phase directly without ambiguity while preserving OSCAR's non-negotiable 50-lane / 10-year performance, storage, and security invariants.
+This document is the unified cross-repository engineering specification for OSCAR's `v4.1.0` holistic predictive maintenance and diagnostic layer. It defines the exact storage shards, two-layer modular `EquipmentDiagnosticAdvisor` SPI, 18-code Diagnostic Trouble Code (DTC) catalog, read-only host telemetry snapshot contract, REST API, streaming `SUBSYSTEM_HEALTH` report formats, voluntary privacy-preserving fleet reliability export, and UI `data-testid` contracts while preserving OSCAR's non-negotiable 50-lane / 10-year performance, storage, and security invariants.
 
 ---
 
@@ -12,20 +12,24 @@ This document is the complete, implementation-ready engineering specification fo
 
 ### 1.1 Operational Problems Solved
 Point-in-time faults (RPM offline, Tamper active, Gamma High) disappear the instant a transient glitch resolves, hiding slow-burn hardware and infrastructure failures across multi-year deployments:
-1. **Radiation Portal Sensors:** PMTs or HV power supplies whose average gamma background tracks diurnal/seasonal ambient temperature, slow PMT gain aging or step shifts after service, abnormal electronic noise or stuck scalers, elevated lane nuisance-alarm rates, flapping tamper reed switches, dirty/misaligned occupancy photo-eyes causing sub-1-second ghost occupancies, missing speed radar reads, and recurring external X-ray/NII interference triggering repeated Gamma High faults.
+1. **Radiation Portal Sensors (Rapiscan/TSA Rev 4.0, Aspect Yantar, & Generic RPMs):** PMTs or HV power supplies whose gamma background tracks diurnal/seasonal ambient temperature, single-pillar/channel alignment divergence, slow PMT gain aging or post-tamper step shifts, HV arcing/voltage-divider shorts or stuck scalers, background suppression dips from vehicle queueing (`Hold-In`), neutron corona discharges and early-morning condensation oscillations, RF-induced Master-pillar simultaneous gamma+neutron alarms (red-strobe relay noise), benign rainfall (`Rn-222 -> Pb-214`) washout separation, flapping tamper switches vs. site-wide AC power loss / battery depletion, dirty/misaligned occupancy photo-eyes causing sub-1-second ghost occupancies, missing speed break-beam reads, excessive lane transit speed (`> 16 kph`), elevated nuisance gamma alarm rates (`> 3%`), and recurring external X-ray/NII interference triggering repeated Gamma High faults.
 2. **Cameras, OCR & Edge Hardware:** Intermittent RTSP streams, dead IR illuminators or dirty lenses causing nighttime luminance collapse, bumped/out-of-focus cameras causing abrupt OCR confidence drops, and flaky WebRelay gate/alarm boards.
-3. **Mobile Spectroscopic Devices (`RS-350` & `Kromek D5`):** Lengthening cold-start stabilization times, mid-shift gain-lock drops, natural `K-40` (`1461 keV`) peak calibration drift, FWHM resolution broadening, aging Li-ion battery runtime decay, RTC clock skew, and GPS antenna/fix degradation.
+3. **Mobile Spectroscopic Devices (`RS-350`, `Kromek D5`/`D3S`, & `MDS`):** Lengthening cold-start stabilization times, mid-shift gain-lock drops, natural `K-40` (`1461 keV`) peak calibration drift, FWHM resolution broadening, aging Li-ion / MDS AGM battery runtime decay and LVD cutoffs, RTC clock skew, and GPS antenna/fix degradation.
 4. **Site Network & External Integrations:** Correlated multi-lane dropouts caused by a shared Ethernet switch, fiber uplink, or power circuit (instead of spamming `N` separate RPM faults), silent NIC speed downgrades (`1000 -> 100 Mb/s`), rising packet errors, NTP clock drift, Cargo UFF SMB share latency/truncation, Zero-Trust tunnel churn, and expired/failing federated peer tokens.
-5. **Host Computer, Storage & Power Electronics:** NVMe and USB backup SSD SMART wear and projected TBW endurance exhaustion, CPU thermal throttling inside hot guard booths, archive disk days-to-85% burn-rate forecasting, stale backups, expiring TLS certificates, UPS utility brownouts and full-charge battery runtime decay, and internal PostgreSQL/Parquet/JVM/DuckDB vital signs.
+5. **Host Computer, Storage & Power Electronics:** NVMe and USB backup SSD SMART wear and projected TBW endurance exhaustion, CPU thermal throttling inside hot guard booths, archive disk days-to-85% burn-rate forecasting, stale verified backups, expiring TLS certificates, UPS utility brownouts and full-charge battery runtime decay, and internal PostgreSQL/Parquet/JVM/DuckDB vital signs.
 
 ### 1.2 Non-Negotiable 50-Lane / 10-Year Scale & Security Invariants
-Every PR in `v4.1.0` must satisfy all six invariants:
-1. **Zero Growing SQL Indexes on Observation Tables:** Never add indexes to `oscar.obs` or `osg_*`. Rollup tables hold bounded hot rings (`90` days for hourly rollups; cold rollup history retires to compact Parquet) with fixed tiny primary keys only.
-2. **Zero Interactive DuckDB Scans on UI Loads:** Loading `/`, `/health`, `/lane-view` (default `<= 90 d` trend), or `/national-view` must open **`0` DuckDB sessions** (`DuckDbResourcePolicy` 2-session cap remains exclusively for historical cold queries and background archival).
-3. **Zero `docker.sock` Exposure:** Host-level SMART, CPU thermal, NIC statistics, and NTP offset telemetry follow `v4.0.3`'s unidirectional, read-only container mount pattern (`./host-health:/run/oscar-host-health:ro`, `LinkOption.NOFOLLOW_LINKS`, `128 KiB` hard cap).
-4. **Evidence-First, Non-Definitive Copy:** Every Diagnostic Trouble Code (DTC) separates **Observed Telemetry** from **Possible Causes** and **Recommended Check**—never claiming a definitive physical fault OSCAR cannot directly measure (e.g., *"possible external X-ray/NII interference or detector electronics malfunction"*).
-5. **Zero-Clutter Default UX & Collapsed-by-Default Lane Status:** Nominal sites see zero banners or gauge clutter. On `/`, the **Lane Status** widget defaults to **collapsed (`oscar.dashboardWidgetVisibility` default)** so the **Active Alarm Table** sits immediately above the fold on 50-lane portals, while `CollapsedLaneExceptionStrip` renders live issue icons + counts right in the collapsed header bar with 1-click expand (persisted per browser).
-6. **Air-Gap Safe, Zero-Phone-Home Privacy:** The Voluntary Fleet Reliability Export is strictly administrator-initiated, offline-exportable, allowlist-serialized, and human-inspectable before saving.
+Every implementation across `v4.1.0` enforces all eight invariants:
+1. **Zero PostgreSQL Migrations & Zero Growing SQL Indexes:** Never add SQL tables or indexes to `oscar.obs` or `osg_*`. Persist bounded hourly rollups, DTC state, and service annotations inside OSCAR's own state directory using atomic monthly compressed NDJSON shards (`<stateDir>/subsystem-health/rollups/{lanes,mobile,host}/YYYY-MM.ndjson.gz`) plus atomic JSON state files (`indicators.v1.json`, `annotations.v1.json`) written via `0600` temp file + `ATOMIC_MOVE` (mirroring `UffShardIndexStore` and `DashboardAlarmReadStateStore`). Works identically across PostgreSQL, H2, Linux, Windows, Training Sandbox, and `oscar-usb-backup`.
+2. **Zero Interactive DuckDB Sessions:** Loading `/`, `/health`, `/lane-view`, `/national-view`, `/dashboards`, or generating `SUBSYSTEM_HEALTH` reports opens **`0` DuckDB sessions** (`DuckDbResourcePolicy`'s 2-session cap stays reserved exclusively for historical cold archive queries and background archival).
+3. **Bounded Memory (`O(1)` per lane/hour):** In-memory hourly accumulators use Welford's online mean/variance and streaming P2 quantile estimators (zero raw sample buffering). The hot RAM ring caches only the trailing `90` days of hourly buckets (`~12–18 MiB` for 50 lanes); older buckets stay on disk in monthly `.ndjson.gz` shards (`~20–35 MiB` per 10 years).
+4. **Zero Container Daemon Socket Exposure:** Host SMART, CPU thermal, NIC, NTP, USB backup, and disk telemetry follow OSCAR's unidirectional, read-only bind-mount pattern (`./host-health:/run/oscar-host-health:ro`, overridable via `oscar.host.health.status.path` / `OSCAR_HOST_HEALTH_STATUS_FILE`) read with `LinkOption.NOFOLLOW_LINKS`, a `128 KiB` hard byte cap, and a `15 min` staleness threshold—mirroring `UpsStatusInspector` (`./ups:/run/oscar-ups:ro`).
+5. **Evidence-First, Non-Definitive Copy:** Every DTC separates **Observed Telemetry** (`observedText`), **Possible Causes** (`possibleCauses[]`), **Recommended Checks** (`recommendedChecks[]`), **Operator Impact** (`operatorImpact`), and optional **Reachback Notes** (`reachbackNotes`)—never stating certainty for unmeasured physical causes.
+6. **Two-Layer Modular Equipment Architecture:**
+   - **Layer 1 (Universal Equipment-Agnostic Core):** Shared across all equipment families (disconnects, correlated multi-lane dropouts, diurnal/thermal oscillations, benign rainfall `Rn-222 -> Pb-214` washout suppression, baseline drift/step changes, background suppression, tamper chatter vs. site-wide AC power loss, occupancy/speed/alarm-rate anomalies, camera/OCR/WebRelay, mobile spectroscopic, host/SMART/UPS/network).
+   - **Layer 2 (`EquipmentDiagnosticAdvisor` SPI):** Pluggable per-driver/equipment knowledge packs loaded via an explicit registry + `java.util.ServiceLoader<EquipmentDiagnosticAdvisor>` so any new or third-party sensor driver can attach concise hardware-aware checks without turning OSCAR into a single-vendor CMMS.
+7. **Zero-Clutter Default UX & Collapsed-by-Default Lane Status:** Nominal sites see zero warning banners or gauge clutter. On `/`, `DEFAULT_DASHBOARD_WIDGET_VISIBILITY.laneStatus` defaults to **`false`** (collapsed), putting the **Active Alarm Table** immediately above the fold on 50-lane portals, while `CollapsedLaneExceptionStrip` renders live issue count pills (`camerasDown`, `rpmsOffline`, `tampersActive`, `activeMaintenanceCount`) inside the compact Lane Status header bar with 1-click expand (persisted per browser via `oscar.dashboardWidgetVisibility`).
+8. **Air-Gap Safe, Zero-Phone-Home Privacy:** The Voluntary Fleet Reliability Export is strictly administrator-initiated, offline-exportable, allowlist-serialized, verified by an automated PII/IP/hostname/free-text redaction gate, and previewed before saving.
 
 ---
 
@@ -34,30 +38,30 @@ Every PR in `v4.1.0` must satisfy all six invariants:
 ```mermaid
 flowchart TB
     subgraph Sources["Telemetry Sources (Zero Extra Polling)"]
-        RPM["50 Portal Lanes<br/>(Gamma, Neutron, Occ, Tamper, Speed, EML)"]
+        RPM["50 Portal Lanes<br/>(Gamma g1..g4, Neutron n1..n4, Occ, Tamper, Speed, EML)"]
         CAM["Cameras, OCR & WebRelay<br/>(RTSP, Luma, ISO Confidence, Relay Latency)"]
-        MOB["Mobile Spectroscopic Units<br/>(RS-350 / Kromek D5: Battery, Stab, K-40, FWHM, RTC, GPS)"]
-        HOST["Read-Only Host Agent<br/>(/run/oscar-host-health/status.json + /run/oscar-ups/status.json)"]
+        MOB["Mobile Spectroscopic Units<br/>(RS-350 / Kromek D5 / D3S / MDS: Battery, Stab, K-40, FWHM, RTC, GPS)"]
+        HOST["Read-Only Host Agents<br/>(/run/oscar-host-health/status.json + /run/oscar-ups/status.json)"]
         ENG["OSCAR Engine & Network<br/>(Archive Lag, PG XID, JVM Heap, SMB/Tunnel/Peer)"]
     end
 
-    subgraph Accum["In-Memory O(1) Hourly Accumulators (OSCARServiceModule)"]
+    subgraph Accum["In-Memory O(1) Hourly Accumulators (SubsystemHealthManager)"]
         A1["Per-Lane Welford + P2 Quantile Accumulator"]
         A2["Per-Mobile Session/Hour Accumulator"]
-        A3["Host/Network/Correlated-Drop Accumulator"]
+        A3["Host / Network / Correlated-Drop Accumulator"]
     end
 
-    subgraph Store["Bounded 90-Day Hot Ring + Compact Cold Parquet (~37 MiB / 10 yr)"]
-        T1["oscar_lane_hourly_health"]
-        T2["oscar_mobile_hourly_health"]
-        T3["oscar_host_hourly_health"]
-        T4["oscar_diagnostic_indicator (DTC State & Smart Re-Arm)"]
-        T5["oscar_service_annotation (Before/After Service Markers)"]
+    subgraph Store["State-Dir Shards + 90-Day RAM Ring (Zero PG Migrations, Zero DuckDB)"]
+        S1["rollups/lanes/YYYY-MM.ndjson.gz"]
+        S2["rollups/mobile/YYYY-MM.ndjson.gz"]
+        S3["rollups/host/YYYY-MM.ndjson.gz"]
+        S4["indicators.v1.json (DTC State & Smart Re-Arm)"]
+        S5["annotations.v1.json (Before/After Service Markers)"]
     end
 
-    subgraph Eval["Diagnostic Trouble Code Evaluator (5-Min + Hourly)"]
-        E1["Cross-Lane Peer-Median Normalizer"]
-        E2["Diurnal / Page-Hinkley / Fano / Flap / Correlated-Drop Rules"]
+    subgraph Eval["Two-Layer Evaluator (5-Min + Hourly)"]
+        E1["Layer 1: Peer Normalizer, Rainfall Filter & 18-Code DTC Rules"]
+        E2["Layer 2: EquipmentDiagnosticAdvisor SPI (6 Built-In + ServiceLoader)"]
         E3["Smart Re-Arming State Machine"]
     end
 
@@ -66,340 +70,412 @@ flowchart TB
         UI2["/health Check-Engine Console + Fleet Matrix Heatmap (Technicians)"]
         UI3["/lane-view Peer-Envelope & 24h Diurnal Heatmap + Service Markers"]
         UI4["/national-view Roll-Ups & /dashboards Maintenance Widget"]
-        RPT["/report Work-Order Packet (PDF/CSV/JSON)"]
+        RPT["/report Streaming SUBSYSTEM_HEALTH Packet (PDF/CSV/JSON/XLSX)"]
         EXP["Voluntary De-Identified Fleet Reliability Export (NSDD / Vendors)"]
     end
 
     RPM & CAM --> A1
     MOB --> A2
     HOST & ENG --> A3
-    A1 --> T1
-    A2 --> T2
-    A3 --> T3
-    T1 & T2 & T3 --> Eval
-    Eval --> T4
-    T1 & T2 & T3 & T4 & T5 --> Outputs
+    A1 --> S1
+    A2 --> S2
+    A3 --> S3
+    S1 & S2 & S3 --> Eval
+    Eval --> S4
+    S1 & S2 & S3 & S4 & S5 --> Outputs
 ```
 
-### 2.1 Ten-Year Storage Budget
+### 2.1 Ten-Year Storage & Memory Budget
 
-| Dataset | Granularity | Rows / Year (50 Lanes + 10 Mobile) | 90-Day Hot PG Ring | 10-Year Cold Parquet (Zstd) |
+| Artifact (`<stateDir>/subsystem-health/...`) | Granularity | Records / Year (50 Lanes + 10 Mobile) | Hot 90-Day RAM Ring | 10-Year Disk Footprint (`.ndjson.gz`) |
 | --- | --- | ---: | ---: | ---: |
-| `oscar_lane_hourly_health` | 1 row / lane / UTC hour | `438,000` | `108,000` rows (`~18 MiB`) | `~36 MiB` |
-| `oscar_mobile_hourly_health` | 1 row / active mobile / UTC hour | `~29,200` | `~7,200` rows (`~1.2 MiB`) | `~2.4 MiB` |
-| `oscar_host_hourly_health` | 1 row / host / UTC hour | `8,760` | `2,160` rows (`~0.5 MiB`) | `~0.9 MiB` |
-| `oscar_diagnostic_indicator` | 1 row / active or historical DTC | `~200–2,000` | Retained in PG (`< 2 MiB`) | Included in PG backup |
-| `oscar_service_annotation` | 1 row / logged maintenance action | `~100–500` | Retained in PG (`< 1 MiB`) | Included in PG backup |
+| `rollups/lanes/YYYY-MM.ndjson.gz` | 1 JSON line / lane / UTC hour | `438,000` | `~108,000` buckets (`~12–16 MiB`) | `~18–30 MiB` |
+| `rollups/mobile/YYYY-MM.ndjson.gz` | 1 JSON line / active mobile / UTC hour | `~29,200` | `~7,200` buckets (`~1.2 MiB`) | `~1.5–3.0 MiB` |
+| `rollups/host/YYYY-MM.ndjson.gz` | 1 JSON line / host / UTC hour | `8,760` | `2,160` buckets (`~0.5 MiB`) | `~0.8–1.5 MiB` |
+| `indicators.v1.json` | Atomic JSON snapshot of active & historical DTCs | `~200–2,000` | `< 1 MiB` | `< 1 MiB` (backed up with state dir) |
+| `annotations.v1.json` | Atomic JSON list of technician service annotations | `~100–500` | `< 0.5 MiB` | `< 0.5 MiB` (backed up with state dir) |
+
+> **Zero PostgreSQL Impact:** `0` new tables, `0` schema migrations, `0` growing SQL indexes, `0` WAL amplification, and `0` interactive DuckDB sessions across all 10 years.
 
 ---
 
-## 3. Exact Data Schemas & Read-Only Host Telemetry Contract
+## 3. Exact Storage Shards & Read-Only Host Telemetry Contract
 
-### 3.1 `oscar_lane_hourly_health` (Hot 90-Day PG Ring + Monthly Parquet Archive)
-Computed incrementally in memory using **Welford's online algorithm** (exact mean & variance in `O(1)` RAM) and **P2 streaming quantile estimators** (`p50`, `p95` in `O(1)` RAM—zero raw sample buffering).
+All persisted files under `<stateDir>/subsystem-health/` are written atomically using a sibling temp file (`0600`) followed by `Files.move(..., ATOMIC_MOVE, REPLACE_EXISTING)` with symlink rejection (`LinkOption.NOFOLLOW_LINKS`).
 
-```sql
-CREATE TABLE IF NOT EXISTS oscar.oscar_lane_hourly_health (
-    lane_uid                   TEXT NOT NULL,
-    bucket_hour_utc            TIMESTAMPTZ NOT NULL, -- truncated to UTC hour
-    sample_count               INTEGER NOT NULL DEFAULT 0,
-    -- Radiometric baseline & dispersion (background-only samples excluding active alarms)
-    gamma_bg_mean              DOUBLE PRECISION,
-    gamma_bg_p50               DOUBLE PRECISION,
-    gamma_bg_p95               DOUBLE PRECISION,
-    gamma_bg_stddev            DOUBLE PRECISION,
-    gamma_fano_ratio           DOUBLE PRECISION,     -- variance / mean (Poisson ~= 1.0)
-    neutron_bg_mean            DOUBLE PRECISION,
-    neutron_bg_stddev          DOUBLE PRECISION,
-    -- Alarm rate & EML mix
-    occupancy_count            INTEGER NOT NULL DEFAULT 0,
-    gamma_alarm_count          INTEGER NOT NULL DEFAULT 0,
-    neutron_alarm_count        INTEGER NOT NULL DEFAULT 0,
-    gamma_neutron_alarm_count  INTEGER NOT NULL DEFAULT 0,
-    eml_code_9999_count        INTEGER NOT NULL DEFAULT 0,
-    -- Switch, occupancy & speed dynamics
-    occupancy_duration_p50_s   REAL,
-    occupancy_duration_p95_s   REAL,
-    ghost_occupancy_lt_1s      INTEGER NOT NULL DEFAULT 0,
-    extended_occupancy_count   INTEGER NOT NULL DEFAULT 0,
-    speed_valid_count          INTEGER NOT NULL DEFAULT 0,
-    speed_missing_or_zero      INTEGER NOT NULL DEFAULT 0,
-    tamper_transition_count    INTEGER NOT NULL DEFAULT 0,
-    tamper_active_seconds      INTEGER NOT NULL DEFAULT 0,
-    -- Faults, connectivity, camera, OCR & WebRelay
-    gamma_high_count           INTEGER NOT NULL DEFAULT 0,
-    gamma_low_count            INTEGER NOT NULL DEFAULT 0,
-    neutron_high_count         INTEGER NOT NULL DEFAULT 0,
-    neutron_low_count          INTEGER NOT NULL DEFAULT 0,
-    rpm_disconnect_count       INTEGER NOT NULL DEFAULT 0,
-    rpm_offline_seconds        INTEGER NOT NULL DEFAULT 0,
-    camera_drop_count          INTEGER NOT NULL DEFAULT 0,
-    camera_offline_seconds     INTEGER NOT NULL DEFAULT 0,
-    rtsp_reconnect_count       INTEGER NOT NULL DEFAULT 0,
-    clip_timeout_count         INTEGER NOT NULL DEFAULT 0,
-    camera_low_luma_pct        REAL,                 -- % sampled frames below IR/dark threshold
-    ocr_attempted_count        INTEGER NOT NULL DEFAULT 0,
-    ocr_valid_iso_count        INTEGER NOT NULL DEFAULT 0,
-    ocr_confidence_p50         REAL,
-    webrelay_error_count       INTEGER NOT NULL DEFAULT 0,
-    webrelay_latency_p95_ms    INTEGER,
-    PRIMARY KEY (lane_uid, bucket_hour_utc)
-);
-```
-
-### 3.2 `oscar_mobile_hourly_health` (`RS-350` & `Kromek D5`)
-
-```sql
-CREATE TABLE IF NOT EXISTS oscar.oscar_mobile_hourly_health (
-    device_uid                   TEXT NOT NULL,
-    bucket_hour_utc              TIMESTAMPTZ NOT NULL,
-    device_model                 TEXT NOT NULL,      -- e.g. RS-350, Kromek-D5
-    firmware_version             TEXT,
-    active_seconds               INTEGER NOT NULL DEFAULT 0,
-    -- Battery & power aging
-    battery_pct_start            REAL,
-    battery_pct_end              REAL,
-    discharge_rate_pct_per_hr    REAL,               -- computed over discharging intervals only
-    estimated_full_runtime_min   INTEGER,            -- 100 / discharge_rate * 60
-    charge_cycle_count           INTEGER,
-    power_brownout_resets        INTEGER NOT NULL DEFAULT 0,
-    -- Spectroscopic stabilization, calibration & resolution
-    cold_start_count             INTEGER NOT NULL DEFAULT 0,
-    cold_start_stab_p50_sec      INTEGER,            -- boot to locked gain / valid spectrum
-    cold_start_stab_p95_sec      INTEGER,
-    stab_lock_loss_count         INTEGER NOT NULL DEFAULT 0,
-    k40_peak_channel_drift_pct   REAL,               -- % shift from nominal 1461 keV calibration
-    energy_resolution_fwhm_pct   REAL,               -- FWHM % (crystal / SiPM / PMT health)
-    detector_temp_c_mean         REAL,
-    detector_temp_c_max          REAL,
-    -- Clock & GPS integrity
-    rtc_clock_skew_max_sec       REAL,               -- |device_utc - host_utc|
-    gps_fix_loss_pct             REAL,
-    gps_hdop_p95                 REAL,
-    PRIMARY KEY (device_uid, bucket_hour_utc)
-);
-```
-
-### 3.3 `oscar_host_hourly_health` (Host, Network, SMART, UPS & Engine)
-
-```sql
-CREATE TABLE IF NOT EXISTS oscar.oscar_host_hourly_health (
-    bucket_hour_utc                TIMESTAMPTZ PRIMARY KEY,
-    -- Site network fabric & clock
-    correlated_lane_drop_bursts    INTEGER NOT NULL DEFAULT 0, -- >=3 lanes dropping within <=3s
-    correlated_drop_max_lanes      INTEGER NOT NULL DEFAULT 0,
-    nic_link_speed_mbps            INTEGER,
-    nic_rx_tx_errors_delta         BIGINT NOT NULL DEFAULT 0,
-    nic_rx_dropped_delta           BIGINT NOT NULL DEFAULT 0,
-    nic_carrier_changes_delta      INTEGER NOT NULL DEFAULT 0,
-    ntp_max_offset_ms              REAL,
-    ntp_unsynced_minutes           INTEGER NOT NULL DEFAULT 0,
-    -- External integrations
-    uff_smb_error_count            INTEGER NOT NULL DEFAULT 0,
-    uff_smb_latency_p95_ms         INTEGER,
-    uff_index_truncation_pct       REAL,
-    tunnel_reconnect_count         INTEGER NOT NULL DEFAULT 0,
-    tunnel_rtt_p95_ms              INTEGER,
-    federation_peer_error_count    INTEGER NOT NULL DEFAULT 0,
-    webid_timeout_count            INTEGER NOT NULL DEFAULT 0,
-    -- Host hardware, SMART storage & UPS power quality
-    nvme_wear_pct_used             REAL,
-    nvme_available_spare_pct       REAL,
-    nvme_media_errors              BIGINT,
-    nvme_unsafe_shutdowns          BIGINT,
-    nvme_temp_c_max                REAL,
-    nvme_projected_endurance_yrs   REAL,
-    usb_backup_wear_pct_used       REAL,
-    hours_since_verified_backup    REAL,
-    disk_used_pct                  REAL,
-    projected_days_to_85pct_disk   INTEGER,
-    cpu_temp_c_max                 REAL,
-    cpu_thermal_throttle_delta     INTEGER NOT NULL DEFAULT 0,
-    ups_on_battery_events          INTEGER NOT NULL DEFAULT 0,
-    ups_outage_seconds             INTEGER NOT NULL DEFAULT 0,
-    ups_input_voltage_min_v        REAL,
-    ups_brownout_count             INTEGER NOT NULL DEFAULT 0,
-    ups_full_charge_runtime_min    INTEGER,
-    tls_cert_days_remaining        INTEGER,
-    -- OSCAR engine vital signs
-    archive_oldest_stage_min       INTEGER,
-    archive_parity_retry_count     INTEGER NOT NULL DEFAULT 0,
-    pg_xid_headroom_pct            REAL,
-    pg_dead_tuple_ratio            REAL,
-    overlay_table_mb               REAL,
-    jvm_post_gc_heap_floor_mb      INTEGER,
-    jvm_gc_pause_p95_ms            INTEGER,
-    duckdb_wait_timeout_count      INTEGER NOT NULL DEFAULT 0
-);
-```
-
-### 3.4 `oscar_diagnostic_indicator` (Unified Check-Engine DTC State) & `oscar_service_annotation`
-
-```sql
-CREATE TABLE IF NOT EXISTS oscar.oscar_diagnostic_indicator (
-    indicator_id              UUID PRIMARY KEY,
-    dtc_code                  TEXT NOT NULL,       -- e.g. DIAG-GAMMA-DIURNAL
-    domain                    TEXT NOT NULL,       -- SENSORS | NETWORK | HOST
-    severity                  TEXT NOT NULL,       -- ADVISORY | MAINTENANCE | CRITICAL
-    subsystem_type            TEXT NOT NULL,       -- GAMMA | NEUTRON | TAMPER | OCCUPANCY | CAMERA | OCR | MOBILE | NETWORK | HOST | UPS | STORAGE
-    target_uid                TEXT NOT NULL,       -- lane_uid, device_uid, camera_uid, or 'host:local'
-    target_label              TEXT NOT NULL,       -- e.g. 'Lane07', 'RS350-Unit02', 'Host NVMe'
-    state                     TEXT NOT NULL,       -- ACTIVE | SNOOZED | DISMISSED_AT_BASELINE | RESOLVED
-    first_seen_at             TIMESTAMPTZ NOT NULL,
-    last_seen_at              TIMESTAMPTZ NOT NULL,
-    resolved_at               TIMESTAMPTZ,
-    occurrence_count          INTEGER NOT NULL DEFAULT 1,
-    window_days               INTEGER NOT NULL DEFAULT 7,
-    current_rate_metric       DOUBLE PRECISION NOT NULL,
-    observed_summary_key      TEXT NOT NULL,       -- i18n message key
-    observed_params_json      JSONB NOT NULL,      -- structured params for 4-locale rendering
-    evidence_json             JSONB NOT NULL,      -- compact timestamps / linked filter queries / peer delta
-    -- Smart Re-Arming & Operator Workflow
-    ack_action                TEXT,                -- SNOOZE_24H | SNOOZE_7D | SNOOZE_30D | DISMISS_AT_BASELINE
-    ack_by_user               TEXT,
-    ack_at                    TIMESTAMPTZ,
-    ack_until                 TIMESTAMPTZ,         -- non-null for SNOOZED
-    ack_note                  TEXT,
-    ack_baseline_rate         DOUBLE PRECISION,    -- auto-rearm when current_rate >= 2.0 * ack_baseline_rate
-    ack_severity              TEXT,                -- auto-rearm when severity escalates
-    rearm_count               INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS oscar.oscar_service_annotation (
-    annotation_id             UUID PRIMARY KEY,
-    scope_type                TEXT NOT NULL,       -- LANE | MOBILE | NETWORK | HOST
-    target_uid                TEXT NOT NULL,
-    service_time_utc          TIMESTAMPTZ NOT NULL,
-    category                  TEXT NOT NULL,       -- HARDWARE_REPLACE | CALIBRATION | CLEANING_ALIGNMENT | NETWORK_FIX | FIRMWARE_UPDATE | OTHER
-    summary                   TEXT NOT NULL,       -- short technician note (e.g. "Replaced Lane07 PMT & recalibrated HV")
-    author                    TEXT NOT NULL,
-    linked_indicator_ids      UUID[] NOT NULL DEFAULT '{}'
-);
-```
-
-### 3.5 Read-Only Host Telemetry Contract (`/run/oscar-host-health/status.json`)
-Mirrors `v4.0.3`'s hardened `./ups:/run/oscar-ups:ro` architecture (`dist/release/oscar-host-health.sh` via 5-minute `systemd` timer on Ubuntu 24.04/26.04 LTS; `dist/release/oscar-host-health.ps1` via 5-minute `SYSTEM` Scheduled Task on Windows 11):
-- **Zero `docker.sock`**, unidirectional read-only mount `./host-health:/run/oscar-host-health:ro`, atomic temp+`rename()` publish, `LinkOption.NOFOLLOW_LINKS`, `128 KiB` max read cap, `15 min` staleness threshold.
-- **Linux data sources:** `nvme smart-log -o json` / `smartctl -j` (non-blocking), `/sys/devices/system/cpu/cpu*/thermal_throttle/*`, `/sys/class/thermal/thermal_zone*`, `/sys/class/net/<iface>/statistics/*` + `speed`, `chronyc tracking` / `timedatectl show-timesync`, `df -B1`.
-- **Windows data sources:** `Get-PhysicalDisk | Get-StorageReliabilityCounter`, `Get-NetAdapterStatistics`, `w32tm /query /status`, `Get-CimInstance MSAcpi_ThermalZoneTemperature` (best-effort), `Get-Volume`.
-
----
-
-## 4. Exact Detection Algorithms & Threshold Defaults
-
-All thresholds are configurable under `OSCARServiceConfig.diagnosticsConfig` with conservative, field-tested defaults designed to keep false positives near zero:
-
-1. **Cross-Lane Peer-Median Normalization (`PeerBaselineNormalizer`):**
-   - For each UTC hour $h$, compute the site-wide median $M_h = \text{median}_{l \in \text{active}}(\mu_{l,h})$ and interquartile band $[Q_{25,h}, Q_{75,h}]$ across all online portal lanes at the site.
-   - *Small-site fallback (`< 4` active lanes):* Automatically fall back to each lane's own trailing `30–90 d` self-baseline so 1–3 lane deployments still catch step changes, thermal oscillations, and flapping without requiring sibling peers.
-2. **Diurnal Thermal Tracking (`DIAG-GAMMA-DIURNAL`):**
-   - For each 24-hour UTC day $d$ and lane $l$, compute the residual series $r_{l,h} = \mu_{l,h} - M_h$ and diurnal amplitude $A_{l,d} = \max_{h \in d}(r_{l,h}) - \min_{h \in d}(r_{l,h})$, plus the peer amplitude median $A_{\text{site},d} = \text{median}_k(\max_{h \in d}\mu_{k,h} - \min_{h \in d}\mu_{k,h})$.
-   - Trigger `MAINTENANCE` when $A_{l,d} \ge 3.0 \times \max(A_{\text{site},d}, 3.0\ \text{cps})$ for `>= 3` consecutive days (or `>= 5` of the last `7` days).
-3. **Sustained Baseline Drift / Step Change (`DIAG-GAMMA-DRIFT`, `DIAG-NEUTRON-DRIFT`):**
-   - Run a two-sided **Page-Hinkley** change-point detector on hourly peer-normalized residuals $r_{l,h}$ against the lane's rolling `30–90 d` reference median $B_l$.
-   - Trigger `ADVISORY` at `>= 15%` sustained shift over `>= 24 h`; escalate to `MAINTENANCE` at `>= 25%` or monotonic drift trending toward configured High/Low fault thresholds.
-4. **Electronic Noise / Dead Scaler (`DIAG-GAMMA-NOISE`):**
-   - Track hourly Fano factor $F_{l,h} = \sigma^2_{l,h} / \mu_{l,h}$.
-   - Trigger `MAINTENANCE` if $F_{l,h} > 3.0$ (excess non-Poisson noise/arcing) or $F_{l,h} < 0.15$ (stuck/clipped scaler) across `>= 6` hours in a rolling `24 h` window (excluding active occupancy alarms).
-5. **Repeated Gamma High (`DIAG-GAMMA-HIGH-REPEAT`):**
-   - Trigger `ADVISORY` at `>= 5` `Gamma High` faults in `7 d` (or `>= 3` in `24 h`) where `gamma_bg_mean` returns to within `5%` of nominal within 5 minutes.
-   - Compute a shift-hour clustering index (e.g., `>= 75%` occurring inside a consistent 10-hour daytime/shift band) to inform the hedged message: *"Repeated Gamma High faults (14× in 7 days, clustered 08:00–17:00) — possible external X-ray/NII interference or detector electronics malfunction; inspect fault history and adjacent scanning activity."*
-6. **Flapping Switches & Correlated Multi-Lane Dropouts (`DIAG-TAMPER-FLAP`, `DIAG-OCC-FLAP`, `DIAG-NET-CORRELATED-DROP`):**
-   - *Tamper flapping:* `>= 5` open/close transitions in `24 h` with median active dwell `< 30 s`.
-   - *Occupancy/speed flapping:* `ghost_occupancy_lt_1s >= 20` in `24 h` (and `>= 3×` lane's 30-day median) OR `speed_missing_or_zero / occupancy_count >= 0.40` across `>= 20` occupancies when the lane previously reported valid speed.
-   - *Correlated multi-lane dropout:* Whenever `>= 3` distinct lanes transition `ONLINE -> OFFLINE` within a sliding `<= 3 s` window, emit **one** `DIAG-NET-CORRELATED-DROP` incident (listing the affected lane group and exact UTC burst timestamps) and suppress redundant per-lane `DIAG-RPM-FLAP` notifications for that burst.
-7. **Camera Optics & OCR Degradation (`DIAG-CAM-OPTICS-OCR`):**
-   - Trigger on `>= 6` camera drops in `24 h`, prolonged offline `>= 15 min`, nighttime `camera_low_luma_pct >= 80%` across `>= 2` consecutive nights (dead IR/blocked lens), or `ocr_confidence_p50` dropping `>= 25%` relative to the lane's 30-day median across `>= 20` OCR attempts.
-8. **Mobile Spectroscopic Stabilization & Battery Aging (`DIAG-MOBILE-STAB-BATT`):**
-   - *Battery decay:* Fit a rolling OLS slope over `estimated_full_runtime_min` across discharging sessions; trigger `ADVISORY` when runtime falls `>= 30%` below initial baseline (or `< 480 min` / 8-hour shift), `MAINTENANCE` below `360 min`.
-   - *Stabilization & calibration:* Trigger when `cold_start_stab_p95_sec` exceeds `2×` baseline (or `> 300 s`), `stab_lock_loss_count >= 3/week`, `|k40_peak_channel_drift_pct| >= 2.0%`, `energy_resolution_fwhm_pct` degrades `>= 1.5` percentage points, or `rtc_clock_skew_max_sec > 30 s`.
-9. **Host Storage, Thermal, Backup, TLS & UPS (`DIAG-HOST-STORAGE-THERMAL`):**
-   - Trigger on `nvme_wear_pct_used >= 80%`, `nvme_available_spare_pct <= 15%`, `nvme_media_errors > 0`, `cpu_thermal_throttle_delta > 0` across `>= 3` hours/day, `projected_days_to_85pct_disk <= 30`, `hours_since_verified_backup > 48` (when backup mode is enabled), `tls_cert_days_remaining <= 30`, `ups_brownout_count >= 5/30d`, or `ups_full_charge_runtime_min` dropping `>= 30%` below baseline.
-10. **Smart Re-Arming Predicate:**
-    - A `SNOOZED` indicator returns to `ACTIVE` automatically when `now >= ack_until`.
-    - Both `SNOOZED` and `DISMISSED_AT_BASELINE` indicators **immediately re-arm to `ACTIVE`** (incrementing `rearm_count`) if:
-      - `current_rate_metric >= 2.0 * max(ack_baseline_rate, 1.0)`, OR
-      - `severityRank(current_severity) > severityRank(ack_severity)`.
-    - Distinct DTC codes on the same lane are tracked independently, so dismissing `DIAG-GAMMA-HIGH-REPEAT` on `Lane07` **never** suppresses a new `DIAG-GAMMA-DIURNAL` or `DIAG-TAMPER-FLAP` on `Lane07`.
-
----
-
-## 5. Exact REST API Contracts (`ORNL/osh-oakridge-modules`)
-
-All endpoints require an authenticated OSCAR session or Bearer Federation Token (for read-only national roll-ups), enforce `Cache-Control: no-store`, respect `?view=<scope>` operational-view filtering, and enforce RBAC (`viewer` read-only; `operator`/`admin` acknowledge & service annotations; `admin` fleet export).
-
-### 5.1 `GET /sensorhub/oscar/diagnostics/subsystems`
-Query params: `domain=ALL|SENSORS|NETWORK|HOST`, `view=<scope>`, `includeDismissed=false|true`, `windowDays=30`.
+### 3.1 Lane Hourly Rollup Shards (`rollups/lanes/YYYY-MM.ndjson.gz`)
+Computed incrementally in memory using **Welford's online algorithm** (exact mean & variance in `O(1)` RAM) and **P2 streaming quantile estimators** (`p50`, `p95` in `O(1)` RAM—zero raw sample buffering). Each gzipped NDJSON line records one lane-hour:
 
 ```json
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-02T20:00:00Z",
+  "laneUid": "urn:osh:system:lane:lane-07",
+  "laneLabel": "Lane07",
+  "equipmentFamily": "RAPISCAN_RPM",
+  "bucketHourUtc": "2026-12-02T15:00:00Z",
+  "sampleCount": 3600,
+  "gammaBgMean": 148.2,
+  "gammaBgP50": 147.8,
+  "gammaBgP95": 156.4,
+  "gammaBgStddev": 12.9,
+  "gammaFanoRatio": 1.12,
+  "gammaChannelMeans": [122.0, 168.5, 121.4, 152.1],
+  "neutronBgMean": 1.4,
+  "neutronBgStddev": 1.18,
+  "neutronChannelMeans": [0.35, 0.36, 0.34, 0.35],
+  "occupancyCount": 42,
+  "gammaAlarmCount": 1,
+  "neutronAlarmCount": 0,
+  "gammaNeutronAlarmCount": 0,
+  "emlCode9999Count": 0,
+  "occupancyDurationP50Sec": 7.4,
+  "occupancyDurationP95Sec": 18.2,
+  "ghostOccupancyLt1s": 0,
+  "extendedOccupancyCount": 0,
+  "speedModeKph": 11.0,
+  "speedValidCount": 41,
+  "speedMissingOrZero": 1,
+  "speedMissingRatio": 0.02,
+  "tamperTransitionCount": 0,
+  "tamperActiveSeconds": 0,
+  "gammaHighCount": 0,
+  "gammaLowCount": 0,
+  "neutronHighCount": 0,
+  "neutronLowCount": 0,
+  "rpmDisconnectCount": 0,
+  "rpmOfflineSeconds": 0,
+  "cameraDropCount": 0,
+  "cameraOfflineSeconds": 0,
+  "rtspReconnectCount": 0,
+  "clipTimeoutCount": 0,
+  "cameraLowLumaPct": 0.0,
+  "ocrAttemptedCount": 38,
+  "ocrValidIsoCount": 36,
+  "ocrConfidenceP50": 0.94,
+  "webrelayErrorCount": 0,
+  "webrelayLatencyP95Ms": 14
+}
+```
+
+### 3.2 Mobile Spectroscopic Rollup Shards (`rollups/mobile/YYYY-MM.ndjson.gz`)
+Captures `RS-350`, `Kromek D5`/`D3S`, and `MDS` mobile detector hourly health:
+- Identity: `deviceUid`, `label`, `deviceModel`, `firmwareVersion`, `bucketHourUtc`, `activeSeconds`.
+- Battery & power aging: `batteryPctStart`, `batteryPctEnd`, `dischargeRatePctPerHr`, `estimatedFullRuntimeMin`, `chargeCycleCount`, `powerBrownoutResets`.
+- Spectroscopic stabilization & calibration: `coldStartCount`, `coldStartStabP50Sec`, `coldStartStabP95Sec`, `stabLockLossCount`, `k40PeakDriftPct`, `energyResolutionFwhmPct`, `detectorTempCMean`, `detectorTempCMax`.
+- Clock & GPS integrity: `rtcClockSkewMaxSec`, `gpsFixLossPct`, `gpsHdopP95`.
+
+### 3.3 Host, Network, SMART, UPS & Engine Shards (`rollups/host/YYYY-MM.ndjson.gz`)
+Captures one host-level record per UTC hour:
+- Site network & clock: `correlatedLaneDropBursts`, `correlatedDropMaxLanes`, `nicLinkSpeedMbps`, `nicRxTxErrorsDelta`, `nicRxDroppedDelta`, `nicCarrierChangesDelta`, `ntpMaxOffsetMs`, `ntpUnsyncedMinutes`.
+- External integrations: `uffSmbErrorCount`, `uffSmbLatencyP95Ms`, `uffIndexTruncationPct`, `tunnelReconnectCount`, `tunnelRttP95Ms`, `federationPeerErrorCount`, `webIdTimeoutCount`.
+- Host hardware, SMART storage & UPS: `nvmeWearPctUsed`, `nvmeAvailableSparePct`, `nvmeMediaErrors`, `nvmeUnsafeShutdowns`, `nvmeTempCMax`, `nvmeProjectedEnduranceYrs`, `usbBackupWearPctUsed`, `hoursSinceVerifiedBackup`, `backupEnabled`, `diskUsedPct`, `projectedDaysTo85PctDisk`, `cpuTempCMax`, `cpuThermalThrottleDelta`, `upsOnBatteryEvents`, `upsOutageSeconds`, `upsInputVoltageMinV`, `upsBrownoutCount`, `upsFullChargeRuntimeMin`, `tlsCertDaysRemaining`.
+- Engine vital signs: `archiveOldestStageMin`, `archiveParityRetryCount`, `pgXidHeadroomPct`, `pgDeadTupleRatio`, `overlayTableMb`, `jvmPostGcHeapFloorMb`, `jvmGcPauseP95Ms`, `duckdbWaitTimeoutCount`.
+
+### 3.4 Atomic Indicator & Annotation State (`indicators.v1.json` & `annotations.v1.json`)
+- **`indicators.v1.json`:** Stores active, snoozed, dismissed-at-baseline, and resolved DTC entries (`indicatorId`, `dtcCode`, `domain`, `severity`, `subsystemType`, `targetUid`, `targetLabel`, `equipmentFamily`, `advisorId`, `state`, `firstSeenAt`, `lastSeenAt`, `resolvedAt`, `occurrenceCount`, `windowDays`, `currentRateMetric`, `observedText`, `operatorImpact`, `possibleCauses[]`, `recommendedChecks[]`, `reachbackNotes`, `referenceTags[]`, `ack` metadata with `action`, `byUser`, `at`, `until`, `note`, `baselineRate`, `ackSeverity`, `rearmCount`, plus compact `sparkline` and `recentFaultTimestamps`).
+- **`annotations.v1.json`:** Stores technician Before/After service records (`annotationId`, `scopeType`, `targetUid`, `targetLabel`, `serviceTimeUtc`, `category`, `summary`, `author`, `linkedIndicatorIds[]`).
+
+### 3.5 Read-Only Host Telemetry Contract (`/run/oscar-host-health/status.json`)
+Mirrors OSCAR's hardened `./ups:/run/oscar-ups:ro` unidirectional telemetry architecture:
+- **Linux Collector (`dist/release/oscar-host-health.sh`):** Managed via `./oscar.sh host-health snapshot|status|install|uninstall|remove`. Installs a 5-minute `systemd` oneshot service + timer (`oscar-host-health.service` / `oscar-host-health.timer`) and atomically publishes `0644` JSON into `<installDir>/host-health/status.json` (`mktemp` + `chmod 0644` + `sync` + `mv -fT`, rejecting any symlink component). Probes `nvme smart-log -o json` / `smartctl -j` (timeout-bounded, non-blocking), `oscar-usb-backup` verified snapshot age & USB drive wear, `df -B1`, `/sys/class/thermal/thermal_zone*` + `/sys/class/hwmon/hwmon*`, `/sys/devices/system/cpu/cpu*/thermal_throttle/*`, `/sys/class/net/<iface>`, `chronyc tracking` / `timedatectl show-timesync` / `ntpq`, and `/etc/os-release`.
+- **Windows Collector (`dist/release/oscar-host-health.ps1`):** Strict PowerShell 5.1 (`Set-StrictMode -Version 2.0`), managed via `.\oscar.bat host-health snapshot|status|install|uninstall|remove`. Installs a 5-minute `NT AUTHORITY\SYSTEM` Scheduled Task (`OSCAR-Host-Health-Monitor`) and atomically publishes UTF-8 (no BOM) JSON via `WriteThrough` temp file + Win32 `MoveFileEx` (refusing reparse points, zero `cmd.exe /c` shell piping). Probes `Get-PhysicalDisk | Get-StorageReliabilityCounter`, `Get-Volume`, `Get-NetAdapter` / `Get-NetAdapterStatistics`, `w32tm /query /status`, best-effort `MSAcpi_ThermalZoneTemperature`, and USB backup verified snapshot age.
+- **Container Mount & Reader Safety:** Mounted read-only into the `oscar` service as `./host-health:/run/oscar-host-health:ro` (with `/run/oscar-host-health` baked at `0555` in `dist/release/docker/oscar/Dockerfile` and `./host-health` pre-created by `oscar-setup.{sh,ps1}` on `init`/`start`/`restart`/`upgrade`). The JVM reads exclusively via `LinkOption.NOFOLLOW_LINKS` with a `128 KiB` hard byte cap and `15 min` staleness threshold—zero container daemon socket access.
+
+Exact 24-field JSON snapshot schema (`/run/oscar-host-health/status.json`):
+```json
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-03T02:00:00Z",
+  "osFamily": "Ubuntu 24.04 LTS",
+  "ssdModel": "Samsung PM9A3",
+  "nvmeWearPctUsed": 4.0,
+  "nvmeAvailableSparePct": 100.0,
+  "nvmeMediaErrors": 0,
+  "nvmeUnsafeShutdowns": 2,
+  "nvmeTempCMax": 39.0,
+  "nvmeProjectedEnduranceYrs": 12.5,
+  "usbBackupWearPctUsed": 1.0,
+  "hoursSinceVerifiedBackup": 0.4,
+  "backupEnabled": true,
+  "diskUsedPct": 28.4,
+  "diskUsedBytes": 140000000000,
+  "diskTotalBytes": 500000000000,
+  "cpuTempCMax": 52.0,
+  "cpuThermalThrottleCount": 0,
+  "nicLinkSpeedMbps": 1000,
+  "nicRxTxErrors": 0,
+  "nicRxDropped": 0,
+  "nicCarrierChanges": 0,
+  "ntpOffsetMs": 1.2,
+  "ntpSynced": true
+}
+```
+
+---
+
+## 4. Two-Layer Modular `EquipmentDiagnosticAdvisor` SPI & 18-Code DTC Catalog
+
+### 4.1 Layer 2: `EquipmentDiagnosticAdvisor` SPI
+Package: `com.botts.impl.service.oscar.diagnostics.health.advisor`
+
+```java
+public interface EquipmentDiagnosticAdvisor {
+    String advisorId();              // e.g. "rapiscan-rpm", "aspect-yantar", "mobile-spectroscopic", "camera-ocr", "host-ups", "generic-fallback"
+    String displayName();            // human-readable advisor name
+    List<String> supportedFamilies();// e.g. ["RAPISCAN_RPM", "TSA_RPM"]
+    int priority();                  // lower wins; GenericEquipmentDiagnosticAdvisor uses Integer.MAX_VALUE
+    boolean supports(EquipmentProfile profile);
+    Optional<AdvisorGuidance> advise(DiagnosticContext ctx);
+}
+```
+
+Advisors are loaded via an explicit built-in registry supplemented by `java.util.ServiceLoader<EquipmentDiagnosticAdvisor>` so external or third-party sensor drivers can register equipment-specific maintenance guidance cleanly:
+
+| Priority | Built-In Advisor | `advisorId` | Matched Families / Signatures | Hardware-Aware Check Guidance |
+| ---: | --- | --- | --- | --- |
+| `10` | `RapiscanDiagnosticAdvisor` | `rapiscan-rpm` | `rapiscan`, `tsa`, `vm-250`, `pm-700`, `tm-850`, `ts-500`, Rapiscan RPM | `Common Analysis.docx` + Rapiscan Rev 4.0 field signatures: MCA alignment (`DET-RPM-RAP-CM01` / MCA8000D) & PMT HV / post-tamper checks; `VD-580` voltage divider, `HHV-448/458`, `SCA-774` connectors & cabinet desiccant (`DET-RPM-RAP-RM01`); bottom conduit moisture sealing & `PMFX` corona-inhibiting coating; red-strobe relay draw on `SCA-775` 12V supply + Fair-Rite ferrite core / `SCA-774` dead-time board; ultrasonic/radar occupancy mounting & `Hold-In` queue controls; `LD-260` 12V backup battery (~8h runtime, LVD `< 10 VDC`, `DET-RPM-RAP-RM04`); dual IR break-beam alignment for missing speed, `> 16 kph` MDQ target (`8 kph`), `> 3%` gamma alarm `nSigma` review; adjacent X-ray/NII or `SC-770`/`SCA-774` checks. |
+| `20` | `AspectDiagnosticAdvisor` | `aspect-yantar` | `aspect`, `yantar`, `tsm` | RS-485 bus / COM-port adapter / cable shielding & latency; `PVC-01M` control panel parameters (`VAR/BCGR` discriminators), `BDS-G`/`BDN` amplitude spectra & protective grounding loop; `Yantar-1A`/`1Zh`/`2P2` occupancy sensor alignment; internal backup battery capacity (`>= 75%`). |
+| `30` | `MobileSpectroscopicDiagnosticAdvisor` | `mobile-spectroscopic` | `rs350`, `rs-350`, `kromek`, `d5`, `d3s`, `mds`, `mobile` | Li-ion pack / MDS AGM battery capacity & LVD cutoff; crystal/SiPM/PMT thermal equilibrium, gain stabilization lock & `K-40`/FWHM calibration; NTP/host clock sync & GPS antenna sky view. |
+| `40` | `CameraAndOcrDiagnosticAdvisor` | `camera-ocr` | `camera`, `ffmpeg`, `rtsp`, `ocr`, `webrelay` | IR illuminator & lens fouling/obstruction checks on nighttime luminance collapse; camera aim/focus/mount movement & lighting on OCR confidence drops; PoE switch port, cabling & WebRelay controller health. |
+| `50` | `HostAndUpsDiagnosticAdvisor` | `host-ups` | `host`, `ups`, `storage`, `network` | Shared Ethernet switch, fiber uplink, or lane power circuit triage on correlated multi-lane drops; NVMe/USB SMART wear, thermal throttling, disk burn rate, stale backups, TLS expiry, UPS brownouts & runtime decay. |
+| `MAX` | `GenericEquipmentDiagnosticAdvisor` | `generic-fallback` | Always matches (`supports == true`) | Clean, equipment-agnostic telemetry guidance for any unrecognized or third-party sensor driver. |
+
+### 4.2 Complete 18-Code DTC Catalog
+
+| DTC Code | Domain | Default Severity | SubsystemType | Trigger Summary |
+| --- | --- | --- | --- | --- |
+| `DIAG-GAMMA-DIURNAL` | `SENSORS` | `MAINTENANCE` | `GAMMA` | Peak-to-mean diurnal swing `> 20%` OR residual amplitude `>= 3x` site peer median (`>= 3` consecutive days or `>= 5/7` days), typically peaking 14:00–19:00 |
+| `DIAG-GAMMA-DRIFT` | `SENSORS` | `ADVISORY` / `MAINTENANCE` | `GAMMA` | Two-sided Page-Hinkley shift `>= 15%` (`ADVISORY`) / `>= 25%` (`MAINTENANCE`) over `>= 24h`; flags `postTamper=true` if tamper occurred within 6h prior |
+| `DIAG-GAMMA-ALIGNMENT` | `SENSORS` | `MAINTENANCE` | `GAMMA` | Single gamma detector (`g1..g4`) or pillar diverges `> 20%` from sibling channels across `>= 12h` |
+| `DIAG-GAMMA-HV-SHORT` | `SENSORS` | `CRITICAL` / `MAINTENANCE` | `GAMMA` | Bidirectional positive/negative channel spikes OR Fano factor `> 3.0` (excess arcing/noise) OR `< 0.15` (stuck/dead scaler) across `>= 6h` in 24h |
+| `DIAG-GAMMA-SUPPRESSION` | `SENSORS` | `ADVISORY` | `GAMMA` | Repeated background suppression dips (`>= 10%` below rolling median) paired with `>= 3` sub-threshold gamma alarms in 7d |
+| `DIAG-GAMMA-HIGH-REPEAT` | `SENSORS` | `ADVISORY` | `GAMMA` | `>= 5` Gamma High faults in 7d (or `>= 3` in 24h) returning within 5% of nominal within 5 min (excluding rainfall washout windows), with shift-hour clustering % |
+| `DIAG-NEUTRON-CORONA` | `SENSORS` | `MAINTENANCE` | `NEUTRON` | Single-neutron-channel spike bursts OR early-morning (~04:00–08:00) anti-phase humidity oscillation across `>= 2` days |
+| `DIAG-NEUTRON-DRIFT` | `SENSORS` | `ADVISORY` / `MAINTENANCE` | `NEUTRON` | Sustained neutron baseline shift `>= 25%` or abnormal Fano ratio across `>= 24h` |
+| `DIAG-RF-GAMMA-NEUTRON` | `SENSORS` | `MAINTENANCE` | `NEUTRON` | `>= 3` simultaneous gamma+neutron alarms in 7d where neutron elevation occurs strictly in Master pillar (`n1+n2` vs `n3+n4` ratio `>= 4x`) |
+| `DIAG-WEATHER-RAINFALL` | `SENSORS` | `ADVISORY` | `GAMMA` | Informational weather context: all gamma channels rise in concert (`>= 15%`) with ~2–4h `Pb-214` decay tail and flat neutrons (`\|delta\| < 10%`); suppresses false hardware drift/GH DTCs during event while noting secondary inspection still applies during active faults |
+| `DIAG-TAMPER-FLAP` | `SENSORS` | `ADVISORY` | `TAMPER` | Single-lane `>= 5` tamper transitions in 24h with median active dwell `< 30s` (loose switch / cabinet door chatter) |
+| `DIAG-POWER-LOSS-TAMPER` | `HOST` | `CRITICAL` | `UPS` | Simultaneous tampers across `>= 2` lanes within `<= 30s`, OR sustained tamper (`>= 1h`) followed 5–9h later by RPM comm loss |
+| `DIAG-OCC-SPEED-ANOMALY` | `SENSORS` | `ADVISORY` | `OCCUPANCY` | `ghostOccupancyLt1s >= 20/24h` (`>= 3x` baseline), missing speed ratio `>= 40%` (`>= 20` occs), modal speed `> 16 kph` (excluding `> 100 kph` window artifacts), or gamma alarm rate `> 3%` (`>= 50` occs) |
+| `DIAG-CAM-OPTICS-OCR` | `SENSORS` | `MAINTENANCE` | `CAMERA` | `>= 6` camera drops/24h, offline `>= 15m`, nighttime `lowLumaPct >= 80%` across `>= 2` nights, OCR `confidenceP50` drop `>= 25%` (`>= 20` attempts), or WebRelay error burst |
+| `DIAG-MOBILE-STAB-BATT` | `SENSORS` | `ADVISORY` / `MAINTENANCE` | `MOBILE` | Mobile battery runtime `< 480m` / `>= 30%` decay (`MAINTENANCE < 360m`), cold-start stabilization `p95 > 2x` baseline or `> 300s`, lock losses `>= 3/7d`, `\|k40DriftPct\| >= 2.0%`, `fwhmPct` degradation `>= 1.5pp`, or `rtcSkewSec > 30s` |
+| `DIAG-NET-CORRELATED-DROP` | `NETWORK` | `CRITICAL` / `MAINTENANCE` | `NETWORK` | `>= 3` lanes dropping offline within `<= 3s` (suppresses redundant per-lane flap spam), NIC speed downgrade (`1000 -> 100`), packet error bursts, NTP offset `> 500ms`, Cargo UFF SMB error/latency spikes, or tunnel/peer churn |
+| `DIAG-HOST-STORAGE-THERMAL` | `HOST` | `MAINTENANCE` / `CRITICAL` | `STORAGE` | NVMe/USB wear `>= 80%` / spare `<= 15%` / media errors `> 0`, CPU thermal throttle `>= 3h/d`, disk projected days to 85% `<= 30`, verified backup age `> 48h` (when enabled), or TLS cert `<= 30d` |
+| `DIAG-UPS-POWER-QUALITY` | `HOST` | `MAINTENANCE` / `CRITICAL` | `UPS` | UPS brownouts `>= 5/30d`, repeated on-battery outage bursts, `replaceBattery=true`, or full-charge runtime decay `>= 30%` |
+
+### 4.3 Core Detection Algorithms & Smart Re-Arming Predicate
+All thresholds live under `OSCARServiceConfig.diagnosticsConfig` with conservative, field-tested defaults:
+1. **Cross-Lane Peer-Median Normalization (`PeerBaselineNormalizer`):** Computes site-wide hourly median $M_h$ and interquartile band $[Q_{25,h}, Q_{75,h}]$ across online portal lanes; automatically falls back to each lane's own trailing `30–90 d` self-baseline (`peerMode: "SELF_BASELINE"`) on small sites (`< 4` active lanes).
+2. **Benign Rainfall Washout Filter (`DIAG-WEATHER-RAINFALL`):** Detects site-wide concerted gamma rise (`>= 15%`) with `~2–4 h` `Rn-222 -> Pb-214` decay tail and flat neutrons (`|delta| < 10%`), emitting an informational `activeWeatherNotice` and suppressing false `DIAG-GAMMA-DRIFT` / `DIAG-GAMMA-HIGH-REPEAT` hardware maintenance alerts during the precipitation window.
+3. **Diurnal Thermal Tracking, Alignment & Page-Hinkley Drift:** Separates whole-lane diurnal thermal oscillations (`DIAG-GAMMA-DIURNAL`), single-detector/pillar divergence (`DIAG-GAMMA-ALIGNMENT`), and two-sided Page-Hinkley step changes (`DIAG-GAMMA-DRIFT`, annotating `postTamper=true` when preceded within 6h by cabinet tamper).
+4. **Smart Re-Arming Predicate:**
+   - `SNOOZED` indicators automatically return to `ACTIVE` once `now >= ack.until`.
+   - Both `SNOOZED` and `DISMISSED_AT_BASELINE` indicators immediately re-arm to `ACTIVE` (incrementing `ack.rearmCount`) whenever `currentRateMetric >= 2.0 * max(ack.baselineRate, 1.0)` OR `severityRank(currentSeverity) > severityRank(ackSeverity)`.
+   - Distinct DTC codes on the same lane are tracked independently so dismissing one code never masks another.
+
+---
+
+## 5. Exact REST API & Streaming Report Contracts (`ORNL/osh-oakridge-modules`)
+
+All `/sensorhub/oscar/diagnostics/*` endpoints enforce `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Content-Type: application/json; charset=UTF-8`, `?view=<scope>` operational-view filtering, and RBAC (`viewer` read-only; `operator`/`admin` acknowledge & service annotations; `admin` fleet export).
+
+### 5.1 `GET /sensorhub/oscar/diagnostics/subsystems`
+Query params: `domain=ALL|SENSORS|NETWORK|HOST`, `view=<scope>`, `includeDismissed=false|true`, `windowDays=30` (clamped `1..365`). Auth: `hasValidInteractiveUserRole`.
+
+```json
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-03T02:00:00Z",
+  "windowDays": 30,
+  "activeWeatherNotice": null,
   "exceptionStrip": {
-    "camerasDown": 2,
+    "camerasDown": 0,
     "rpmsOffline": 0,
-    "tampersActive": 1,
-    "activeMaintenanceCount": 3,
-    "criticalMaintenanceCount": 1,
-    "mobileWarningsCount": 1,
+    "tampersActive": 0,
+    "activeMaintenanceCount": 1,
+    "criticalMaintenanceCount": 0,
+    "advisoryCount": 0,
+    "mobileWarningsCount": 0,
     "hostWarningsCount": 0,
     "affectedSummary": [
-      { "type": "CAMERA_DOWN", "targetUid": "urn:osh:system:lane:lane-04", "label": "Lane04 - Camera 0", "since": "2026-12-02T18:12:00Z" },
-      { "type": "CAMERA_DOWN", "targetUid": "urn:osh:system:lane:lane-19", "label": "Lane19 - Camera 0", "since": "2026-12-02T19:40:00Z" }
+      {
+        "type": "MAINTENANCE_DTC",
+        "targetUid": "urn:osh:system:lane:lane-07",
+        "label": "Lane07",
+        "severity": "MAINTENANCE",
+        "dtcCode": "DIAG-GAMMA-DIURNAL",
+        "since": "2026-12-02T18:12:00Z"
+      }
     ]
   },
   "fleetMatrix": {
-    "days": ["2026-11-19", "...2026-12-02"],
+    "days": ["2026-11-19", "..."],
     "rows": [
       {
         "targetUid": "urn:osh:system:lane:lane-07",
         "label": "Lane07",
         "domain": "SENSORS",
+        "equipmentFamily": "RAPISCAN_RPM",
         "dailyStates": ["OK", "OK", "ADVISORY", "MAINTENANCE"]
       }
     ]
   },
+  "correlatedOutageGroups": [
+    {
+      "groupId": "burst-2026-12-02T14:22:01Z",
+      "occurredAt": "2026-12-02T14:22:01Z",
+      "affectedLaneUids": ["urn:osh:system:lane:lane-01", "..."],
+      "affectedLaneLabels": ["Lane01", "Lane02", "Lane03"],
+      "durationSeconds": 18,
+      "summary": "3 lanes dropped offline within 2s — check shared Ethernet switch, fiber uplink, or lane power circuit."
+    }
+  ],
+  "mobileUnits": [
+    {
+      "deviceUid": "urn:osh:mobile:rs350-01",
+      "label": "RS350-Unit01",
+      "deviceModel": "RS-350",
+      "firmwareVersion": "2.4.1",
+      "status": "OK",
+      "estimatedFullRuntimeMin": 510,
+      "batteryDecayMinPer30d": -8.2,
+      "coldStartStabP50Sec": 72,
+      "coldStartStabP95Sec": 140,
+      "k40PeakDriftPct": 0.4,
+      "energyResolutionFwhmPct": 7.1,
+      "rtcClockSkewMaxSec": 1.2,
+      "gpsFixLossPct": 0.0,
+      "runtimeSparkline": [540, 532, 525, 518, 510]
+    }
+  ],
+  "hostSnapshot": {
+    "configured": true,
+    "available": true,
+    "stale": false,
+    "updatedAt": "2026-12-03T02:00:00Z",
+    "nvmeWearPctUsed": 4.0,
+    "nvmeAvailableSparePct": 100.0,
+    "nvmeMediaErrors": 0,
+    "usbBackupWearPctUsed": 1.0,
+    "hoursSinceVerifiedBackup": 0.4,
+    "diskUsedPct": 28.4,
+    "projectedDaysTo85PctDisk": 412,
+    "cpuTempCMax": 52.0,
+    "cpuThermalThrottleDelta": 0,
+    "nicLinkSpeedMbps": 1000,
+    "ntpMaxOffsetMs": 1.2,
+    "tlsCertDaysRemaining": 240,
+    "upsStatus": "ONLINE"
+  },
   "indicators": [
     {
       "indicatorId": "8f74d3d2-...",
-      "dtcCode": "DIAG-GAMMA-HIGH-REPEAT",
+      "dtcCode": "DIAG-GAMMA-DIURNAL",
       "domain": "SENSORS",
-      "severity": "ADVISORY",
+      "severity": "MAINTENANCE",
       "subsystemType": "GAMMA",
       "targetUid": "urn:osh:system:lane:lane-07",
       "targetLabel": "Lane07",
+      "equipmentFamily": "RAPISCAN_RPM",
+      "advisorId": "rapiscan-rpm",
       "state": "ACTIVE",
       "firstSeenAt": "2026-11-26T09:14:22Z",
       "lastSeenAt": "2026-12-02T15:41:08Z",
-      "occurrenceCount": 14,
+      "resolvedAt": null,
+      "occurrenceCount": 6,
       "windowDays": 7,
-      "observedText": "14 Gamma High faults in 7 days (86% between 08:00–17:00), returning to nominal background within 2 min.",
+      "currentRateMetric": 3.4,
+      "observedText": "Gamma background diurnal amplitude is 34% of mean (3.4x site median) over 6 of the last 7 days, peaking 15:00–17:00.",
+      "operatorImpact": "Detector sensitivity varies with afternoon temperature; screening remains active unless a Gamma High fault occurs.",
       "possibleCauses": [
-        "Possible external X-ray / NII cargo scanner interference",
-        "Possible gamma detector electronics or HV board malfunction"
+        "Possible photomultiplier tube (PMT) high-voltage thermal gain sensitivity",
+        "Possible cabinet thermal insulation or ventilation degradation"
       ],
-      "recommendedAction": "Review linked fault timestamps against adjacent NII scan logs; inspect detector HV/cabling if faults occur outside X-ray hours.",
-      "operatorImpact": "Brief Gamma High fault interrupts screening during spikes; normal baseline resumes immediately.",
+      "recommendedChecks": [
+        "Perform an MCA electronic alignment (e.g., MCA8000D / DET-RPM-RAP-CM01) on the affected gamma detector(s) during the next service visit.",
+        "Verify cabinet ventilation and sun-shielding; review whether the Gamma High fault threshold needs temporary margin."
+      ],
+      "reachbackNotes": "Detector g2 (38% swing) and g4 (29% swing) show asymmetric thermal tracking compared to site peer median.",
+      "referenceTags": ["DET-RPM-RAP-CM01", "MCA-ALIGNMENT"],
+      "ack": {
+        "action": null,
+        "byUser": null,
+        "at": null,
+        "until": null,
+        "note": null,
+        "baselineRate": null,
+        "rearmCount": 0
+      },
       "sparkline": {
-        "laneValues": [121.2, 122.0, 120.8],
+        "timestamps": ["2026-11-26T00:00:00Z", "..."],
+        "laneValues": [121.2, 148.0, 120.8],
         "siteMedianValues": [120.5, 121.1, 120.2]
       },
-      "recentFaultTimestamps": ["2026-12-02T15:41:08Z", "2026-12-02T11:22:41Z"],
+      "recentFaultTimestamps": ["2026-12-02T15:41:08Z"],
       "drilldownLinks": {
         "laneView": "/lane-view?name=Lane07",
         "eventLog": "/event-log?lane=Lane07&status=Fault"
       }
     }
+  ],
+  "serviceAnnotations": [
+    {
+      "annotationId": "2e91c4a0-...",
+      "scopeType": "LANE",
+      "targetUid": "urn:osh:system:lane:lane-07",
+      "targetLabel": "Lane07",
+      "serviceTimeUtc": "2026-12-01T14:00:00Z",
+      "category": "CALIBRATION",
+      "summary": "Aligned Lane07 g2/g4 via MCA8000D",
+      "author": "admin",
+      "linkedIndicatorIds": []
+    }
+  ],
+  "advisors": [
+    {
+      "advisorId": "rapiscan-rpm",
+      "displayName": "Rapiscan / TSA RPM Advisor",
+      "supportedFamilies": ["RAPISCAN_RPM", "TSA_RPM"]
+    }
   ]
 }
 ```
 
-### 5.2 Trend, Acknowledgement & Service Annotation Endpoints
-- `GET /sensorhub/oscar/diagnostics/lanes/{laneUid}/trends?days=30` — returns hourly `laneSeries`, `sitePeerRibbon` (`p25`/`p50`/`p75`), `diurnalMatrix` (`24 × days` delta grid), `faultBarcodeTicks[]`, and `serviceAnnotations[]`.
-- `GET /sensorhub/oscar/diagnostics/mobile/{deviceUid}/trends?days=90` — returns `batteryRuntimeSeries`, `stabilizationHistogram`, `k40AndFwhmSeries`, `rtcSkewSeries`, and `serviceAnnotations[]`.
-- `GET /sensorhub/oscar/diagnostics/host/trends?days=30` — returns `smartWearSeries`, `cpuThermalSeries`, `upsPowerQualitySeries`, `diskForecast`, `correlatedOutageBursts[]`, and `engineVitalSeries`.
-- `POST /sensorhub/oscar/diagnostics/subsystems/{indicatorId}/acknowledge` — `{ "action": "SNOOZE_7D" | "DISMISS_AT_BASELINE" | "RESOLVE", "note": "...", "createServiceAnnotation": true, "serviceCategory": "CALIBRATION" }`.
-- `POST /sensorhub/oscar/diagnostics/service-annotations` — logs a Before/After maintenance marker directly on any lane, mobile unit, network element, or host.
+### 5.2 `GET /sensorhub/oscar/diagnostics/national-summary`
+Auth: `hasAnyRole(..., ROLES_ANY_OSCAR_USER)` (allows both interactive users and federated `svc-fed-*` read tokens so `/national-view` rolls up remote sites without transferring raw telemetry):
+```json
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-03T02:00:00Z",
+  "activeMaintenanceCount": 2,
+  "criticalMaintenanceCount": 0,
+  "advisoryCount": 1,
+  "offlineSubsystemsCount": 1,
+  "camerasDown": 1,
+  "rpmsOffline": 0,
+  "tampersActive": 0,
+  "mobileWarningsCount": 0,
+  "hostWarningsCount": 0,
+  "topDtcCodes": ["DIAG-GAMMA-DIURNAL", "DIAG-CAM-OPTICS-OCR"]
+}
+```
+
+### 5.3 Trend, Acknowledgement & Service Annotation Endpoints
+- `GET /sensorhub/oscar/diagnostics/lanes/{laneUid}/trends?days=30` (`days` clamped `1..365`) — returns `laneUid`, `laneLabel`, `equipmentFamily`, `peerMode` (`SITE_MEDIAN|SELF_BASELINE`), `laneSeries[]` (including `gammaChannelMeans`, `neutronChannelMeans`, `speedModeKph`, `speedMissingRatio`), `sitePeerRibbon[]` (`p25`/`p50`/`p75`), `diurnalMatrix` (`dates`, `hoursUtc`, `deltaPctGrid`), `faultBarcodeTicks[]`, `serviceAnnotations[]`, and `indicators[]`.
+- `GET /sensorhub/oscar/diagnostics/mobile/{deviceUid}/trends?days=90` — returns `batteryRuntimeSeries[]`, `stabilizationSeries[]`, `k40AndFwhmSeries[]`, `rtcSkewSeries[]`, `serviceAnnotations[]`, and `indicators[]`.
+- `GET /sensorhub/oscar/diagnostics/host/trends?days=30` — returns `smartWearSeries[]`, `cpuThermalSeries[]`, `upsPowerQualitySeries[]`, `diskForecast`, `correlatedOutageBursts[]`, `engineVitalSeries[]`, `serviceAnnotations[]`, and `indicators[]`.
+- `POST /sensorhub/oscar/diagnostics/subsystems/{indicatorId}/acknowledge` (Auth: `isOperatorOrAdmin`, body capped `<= 64 KiB`) — accepts `{ "action": "SNOOZE_24H|SNOOZE_7D|SNOOZE_30D|DISMISS_AT_BASELINE|RESOLVE|REOPEN", "note": "...", "createServiceAnnotation": true, "serviceCategory": "CALIBRATION" }`; returns updated `indicator` (and `serviceAnnotation` if created).
+- `POST /sensorhub/oscar/diagnostics/service-annotations` (Auth: `isOperatorOrAdmin`) — logs a Before/After maintenance marker (`scopeType`: `LANE|MOBILE|NETWORK|HOST`, `category`: `HARDWARE_REPLACE|CALIBRATION|CLEANING_ALIGNMENT|NETWORK_FIX|FIRMWARE_UPDATE|OTHER`).
+
+### 5.4 Streaming `SUBSYSTEM_HEALTH` Report Contract (`ReportCmdType`)
+Added to `ReportCmdType`:
+- `SUBSYSTEM_HEALTH`
+- `SUBSYSTEM_HEALTH_PDF`
+- `SUBSYSTEM_HEALTH_CSV`
+- `SUBSYSTEM_HEALTH_JSON`
+- `SUBSYSTEM_HEALTH_XLSX`
+
+Generated by `SubsystemHealthReport.java` directly from `SubsystemHealthManager` (zero DuckDB scans, bounded `O(1)` streaming memory), bundling active and resolved DTCs, Layer 2 advisor check pointers (`recommendedChecks`, `referenceTags`), lane uptime/flapping/diurnal summaries, mobile health, host SMART/UPS summary, and technician service annotations.
 
 ---
 
@@ -412,124 +488,45 @@ The serializer constructs output exclusively from an **explicit field allowlist*
 
 | Strictly Prohibited (Must NEVER Appear Anywhere in Export) | Retained Engineering Fields (Explicit Allowlist) |
 | --- | --- |
-| Site / port / border names, lane names containing facility identifiers | Salted non-reversible pseudonyms (`site_hash`, `unit_hash`, optionally ephemeral per export) |
+| Site / port / border names, lane names containing facility identifiers | Salted non-reversible pseudonyms (`siteHash`, unit counts, optionally `EPHEMERAL_PER_EXPORT` vs `LONGITUDINAL_SITE_HASH`) |
 | GPS latitude/longitude, street addresses, timezones with city names (UTC only) | Operator-selected coarse **Climate/Environment Tags** (`HOT_ARID`, `HUMID_COASTAL`, `FREEZE_THAW`, `INDOOR_COVERED`, `ADJACENT_NII`) |
 | IP addresses, hostnames, MAC addresses, DNS names, TLS cert subjects | Operator-selected coarse **Daily Throughput Tier** (`UNDER_100`, `100_TO_1K`, `1K_TO_5K`, `OVER_5K`) |
 | Usernames, emails, operator free-text notes, adjudication notes | Equipment BOM: vendor, model, hardware revision, firmware version, OSCAR version, OS family, SSD model, UPS model |
 | Vehicle/container IDs, license plates, OCR crops, video, images, `.n42`/`.uff`/daily files | Normalized reliability statistics: operating hours, DTC rates per `1,000` hours, diurnal drift ratios, Fano excursion rates, MTBF, mobile battery decay slope (`min/30d`), cold-start stabilization `p50/p95`, FWHM & `K-40` drift distributions, SMART wear %, UPS brownout rate |
 
-### 6.2 Example Voluntary Fleet Export JSON (`oscar-fleet-health-export.json`)
-
-```json
-{
-  "schemaVersion": 1,
-  "exportType": "OSCAR_VOLUNTARY_FLEET_RELIABILITY",
-  "exportedAtUtc": "2026-12-02T20:00:00Z",
-  "windowDays": 90,
-  "privacyAttestation": {
-    "allowlistSerialized": true,
-    "containsSiteIdentity": false,
-    "containsLocationOrIp": false,
-    "containsVehicleOrMediaData": false,
-    "containsOperatorFreeText": false,
-    "pseudonymMode": "EPHEMERAL_PER_EXPORT"
-  },
-  "siteProfile": {
-    "siteHash": "sha256:9d4a...e12f",
-    "oscarVersion": "4.1.0",
-    "osFamily": "Ubuntu 24.04 LTS",
-    "laneCountTier": "25_TO_50",
-    "mobileUnitCount": 6,
-    "climateTags": ["HUMID_COASTAL", "ADJACENT_NII"],
-    "dailyThroughputTier": "1K_TO_5K"
-  },
-  "portalModels": [
-    {
-      "equipmentType": "RPM_PORTAL",
-      "vendor": "Rapiscan",
-      "model": "TS-500",
-      "firmwareVersion": "4.82",
-      "unitCount": 50,
-      "totalOperatingHours": 108000,
-      "uptimePct": 99.84,
-      "dtcRatesPer1000Hours": {
-        "DIAG-GAMMA-DIURNAL": 0.04,
-        "DIAG-GAMMA-HIGH-REPEAT": 0.19,
-        "DIAG-TAMPER-FLAP": 0.02,
-        "DIAG-OCC-FLAP": 0.06
-      },
-      "diurnalAmplitudeRatioP50": 1.02,
-      "diurnalAmplitudeRatioP95": 3.41,
-      "fanoRatioP95": 1.38
-    }
-  ],
-  "mobileModels": [
-    {
-      "equipmentType": "MOBILE_SPECTROSCOPIC",
-      "vendor": "RSI",
-      "model": "RS-350",
-      "firmwareVersion": "2.4.1",
-      "unitCount": 4,
-      "totalOperatingHours": 1920,
-      "coldStartStabilizationSecP50": 78,
-      "coldStartStabilizationSecP95": 185,
-      "batteryFullRuntimeDecayMinPer30d": -11.4,
-      "k40PeakDriftPctP95": 0.85,
-      "fwhmPctP50": 7.1,
-      "rtcSkewGt30sRatePer1000Hours": 0.52
-    }
-  ],
-  "hostAndPowerProfile": {
-    "ssdModel": "Samsung PM9A3",
-    "ssdWearPctUsed": 4.0,
-    "upsModel": "APC Smart-UPS 1500",
-    "upsBrownoutsPer30d": 1.2,
-    "upsRuntimeDecayPctPerYear": -6.5,
-    "correlatedMultiLaneDropBurstsPer30d": 0.3
-  }
-}
-```
-
-### 6.3 Interactive Pre-Export Privacy Preview (`FleetReliabilityExportDialog.tsx`)
-Before writing a single byte to disk:
-1. Admin selects window (`30 d` / `90 d` / `365 d`), pseudonym mode (`Ephemeral per export` vs. `Longitudinal site hash`), and optional coarse Climate & Throughput tags.
-2. Backend generates a preview via `POST /sensorhub/oscar/diagnostics/fleet-export/preview` and runs the automated PII/IP/hostname regex & allowlist verifier.
-3. Dialog displays a clean **Privacy Checklist** (`0` site names, `0` IPs, `0` GPS, `0` vehicle IDs, `0` free-text notes) alongside a collapsible read-only JSON viewer of the exact payload.
-4. Clicking **Download Verified JSON** saves `oscar-fleet-health-export-<date>.json` locally for voluntary sharing.
+### 6.2 Interactive Preview & Download API (`admin` only)
+- `POST /sensorhub/oscar/diagnostics/fleet-export/preview` — accepts `{ "windowDays": 90, "pseudonymMode": "EPHEMERAL_PER_EXPORT|LONGITUDINAL_SITE_HASH", "climateTags": [...], "dailyThroughputTier": "1K_TO_5K" }`, runs the automated PII/IP/hostname/free-text verifier, and returns `{ "schemaVersion": 1, "privacyChecklist": { "passed": true, "siteIdentityCount": 0, "ipOrHostnameCount": 0, "gpsCoordinateCount": 0, "vehicleOrMediaCount": 0, "operatorFreeTextCount": 0, "violations": [] }, "exportPayload": { ... } }`.
+- `POST /sensorhub/oscar/diagnostics/fleet-export/download` — re-validates the payload through the privacy gate and streams `oscar-fleet-health-export-<date>.json` for voluntary offline sharing.
 
 ---
 
-## 7. Modern UI Components, Visualizations & Reports (`ORNL/oscar-viewer`)
+## 7. Modern UI Components, Visualizations & Stable `data-testid` Contract (`ORNL/oscar-viewer`)
 
 All visual components follow a **high-signal, zero-clutter** design language with full keyboard accessibility, dark-mode contrast parity, and 4-locale (`en`, `es`, `fr`, `el`) catalogs:
 
 | Component / Route | Audience | Visual Design & Interactive Behavior | Stable `data-testid` Contract |
 | --- | --- | --- | --- |
-| `CollapsedLaneExceptionStrip.tsx` on `/` | General Operator | **Lane Status defaults to collapsed on `/`** (placing the Active Alarm Table immediately above the fold on 50-lane sites, with 1-click expand persisted in `oscar.dashboardWidgetVisibility`). Rendered inside the collapsed **Lane Status** header bar, it shows **only non-zero issue pills** (`[📷 2]` red cameras down, `[📡 1]` red RPM offline, `[🔒 1]` tamper, `[🔧 3]` amber Check-Engine DTCs), or a muted green `[✓ Nominal]` badge when all counts are `0`. Clicking a pill opens an accessible popover listing affected lanes with 1-click links to `/health` or `/lane-view`. | `collapsed-lane-exception-strip`, `exception-pill-cameras`, `exception-pill-rpms`, `exception-pill-tampers`, `exception-pill-maintenance` |
-| `SubsystemDiagnosticsConsole.tsx` on `/health` | Local Technician | Three domain pills (**Detectors & Lanes**, **Network & Integrations**, **Host & Storage**), active vs. dismissed toggle, correlated multi-lane outage grouping card, inline `7 d / 30 d / 90 d` lane-vs.-median sparklines, and RBAC-gated **Snooze / Dismiss at Baseline / Mark Resolved (+ Service Marker)** dialog. | `diagnostics-console`, `diagnostics-domain-tabs`, `dtc-card-<code-and-target>`, `dtc-acknowledge-btn` |
-| `FleetHealthMatrixHeatmap.tsx` on `/health` | Local Technician | Compact `N lanes × 14/30 days` color grid (Nominal / Advisory / Maintenance / Offline) enabling 2-second visual scan of 50 lanes to distinguish a single drifting lane from a vertical site-wide network stripe. | `fleet-health-matrix` |
-| `LanePeerEnvelopeChart.tsx` on `/lane-view` | Local Technician | Hourly gamma/neutron baseline line plotted over a soft shaded `25th–75th` percentile site-peer ribbon, with vertical dashed **Before/After Service Annotation** markers (`ServiceAnnotationMarkers.tsx`). | `lane-peer-envelope-chart`, `service-annotation-marker` |
-| `DiurnalClockHeatmap.tsx` on `/lane-view` | Local Technician | `Date (X) × Hour-of-Day 00–23 (Y)` heatmap colored by delta from site peer median—makes afternoon thermal PMT tracking and shift-hour X-ray interference unmistakable. | `lane-diurnal-heatmap` |
-| `EventBurstBarcode.tsx` on `/health` & `/lane-view` | Local Technician | Ultra-compact horizontal barcode/rug strip plotting vertical fault ticks across `7 d / 30 d` to expose chattering switch bursts vs. sparse anomalies. | `event-burst-barcode` |
-| `MobileHealthStrip.tsx` on `/health` & mobile view | Technician / Field Lead | Per-unit cards for `RS-350` / `Kromek D5` showing **Battery Full-Charge Runtime Decay** sparkline, **Cold-Start Stabilization p50/p95** badge, and **K-40 / FWHM Calibration** status. | `mobile-health-strip` |
-| `FleetReliabilityExportDialog.tsx` on `/health` & `/report` | Admin / Reachback | Voluntary opt-in export wizard with coarse Climate/Throughput selectors, automated privacy checklist, and full JSON preview before download. | `fleet-reliability-export-dialog`, `fleet-export-preview-json` |
-| `Report Generator` (`/report`) | Technician / Supervisor | Streaming **Subsystem Health & Maintenance History** (`PDF` / `CSV` / `JSON`) work-order packet bundling active/resolved DTCs, uptime, flapping counts, baseline-vs.-peer charts, SMART/UPS wear, and technician service notes. | `report-type-subsystem-health` |
-| `/national-view` & `/dashboards` | Fleet Coordinator | Adds compact per-site `Active Maintenance` & `Offline Subsystems` columns to `nationalSummary` (zero raw telemetry over federation) + opt-in `SubsystemMaintenanceWidget` on `/dashboards`. | `national-maintenance-count`, `widget-subsystem-maintenance` |
+| `CollapsedLaneExceptionStrip.tsx` on `/` | General Operator | `DEFAULT_DASHBOARD_WIDGET_VISIBILITY.laneStatus` defaults to **`false`** (collapsed), placing the Active Alarm Table immediately above the fold on 50-lane portals, with 1-click expand persisted in `oscar.dashboardWidgetVisibility`. Shows **only non-zero issue pills** (cameras down, RPMs offline, tampers, Check-Engine DTCs), or a muted green Nominal badge when all counts are `0`. | `collapsed-lane-exception-strip`, `exception-pill-cameras`, `exception-pill-rpms`, `exception-pill-tampers`, `exception-pill-maintenance`, `exception-pill-nominal`, `collapsed-lane-expand-btn` |
+| `SubsystemDiagnosticsConsole.tsx` on `/health` | Local Technician | Three domain tabs (**Detectors & Lanes**, **Network & Integrations**, **Host & Storage**), active vs. dismissed toggle, correlated multi-lane outage grouping card, Layer 2 advisor guidance (`observedText`, `possibleCauses`, `recommendedChecks`, `referenceTags`), inline `7 d / 30 d / 90 d` sparklines, and RBAC-gated **Snooze / Dismiss at Baseline / Resolve (+ Service Marker)** dialog. | `diagnostics-console`, `diagnostics-domain-tabs`, `diagnostics-include-dismissed-toggle`, `diagnostics-open-fleet-export-btn`, `dtc-card-<dtcCode>-<sanitizedTarget>`, `dtc-acknowledge-btn`, `correlated-outage-card` |
+| `FleetHealthMatrixHeatmap.tsx` on `/health` | Local Technician | Compact `N lanes × 14/30 days` color grid (Nominal / Advisory / Maintenance / Offline) enabling 2-second visual triage of 50 lanes to separate a single drifting lane from a vertical site-wide network stripe. | `fleet-health-matrix` |
+| `LanePeerEnvelopeChart.tsx` & `DiurnalClockHeatmap.tsx` on `/lane-view` | Local Technician | Hourly gamma/neutron baseline plotted over the shaded `25th–75th` percentile site-peer ribbon with Before/After service markers, paired with a `Date × Hour (00–23)` diurnal heatmap and `EventBurstBarcode`. | `lane-long-term-health-section`, `lane-peer-envelope-chart`, `lane-diurnal-heatmap`, `event-burst-barcode`, `service-annotation-marker`, `log-service-annotation-btn` |
+| `MobileHealthStrip.tsx` on `/health` | Technician / Field Lead | Per-unit cards for `RS-350` / `Kromek D5` / `MDS` showing battery runtime decay sparkline, cold-start stabilization `p50/p95`, and `K-40` / FWHM calibration status. | `mobile-health-strip` |
+| `FleetReliabilityExportDialog.tsx` on `/health` & `/report` | Admin / Reachback | Voluntary opt-in export wizard with coarse Climate/Throughput selectors, automated Privacy Checklist, and full read-only JSON preview before download. | `fleet-reliability-export-dialog`, `fleet-export-privacy-checklist`, `fleet-export-preview-json`, `fleet-export-download-btn` |
+| `Report Generator` (`/report`) | Technician / Supervisor | Streaming **Subsystem Health & Maintenance History** (`PDF` / `CSV` / `JSON` / `XLSX`) work-order packet bundling active/resolved DTCs, advisor check pointers, lane uptime/flapping/diurnal metrics, mobile & host/UPS summaries, and service annotations. | `report-type-subsystem-health` |
+| `/national-view` & `/dashboards` | Fleet Coordinator | Compact per-site `Active Maintenance` & `Offline Subsystems` roll-ups backed by `/diagnostics/national-summary` (zero raw telemetry over federation) + opt-in `SubsystemMaintenanceWidget` on `/dashboards`. | `national-maintenance-count`, `national-offline-subsystems-count`, `widget-subsystem-maintenance` |
 
 ---
 
-## 8. Phased Multi-Repository Implementation Plan
+## 8. Multi-Repository Implementation Architecture (`v4.1.0`)
 
-Implement `v4.1.0` in four clean, independently testable PR waves so every wave stays reviewable and preserves 50-lane certification:
-
-1. **Wave 1 — Storage Rollups, Host Health Agent & Core DTC Evaluator (`ORNL/osh-oakridge-modules` + `ORNL/oscar`):**
-   - Add `oscar_lane_hourly_health`, `oscar_mobile_hourly_health`, `oscar_host_hourly_health`, `oscar_diagnostic_indicator`, and `oscar_service_annotation` schema migrations (90-day hot PG ring + Parquet cold archival).
-   - Wire `O(1)` Welford/P2 in-memory hourly accumulators in `OSCARServiceModule` and add read-only host telemetry collectors (`oscar-host-health.{sh,ps1}` + `./host-health:/run/oscar-host-health:ro`).
-   - Implement `PeerBaselineNormalizer`, the 13-code DTC evaluator, correlated multi-lane dropout clustering, and smart re-arming workflow API + JUnit suites.
-2. **Wave 2 — Collapsed Dashboard Exception Strip, `/health` Check-Engine Console & `/lane-view` Plots (`ORNL/oscar-viewer`):**
-   - Build `CollapsedLaneExceptionStrip`, `SubsystemDiagnosticsConsole`, `FleetHealthMatrixHeatmap`, `LanePeerEnvelopeChart`, `DiurnalClockHeatmap`, `EventBurstBarcode`, `ServiceAnnotationMarkers`, `MobileHealthStrip`, `/national-view` roll-up columns, and `/dashboards` widget with full 4-locale catalogs (`en`/`es`/`fr`/`el`) and Cypress component tests.
-3. **Wave 3 — Work-Order Maintenance Reports & Voluntary Privacy-Preserving Fleet Export (`ORNL/osh-oakridge-modules` + `ORNL/oscar-viewer`):**
-   - Implement streaming **Subsystem Health & Maintenance History** reports (`PDF`/`CSV`/`JSON`) and the allowlist-only **Voluntary Fleet Reliability Export** API + `FleetReliabilityExportDialog` + adversarial PII/IP/secret redaction JUnit & Cypress suites.
-4. **Wave 4 — 10-Year Seeder Modeling, Regression Certification, Manuals & Video Guide (`ORNL/oscar-regression` + `ORNL/oscar-video-guides` + `ORNL/oscar`):**
-   - Model synthetic diurnal PMT drift, flapping tamper/occupancy switches, correlated multi-lane switch drops, recurring X-ray Gamma High bursts, mobile battery/stabilization decay, and NVMe/UPS wear in `ORNL/oscar-regression/tools/ten-year-seeder/`.
-   - Add end-to-end `subsystem-diagnostics` regression checks (`0` DuckDB opens on `/` & `/health`, smart re-arming, redaction verification), update `dashboard-health` / `viewer-navigation` to verify the **collapsed-by-default Lane Status Exception Strip** before expanding the full per-lane grid, refresh localized operator manuals & screenshots, and record a dedicated workflow video guide.
+1. **Read-Only Host Health Agent & Deployment Wiring (`ORNL/oscar`):**
+   - `dist/release/oscar-host-health.sh` (Linux 5-minute `oscar-host-health.timer`) and `dist/release/oscar-host-health.ps1` (Windows 5-minute `SYSTEM` Scheduled Task `OSCAR-Host-Health-Monitor`) writing atomic Section 3.5 JSON to `./host-health/status.json`.
+   - Read-only bind mount `./host-health:/run/oscar-host-health:ro` in `dist/release/compose.yaml`, `/run/oscar-host-health` (`0555`) mountpoint in `dist/release/docker/oscar/Dockerfile`, CLI dispatch (`oscar.sh` / `oscar.bat` / `oscar-setup.{sh,ps1}`), release packaging allowlists, and Linux/Windows CI tests (`tools/test-host-health.sh`, `tools/test-storage-powershell.ps1`).
+2. **Backend Accumulators, Two-Layer Advisors, 18-Code Evaluator, REST API & Reports (`ORNL/osh-oakridge-modules`):**
+   - `O(1)` Welford/P2 hourly accumulators persisting atomic monthly `.ndjson.gz` shards (`<stateDir>/subsystem-health/rollups/{lanes,mobile,host}/YYYY-MM.ndjson.gz`) and atomic `indicators.v1.json` / `annotations.v1.json` (zero PG migrations, zero DuckDB scans).
+   - 6 built-in `EquipmentDiagnosticAdvisor` packs + `ServiceLoader` SPI, 18-code DTC engine with benign rainfall washout filtering and smart re-arming, `/sensorhub/oscar/diagnostics/*` endpoints, streaming `SubsystemHealthReport` (`PDF`/`CSV`/`JSON`/`XLSX`), and allowlist-only Voluntary Fleet Reliability Export with automated PII/IP/secret redaction gate.
+3. **Zero-Clutter Operator & Technician UI (`ORNL/oscar-viewer`):**
+   - Collapsed-by-default Lane Status + `CollapsedLaneExceptionStrip` on `/`, `SubsystemDiagnosticsConsole`, `FleetHealthMatrixHeatmap`, `MobileHealthStrip`, `FleetReliabilityExportDialog`, `/lane-view` long-term charts (`LanePeerEnvelopeChart`, `DiurnalClockHeatmap`, `EventBurstBarcode`, `ServiceAnnotationMarkers`), `/report` `SUBSYSTEM_HEALTH`, `/national-view` maintenance columns, `/dashboards` widget, and full 4-locale catalogs (`en`/`es`/`fr`/`el`).
+4. **10-Year Seeder Modeling, Regression Certification & Documentation (`ORNL/oscar-regression` + `ORNL/oscar-video-guides` + `ORNL/oscar`):**
+   - Synthetic 10-year diurnal PMT drift, alignment divergence, HV shorting, neutron corona, RF Master-pillar interference, rainfall washout, flapping switches, correlated multi-lane switch drops, mobile battery/stabilization decay, and host SMART/UPS wear seeded in `ORNL/oscar-regression/tools/ten-year-seeder/`.
+   - End-to-end `subsystem-diagnostics` regression checks verifying `0` DuckDB opens on `/` & `/health`, collapsed-by-default Exception Strip behavior, smart re-arming, privacy export redaction, and multi-format `SUBSYSTEM_HEALTH` report generation.

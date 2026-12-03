@@ -454,6 +454,8 @@ jobs:
             oscar-update.ps1 \
             oscar-ups.sh \
             oscar-ups.ps1 \
+            oscar-host-health.sh \
+            oscar-host-health.ps1 \
             oscar-storage.sh \
             oscar-storage.ps1 \
             oscar-usb-backup.sh \
@@ -592,6 +594,8 @@ jobs:
               oscar-update.sh
               oscar-ups.ps1
               oscar-ups.sh
+              oscar-host-health.ps1
+              oscar-host-health.sh
               oscar-setup.ps1
               oscar-setup.sh
               oscar-storage.ps1
@@ -701,6 +705,8 @@ jobs:
                 oscar-update.sh \
                 oscar-ups.ps1 \
                 oscar-ups.sh \
+                oscar-host-health.ps1 \
+                oscar-host-health.sh \
                 oscar-setup.ps1 \
                 oscar-setup.sh \
                 oscar-storage.ps1 \
