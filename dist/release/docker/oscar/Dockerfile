@@ -41,7 +41,7 @@ COPY --chown=root:root docker/oscar/archive-object-helper.sh /usr/local/bin/osca
 RUN chmod 0555 /usr/local/bin/mediamtx /usr/local/bin/oscar-entrypoint /usr/local/bin/oscar-archive-object \
     && install --directory --owner=oscar --group=oscar --mode=0700 \
         /var/lib/oscar /run/oscar-native \
-    && install --directory --owner=root --group=root --mode=0555 /run/oscar-ups
+    && install --directory --owner=root --group=root --mode=0555 /run/oscar-ups /run/oscar-host-health
 
 USER oscar:oscar
 WORKDIR /var/lib/oscar

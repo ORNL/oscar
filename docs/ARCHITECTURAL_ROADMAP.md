@@ -22,8 +22,12 @@ Progress across **Incorporated** and **Planned** work is tracked in two synchron
      - [`ORNL/oscar#84`](https://github.com/ORNL/oscar/issues/84), [`ORNL/osh-addons#19`](https://github.com/ORNL/osh-addons/issues/19), [`ORNL/osh-addons#21`](https://github.com/ORNL/osh-addons/issues/21), & [`ORNL/osh-oakridge-modules#63`](https://github.com/ORNL/osh-oakridge-modules/issues/63) — Split-at-Export (`RAW_TELEMETRY` + `RAW_EVENTS -> DAILY_EVENTS -> MONTHLY_EVENTS`), 26 Summary Counters, Non-Blocking `< 60 s` Upgrade Migration, `O(1)` Overlay-Fingerprinted CQL Count Cache, and Per-Stream Vehicle Search Watermarks
    - [**Milestone `#6` — Self-Contained 50-Lane Regression Test Node Blueprint**](https://github.com/ORNL/oscar/milestone/6)
      - [`ORNL/oscar#87`](https://github.com/ORNL/oscar/issues/87) — Dedicated Bare-Metal Ubuntu Server 24.04 LTS 50-Lane Staging & Certification Runner (co-located emulators, `DOCKER-USER` LAN isolation, ZFS instant snapshots, `oscar-self-test`, Tailscale-ready)
-   - [**Milestone `#11` — Planned for `v4.1.0`: Predictive Subsystem Health ("Check Engine Light") & Collapsed Dashboard Exception Strip**](https://github.com/ORNL/oscar/milestone/11)
-     - [`ORNL/oscar#146`](https://github.com/ORNL/oscar/issues/146) — Scale-Safe Hourly Lane Health Rollups, Cross-Lane Peer-Median Drift/Flapping/Gamma-High DTC Engine, Smart Re-Arming Dismiss/Snooze, Collapsed Dashboard Exception Strip, `/health` Check-Engine Console, `/lane-view` Overlay Trend, `/national-view` Roll-Ups, and Streaming Maintenance Report
+   - [**Milestone `#11` — In Progress for `v4.1.0`: Predictive Subsystem Health ("Check Engine Light") & Collapsed Dashboard Exception Strip**](https://github.com/ORNL/oscar/milestone/11)
+     - [`ORNL/oscar#146`](https://github.com/ORNL/oscar/issues/146) — Scale-Safe Hourly Lane/Mobile/Host Rollups, Bounded Newest-First Historical Backfill, Two-Layer Pluggable SPIs (`SubsystemAssessmentRule` + `EquipmentDiagnosticAdvisor`), 19-Code DTC Engine, Smart Re-Arming Dismiss/Snooze, Collapsed Dashboard Exception Strip, `/health` Check-Engine Console, `/lane-view` Overlay Trend, `/national-view` Roll-Ups, Voluntary Privacy-Preserving Fleet Export, and Streaming Maintenance Report
+   - [**Milestone `#12` — Planned for `v4.2.0`: Rollup-Index Multi-Year Analytics, Post-Repair Verification & Fleet Benchmarking**](https://github.com/ORNL/oscar/milestone/12)
+     - [`ORNL/oscar#159`](https://github.com/ORNL/oscar/issues/159) — Instant multi-year traffic, alarm-rate, speed-compliance, and uptime SLA dashboards backed directly by `v4.1.0` hourly rollup shards (`0` DuckDB scans)
+     - [`ORNL/oscar#160`](https://github.com/ORNL/oscar/issues/160) — Automated post-maintenance verification quantifying before/after service annotation effectiveness
+     - [`ORNL/oscar#161`](https://github.com/ORNL/oscar/issues/161) — Cross-site equipment model & firmware reliability benchmarking (offline voluntary fleet-export aggregator & federated `/national-view` roll-ups)
 2. **`ORNL` GitHub Projects v2 Kanban Board (`OSCAR Platform Roadmap & Release Tracker`):**
    - Synchronized deterministically from repository state via [`../tools/sync-project-board.mjs`](../tools/sync-project-board.mjs):
      ```bash
@@ -316,7 +320,17 @@ All five UI surfaces and three export formats consume the same authenticated dia
 
 ---
 
-### 8.2 Tactical Mobility & TAK Interoperability Readiness (Beyond `v4.0.0`)
+### 8.2 Planned `v4.2.0` Track — Rollup-Index Multi-Year Analytics, Automated Post-Maintenance Verification & Fleet Benchmarking
+
+- **Tracking Milestone & Issues:** [Milestone `#12`](https://github.com/ORNL/oscar/milestone/12) · [`ORNL/oscar#159`](https://github.com/ORNL/oscar/issues/159) · [`ORNL/oscar#160`](https://github.com/ORNL/oscar/issues/160) · [`ORNL/oscar#161`](https://github.com/ORNL/oscar/issues/161)
+- **Architectural Motivation:** OSCAR `v4.1.0` creates a compact, bounded, 10-year monthly rollup index under `<stateDir>/subsystem-health/rollups/` (`~288 MiB` for 50 lanes over 10 years, zero PostgreSQL DDL changes, zero DuckDB sessions on interactive HTTP paths). Once `v4.1.0` is field-proven, `v4.2.0` can reuse those exact hourly shards to unlock high-value operational and reachback analytics in sub-50 ms response times:
+  1. **Instant Multi-Year Traffic, Alarm-Rate, Speed-Compliance & Uptime SLA Dashboards ([`ORNL/oscar#159`](https://github.com/ORNL/oscar/issues/159)):** Render 1-year, 5-year, and 10-year occupancy throughput, gamma/neutron/combined alarm rates, peak-hour shift-staffing heatmaps, `99.x%` RPM/camera uptime SLA scorecards, and transit speed compliance (`%` exceeding `8 kph` MDQ target) directly from `occupancyCount`, `gammaAlarmCount`, `neutronAlarmCount`, `gammaAndNeutronAlarmCount`, `speedModeKph`, `rpmOfflineSeconds`, and `cameraOfflineSeconds`—plus optional rollup-backed multi-year executive report summaries without running multi-minute DuckDB archive scans.
+  2. **Automated Post-Maintenance Verification ([`ORNL/oscar#160`](https://github.com/ORNL/oscar/issues/160)):** Pair `annotations.v1.json` Before/After technician service markers with surrounding 7-day pre-repair and post-repair hourly rollups to compute quantitative repair outcomes automatically (for example, verifying that diurnal swing %, channel divergence %, Fano variance, OCR P50 confidence, ghost occupancy rate, or mobile stabilization P95 actually improved after service) and flag unresolved root causes in `/health` and `SUBSYSTEM_HEALTH` work-order packets.
+  3. **Cross-Site Equipment Model & Firmware Reliability Benchmarking ([`ORNL/oscar#161`](https://github.com/ORNL/oscar/issues/161)):** Provide an air-gap-safe offline multi-site comparison view for voluntary `oscar-fleet-health-export-*.json` bundles (grouping normalized DTC rates per 1,000 operating hours, MTBF, diurnal stability, and mobile battery decay by equipment vendor, model, firmware version, and climate tier) alongside optional normalized reliability roll-ups on federated `/national-view` while strictly preserving the zero-PII/zero-site-identity privacy gate.
+
+---
+
+### 8.3 Tactical Mobility & TAK Interoperability Readiness (Beyond `v4.0.0`)
 
 OSCAR `4.0.0`'s storage catalog, spatial bounds, and gateway streaming layer are intentionally structured to support future field-event mobile deployments without breaking `4.0.0+` in-place upgrades:
 

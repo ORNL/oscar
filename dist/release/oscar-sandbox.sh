@@ -17,6 +17,8 @@ prod_state_volume=${OSCAR_STATE_VOLUME:-oscar_oscar_state}
 sandbox_state_volume=${OSCAR_SANDBOX_STATE_VOLUME:-oscar_sandbox_state}
 systemd_dir=${OSCAR_SANDBOX_SYSTEMD_DIR:-/etc/systemd/system}
 min_avail_ram_mib=${OSCAR_SANDBOX_MIN_RAM_MIB:-3584}
+meminfo_file=${OSCAR_SANDBOX_MEMINFO_FILE:-/proc/meminfo}
+zfs_arcstats_file=${OSCAR_SANDBOX_ZFS_ARCSTATS_FILE:-/proc/spl/kstat/zfs/arcstats}
 
 fail() {
     printf 'ERROR: %s\n' "$*" >&2
@@ -55,12 +57,47 @@ json_escape() {
     printf '%s' "$s"
 }
 
-available_ram_mib() {
-    if [[ -r /proc/meminfo ]]; then
-        awk '/^MemAvailable:/ { printf "%d", int($2 / 1024) }' /proc/meminfo
+meminfo_available_ram_mib() {
+    if [[ -r $meminfo_file && ! -L $meminfo_file ]]; then
+        local mib
+        mib=$(awk '/^MemAvailable:/ && $2 ~ /^[0-9]+$/ { printf "%d", int($2 / 1024); found=1; exit } END { if (!found) printf "0" }' "$meminfo_file" 2>/dev/null || true)
+        [[ $mib =~ ^[0-9]+$ ]] || mib=0
+        printf '%s' "$mib"
     else
         printf '8192'
     fi
+}
+
+zfs_arc_reclaimable_mib() {
+    # On Linux, /proc/meminfo MemAvailable omits OpenZFS ARC pages even though
+    # ARC bytes above c_min (size - c_min) are dynamically reclaimed under
+    # memory pressure. Only add reclaimable ARC when both size and c_min are
+    # present and readable from /proc/spl/kstat/zfs/arcstats.
+    if [[ -r $meminfo_file && ! -L $meminfo_file && -r $zfs_arcstats_file && ! -L $zfs_arcstats_file ]]; then
+        local mib
+        mib=$(awk '
+            $1 == "size"  && $3 ~ /^[0-9]+$/ { arc_size = $3 + 0; have_size = 1 }
+            $1 == "c_min" && $3 ~ /^[0-9]+$/ { arc_c_min = $3 + 0; have_c_min = 1 }
+            END {
+                if (have_size && have_c_min && arc_size > arc_c_min) {
+                    printf "%d", int((arc_size - arc_c_min) / 1048576)
+                } else {
+                    printf "0"
+                }
+            }
+        ' "$zfs_arcstats_file" 2>/dev/null || true)
+        [[ $mib =~ ^[0-9]+$ ]] || mib=0
+        printf '%s' "$mib"
+    else
+        printf '0'
+    fi
+}
+
+available_ram_mib() {
+    local mem_mib arc_mib
+    mem_mib=$(meminfo_available_ram_mib)
+    arc_mib=$(zfs_arc_reclaimable_mib)
+    printf '%d' "$((mem_mib + arc_mib))"
 }
 
 resolve_control_dir() {
@@ -615,9 +652,18 @@ do_start() {
     prod_port=$(env_value OSCAR_HTTPS_PORT '443')
     [[ $port != "$prod_port" ]] || fail "Sandbox port ($port) must not match operational OSCAR_HTTPS_PORT ($prod_port)."
 
-    local avail_mib
-    avail_mib=$(available_ram_mib)
+    local mem_avail_mib zfs_arc_mib avail_mib
+    mem_avail_mib=$(meminfo_available_ram_mib)
+    zfs_arc_mib=$(zfs_arc_reclaimable_mib)
+    avail_mib=$((mem_avail_mib + zfs_arc_mib))
+    if ((zfs_arc_mib > 0)); then
+        printf 'Training Sandbox memory check: %s MiB effective available (%s MiB MemAvailable + %s MiB reclaimable OpenZFS ARC).\n' \
+            "$avail_mib" "$mem_avail_mib" "$zfs_arc_mib"
+    fi
     if ! $allow_low_mem && ((avail_mib < min_avail_ram_mib)); then
+        if ((zfs_arc_mib > 0)); then
+            fail "Insufficient free memory for Training Sandbox (${avail_mib} MiB effective available: ${mem_avail_mib} MiB MemAvailable + ${zfs_arc_mib} MiB reclaimable OpenZFS ARC; >= ${min_avail_ram_mib} MiB required so operational OSCAR is never starved). Pass --allow-low-memory on lab VMs to override."
+        fi
         fail "Insufficient free memory for Training Sandbox (${avail_mib} MiB available; >= ${min_avail_ram_mib} MiB required so operational OSCAR is never starved). Pass --allow-low-memory on lab VMs to override."
     fi
 

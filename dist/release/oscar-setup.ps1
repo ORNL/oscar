@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('init', 'check', 'host-check', 'prepare-host', 'verify', 'start', 'stop', 'restart', 'status', 'logs', 'support-bundle', 'refresh-tls', 'reset-admin-password', 'upgrade', 'backup', 'backup-verify', 'restore', 'archive', 'ups', 'help')]
+    [ValidateSet('init', 'check', 'host-check', 'prepare-host', 'verify', 'start', 'stop', 'restart', 'status', 'logs', 'support-bundle', 'refresh-tls', 'reset-admin-password', 'upgrade', 'backup', 'backup-verify', 'restore', 'archive', 'ups', 'host-health', 'help')]
     [string]$Command = 'help',
     [string]$StorageAction,
     [string]$HoldAction,
@@ -910,7 +910,7 @@ function Clear-BootstrapAdminSecret([string]$Path) {
 }
 
 function Assert-DeploymentPathsSafe {
-    $paths = @($ScriptRoot, (Join-Path $ScriptRoot 'secrets'), (Join-Path $ScriptRoot 'tls'), (Join-Path $ScriptRoot 'ups'))
+    $paths = @($ScriptRoot, (Join-Path $ScriptRoot 'secrets'), (Join-Path $ScriptRoot 'tls'), (Join-Path $ScriptRoot 'ups'), (Join-Path $ScriptRoot 'host-health'))
     foreach ($path in $paths) {
         $full = [IO.Path]::GetFullPath($path)
         $volume = [IO.Path]::GetPathRoot($full)
@@ -934,7 +934,8 @@ function Assert-DeploymentPathsSafe {
         (Join-Path $ScriptRoot 'release-signing-pubkey.pem'),
         (Join-Path $ScriptRoot 'tls\server.crt'),
         (Join-Path $ScriptRoot 'tls\server.key'),
-        (Join-Path $ScriptRoot 'ups\status.json'))) {
+        (Join-Path $ScriptRoot 'ups\status.json'),
+        (Join-Path $ScriptRoot 'host-health\status.json'))) {
         $item = Get-Item -LiteralPath $leaf -Force -ErrorAction SilentlyContinue
         if ($item -and ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
             throw "Deployment credential file is unsafe: $leaf"
@@ -961,15 +962,16 @@ function Set-DeploymentDirectoryAccess([string]$DockerUsersPermission) {
         $grants += '/Q'
         Invoke-External 'icacls.exe' $grants
     }
-    $upsDirectory = Join-Path $ScriptRoot 'ups'
-    if (Test-Path -LiteralPath $upsDirectory -PathType Container) {
-        $upsGrants = @($upsDirectory, '/inheritance:r', '/grant:r', "${identity}:(OI)(CI)F", 'SYSTEM:(OI)(CI)F')
-        if ($hasDockerUsers) {
-            # Container mounts ./ups read-only (/run/oscar-ups:ro); grant RX only.
-            $upsGrants += 'docker-users:(OI)(CI)RX'
+    foreach ($roDir in @((Join-Path $ScriptRoot 'ups'), (Join-Path $ScriptRoot 'host-health'))) {
+        if (Test-Path -LiteralPath $roDir -PathType Container) {
+            $roGrants = @($roDir, '/inheritance:r', '/grant:r', "${identity}:(OI)(CI)F", 'SYSTEM:(OI)(CI)F')
+            if ($hasDockerUsers) {
+                # Container mounts ./ups and ./host-health read-only; grant RX only.
+                $roGrants += 'docker-users:(OI)(CI)RX'
+            }
+            $roGrants += '/Q'
+            Invoke-External 'icacls.exe' $roGrants
         }
-        $upsGrants += '/Q'
-        Invoke-External 'icacls.exe' $upsGrants
     }
 }
 
@@ -1371,6 +1373,28 @@ function Invoke-UpsSubcommand([string[]]$Arguments, [bool]$IgnoreErrors = $false
         }
     } else {
         & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $upsScript @Arguments
+    }
+}
+
+function Invoke-HostHealthSubcommand([string[]]$Arguments, [bool]$IgnoreErrors = $false) {
+    if ($env:OSCAR_STORAGE_TEST_MODE -eq '1' -and $env:OSCAR_HOST_HEALTH_TEST_ALLOW -ne '1') {
+        return
+    }
+    $hhScript = Join-Path $ScriptRoot 'oscar-host-health.ps1'
+    if (-not (Test-Path -LiteralPath $hhScript)) {
+        return
+    }
+    if ($IgnoreErrors) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hhScript @Arguments *> $null
+            $global:LASTEXITCODE = 0
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+    } else {
+        & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $hhScript @Arguments
     }
 }
 
@@ -2180,6 +2204,21 @@ fi
         } catch {}
     }
 
+    $hhStatusPath = Join-Path $ScriptRoot 'host-health\status.json'
+    $hhStatusItem = Get-Item -LiteralPath $hhStatusPath -Force -ErrorAction SilentlyContinue
+    if ($hhStatusItem -and -not $hhStatusItem.PSIsContainer -and ($hhStatusItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and $hhStatusItem.Length -gt 0) {
+        try {
+            $hhRawText = [IO.File]::ReadAllText($hhStatusPath, $Utf8NoBom)
+            try {
+                $hhParsed = $hhRawText | ConvertFrom-Json
+                $hhRedacted = & $redactObject $hhParsed
+                $entries['host-health/status.json'] = $Utf8NoBom.GetBytes((($hhRedacted | ConvertTo-Json -Depth 16) + "`n"))
+            } catch {
+                & $addTextEntry 'host-health/status.json' $hhRawText $false
+            }
+        } catch {}
+    }
+
     $totalRedactions = 0
     foreach ($cnt in @($stats.Values)) { $totalRedactions += [int]$cnt }
 
@@ -2427,6 +2466,7 @@ OSCAR deployment administration
   .\oscar.bat rpm-proxy start|stop|restart|upgrade|status|logs|validate|disable
   .\oscar.bat ups configure [-Driver auto|win32|nut|apcupsd] [-Target TARGET] [-MinBatteryPct 20] [-MinRuntimeSeconds 300]
   .\oscar.bat ups status|poll|shutdown|install-agent|remove-agent|simulate
+  .\oscar.bat host-health snapshot|status|install|uninstall|remove
   .\oscar.bat archive status|verify
   .\oscar.bat archive hold list
   .\oscar.bat archive hold create -StoreKey KEY -IdScope INT (-Generation UUID | -Observation ID) -Reason TEXT
@@ -2520,7 +2560,7 @@ try {
                 throw '-CertificatePath and -PrivateKeyPath require -TlsMode import.'
             }
             if ($Port -eq 80) { throw 'Port 80 is reserved for the HTTP-to-HTTPS redirect.' }
-            New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'secrets'), (Join-Path $ScriptRoot 'tls'), (Join-Path $ScriptRoot 'ups') | Out-Null
+            New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'secrets'), (Join-Path $ScriptRoot 'tls'), (Join-Path $ScriptRoot 'ups'), (Join-Path $ScriptRoot 'host-health') | Out-Null
             Set-EnvValue 'OSCAR_VERSION' (Get-ReleaseVersion)
             Set-EnvValue 'OSCAR_HTTPS_PORT' $Port
             Set-EnvValue 'OSCAR_HOSTNAME' $Hostname
@@ -2566,6 +2606,7 @@ try {
                 $updateScript = Join-Path $ScriptRoot 'oscar-update.ps1'
                 if (Test-Path -LiteralPath $updateScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript install-agent | Out-Null } catch {} }
                 Invoke-UpsSubcommand @('install-agent') $true
+            Invoke-HostHealthSubcommand @('install', '-Quiet') $true
             }
             Write-Host "`nOSCAR setup complete: https://${Hostname}:$Port/sensorhub/admin" -ForegroundColor Green
             Write-ClientAccessInstructions $resolvedTlsSans
@@ -2573,7 +2614,7 @@ try {
         'start' {
             Assert-Administrator; Assert-Docker; Assert-Configured
             Assert-DeploymentPathsSafe
-            New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'ups') | Out-Null
+            New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'ups'), (Join-Path $ScriptRoot 'host-health') | Out-Null
             Protect-DeploymentFiles
             Assert-DeploymentVolumeOwnership
             Assert-DeploymentImagesAvailable
@@ -2587,6 +2628,7 @@ try {
             $updateScript = Join-Path $ScriptRoot 'oscar-update.ps1'
             if (Test-Path -LiteralPath $updateScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript install-agent | Out-Null } catch {} }
             Invoke-UpsSubcommand @('install-agent') $true
+            Invoke-HostHealthSubcommand @('install', '-Quiet') $true
             Invoke-RemoteAccessSubcommand @('sync')
         }
         'stop' {
@@ -2597,7 +2639,7 @@ try {
         'restart' {
             Assert-Administrator; Assert-Docker; Assert-Configured; Assert-DeploymentImagesAvailable
             Assert-DeploymentPathsSafe
-            New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'ups') | Out-Null
+            New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'ups'), (Join-Path $ScriptRoot 'host-health') | Out-Null
             Protect-DeploymentFiles
             Assert-DeploymentVolumeOwnership
             Stop-DeploymentOrdered
@@ -2611,6 +2653,7 @@ try {
             $updateScript = Join-Path $ScriptRoot 'oscar-update.ps1'
             if (Test-Path -LiteralPath $updateScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript install-agent | Out-Null } catch {} }
             Invoke-UpsSubcommand @('install-agent') $true
+            Invoke-HostHealthSubcommand @('install', '-Quiet') $true
             Invoke-RemoteAccessSubcommand @('sync')
         }
         'status' {
@@ -2781,7 +2824,7 @@ try {
             if ((Get-ValidatedBackupMode) -ceq 'single' -and -not (Test-Path -LiteralPath $backupKeyPath)) {
                 Write-SecretFile $backupKeyPath "$(New-RandomPassword)$(New-RandomPassword)"
             }
-            New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'ups') | Out-Null
+            New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'ups'), (Join-Path $ScriptRoot 'host-health') | Out-Null
             Protect-DeploymentFiles
             Write-Host "Preparing OSCAR $releaseVersion"
             Prepare-DeploymentImages
@@ -2799,6 +2842,7 @@ try {
             $updateScript = Join-Path $ScriptRoot 'oscar-update.ps1'
             if (Test-Path -LiteralPath $updateScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript install-agent | Out-Null } catch {} }
             Invoke-UpsSubcommand @('install-agent') $true
+            Invoke-HostHealthSubcommand @('install', '-Quiet') $true
             if (Test-Path -LiteralPath (Join-Path $ScriptRoot 'offline-images.tar')) {
                 Invoke-RemoteAccessSubcommand @('sync')
             } else {
@@ -2825,6 +2869,18 @@ try {
             if (-not (Test-Path -LiteralPath $upsScript -PathType Leaf)) { throw 'The OSCAR UPS monitoring script is missing.' }
             $upsCliArgs = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $upsScript) + @($upsForward.ToArray())
             Invoke-External 'powershell.exe' $upsCliArgs
+        }
+        'host-health' {
+            $hhForward = New-Object System.Collections.Generic.List[string]
+            if (-not [string]::IsNullOrWhiteSpace($StorageAction)) { $hhForward.Add($StorageAction) }
+            if (-not [string]::IsNullOrWhiteSpace($HoldAction)) { $hhForward.Add($HoldAction) }
+            foreach ($extra in @($RemainingArgs)) {
+                if ($null -ne $extra) { $hhForward.Add([string]$extra) }
+            }
+            $hhScript = Join-Path $ScriptRoot 'oscar-host-health.ps1'
+            if (-not (Test-Path -LiteralPath $hhScript -PathType Leaf)) { throw 'The OSCAR host health telemetry script is missing.' }
+            $hhCliArgs = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $hhScript) + @($hhForward.ToArray())
+            Invoke-External 'powershell.exe' $hhCliArgs
         }
     }
 } catch {

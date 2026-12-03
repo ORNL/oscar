@@ -82,6 +82,111 @@ Each lane configures a server-side **Extended Occupancy Threshold** (`extendedOc
 
 Operators can also adjust the local display threshold (`1` through `1440` minutes, default `1` minute) in **Extended occupancy threshold** on the Status of Health page for browser-side elapsed-timer highlighting without modifying server configuration, detector observations, adjudications, or reports.
 
+## Predictive Subsystem Health ("Long-Term Status of Health")
+
+Starting in OSCAR `v4.1.0`, the Status of Health page (`/health`) pairs real-time lane connectivity and active faults with a **Predictive Subsystem Health** console that tracks multi-day and multi-month degradation trends across portal detectors, cameras, OCR, mobile spectroscopic units, site networking, host hardware/storage, UPS power, and portal controllers.
+
+- **How data is collected without slowing down OSCAR:** OSCAR aggregates bounded `O(1)` hourly statistics (mean, Welford variance / Fano ratio, streaming quantiles, fault counts, occupancy/speed summaries, and host/UPS snapshots) into compressed monthly shards under `<stateDir>/subsystem-health/`. Loading `/`, `/health`, `/lane-view`, or generating `SUBSYSTEM_HEALTH` reports opens **`0` DuckDB sessions** and adds **`0` PostgreSQL migrations or SQL indexes**. On upgraded multi-year sites, a single-threaded, memory-capped (`256 MB`, `<= 16 MiB` batches) background backfill worker hydrates historical months newest-first automatically while yielding to interactive queries.
+- **Inspecting active rules and parameters:** Open **Assessment Rules & Advisors** on `/health` (backed by `GET /sensorhub/oscar/diagnostics/rules`) to see every registered Layer 1 rule, its version, priority, enabled status, and each parameter's default, valid `[min, max]` range, unit, and active value.
+- **Tuning or disabling rules:** Administrators can adjust thresholds in SensorHub Admin under **OSCAR Service -> `subsystemDiagnosticsConfig`** via `ruleParameterOverridesJson` (out-of-range values are clamped automatically to safe limits) or suppress individual rules via `disabledRuleIds`. For custom `ServiceLoader` plugins and driver telemetry contracts, see [`SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md`](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md) and [`PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md`](PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md).
+
+### Shared Logic, False-Positive Guards & Smart Re-Arming
+
+- **Cross-Lane Peer Normalization:** When at least `peerNormalizationMinLanes` (default `4`, clamped `2..20`) portal lanes have gamma data, OSCAR compares each lane against the site's hourly median (`p50`) and interquartile band (`p25–p75`) plus each day's site-median diurnal swing. Smaller sites fall back automatically to a rolling 7-day self-baseline.
+- **Automatic False-Positive Suppressions:**
+  - Hours tagged as benign rainfall washout (`DIAG-WEATHER-RAINFALL`) are excluded automatically from gamma diurnal, drift, alignment, and repeat Gamma High alerts.
+  - Lanes involved in a site-wide AC power outage (`DIAG-POWER-LOSS-TAMPER`) are suppressed from single-lane tamper switch chatter (`DIAG-TAMPER-FLAP`).
+  - Simultaneous multi-lane counter resets in the same UTC hour (`>= siteRolloverMinLanes`, default `3`) are treated as normal midnight rollovers or planned restarts rather than isolated controller faults.
+- **Smart Re-Arming:** Operators and administrators can **Snooze** (`24h`, `7d`, `30d`), **Dismiss at Baseline**, or **Resolve** an indicator (optionally logging a Before/After Service Annotation). Snoozed indicators re-arm automatically when the timer expires. Both Snoozed and Dismissed indicators immediately re-arm to `ACTIVE` if severity escalates (for example `ADVISORY -> MAINTENANCE`) or if the observed rate doubles (`>= 2.0x` acknowledged baseline).
+
+### How Each Long-Term Maintenance Indicator Works
+
+#### Gamma Detectors & Weather
+
+1. **Rainfall Radon Washout (`DIAG-WEATHER-RAINFALL` · `oscar.builtin.weather.rainfall-washout` · `ADVISORY`):**
+   - **Logic:** Compares each hour against the median of up to `6` prior clean hours (`>= 2` required). Tags a rainfall event when gamma rises by at least `gammaRiseFactor` (`1.15x`) cohesively across all 4 channels (each channel `>= 1.10x`, max/min channel ratio `<= 1.35`) while neutrons remain flat (`|delta| < neutronFlatTolerancePct`, or `<= 0.4 nps` at low counts), and the elevation decays back below `1.05x` within `<= 8` hours (or is an active onset within `<= 4` hours). Separates temporary rain washout from permanent hardware drift and displays an informational weather banner on `/health` when rain occurred in the trailing `6` hours.
+   - **Parameters:** `gammaRiseFactor` (`1.15`, `1.05..2.0`, `ratio`); `neutronFlatTolerancePct` (`10.0`, `2.0..50.0`, `%`).
+
+2. **Gamma Diurnal Oscillation (`DIAG-GAMMA-DIURNAL` · `oscar.builtin.gamma.diurnal-oscillation` · `MAINTENANCE`):**
+   - **Logic:** Across clean non-rainfall days in the trailing `7` days (`>= 12` valid hours/day), computes each day's peak-to-mean gamma swing `((max - mean) / mean) * 100` for gross gamma and each detector `g1..g4`, taking the largest swing. Flags a day when the swing exceeds `diurnalAmplitudeThresholdPct` **or** is `>= 3x` the site peer median swing (with a `>= 10%` floor). Fires when flagged days reach `minConsecutiveDays` consecutively or `minFlaggedDays` total in 7 days.
+   - **Parameters:** `diurnalAmplitudeThresholdPct` (`20.0`, `5.0..80.0`, `%`); `minConsecutiveDays` (`3`, `1..7`, `days`); `minFlaggedDays` (`5`, `1..7`, `days`).
+
+3. **Gamma Baseline Drift & Multi-Month Aging Ramp (`DIAG-GAMMA-DRIFT` · `oscar.builtin.gamma.baseline-drift` · `ADVISORY` / `MAINTENANCE`):**
+   - **Logic (Two Horizons, clean non-rainfall hours only):**
+     - *14-Day Step Shift:* Compares the recent 24h median (`>= 20` hours) against the prior 13-day median (`>= 12` hours). Fires when the shift reaches `shortTermShiftThresholdPct` (`15%`, `MAINTENANCE` at `maintenanceShiftThresholdPct` = `25%`) and holds across at least `75%` of recent 24h hours. Uses a two-sided Page-Hinkley onset detector to flag `postTamper = true` if a cabinet tamper occurred within `6` hours prior.
+     - *45–180-Day Gradual PMT/HV Aging Ramp:* Normalizes each hour against the site's concurrent peer median (`gamma / p50`) over up to `180` days (`>= longTermMinCleanDays` clean days required). Compares earliest vs. latest 7-day medians (`>= longTermRampThresholdPct` = `8%`, `MAINTENANCE` at `>= 15%`) and splits the span into **4 contiguous quartiles** (`q0..q3`), requiring at least `2/3` monotonic steps in the drift direction with low reversal (`<= max(2%, 20% of shift)`) and progressive divergence by `q2`/`q3` so one-time steps and seasonal waves are rejected.
+   - **Parameters:** `shortTermShiftThresholdPct` (`15.0`, `5.0..60.0`, `%`); `maintenanceShiftThresholdPct` (`25.0`, `10.0..80.0`, `%`); `longTermRampThresholdPct` (`8.0`, `3.0..40.0`, `%`); `longTermMinCleanDays` (`45`, `30..150`, `days`).
+
+4. **Gamma Channel & Pillar Alignment (`DIAG-GAMMA-ALIGNMENT` · `oscar.builtin.gamma.channel-alignment` · `MAINTENANCE`):**
+   - **Logic:** Over clean non-rainfall hours in the trailing `24` hours, checks each detector `g1..g4` against the median of its 3 sibling channels, and separately compares Master (`g1+g2`) against Slave (`g3+g4`). Fires when any single detector or pillar pair diverges by more than `gammaAlignmentDivergencePct` for at least `minDivergentHours24h` hours.
+   - **Parameters:** `gammaAlignmentDivergencePct` (`20.0`, `5.0..75.0`, `%`); `minDivergentHours24h` (`12`, `3..24`, `hours`).
+
+5. **Gamma HV Arcing, Ground Short & Repeated Gamma Low (`DIAG-GAMMA-HV-SHORT` · `oscar.builtin.gamma.hv-short-and-gl` · `MAINTENANCE` / `CRITICAL`):**
+   - **Logic:** Evaluates trailing 24h hours (`>= 5` samples) for (a) bidirectional channel spikes (`> 1.5x` and `< 0.5x` mean in the same hour), (b) excess Fano variance-to-mean ratio (`> highFanoThreshold` standalone, or `> pairedFanoThreshold` paired with spikes), and (c) peer-gated stuck/dead scalers (channel `< 10%` of sibling median, or flat Fano `< 0.05` when siblings or site peers show normal Poisson variance `>= 0.35`). Also counts Gamma Low (`GL`) faults over `7d` and `24h`. Fires if abnormal hours reach `minBadHours24h` or `GL` faults reach `gammaLow7dThreshold` / `gammaLow24hThreshold`. Escalates to `CRITICAL` if stuck/dead `>= 3h`, bad `>= 12h`, Fano `> highFanoThreshold`, or `GL >= 6` in 24h.
+   - **Parameters:** `highFanoThreshold` (`6.0`, `2.0..25.0`, `ratio`); `pairedFanoThreshold` (`3.0`, `1.5..15.0`, `ratio`); `minBadHours24h` (`6`, `1..24`, `hours`); `gammaLow7dThreshold` (`5`, `1..50`, `faults`); `gammaLow24hThreshold` (`3`, `1..30`, `faults`).
+
+6. **Gamma Background Suppression (`DIAG-GAMMA-SUPPRESSION` · `oscar.builtin.gamma.background-suppression` · `ADVISORY`):**
+   - **Logic:** Counts background suppression dips (`>= 10%` below running nominal EMA or 7-day rolling median) and sub-threshold gamma alarms (occupancy peak gamma below nominal alarm threshold) over `7` days. Fires only when **both** counts meet or exceed their thresholds, pointing to vehicle queueing/shielding depressing background updates.
+   - **Parameters:** `minDipEvents7d` (`3`, `1..50`, `events`); `minSubThresholdAlarms7d` (`3`, `1..50`, `alarms`).
+
+7. **Repeated Non-Rainfall Gamma High Faults (`DIAG-GAMMA-HIGH-REPEAT` · `oscar.builtin.gamma.high-fault-repeat` · `ADVISORY`):**
+   - **Logic:** Excludes rainfall hours and counts quick-recovery Gamma High faults (returning within `+-5%` of nominal within 5 min; falls back to total Gamma High counts) over `7d` and `24h`. Fires when either threshold is met and calculates the dominant 8-hour UTC shift window (`00-08`, `08-16`, `16-24 UTC`) to reveal external X-ray/NII operating patterns.
+   - **Parameters:** `gammaHigh7dThreshold` (`5`, `1..50`, `faults`); `gammaHigh24hThreshold` (`3`, `1..30`, `faults`).
+
+#### Neutron Detectors
+
+8. **Neutron HV Corona & Moisture Discharge (`DIAG-NEUTRON-CORONA` · `oscar.builtin.neutron.corona-and-spikes` · `MAINTENANCE`):**
+   - **Logic:** Over the trailing `7` days, triggers via either (a) single-channel neutron spike bursts (`>= 5x` siblings and `>= 5 nps`: at least `minChannelSpikes7d` across `>= 2` hours, or `singleHourSpikeThreshold` in one hour) or (b) anti-phase early-morning (`04:00–08:00 UTC`) peak neutron elevation exceeding `max(middayMean * morningCoronaRatio, middayMean + 0.8 nps)` across at least `minMorningCoronaDays` days (classic condensation/HV corona pattern).
+   - **Parameters:** `minChannelSpikes7d` (`5`, `2..50`, `spikes`); `singleHourSpikeThreshold` (`8`, `3..50`, `spikes`); `morningCoronaRatio` (`1.35`, `1.1..5.0`, `ratio`); `minMorningCoronaDays` (`2`, `1..7`, `days`).
+
+9. **Neutron Baseline & Fano Drift (`DIAG-NEUTRON-DRIFT` · `oscar.builtin.neutron.baseline-drift` · `ADVISORY` / `MAINTENANCE`):**
+   - **Logic:** Over `14` days, triggers if either (a) recent 24h median (`>= 20h`) shifts from prior baseline (`>= 12h`, `> 0.1 nps`) by both `>= shiftThresholdPct` **and** `>= minAbsoluteDeltaNps` (filtering low-count integer noise), or (b) abnormal neutron Fano ratio (`> 3.0` or `< 0.15` when `mean >= 0.5 nps` and `>= 10` samples/h) persists for `>= abnormalFanoHoursThreshold` hours. Escalates to `MAINTENANCE` at `>= 40%` shift or Fano `> 5.0`.
+   - **Parameters:** `shiftThresholdPct` (`25.0`, `10.0..100.0`, `%`); `minAbsoluteDeltaNps` (`0.30`, `0.05..5.0`, `nps`); `abnormalFanoHoursThreshold` (`24`, `6..168`, `hours`).
+
+10. **Master-Pillar RF Gamma-to-Neutron Crosstalk (`DIAG-RF-GAMMA-NEUTRON` · `oscar.builtin.neutron.rf-gamma-crosstalk` · `MAINTENANCE`):**
+    - **Logic:** Counts simultaneous (`<= 5 s`) gamma + neutron alarms over `7` days where Master-pillar neutron counts dominate Slave-pillar counts (`(n1 + n2) >= 4 * max(1, n3 + n4)`), indicating relay/strobe RF coupling rather than a real neutron source. Fires at `>= minEvents7d`.
+    - **Parameters:** `minEvents7d` (`3`, `1..30`, `events`).
+
+#### Tamper, Power, Occupancy, Camera & Mobile Units
+
+11. **Cabinet Tamper Switch Chatter (`DIAG-TAMPER-FLAP` · `oscar.builtin.tamper.switch-chatter` · `ADVISORY`):**
+    - **Logic:** Skips lanes experiencing site AC power loss (`DIAG-POWER-LOSS-TAMPER`). Fires when a single lane logs `>= minTransitions24h` tamper transitions in 24h with median active dwell `< maxMedianDwellSec` (separating loose switch chatter from multi-minute technician service).
+    - **Parameters:** `minTransitions24h` (`5`, `2..100`, `transitions`); `maxMedianDwellSec` (`30.0`, `1.0..300.0`, `s`).
+
+12. **Site AC Power Loss & Portal Backup Battery Survival (`DIAG-POWER-LOSS-TAMPER` · `oscar.builtin.power.tamper-and-battery-survival` · `CRITICAL`):**
+    - **Logic:** Over `7` days, triggers `CRITICAL` on `site:power` when (a) `>= minSimultaneousLanes` lanes enter tamper within `<= 30 s`, (b) any lane sustains tamper `>= 1h` followed `5–9h` later by RPM comm loss (normal ~8h backup depletion), or (c) measured tamper-to-offline survival is `< shortBatterySurvivalThresholdMin` (aging backup battery).
+    - **Parameters:** `minSimultaneousLanes` (`2`, `2..20`, `lanes`); `shortBatterySurvivalThresholdMin` (`120.0`, `15.0..360.0`, `min`).
+
+13. **Occupancy, Speed Sensor & Alarm Rate Anomaly (`DIAG-OCC-SPEED-ANOMALY` · `oscar.builtin.occupancy.speed-and-alarm-anomaly` · `ADVISORY` / `MAINTENANCE`):**
+    - **Logic:** Evaluates six lane checks: (1) dead occupancy sensor (online `>= 40h` over `48h`, `< 5%` offline, `0` occupancies while peer lanes averaged `>= 10/d`); (2) stuck every-occupancy alarming (`>= 5` occs/24h and alarming fraction `>= stuckAlarmRatio24h` — escalates to `MAINTENANCE`); (3) `< 1 s` ghost occupancies (`>= ghostOccupancy24hThreshold` in 24h and either `< 5/d` prior baseline or `>= 3x` baseline); (4) peer-gated missing speed (`>= 20` occs/7d and missing fraction `>= missingSpeedRatioThreshold`, suppressed on sites without speed sensors); (5) modal transit speed `> modalSpeedThresholdKph` (`>= 20` samples/7d, excluding `> 100 kph` photo-beam window artifacts); and (6) peer NORM-normalized 7d gamma alarm rate (`>= 50` occs and rate exceeds `min(25%, max(gammaAlarmRateThresholdPct, 2.2 * sitePeerMedian))`).
+    - **Parameters:** `modalSpeedThresholdKph` (`16.0`, `5.0..60.0`, `kph`); `gammaAlarmRateThresholdPct` (`3.0`, `0.5..25.0`, `%`); `ghostOccupancy24hThreshold` (`20`, `5..200`, `occupancies`); `missingSpeedRatioThreshold` (`0.40`, `0.10..0.95`, `ratio`); `stuckAlarmRatio24h` (`0.85`, `0.50..1.00`, `ratio`).
+
+14. **Camera RTSP Churn, Nighttime Optics & OCR Confidence (`DIAG-CAM-OPTICS-OCR` · `oscar.builtin.camera.optics-rtsp-and-ocr` · `MAINTENANCE`):**
+    - **Logic:** Fires per lane when any of four conditions holds: (a) RTSP drops `>= cameraDrops24hThreshold` or offline seconds `>= cameraOfflineSec24hThreshold` in 24h; (b) nighttime `lowLumaPct >= 80%` across `>= 2` UTC nights in 7d; (c) recent 24h OCR P50 confidence drops to `<= ocrConfidenceDropRatio * prior6dMedian` (`>= 20` attempts, prior median `> 0.10`); or (d) WebRelay errors `>= webrelayErrors24hThreshold` in 24h.
+    - **Parameters:** `cameraDrops24hThreshold` (`6`, `2..100`, `drops`); `cameraOfflineSec24hThreshold` (`900`, `60..43200`, `s`); `ocrConfidenceDropRatio` (`0.75`, `0.30..0.95`, `ratio`); `webrelayErrors24hThreshold` (`5`, `1..100`, `errors`).
+
+15. **Mobile Spectroscopic Battery, Stabilization & Calibration (`DIAG-MOBILE-STAB-BATT` · `oscar.builtin.mobile.stabilization-and-battery` · `ADVISORY` / `MAINTENANCE`):**
+    - **Logic:** Per mobile unit (`RS-350`, `Kromek D5`, etc.) over `30d`/`7d`, flags: (a) full-charge runtime `< minEstimatedRuntimeMin` or 30d decline `>= runtimeDecay30dThresholdPct`; (b) cold-start stabilization `p95 > maxStabilizationP95Sec`, `> 2x` prior baseline, or `>= 3` lock losses in 7d; (c) `|K-40 drift| >= maxK40DriftPct` or FWHM widening `>= 1.5` percentage points; or (d) `|RTC skew| > maxRtcSkewSec` or GPS fix loss `>= 50%` (`>= 20` samples). Escalates to `MAINTENANCE` at `< 360 min` runtime, `>= 35%` decay, `>= 5` lock losses, or `|K-40| >= 3%`.
+    - **Parameters:** `minEstimatedRuntimeMin` (`480.0`, `60.0..1440.0`, `min`); `runtimeDecay30dThresholdPct` (`30.0`, `10.0..80.0`, `%`); `maxStabilizationP95Sec` (`300.0`, `30.0..1800.0`, `s`); `maxK40DriftPct` (`2.0`, `0.5..10.0`, `%`); `maxRtcSkewSec` (`30.0`, `5.0..600.0`, `s`).
+
+#### Network, Host Server, UPS & Portal Controllers
+
+16. **Correlated Multi-Lane Network Outage & Uplink Health (`DIAG-NET-CORRELATED-DROP` · `oscar.builtin.network.correlated-outage-and-uplink` · `MAINTENANCE` / `CRITICAL`):**
+    - **Logic:** Site-wide (`site:network`) check triggering on: (a) `>= 3` lanes dropping offline within `<= 3 s` (7d); (b) host NIC speed drop (`>= 1000` to `<= 100 Mbps`), RX/TX errors+drops `>= nicErrors24hThreshold`, or `>= 3` carrier changes in 24h; (c) NTP offset `> ntpOffsetMsThreshold`; (d) Cargo UFF SMB `>= 5` errors or P95 latency `> uffSmbLatencyMsThreshold`; or (e) Zero-Trust tunnel drops `>= tunnelDrops24hThreshold` in 24h. Escalates to `CRITICAL` if `>= 5` lanes dropped together or a burst coincides with NIC degradation.
+    - **Parameters:** `nicErrors24hThreshold` (`100`, `10..100000`, `packets`); `ntpOffsetMsThreshold` (`500.0`, `50.0..10000.0`, `ms`); `uffSmbLatencyMsThreshold` (`5000.0`, `500.0..60000.0`, `ms`); `tunnelDrops24hThreshold` (`6`, `2..100`, `drops`).
+
+17. **Host SMART Wear, Thermal Throttling, Disk Burn & TLS Expiry (`DIAG-HOST-STORAGE-THERMAL` · `oscar.builtin.host.storage-thermal-and-tls` · `MAINTENANCE` / `CRITICAL`):**
+    - **Logic:** Reads `/run/oscar-host-health/status.json`, gateway TLS status, and host disk history (least-squares linear burn projection to `85%`). Triggers on: (a) NVMe/USB wear `>= nvmeWearThresholdPct`, spare `<= 15%`, or media errors `> 0`; (b) CPU thermal throttling in `>= thermalThrottleHours24h` hours in 24h; (c) disk usage `>= diskUsedThresholdPct` or projected days to `85%` `<= diskProjectionDaysThreshold`; (d) verified backup age `> 48h` (when backup enabled); or (e) TLS expiry `<= tlsExpiryDaysThreshold`. Escalates to `CRITICAL` on media errors, wear `>= 90%`, spare `<= 10%`, disk `>= 90%` or `<= 7d` to 85%, or TLS `<= 7d`.
+    - **Parameters:** `nvmeWearThresholdPct` (`80.0`, `50.0..99.0`, `%`); `diskUsedThresholdPct` (`85.0`, `60.0..98.0`, `%`); `diskProjectionDaysThreshold` (`30.0`, `3.0..180.0`, `days`); `thermalThrottleHours24h` (`3`, `1..24`, `hours`); `tlsExpiryDaysThreshold` (`30`, `3..90`, `days`).
+
+18. **Host UPS Power Quality & Battery Runtime Decay (`DIAG-UPS-POWER-QUALITY` · `oscar.builtin.ups.power-quality-and-runtime` · `MAINTENANCE` / `CRITICAL`):**
+    - **Logic:** Evaluates `/run/oscar-ups/status.json` and 30d host rollups for: (a) UPS `replaceBattery = true`; (b) brownouts (`< 105 V`) `>= brownouts30dThreshold` in 30d; (c) on-battery transfers `>= outages7dThreshold` in 7d or `>= 5` in 30d; or (d) 30d decline in full-charge (`>= 95%` charge) runtime `>= runtimeDecay30dThresholdPct`. Escalates to `CRITICAL` on `replaceBattery` or `>= 50%` runtime decay.
+    - **Parameters:** `brownouts30dThreshold` (`5`, `1..100`, `events`); `outages7dThreshold` (`3`, `1..50`, `events`); `runtimeDecay30dThresholdPct` (`30.0`, `10.0..80.0`, `%`).
+
+19. **Controller Configuration Drift, Mask Drop & Isolated Reboot (`DIAG-CONFIG-OR-REBOOT` · `oscar.builtin.controller.config-and-reboot` · `ADVISORY` / `MAINTENANCE`):**
+    - **Logic:** Inspects `setupGamma`/`setupNeutron`, legacy `SG1..SN2`/`GX` daily files, and daily occupancy counters over `7` days for: (a) `SG2` detector channel mask reductions; (b) setup parameter changes (`nSigma`, fault limits, discriminators, hold-in, etc.); (c) isolated mid-day power cycles / counter resets (`> 120 min` from UTC midnight); and (d) controller midnight clock skew (`clockSkewMinutesThreshold`..`120 min` from UTC midnight on same-day resets). Explicitly ignores scrambled streams, normal first-vehicle arrivals on a new UTC day, and simultaneous resets across `>= siteRolloverMinLanes` lanes in the same UTC hour. Escalates to `MAINTENANCE` on any detector mask drop or `>= maintenanceReboots7dThreshold` isolated reboots in 7 days.
+    - **Parameters:** `siteRolloverMinLanes` (`3`, `2..50`, `lanes`); `clockSkewMinutesThreshold` (`15.0`, `5.0..120.0`, `min`); `maintenanceReboots7dThreshold` (`3`, `2..20`, `reboots`).
+
 ## Acceptance test
 
 1. Open the unscoped `/health/` page and confirm every expected lane is present.

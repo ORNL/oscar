@@ -87,7 +87,9 @@ Whenever you unpack and deploy a new OSCAR 4.0.4 build into a clean versioned fo
 | **`restore-drill`** | `OSCAR_BACKUP_MODE=single STORAGE_WORKFLOW=required STORAGE_BACKUP_WORKFLOW=required npm run test:restore-drill` | Destructive isolated single-snapshot backup, database/state/archive canary mutation, streamed-WAL base-backup restore, and timeline-promotion proof (requires the 4 `OSCAR_RESTORE_*_ACK` interlocks) |
 | **`ui-endurance`** | `./scripts/run-ui-endurance.sh` | Continuous never-reloaded 24/7 Wallboard Watcher + PWA Service Worker notification + scoped/unscoped adjudication soak loop |
 
-> **Non-Negotiable Release Sign-Off Rule:** `smoke` and `--scenario` filters are fast iteration and post-upgrade sanity checks only — they **never** certify an `ORNL/oscar` release (`v4.x.y`). Every release sign-off requires an unfiltered `./scripts/run-regression.sh full` `PASS` (`0` incorrect checks, `0` runtime errors, `0` restarts, `0` OOMs) on the 50-lane Ubuntu 24.04 LTS emulator-backed portal alongside live Ubuntu 24.04 LTS + Windows 11 WSL 2 upgrade acceptance and multi-host soak verification.
+> **Non-Negotiable Release Sign-Off Rule:** `smoke` and `--scenario` filters are fast iteration and post-upgrade sanity checks only — they **never** certify an `ORNL/oscar` release (`v4.x.y`). Every release sign-off requires:
+> 1. **Dual-Host Full Expanded Regression (`0` incorrect checks, `0` runtime errors, `0` restarts, `0` OOMs):** An unfiltered `./scripts/run-regression.sh full` `PASS` plus `ten-year-scale` and `subsystem-diagnostics` on **both** the 50-lane Ubuntu Server 24.04 LTS emulator-backed portal **and** the Windows 11 + WSL 2 emulator-backed portal (including `oscar.sh`/`oscar.bat` host-health, UPS simulate/dry-run, and Training Sandbox drills), alongside live Staging OpenZFS verification.
+> 2. **Mandatory 1-Hour Dual-Host 10-Year Continuous Soak Gate:** At least one continuous `>= 60`-minute steady-state soak test running concurrently across **both** the 10-year Ubuntu Server 24.04 LTS and Windows 11 + WSL 2 deployments — spanning at least two `:05`/`:35` `PARQUET_PRIMARY` sealing/compaction cycles, four `SubsystemHealthManager` evaluation cycles, live `oscar-host-health` snapshots, 55,000-archive Cargo UFF indexing, rotating 10-year/Subsystem-Health reports, Windows hourly `OSCAR-ContinualBackup` verification, and active Playwright `ui-endurance` traffic — confirming `0` OOMs, `0` container restarts, `0` `HTTP 5xx` errors, flat JVM/PostgreSQL memory trend, and steady interactive latency.
 
 ### Targeted Scenario Filtering (`--scenario`)
 
@@ -108,6 +110,7 @@ npm run test:full -- --scenario rpm-faults,vehicle-ocr,adjudication
 | Smoke | `map-national-servers` | Georeferenced Site Map markers, National View statistics refresh, and `/servers` node table |
 | Smoke | `sensorhub-admin` | `/sensorhub/admin` module readiness and localized `README` availability |
 | Smoke | `status-of-health` | Online RPM/camera state and explicit `tamper_fault=false` baseline across all configured lanes |
+| Smoke | `subsystem-diagnostics` | Predictive Subsystem Health REST contracts (`/subsystems`, `/national`, `/advisors`, `/rules`, `/backfill`, `/trends`), RBAC guards, adversarial privacy-redaction gate on Fleet Reliability Export, collapsed-by-default Dashboard exception strip, backfill UI banner/footer, and `0` interactive DuckDB opens on `/` and `/health` |
 | Smoke | `dashboard-health` | Per-lane compact health indicators, independent camera connectivity, and keyboard navigation |
 | Smoke | `lane-video` | Real-time Gamma/Neutron waveform advancement, HLS video startup (`<= 15 s`), and multi-camera cycling |
 | Smoke | `event-filtering` | Page 0 load (`<= 4.5 s`), count query (`<= 3.5 s`), Next-page (`<= 1.5 s`), Saved Queries, and UpSet chart (`<= 6.0 s`) |
@@ -130,6 +133,7 @@ npm run test:full -- --scenario rpm-faults,vehicle-ocr,adjudication
 | Full | `vehicle-ocr` | Live hybrid ONNX ISO 6346 container read, auto-fill, `Compare Passes`, Linked Adjudication, and `VEHICLE_INCIDENT` PDF |
 | Full | `extended-occupancy` | `>= 150 s` occupancy fault (`Fault - Extended Occupancy`) and `Code 9998` gamma-only auto-adjudication |
 | Full | `adjudication-report` | Post-adjudication report verification confirming new disposition and isotope counts |
+| Full | `ten-year-scale` | Multi-year Year-1..Year-10 scale queries, sharded Cargo UFF index/search, cold Parquet adjudication, multi-year report parity, and Bulk Adjudication cancel/progress integrity |
 | Full | `storage-lifecycle` | Natural `30`-min staging partition -> `5`-min delay -> ZSTD Parquet parity proof -> whole-child retirement |
 
 ---
