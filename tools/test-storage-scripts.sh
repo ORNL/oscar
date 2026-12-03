@@ -4794,6 +4794,169 @@ OSCAR_SANDBOX_CONTROL_DIR="$sb_ctrl" \
     exit 1
 }
 
+# Case 5-9: Verify OpenZFS ARC reclaimable memory awareness (size - c_min) in oscar-sandbox.sh,
+# preserving strict low-memory protection, symlink refusal, and --allow-low-memory override.
+sb_zfs_root="$test_root/sandbox-zfs-arc"
+sb_zfs_bin="$sb_zfs_root/bin"
+mkdir -p "$sb_zfs_bin"
+cat >"$sb_zfs_bin/docker" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+    image)
+        exit 1
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+EOF
+chmod +x "$sb_zfs_bin/docker"
+
+cat >"$sb_zfs_root/meminfo-2471" <<'EOF'
+MemTotal:       16384000 kB
+MemFree:          512000 kB
+MemAvailable:    2530304 kB
+EOF
+cat >"$sb_zfs_root/meminfo-1500" <<'EOF'
+MemTotal:       16384000 kB
+MemFree:          256000 kB
+MemAvailable:    1536000 kB
+EOF
+cat >"$sb_zfs_root/arcstats-5258" <<'EOF'
+5 1 0x01 112 29696 2939412345 1234567890123
+name                            type data
+hits                            4    12345678
+c_min                           4    1073741824
+c_max                           4    8589934592
+size                            4    6587154432
+EOF
+cat >"$sb_zfs_root/arcstats-below-cmin" <<'EOF'
+5 1 0x01 112 29696 2939412345 1234567890123
+name                            type data
+c_min                           4    1073741824
+size                            4    1000000000
+EOF
+cat >"$sb_zfs_root/arcstats-500" <<'EOF'
+5 1 0x01 112 29696 2939412345 1234567890123
+name                            type data
+c_min                           4    1073741824
+size                            4    1598029824
+EOF
+ln -s "$sb_zfs_root/arcstats-5258" "$sb_zfs_root/arcstats-symlink"
+
+# Case 5: Without ZFS arcstats, 2471 MiB MemAvailable fails the 3584 MiB guard.
+sb_status_no_zfs=$(
+    PATH="$sb_zfs_bin:$PATH" \
+    OSCAR_SANDBOX_MEMINFO_FILE="$sb_zfs_root/meminfo-2471" \
+    OSCAR_SANDBOX_ZFS_ARCSTATS_FILE="$sb_zfs_root/arcstats-missing" \
+        bash "$sandbox_sh" status --json
+)
+grep -Fq '"availableRamMib":2471' <<<"$sb_status_no_zfs" || {
+    printf 'Expected availableRamMib=2471 without ZFS arcstats, got: %s\n' "$sb_status_no_zfs" >&2
+    exit 1
+}
+sb_low_err=""
+if sb_low_err=$(
+    PATH="$sb_zfs_bin:$PATH" \
+    OSCAR_SANDBOX_ALLOW_NONROOT=1 \
+    OSCAR_SANDBOX_MEMINFO_FILE="$sb_zfs_root/meminfo-2471" \
+    OSCAR_SANDBOX_ZFS_ARCSTATS_FILE="$sb_zfs_root/arcstats-missing" \
+        bash "$sandbox_sh" start 2>&1
+); then
+    printf 'Expected oscar-sandbox.sh start to fail low-memory check without ZFS ARC.\n' >&2
+    exit 1
+fi
+grep -Fq 'Insufficient free memory for Training Sandbox (2471 MiB available; >= 3584 MiB required' <<<"$sb_low_err" || {
+    printf 'Unexpected low-memory error without ZFS ARC: %s\n' "$sb_low_err" >&2
+    exit 1
+}
+
+# Case 6: With OpenZFS ARC holding 5258 MiB above c_min, effective RAM is 7729 MiB and passes guard.
+sb_status_zfs=$(
+    PATH="$sb_zfs_bin:$PATH" \
+    OSCAR_SANDBOX_MEMINFO_FILE="$sb_zfs_root/meminfo-2471" \
+    OSCAR_SANDBOX_ZFS_ARCSTATS_FILE="$sb_zfs_root/arcstats-5258" \
+        bash "$sandbox_sh" status --json
+)
+grep -Fq '"availableRamMib":7729' <<<"$sb_status_zfs" || {
+    printf 'Expected availableRamMib=7729 with 5258 MiB reclaimable ZFS ARC, got: %s\n' "$sb_status_zfs" >&2
+    exit 1
+}
+sb_zfs_out=""
+if sb_zfs_out=$(
+    PATH="$sb_zfs_bin:$PATH" \
+    OSCAR_SANDBOX_ALLOW_NONROOT=1 \
+    OSCAR_SANDBOX_MEMINFO_FILE="$sb_zfs_root/meminfo-2471" \
+    OSCAR_SANDBOX_ZFS_ARCSTATS_FILE="$sb_zfs_root/arcstats-5258" \
+        bash "$sandbox_sh" start 2>&1
+); then
+    printf 'Expected mock docker image inspect to stop after passing memory guard.\n' >&2
+    exit 1
+fi
+grep -Fq 'Training Sandbox memory check: 7729 MiB effective available (2471 MiB MemAvailable + 5258 MiB reclaimable OpenZFS ARC).' <<<"$sb_zfs_out" &&
+grep -Fq 'Docker image oscar:' <<<"$sb_zfs_out" || {
+    printf 'Expected ZFS ARC memory check to log contribution and pass to Docker image check, got: %s\n' "$sb_zfs_out" >&2
+    exit 1
+}
+
+# Case 7: When ZFS ARC size <= c_min, reclaimable ARC clamps to 0 and memory guard still blocks.
+sb_status_clamped=$(
+    PATH="$sb_zfs_bin:$PATH" \
+    OSCAR_SANDBOX_MEMINFO_FILE="$sb_zfs_root/meminfo-2471" \
+    OSCAR_SANDBOX_ZFS_ARCSTATS_FILE="$sb_zfs_root/arcstats-below-cmin" \
+        bash "$sandbox_sh" status --json
+)
+grep -Fq '"availableRamMib":2471' <<<"$sb_status_clamped" || {
+    printf 'Expected clamped availableRamMib=2471 when ARC size <= c_min, got: %s\n' "$sb_status_clamped" >&2
+    exit 1
+}
+
+# Case 8: Combined MemAvailable + ZFS ARC still below 3584 MiB fails with breakdown; --allow-low-memory overrides.
+sb_zfs_low_err=""
+if sb_zfs_low_err=$(
+    PATH="$sb_zfs_bin:$PATH" \
+    OSCAR_SANDBOX_ALLOW_NONROOT=1 \
+    OSCAR_SANDBOX_MEMINFO_FILE="$sb_zfs_root/meminfo-1500" \
+    OSCAR_SANDBOX_ZFS_ARCSTATS_FILE="$sb_zfs_root/arcstats-500" \
+        bash "$sandbox_sh" start 2>&1
+); then
+    printf 'Expected oscar-sandbox.sh start to fail when combined MemAvailable + ZFS ARC < 3584 MiB.\n' >&2
+    exit 1
+fi
+grep -Fq '2000 MiB effective available: 1500 MiB MemAvailable + 500 MiB reclaimable OpenZFS ARC; >= 3584 MiB required' <<<"$sb_zfs_low_err" || {
+    printf 'Unexpected low-memory error with ZFS ARC breakdown: %s\n' "$sb_zfs_low_err" >&2
+    exit 1
+}
+
+sb_zfs_override_out=""
+if sb_zfs_override_out=$(
+    PATH="$sb_zfs_bin:$PATH" \
+    OSCAR_SANDBOX_ALLOW_NONROOT=1 \
+    OSCAR_SANDBOX_MEMINFO_FILE="$sb_zfs_root/meminfo-1500" \
+    OSCAR_SANDBOX_ZFS_ARCSTATS_FILE="$sb_zfs_root/arcstats-500" \
+        bash "$sandbox_sh" start --allow-low-memory 2>&1
+); then
+    printf 'Expected mock docker image inspect to stop after --allow-low-memory bypass.\n' >&2
+    exit 1
+fi
+grep -Fq 'Training Sandbox memory check: 2000 MiB effective available (1500 MiB MemAvailable + 500 MiB reclaimable OpenZFS ARC).' <<<"$sb_zfs_override_out" &&
+grep -Fq 'Docker image oscar:' <<<"$sb_zfs_override_out" || {
+    printf 'Expected --allow-low-memory to bypass guard while still logging ZFS ARC breakdown, got: %s\n' "$sb_zfs_override_out" >&2
+    exit 1
+}
+
+# Case 9: Symlinked arcstats file is refused fail-closed.
+sb_status_symlink=$(
+    PATH="$sb_zfs_bin:$PATH" \
+    OSCAR_SANDBOX_MEMINFO_FILE="$sb_zfs_root/meminfo-2471" \
+    OSCAR_SANDBOX_ZFS_ARCSTATS_FILE="$sb_zfs_root/arcstats-symlink" \
+        bash "$sandbox_sh" status --json
+)
+grep -Fq '"availableRamMib":2471' <<<"$sb_status_symlink" || {
+    printf 'Expected symlinked arcstats to be ignored fail-closed (2471 MiB), got: %s\n' "$sb_status_symlink" >&2
+    exit 1
+}
+
 # Verify ten-year scale hardening: gateway TLS expiry host-check thresholds, compose public-cert-only mount,
 # and adaptive USB backup PostgreSQL interval / backward-compatible snapshot resolver.
 tls_test_dir="$test_root/tls-check"

@@ -2,9 +2,10 @@
 
 - **Status:** Implemented Architecture Specification (`v4.1.0`)
 - **Tracking:** [Milestone `#11`](https://github.com/ORNL/oscar/milestone/11) · [`ORNL/oscar#146`](https://github.com/ORNL/oscar/issues/146) · Parent Roadmap: [`ARCHITECTURAL_ROADMAP.md`](ARCHITECTURAL_ROADMAP.md#81-planned-v410-track--predictive-subsystem-health-check-engine-light-diagnostics--collapsed-dashboard-exception-strip)
+- **Developer & Driver Telemetry Contract Guide:** [`SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md`](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md) (`ORNL/osh-oakridge-modules`)
 - **Target Repositories:** `ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`, `ORNL/oscar`, `ORNL/oscar-regression`, `ORNL/oscar-video-guides`
 
-This document is the unified cross-repository engineering specification for OSCAR's `v4.1.0` holistic predictive maintenance and diagnostic layer. It defines the exact storage shards, two-layer modular `EquipmentDiagnosticAdvisor` SPI, 18-code Diagnostic Trouble Code (DTC) catalog, read-only host telemetry snapshot contract, REST API, streaming `SUBSYSTEM_HEALTH` report formats, voluntary privacy-preserving fleet reliability export, and UI `data-testid` contracts while preserving OSCAR's non-negotiable 50-lane / 10-year performance, storage, and security invariants.
+This document is the unified cross-repository engineering specification for OSCAR's `v4.1.0` holistic predictive maintenance and diagnostic layer. It defines the storage shards, bounded newest-first historical backfill worker, two-layer pluggable SPIs (`SubsystemAssessmentRule` + `EquipmentDiagnosticAdvisor`), 18-code Diagnostic Trouble Code (DTC) catalog, read-only host telemetry contract, REST API, streaming `SUBSYSTEM_HEALTH` report formats, voluntary privacy-preserving fleet reliability export, and UI `data-testid` contracts while preserving OSCAR's 50-lane / 10-year performance, storage, and security invariants.
 
 ---
 
@@ -20,13 +21,13 @@ Point-in-time faults (RPM offline, Tamper active, Gamma High) disappear the inst
 
 ### 1.2 Non-Negotiable 50-Lane / 10-Year Scale & Security Invariants
 Every implementation across `v4.1.0` enforces all eight invariants:
-1. **Zero PostgreSQL Migrations & Zero Growing SQL Indexes:** Never add SQL tables or indexes to `oscar.obs` or `osg_*`. Persist bounded hourly rollups, DTC state, and service annotations inside OSCAR's own state directory using atomic monthly compressed NDJSON shards (`<stateDir>/subsystem-health/rollups/{lanes,mobile,host}/YYYY-MM.ndjson.gz`) plus atomic JSON state files (`indicators.v1.json`, `annotations.v1.json`) written via `0600` temp file + `ATOMIC_MOVE` (mirroring `UffShardIndexStore` and `DashboardAlarmReadStateStore`). Works identically across PostgreSQL, H2, Linux, Windows, Training Sandbox, and `oscar-usb-backup`.
-2. **Zero Interactive DuckDB Sessions:** Loading `/`, `/health`, `/lane-view`, `/national-view`, `/dashboards`, or generating `SUBSYSTEM_HEALTH` reports opens **`0` DuckDB sessions** (`DuckDbResourcePolicy`'s 2-session cap stays reserved exclusively for historical cold archive queries and background archival).
+1. **Zero PostgreSQL Migrations & Zero Growing SQL Indexes:** Never add SQL tables or indexes to `oscar.obs` or `osg_*`. Persist bounded hourly rollups, DTC state, service annotations, and backfill checkpoints inside OSCAR's own state directory using atomic monthly compressed NDJSON shards (`<stateDir>/subsystem-health/rollups/{lanes,mobile,host}/YYYY-MM.ndjson.gz`) plus atomic JSON state files (`indicators.v1.json`, `annotations.v1.json`, `backfill-state.v1.json`) written via `0600` temp file + `ATOMIC_MOVE` (mirroring `UffShardIndexStore` and `DashboardAlarmReadStateStore`). Works identically across PostgreSQL, H2, Linux, Windows, Training Sandbox, and `oscar-usb-backup`.
+2. **Zero Interactive DuckDB Sessions & Bounded Background Backfill:** Loading `/`, `/health`, `/lane-view`, `/national-view`, `/dashboards`, or generating `SUBSYSTEM_HEALTH` reports opens **`0` DuckDB sessions**. Historical cold-archive hydration runs strictly inside `SubsystemHealthBackfillWorker` on a single dedicated background daemon thread using single-parse read-only DuckDB (`threads=1`, `memory_limit='256MB'`, `preserve_insertion_order=false`) coordinated through `DuckDbResourcePolicy`'s background `"summary-backfill"` permit class, leaving 1 interactive DuckDB slot permanently reserved across 30-minute archive export boundaries.
 3. **Bounded Memory (`O(1)` per lane/hour):** In-memory hourly accumulators use Welford's online mean/variance and streaming P2 quantile estimators (zero raw sample buffering). The hot RAM ring caches only the trailing `90` days of hourly buckets (`~12–18 MiB` for 50 lanes); older buckets stay on disk in monthly `.ndjson.gz` shards (`~20–35 MiB` per 10 years).
 4. **Zero Container Daemon Socket Exposure:** Host SMART, CPU thermal, NIC, NTP, USB backup, and disk telemetry follow OSCAR's unidirectional, read-only bind-mount pattern (`./host-health:/run/oscar-host-health:ro`, overridable via `oscar.host.health.status.path` / `OSCAR_HOST_HEALTH_STATUS_FILE`) read with `LinkOption.NOFOLLOW_LINKS`, a `128 KiB` hard byte cap, and a `15 min` staleness threshold—mirroring `UpsStatusInspector` (`./ups:/run/oscar-ups:ro`).
 5. **Evidence-First, Non-Definitive Copy:** Every DTC separates **Observed Telemetry** (`observedText`), **Possible Causes** (`possibleCauses[]`), **Recommended Checks** (`recommendedChecks[]`), **Operator Impact** (`operatorImpact`), and optional **Reachback Notes** (`reachbackNotes`)—never stating certainty for unmeasured physical causes.
-6. **Two-Layer Modular Equipment Architecture:**
-   - **Layer 1 (Universal Equipment-Agnostic Core):** Shared across all equipment families (disconnects, correlated multi-lane dropouts, diurnal/thermal oscillations, benign rainfall `Rn-222 -> Pb-214` washout suppression, baseline drift/step changes, background suppression, tamper chatter vs. site-wide AC power loss, occupancy/speed/alarm-rate anomalies, camera/OCR/WebRelay, mobile spectroscopic, host/SMART/UPS/network).
+6. **Two-Layer Pluggable Diagnostic Architecture:**
+   - **Layer 1 (`SubsystemAssessmentRule` SPI & `SubsystemAssessmentRegistry`):** Equipment-agnostic detection rules (disconnects, correlated multi-lane dropouts, diurnal/thermal oscillations, benign rainfall `Rn-222 -> Pb-214` washout suppression, baseline drift/step changes, background suppression, tamper chatter vs. site-wide AC power loss, occupancy/speed/alarm-rate anomalies, camera/OCR/WebRelay, mobile spectroscopic, host/SMART/UPS/network) registered via built-in rules plus `java.util.ServiceLoader<SubsystemAssessmentRule>`. External plugins with `priority < 100` override built-in rules cleanly, administrators can suppress individual rules via `disabledRuleIds` or tune clamped thresholds via `ruleParameterOverridesJson`, and every emitted indicator records `ruleId` and `ruleVersion` provenance.
    - **Layer 2 (`EquipmentDiagnosticAdvisor` SPI):** Pluggable per-driver/equipment knowledge packs loaded via an explicit registry + `java.util.ServiceLoader<EquipmentDiagnosticAdvisor>` so any new or third-party sensor driver can attach concise hardware-aware checks without turning OSCAR into a single-vendor CMMS.
 7. **Zero-Clutter Default UX & Collapsed-by-Default Lane Status:** Nominal sites see zero warning banners or gauge clutter. On `/`, `DEFAULT_DASHBOARD_WIDGET_VISIBILITY.laneStatus` defaults to **`false`** (collapsed), putting the **Active Alarm Table** immediately above the fold on 50-lane portals, while `CollapsedLaneExceptionStrip` renders live issue count pills (`camerasDown`, `rpmsOffline`, `tampersActive`, `activeMaintenanceCount`) inside the compact Lane Status header bar with 1-click expand (persisted per browser via `oscar.dashboardWidgetVisibility`).
 8. **Air-Gap Safe, Zero-Phone-Home Privacy:** The Voluntary Fleet Reliability Export is strictly administrator-initiated, offline-exportable, allowlist-serialized, verified by an automated PII/IP/hostname/free-text redaction gate, and previewed before saving.
@@ -45,22 +46,24 @@ flowchart TB
         ENG["OSCAR Engine & Network<br/>(Archive Lag, PG XID, JVM Heap, SMB/Tunnel/Peer)"]
     end
 
-    subgraph Accum["In-Memory O(1) Hourly Accumulators (SubsystemHealthManager)"]
+    subgraph Accum["In-Memory O(1) Hourly Accumulators & Background Backfill"]
         A1["Per-Lane Welford + P2 Quantile Accumulator"]
         A2["Per-Mobile Session/Hour Accumulator"]
         A3["Host / Network / Correlated-Drop Accumulator"]
+        BF["SubsystemHealthBackfillWorker<br/>(1 thread, 256MB DuckDB, summary-backfill permit)"]
     end
 
-    subgraph Store["State-Dir Shards + 90-Day RAM Ring (Zero PG Migrations, Zero DuckDB)"]
+    subgraph Store["State-Dir Shards + 90-Day RAM Ring (Zero PG Migrations, Zero Interactive DuckDB)"]
         S1["rollups/lanes/YYYY-MM.ndjson.gz"]
         S2["rollups/mobile/YYYY-MM.ndjson.gz"]
         S3["rollups/host/YYYY-MM.ndjson.gz"]
         S4["indicators.v1.json (DTC State & Smart Re-Arm)"]
         S5["annotations.v1.json (Before/After Service Markers)"]
+        S6["backfill-state.v1.json (Resumable Month Checkpoint)"]
     end
 
-    subgraph Eval["Two-Layer Evaluator (5-Min + Hourly)"]
-        E1["Layer 1: Peer Normalizer, Rainfall Filter & 18-Code DTC Rules"]
+    subgraph Eval["Two-Layer Pluggable Evaluator (5-Min + Hourly)"]
+        E1["Layer 1: SubsystemAssessmentRule SPI & Registry (Built-In + ServiceLoader)"]
         E2["Layer 2: EquipmentDiagnosticAdvisor SPI (6 Built-In + ServiceLoader)"]
         E3["Smart Re-Arming State Machine"]
     end
@@ -77,12 +80,13 @@ flowchart TB
     RPM & CAM --> A1
     MOB --> A2
     HOST & ENG --> A3
-    A1 --> S1
-    A2 --> S2
+    A1 & BF --> S1
+    A2 & BF --> S2
     A3 --> S3
+    BF --> S6
     S1 & S2 & S3 --> Eval
     Eval --> S4
-    S1 & S2 & S3 & S4 & S5 --> Outputs
+    S1 & S2 & S3 & S4 & S5 & S6 --> Outputs
 ```
 
 ### 2.1 Ten-Year Storage & Memory Budget
@@ -94,8 +98,9 @@ flowchart TB
 | `rollups/host/YYYY-MM.ndjson.gz` | 1 JSON line / host / UTC hour | `8,760` | `2,160` buckets (`~0.5 MiB`) | `~0.8–1.5 MiB` |
 | `indicators.v1.json` | Atomic JSON snapshot of active & historical DTCs | `~200–2,000` | `< 1 MiB` | `< 1 MiB` (backed up with state dir) |
 | `annotations.v1.json` | Atomic JSON list of technician service annotations | `~100–500` | `< 0.5 MiB` | `< 0.5 MiB` (backed up with state dir) |
+| `backfill-state.v1.json` | Atomic resumable checkpoint for newest-first historical backfill | `1` state file (`<= 120` month entries) | `< 64 KiB` | `< 64 KiB` (backed up with state dir) |
 
-> **Zero PostgreSQL Impact:** `0` new tables, `0` schema migrations, `0` growing SQL indexes, `0` WAL amplification, and `0` interactive DuckDB sessions across all 10 years.
+> **Zero PostgreSQL Impact:** `0` new tables, `0` schema migrations, `0` growing SQL indexes, `0` WAL amplification, and `0` interactive DuckDB sessions across all 10 years. Background historical backfill uses at most `1` single-threaded `256MB` DuckDB `"summary-backfill"` permit while running.
 
 ---
 
@@ -171,9 +176,10 @@ Captures one host-level record per UTC hour:
 - Host hardware, SMART storage & UPS: `nvmeWearPctUsed`, `nvmeAvailableSparePct`, `nvmeMediaErrors`, `nvmeUnsafeShutdowns`, `nvmeTempCMax`, `nvmeProjectedEnduranceYrs`, `usbBackupWearPctUsed`, `hoursSinceVerifiedBackup`, `backupEnabled`, `diskUsedPct`, `projectedDaysTo85PctDisk`, `cpuTempCMax`, `cpuThermalThrottleDelta`, `upsOnBatteryEvents`, `upsOutageSeconds`, `upsInputVoltageMinV`, `upsBrownoutCount`, `upsFullChargeRuntimeMin`, `tlsCertDaysRemaining`.
 - Engine vital signs: `archiveOldestStageMin`, `archiveParityRetryCount`, `pgXidHeadroomPct`, `pgDeadTupleRatio`, `overlayTableMb`, `jvmPostGcHeapFloorMb`, `jvmGcPauseP95Ms`, `duckdbWaitTimeoutCount`.
 
-### 3.4 Atomic Indicator & Annotation State (`indicators.v1.json` & `annotations.v1.json`)
-- **`indicators.v1.json`:** Stores active, snoozed, dismissed-at-baseline, and resolved DTC entries (`indicatorId`, `dtcCode`, `domain`, `severity`, `subsystemType`, `targetUid`, `targetLabel`, `equipmentFamily`, `advisorId`, `state`, `firstSeenAt`, `lastSeenAt`, `resolvedAt`, `occurrenceCount`, `windowDays`, `currentRateMetric`, `observedText`, `operatorImpact`, `possibleCauses[]`, `recommendedChecks[]`, `reachbackNotes`, `referenceTags[]`, `ack` metadata with `action`, `byUser`, `at`, `until`, `note`, `baselineRate`, `ackSeverity`, `rearmCount`, plus compact `sparkline` and `recentFaultTimestamps`).
+### 3.4 Atomic Indicator, Annotation & Backfill Checkpoint State
+- **`indicators.v1.json`:** Stores active, snoozed, dismissed-at-baseline, and resolved DTC entries (`indicatorId`, `dtcCode`, `domain`, `severity`, `subsystemType`, `targetUid`, `targetLabel`, `equipmentFamily`, `ruleId`, `ruleVersion`, `advisorId`, `state`, `firstSeenAt`, `lastSeenAt`, `resolvedAt`, `occurrenceCount`, `windowDays`, `currentRateMetric`, `observedText`, `operatorImpact`, `possibleCauses[]`, `recommendedChecks[]`, `reachbackNotes`, `referenceTags[]`, `ack` metadata with `action`, `byUser`, `at`, `until`, `note`, `baselineRate`, `ackSeverity`, `rearmCount`, plus compact `sparkline` and `recentFaultTimestamps`).
 - **`annotations.v1.json`:** Stores technician Before/After service records (`annotationId`, `scopeType`, `targetUid`, `targetLabel`, `serviceTimeUtc`, `category`, `summary`, `author`, `linkedIndicatorIds[]`).
+- **`backfill-state.v1.json`:** Stores the resumable historical backfill checkpoint (`state`, `newestFirst`, `currentMonth`, `completedMonths[]`, `monthsCompleted`, `monthsTotal`, `observationsScanned`, `rollupsWritten`, `startedAt`, `updatedAt`, `completedAt`, `lastError`) so restarts or pauses never re-scan already completed UTC months.
 
 ### 3.5 Read-Only Host Telemetry Contract (`/run/oscar-host-health/status.json`)
 Mirrors OSCAR's hardened `./ups:/run/oscar-ups:ro` unidirectional telemetry architecture:
@@ -211,11 +217,30 @@ Exact 24-field JSON snapshot schema (`/run/oscar-host-health/status.json`):
 }
 ```
 
+### 3.6 Bounded, Resumable, Newest-First Historical Rollup Backfill Worker
+Upgraded multi-year `PARQUET_PRIMARY` deployments hydrate long-term diagnostic baselines automatically via `SubsystemHealthBackfillWorker` without blocking startup or starving interactive queries:
+- **Single-Thread, Memory-Capped DuckDB Budget:** Runs strictly on one dedicated background daemon thread using single-parse read-only DuckDB queries configured with `SET threads = 1; SET memory_limit = '256MB'; SET preserve_insertion_order = false;`. Interactive HTTP requests (`/`, `/health`, `/lane-view`, `/national-view`, `/dashboards`, `/report`) still open **`0` DuckDB sessions**.
+- **`DuckDbResourcePolicy` Coordination:** Acquires the background `"summary-backfill"` permit class whenever `sensorhub-datastore-postgis` is active, ensuring 1 interactive DuckDB slot stays permanently reserved across 30-minute archive export boundaries and yielding cleanly under contention.
+- **Newest-First Bounded Batches & Resumable Checkpoints:** Processes sealed Parquet archives in descending UTC calendar-month order (`YYYY-MM`, capped by `backfillMaxMonths`, default `120` = 10 years, clamped `1..240`) so trailing 30–90 day trends appear first. Each DuckDB batch is capped at `<= 64` files and `~32 MiB` compressed Parquet bytes with `backfillInterBatchPauseMs` (`250 ms` default, clamped `0..10,000`) pauses and a startup warmup delay (`backfillInitialDelaySeconds`, `45 s` default, overridable via `oscar.subsystem.backfill.delay.sec` / `OSCAR_SUBSYSTEM_BACKFILL_DELAY_SEC`).
+- **Non-Destructive Merge & Operator Control:** Checkpoints every completed month atomically to `backfill-state.v1.json`, preserves richer live-accumulated hourly rollups without overwriting them, seeds recent disconnect/tamper events for correlated outage evaluation, and supports administrator lifecycle control (`start`, `pause`, `resume`, `rebuild`) via `POST /sensorhub/oscar/diagnostics/backfill`.
+
 ---
 
-## 4. Two-Layer Modular `EquipmentDiagnosticAdvisor` SPI & 18-Code DTC Catalog
+## 4. Two-Layer Modular SPIs (`SubsystemAssessmentRule` & `EquipmentDiagnosticAdvisor`) & 18-Code DTC Catalog
 
-### 4.1 Layer 2: `EquipmentDiagnosticAdvisor` SPI
+For complete SPI authoring walkthroughs, driver telemetry field contracts, and example plugins, see the canonical developer playbook: [`SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md`](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md).
+
+### 4.1 Layer 1: Pluggable `SubsystemAssessmentRule` SPI & `SubsystemAssessmentRegistry`
+Package: `com.botts.impl.service.oscar.diagnostics.health.rule`
+
+Layer 1 statistical detection logic is modularized behind the `SubsystemAssessmentRule` SPI and managed by `SubsystemAssessmentRegistry` so research teams, site engineers, and future sensor packs can tune, override, or add detection algorithms cleanly without forking OSCAR core:
+- **Discovery & Priority Overrides:** Built-in rules register in `SubsystemAssessmentRegistry` at default priority `100`, supplemented at startup via `java.util.ServiceLoader<SubsystemAssessmentRule>`. Any external plugin registering with `priority < 100` overrides a built-in rule for the same `ruleId` or DTC code cleanly.
+- **Safe Admin Tuning & Suppression (`SubsystemDiagnosticsConfig`):**
+  - `disabledRuleIds`: disables specific built-in or plugin rules by `ruleId` without uninstalling JARs.
+  - `ruleParameterOverridesJson`: applies per-rule numeric threshold overrides that are strictly validated and **clamped** within each rule's declared safe min/max bounds (out-of-range or malformed overrides fall back safely to clamped bounds or defaults).
+- **End-to-End Provenance & Introspection:** Every emitted indicator carries `ruleId` and `ruleVersion` alongside Layer 2 `advisorId`. Authenticated users can inspect active rules, priorities, override status, and effective clamped parameters via `GET /sensorhub/oscar/diagnostics/rules`.
+
+### 4.2 Layer 2: `EquipmentDiagnosticAdvisor` SPI
 Package: `com.botts.impl.service.oscar.diagnostics.health.advisor`
 
 ```java
@@ -240,7 +265,7 @@ Advisors are loaded via an explicit built-in registry supplemented by `java.util
 | `50` | `HostAndUpsDiagnosticAdvisor` | `host-ups` | `host`, `ups`, `storage`, `network` | Shared Ethernet switch, fiber uplink, or lane power circuit triage on correlated multi-lane drops; NVMe/USB SMART wear, thermal throttling, disk burn rate, stale backups, TLS expiry, UPS brownouts & runtime decay. |
 | `MAX` | `GenericEquipmentDiagnosticAdvisor` | `generic-fallback` | Always matches (`supports == true`) | Clean, equipment-agnostic telemetry guidance for any unrecognized or third-party sensor driver. |
 
-### 4.2 Complete 18-Code DTC Catalog
+### 4.3 Complete 18-Code DTC Catalog
 
 | DTC Code | Domain | Default Severity | SubsystemType | Trigger Summary |
 | --- | --- | --- | --- | --- |
@@ -263,7 +288,7 @@ Advisors are loaded via an explicit built-in registry supplemented by `java.util
 | `DIAG-HOST-STORAGE-THERMAL` | `HOST` | `MAINTENANCE` / `CRITICAL` | `STORAGE` | NVMe/USB wear `>= 80%` / spare `<= 15%` / media errors `> 0`, CPU thermal throttle `>= 3h/d`, disk projected days to 85% `<= 30`, verified backup age `> 48h` (when enabled), or TLS cert `<= 30d` |
 | `DIAG-UPS-POWER-QUALITY` | `HOST` | `MAINTENANCE` / `CRITICAL` | `UPS` | UPS brownouts `>= 5/30d`, repeated on-battery outage bursts, `replaceBattery=true`, or full-charge runtime decay `>= 30%` |
 
-### 4.3 Core Detection Algorithms & Smart Re-Arming Predicate
+### 4.4 Core Detection Algorithms & Smart Re-Arming Predicate
 All thresholds live under `OSCARServiceConfig.diagnosticsConfig` with conservative, field-tested defaults:
 1. **Cross-Lane Peer-Median Normalization (`PeerBaselineNormalizer`):** Computes site-wide hourly median $M_h$ and interquartile band $[Q_{25,h}, Q_{75,h}]$ across online portal lanes; automatically falls back to each lane's own trailing `30–90 d` self-baseline (`peerMode: "SELF_BASELINE"`) on small sites (`< 4` active lanes).
 2. **Benign Rainfall Washout Filter (`DIAG-WEATHER-RAINFALL`):** Detects site-wide concerted gamma rise (`>= 15%`) with `~2–4 h` `Rn-222 -> Pb-214` decay tail and flat neutrons (`|delta| < 10%`), emitting an informational `activeWeatherNotice` and suppressing false `DIAG-GAMMA-DRIFT` / `DIAG-GAMMA-HIGH-REPEAT` hardware maintenance alerts during the precipitation window.
@@ -277,7 +302,7 @@ All thresholds live under `OSCARServiceConfig.diagnosticsConfig` with conservati
 
 ## 5. Exact REST API & Streaming Report Contracts (`ORNL/osh-oakridge-modules`)
 
-All `/sensorhub/oscar/diagnostics/*` endpoints enforce `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Content-Type: application/json; charset=UTF-8`, `?view=<scope>` operational-view filtering, and RBAC (`viewer` read-only; `operator`/`admin` acknowledge & service annotations; `admin` fleet export).
+All `/sensorhub/oscar/diagnostics/*` endpoints enforce `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Content-Type: application/json; charset=UTF-8`, `?view=<scope>` operational-view filtering, and RBAC (`viewer` read-only; `operator`/`admin` acknowledge & service annotations; `admin` historical backfill control & fleet export).
 
 ### 5.1 `GET /sensorhub/oscar/diagnostics/subsystems`
 Query params: `domain=ALL|SENSORS|NETWORK|HOST`, `view=<scope>`, `includeDismissed=false|true`, `windowDays=30` (clamped `1..365`). Auth: `hasValidInteractiveUserRole`.
@@ -377,6 +402,8 @@ Query params: `domain=ALL|SENSORS|NETWORK|HOST`, `view=<scope>`, `includeDismiss
       "targetUid": "urn:osh:system:lane:lane-07",
       "targetLabel": "Lane07",
       "equipmentFamily": "RAPISCAN_RPM",
+      "ruleId": "builtin.gamma.diurnal",
+      "ruleVersion": "1.0.0",
       "advisorId": "rapiscan-rpm",
       "state": "ACTIVE",
       "firstSeenAt": "2026-11-26T09:14:22Z",
@@ -437,7 +464,24 @@ Query params: `domain=ALL|SENSORS|NETWORK|HOST`, `view=<scope>`, `includeDismiss
       "displayName": "Rapiscan / TSA RPM Advisor",
       "supportedFamilies": ["RAPISCAN_RPM", "TSA_RPM"]
     }
-  ]
+  ],
+  "backfill": {
+    "state": "COMPLETED",
+    "enabled": true,
+    "newestFirst": true,
+    "currentMonth": null,
+    "oldestArchiveMonth": "2017-01",
+    "newestArchiveMonth": "2026-12",
+    "monthsCompleted": 120,
+    "monthsTotal": 120,
+    "percentComplete": 100.0,
+    "observationsScanned": 184250000,
+    "rollupsWritten": 4380000,
+    "startedAt": "2026-12-03T01:40:00Z",
+    "updatedAt": "2026-12-03T01:58:42Z",
+    "completedAt": "2026-12-03T01:58:42Z",
+    "lastError": null
+  }
 }
 ```
 
@@ -460,10 +504,13 @@ Auth: `hasAnyRole(..., ROLES_ANY_OSCAR_USER)` (allows both interactive users and
 }
 ```
 
-### 5.3 Trend, Acknowledgement & Service Annotation Endpoints
+### 5.3 Trend, SPI Introspection, Backfill Control, Acknowledgement & Service Annotation Endpoints
 - `GET /sensorhub/oscar/diagnostics/lanes/{laneUid}/trends?days=30` (`days` clamped `1..365`) — returns `laneUid`, `laneLabel`, `equipmentFamily`, `peerMode` (`SITE_MEDIAN|SELF_BASELINE`), `laneSeries[]` (including `gammaChannelMeans`, `neutronChannelMeans`, `speedModeKph`, `speedMissingRatio`), `sitePeerRibbon[]` (`p25`/`p50`/`p75`), `diurnalMatrix` (`dates`, `hoursUtc`, `deltaPctGrid`), `faultBarcodeTicks[]`, `serviceAnnotations[]`, and `indicators[]`.
 - `GET /sensorhub/oscar/diagnostics/mobile/{deviceUid}/trends?days=90` — returns `batteryRuntimeSeries[]`, `stabilizationSeries[]`, `k40AndFwhmSeries[]`, `rtcSkewSeries[]`, `serviceAnnotations[]`, and `indicators[]`.
 - `GET /sensorhub/oscar/diagnostics/host/trends?days=30` — returns `smartWearSeries[]`, `cpuThermalSeries[]`, `upsPowerQualitySeries[]`, `diskForecast`, `correlatedOutageBursts[]`, `engineVitalSeries[]`, `serviceAnnotations[]`, and `indicators[]`.
+- `GET /sensorhub/oscar/diagnostics/rules` (Auth: `hasValidInteractiveUserRole`) — lists all registered Layer 1 `SubsystemAssessmentRule` plugins (built-in and `ServiceLoader`), priority order (`priority < 100` overrides built-ins), enabled/disabled status (`disabledRuleIds`), and effective clamped parameter overrides (`ruleParameterOverridesJson`).
+- `GET /sensorhub/oscar/diagnostics/advisors` (Auth: `hasValidInteractiveUserRole`) — lists all registered Layer 2 `EquipmentDiagnosticAdvisor` plugins and supported equipment families.
+- `POST /sensorhub/oscar/diagnostics/backfill` (Auth: `isAdmin`, body capped `<= 64 KiB`) — accepts `{ "action": "start|pause|resume|rebuild" }` to control the bounded newest-first `SubsystemHealthBackfillWorker` and returns the updated `BackfillStatus` JSON object (same schema as `GET /subsystems` `backfill`).
 - `POST /sensorhub/oscar/diagnostics/subsystems/{indicatorId}/acknowledge` (Auth: `isOperatorOrAdmin`, body capped `<= 64 KiB`) — accepts `{ "action": "SNOOZE_24H|SNOOZE_7D|SNOOZE_30D|DISMISS_AT_BASELINE|RESOLVE|REOPEN", "note": "...", "createServiceAnnotation": true, "serviceCategory": "CALIBRATION" }`; returns updated `indicator` (and `serviceAnnotation` if created).
 - `POST /sensorhub/oscar/diagnostics/service-annotations` (Auth: `isOperatorOrAdmin`) — logs a Before/After maintenance marker (`scopeType`: `LANE|MOBILE|NETWORK|HOST`, `category`: `HARDWARE_REPLACE|CALIBRATION|CLEANING_ALIGNMENT|NETWORK_FIX|FIRMWARE_UPDATE|OTHER`).
 
@@ -519,14 +566,15 @@ All visual components follow a **high-signal, zero-clutter** design language wit
 
 ## 8. Multi-Repository Implementation Architecture (`v4.1.0`)
 
-1. **Read-Only Host Health Agent & Deployment Wiring (`ORNL/oscar`):**
+1. **Read-Only Host Health Agent, OpenZFS Sandbox Memory Guard & Deployment Wiring (`ORNL/oscar`):**
    - `dist/release/oscar-host-health.sh` (Linux 5-minute `oscar-host-health.timer`) and `dist/release/oscar-host-health.ps1` (Windows 5-minute `SYSTEM` Scheduled Task `OSCAR-Host-Health-Monitor`) writing atomic Section 3.5 JSON to `./host-health/status.json`.
-   - Read-only bind mount `./host-health:/run/oscar-host-health:ro` in `dist/release/compose.yaml`, `/run/oscar-host-health` (`0555`) mountpoint in `dist/release/docker/oscar/Dockerfile`, CLI dispatch (`oscar.sh` / `oscar.bat` / `oscar-setup.{sh,ps1}`), release packaging allowlists, and Linux/Windows CI tests (`tools/test-host-health.sh`, `tools/test-storage-powershell.ps1`).
-2. **Backend Accumulators, Two-Layer Advisors, 18-Code Evaluator, REST API & Reports (`ORNL/osh-oakridge-modules`):**
-   - `O(1)` Welford/P2 hourly accumulators persisting atomic monthly `.ndjson.gz` shards (`<stateDir>/subsystem-health/rollups/{lanes,mobile,host}/YYYY-MM.ndjson.gz`) and atomic `indicators.v1.json` / `annotations.v1.json` (zero PG migrations, zero DuckDB scans).
-   - 6 built-in `EquipmentDiagnosticAdvisor` packs + `ServiceLoader` SPI, 18-code DTC engine with benign rainfall washout filtering and smart re-arming, `/sensorhub/oscar/diagnostics/*` endpoints, streaming `SubsystemHealthReport` (`PDF`/`CSV`/`JSON`/`XLSX`), and allowlist-only Voluntary Fleet Reliability Export with automated PII/IP/secret redaction gate.
+   - Read-only bind mount `./host-health:/run/oscar-host-health:ro` in `dist/release/compose.yaml`, `/run/oscar-host-health` (`0555`) mountpoint in `dist/release/docker/oscar/Dockerfile`, CLI dispatch (`oscar.sh` / `oscar.bat` / `oscar-setup.{sh,ps1}`), OpenZFS ARC reclaimable cache awareness (`max(0, size - c_min)` from `/proc/spl/kstat/zfs/arcstats`) in `dist/release/oscar-sandbox.sh`, release packaging allowlists, and Linux/Windows CI tests (`tools/test-host-health.sh`, `tools/test-storage-scripts.sh`, `tools/test-storage-powershell.ps1`).
+2. **Backend Accumulators, Historical Backfill Worker, Two-Layer SPIs, REST API & Reports (`ORNL/osh-oakridge-modules`):**
+   - `O(1)` Welford/P2 hourly accumulators persisting atomic monthly `.ndjson.gz` shards (`<stateDir>/subsystem-health/rollups/{lanes,mobile,host}/YYYY-MM.ndjson.gz`) and atomic `indicators.v1.json`, `annotations.v1.json`, and `backfill-state.v1.json` state files (zero PG migrations, zero interactive DuckDB scans).
+   - Bounded, resumable, newest-first `SubsystemHealthBackfillWorker` using single-parse DuckDB (`threads=1`, `memory_limit='256MB'`, `DuckDbResourcePolicy` `"summary-backfill"` permit class) and admin-only `POST /sensorhub/oscar/diagnostics/backfill`.
+   - Layer 1 pluggable `SubsystemAssessmentRule` SPI & `SubsystemAssessmentRegistry` (`ServiceLoader`, `priority < 100` overrides, `GET /sensorhub/oscar/diagnostics/rules`, `disabledRuleIds`, clamped `ruleParameterOverridesJson`, `ruleId`/`ruleVersion` provenance) paired with 6 built-in Layer 2 `EquipmentDiagnosticAdvisor` packs + `ServiceLoader` SPI, 18-code DTC catalog, streaming `SubsystemHealthReport` (`PDF`/`CSV`/`JSON`/`XLSX`), allowlist-only Voluntary Fleet Reliability Export, and the canonical [`SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md`](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md).
 3. **Zero-Clutter Operator & Technician UI (`ORNL/oscar-viewer`):**
    - Collapsed-by-default Lane Status + `CollapsedLaneExceptionStrip` on `/`, `SubsystemDiagnosticsConsole`, `FleetHealthMatrixHeatmap`, `MobileHealthStrip`, `FleetReliabilityExportDialog`, `/lane-view` long-term charts (`LanePeerEnvelopeChart`, `DiurnalClockHeatmap`, `EventBurstBarcode`, `ServiceAnnotationMarkers`), `/report` `SUBSYSTEM_HEALTH`, `/national-view` maintenance columns, `/dashboards` widget, and full 4-locale catalogs (`en`/`es`/`fr`/`el`).
-4. **10-Year Seeder Modeling, Regression Certification & Documentation (`ORNL/oscar-regression` + `ORNL/oscar-video-guides` + `ORNL/oscar`):**
-   - Synthetic 10-year diurnal PMT drift, alignment divergence, HV shorting, neutron corona, RF Master-pillar interference, rainfall washout, flapping switches, correlated multi-lane switch drops, mobile battery/stabilization decay, and host SMART/UPS wear seeded in `ORNL/oscar-regression/tools/ten-year-seeder/`.
-   - End-to-end `subsystem-diagnostics` regression checks verifying `0` DuckDB opens on `/` & `/health`, collapsed-by-default Exception Strip behavior, smart re-arming, privacy export redaction, and multi-format `SUBSYSTEM_HEALTH` report generation.
+4. **10-Year Health Signal Enricher, Regression Certification & Documentation (`ORNL/oscar-regression` + `ORNL/oscar-video-guides` + `ORNL/oscar`):**
+   - Portable, idempotent, reversible **10-Year Health Signal Enricher (`ORNL/oscar-regression/tools/ten-year-seeder/enrich-health-signals.sh`)**: discovers a live `PARQUET_PRIMARY` deployment's `obs_datastreams`, `foi`, schema SHA-256s, and `MAX(id)` ceiling (via `--container` or direct `--oscar-lib` host mode across Ubuntu, Staging OpenZFS, and Windows 11 + WSL 2), then writes compact SHA-256-verified Parquet V2 ZSTD `RAW_TELEMETRY` & `RAW_EVENTS` generations (`~20–45 MB`, `~10–60 s`) covering trailing `45` days (`7..90`) plus `2024`/`2025` 7-day recurrence windows and optional host shards. Supports `--revert` for clean removal and `--self-test` for zero-PostgreSQL verification, enabling `SubsystemHealthBackfillWorker` to derive rollups and trigger all target DTC signatures (diurnal PMT swing, alignment divergence, HV shorting, neutron corona, RF Master-pillar crosstalk, rainfall washout, tamper flap, correlated switch drops, camera/OCR decay, and host SMART/UPS wear) without rebuilding a 50+ GiB 10-year archive.
+   - End-to-end `subsystem-diagnostics` regression checks verifying `0` interactive DuckDB opens on `/` & `/health`, live newest-first historical backfill hydration, collapsed-by-default Exception Strip behavior, smart re-arming, privacy export redaction, and multi-format `SUBSYSTEM_HEALTH` report generation.
