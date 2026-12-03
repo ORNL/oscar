@@ -737,7 +737,7 @@ cmd_pack_sync() {
             --exclude='./archive' --exclude='./backups' --exclude='./duckdb-tmp' \
             --exclude='./lib' --exclude='./web' --exclude='./rules' --exclude='./models' \
             --exclude='./documentation' --exclude='./trusted_certificates' --exclude='./config' \
-            --exclude='./logback.xml' --exclude='./.cache' --exclude='./logs' \
+            --exclude='./logback.xml' --exclude='./.cache' --exclude='./.javacpp' --exclude='./logs' \
             --exclude='./.moduledata/usb-backup-control' \
             --exclude='./files/videos/clips' --exclude='./files/videos/streams' \
             --exclude='./files/dailyfiles' \

@@ -5214,4 +5214,71 @@ assert kept == [
 PY
 )
 
+# 8) Defense-in-depth .javacpp symlink exclusion & Windows bat/USB backup parity checks
+assert_contains '--exclude="\./\.cache" --exclude="\./\.javacpp"' "$shell_script"
+assert_contains "--exclude='\./\.cache' --exclude='\./\.javacpp'" "$powershell_script"
+assert_contains "--exclude='\./\.cache' --exclude='\./\.javacpp'" "$repo_root/dist/release/oscar-usb-backup-engine.sh"
+assert_contains "--exclude='\./\.cache' --exclude='\./\.javacpp'" "$repo_root/dist/release/oscar-usb-backup.ps1"
+assert_not_contains '%1 %2 %3 %4 %5 %6 %7 %8 %9' "$windows_launcher"
+assert_not_contains 'tar -C /tmp/h -cf - \.' "$repo_root/dist/release/oscar-usb-backup.ps1"
+assert_not_contains 'tar -C /tmp/s -cf - \.' "$repo_root/dist/release/oscar-usb-backup.ps1"
+(
+    javacpp_test="$test_root/javacpp-exclusion"
+    mock_state="$javacpp_test/state"
+    mkdir -p "$mock_state/.javacpp/cache/oscar" "$mock_state/.cache/oscar-9p-parquet-cache" "$mock_state/files"
+    printf '{"site":"test"}\n' >"$mock_state/config.json"
+    printf 'native-so\n' >"$mock_state/.javacpp/cache/oscar/libopencv_core.so.409"
+    ln -s libopencv_core.so.409 "$mock_state/.javacpp/cache/oscar/libopencv_core.so"
+    printf 'cached-parquet\n' >"$mock_state/.cache/oscar-9p-parquet-cache/cached.parquet"
+
+    # Baseline: without --exclude='./.javacpp', the stray symlink fails validate-storage-archive.sh
+    tar --hard-dereference --exclude='./.cache' -C "$mock_state" -I 'gzip -1' -cf "$javacpp_test/unfiltered.tar.gz" .
+    if sh "$repo_root/dist/release/validate-storage-archive.sh" oscar-state "$javacpp_test/unfiltered.tar.gz" >/dev/null 2>&1; then
+        printf 'validate-storage-archive.sh unexpectedly accepted an unfiltered .javacpp symlink!\n' >&2
+        exit 1
+    fi
+
+    # State backup (oscar-storage.sh / oscar-storage.ps1 exclusion set)
+    tar --hard-dereference --exclude='./archive' --exclude='./backups' --exclude='./duckdb-tmp' \
+        --exclude='./lib' --exclude='./web' --exclude='./rules' --exclude='./models' \
+        --exclude='./documentation' --exclude='./trusted_certificates' --exclude='./config' \
+        --exclude='./logback.xml' --exclude='./.cache' --exclude='./.javacpp' \
+        -C "$mock_state" -I 'gzip -1' -cf "$javacpp_test/oscar-state.tar.gz" .
+    sh "$repo_root/dist/release/validate-storage-archive.sh" oscar-state "$javacpp_test/oscar-state.tar.gz"
+    tar -tzf "$javacpp_test/oscar-state.tar.gz" >"$javacpp_test/state.list"
+    grep -Fxq './config.json' "$javacpp_test/state.list" || {
+        printf 'Filtered oscar-state.tar.gz lost ./config.json!\n' >&2; exit 1
+    }
+    if grep -Fq '.javacpp' "$javacpp_test/state.list"; then
+        printf 'Filtered oscar-state.tar.gz leaked .javacpp entries!\n' >&2; exit 1
+    fi
+
+    # USB backup mutable-state.tar (oscar-usb-backup-engine.sh / oscar-usb-backup.ps1 exclusion set)
+    (
+        cd "$mock_state"
+        tar --ignore-failed-read --warning=no-file-changed --warning=no-file-removed \
+            --exclude='./archive' --exclude='./backups' --exclude='./duckdb-tmp' \
+            --exclude='./lib' --exclude='./web' --exclude='./rules' --exclude='./models' \
+            --exclude='./documentation' --exclude='./trusted_certificates' --exclude='./config' \
+            --exclude='./logback.xml' --exclude='./.cache' --exclude='./.javacpp' --exclude='./logs' \
+            --exclude='./.moduledata/usb-backup-control' \
+            --exclude='./files/videos/clips' --exclude='./files/videos/streams' \
+            --exclude='./files/dailyfiles' --exclude='./files/.dailyfile-journal/segments' \
+            --exclude='./files/videos/retained-media/v1/events' \
+            --exclude='./files/ocr/crops' --exclude='./files/adjudication' --exclude='./files/reports' \
+            --exclude='./extensions/maps-storage' \
+            -cf "$javacpp_test/mutable-state.tar" .
+    )
+    tar -tf "$javacpp_test/mutable-state.tar" >"$javacpp_test/mutable.list"
+    grep -Fxq './config.json' "$javacpp_test/mutable.list" || {
+        printf 'Filtered mutable-state.tar lost ./config.json!\n' >&2; exit 1
+    }
+    if grep -Fq '.javacpp' "$javacpp_test/mutable.list"; then
+        printf 'Filtered mutable-state.tar leaked .javacpp entries!\n' >&2; exit 1
+    fi
+    if tar -tvf "$javacpp_test/mutable-state.tar" | grep -q '^l'; then
+        printf 'Filtered mutable-state.tar still contains a symlink entry!\n' >&2; exit 1
+    fi
+)
+
 printf 'OSCAR storage script safety tests passed.\n'
