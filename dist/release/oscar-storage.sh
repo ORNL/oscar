@@ -2377,7 +2377,7 @@ create_backup() (
          done
          tar --hard-dereference --exclude="./archive" --exclude="./backups" --exclude="./duckdb-tmp" --exclude="./lib" --exclude="./web" \
              --exclude="./rules" --exclude="./models" --exclude="./documentation" --exclude="./trusted_certificates" \
-             --exclude="./config" --exclude="./logback.xml" --exclude="./.cache" -C /state -I "gzip -1" -cf /output.tar.gz .'
+             --exclude="./config" --exclude="./logback.xml" --exclude="./.cache" --exclude="./.javacpp" -C /state -I "gzip -1" -cf /output.tar.gz .'
     docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
         --user 10001:10001 --entrypoint sh --volume "$archive_dir:/archive:ro" \
         --volume "$work/archive.tar.gz:/output.tar.gz" "$image" -eu -c \

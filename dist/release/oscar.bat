@@ -55,8 +55,14 @@ for /f "tokens=1* delims= " %%A in ("%OSCAR_SUBARGS%") do (
 exit /b %errorlevel%
 
 :remote_access
-shift
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-remote-access.ps1" %1 %2 %3 %4 %5 %6 %7 %8 %9
+if "%~2"=="" (
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-remote-access.ps1"
+    exit /b %errorlevel%
+)
+set "OSCAR_SUBARGS=%*"
+for /f "tokens=1* delims= " %%A in ("%OSCAR_SUBARGS%") do (
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-remote-access.ps1" %%B
+)
 exit /b %errorlevel%
 
 :rpm_proxy
@@ -71,18 +77,36 @@ for /f "tokens=1* delims= " %%A in ("%OSCAR_SUBARGS%") do (
 exit /b %errorlevel%
 
 :usb_backup
-shift
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-usb-backup.ps1" %1 %2 %3 %4 %5 %6 %7 %8 %9
+if "%~2"=="" (
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-usb-backup.ps1"
+    exit /b %errorlevel%
+)
+set "OSCAR_SUBARGS=%*"
+for /f "tokens=1* delims= " %%A in ("%OSCAR_SUBARGS%") do (
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-usb-backup.ps1" %%B
+)
 exit /b %errorlevel%
 
 :training_sandbox
-shift
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-sandbox.ps1" %1 %2 %3 %4 %5 %6 %7 %8 %9
+if "%~2"=="" (
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-sandbox.ps1"
+    exit /b %errorlevel%
+)
+set "OSCAR_SUBARGS=%*"
+for /f "tokens=1* delims= " %%A in ("%OSCAR_SUBARGS%") do (
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-sandbox.ps1" %%B
+)
 exit /b %errorlevel%
 
 :system_update
-shift
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-update.ps1" %1 %2 %3 %4 %5 %6 %7 %8 %9
+if "%~2"=="" (
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-update.ps1"
+    exit /b %errorlevel%
+)
+set "OSCAR_SUBARGS=%*"
+for /f "tokens=1* delims= " %%A in ("%OSCAR_SUBARGS%") do (
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-update.ps1" %%B
+)
 exit /b %errorlevel%
 
 :ups_monitor

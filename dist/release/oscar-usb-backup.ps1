@@ -26,6 +26,23 @@ function Fail([string]$Message) {
     exit 1
 }
 
+function Get-RequiredOptionValue([string[]]$Tokens, [int]$Index) {
+    $flag = $Tokens[$Index]
+    if ($null -eq $Tokens -or ($Index + 1) -ge $Tokens.Count -or [string]::IsNullOrWhiteSpace($Tokens[$Index + 1])) {
+        Fail "Missing value for $flag"
+    }
+    return $Tokens[$Index + 1]
+}
+
+function Get-RequiredIntOptionValue([string[]]$Tokens, [int]$Index) {
+    $raw = Get-RequiredOptionValue $Tokens $Index
+    $parsed = 0
+    if (-not [int]::TryParse($raw, [ref]$parsed)) {
+        Fail "Invalid integer value for $($Tokens[$Index]): $raw"
+    }
+    return $parsed
+}
+
 function Write-Heading([string]$Text) {
     Write-Host "`n==> $Text" -ForegroundColor Cyan
 }
@@ -81,10 +98,12 @@ function Initialize-BinaryPipeHelper {
     Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
+using System.ComponentModel;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 public static class OscarUsbBinaryPipe {
     public sealed class ProcessResult {
@@ -92,6 +111,117 @@ public static class OscarUsbBinaryPipe {
         public string StdOut { get; set; }
         public string StdErr { get; set; }
     }
+
+    private const uint HANDLE_FLAG_INHERIT = 0x00000001;
+    private const uint STARTF_USESTDHANDLES = 0x00000100;
+    private const uint CREATE_NO_WINDOW = 0x08000000;
+    private const uint INFINITE = 0xFFFFFFFF;
+    private const uint DUPLICATE_SAME_ACCESS = 0x00000002;
+    private const uint STILL_ACTIVE = 259;
+    private const int STD_INPUT_HANDLE = -10;
+    private const int STD_OUTPUT_HANDLE = -11;
+    private const int STD_ERROR_HANDLE = -12;
+
+    private static readonly object SpawnLock = new object();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SECURITY_ATTRIBUTES {
+        public int nLength;
+        public IntPtr lpSecurityDescriptor;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool bInheritHandle;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct STARTUPINFO {
+        public int cb;
+        public string lpReserved;
+        public string lpDesktop;
+        public string lpTitle;
+        public int dwX;
+        public int dwY;
+        public int dwXSize;
+        public int dwYSize;
+        public int dwXCountChars;
+        public int dwYCountChars;
+        public int dwFillAttribute;
+        public uint dwFlags;
+        public short wShowWindow;
+        public short cbReserved2;
+        public IntPtr lpReserved2;
+        public IntPtr hStdInput;
+        public IntPtr hStdOutput;
+        public IntPtr hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_INFORMATION {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public int dwProcessId;
+        public int dwThreadId;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreatePipe(
+        out SafeFileHandle hReadPipe,
+        out SafeFileHandle hWritePipe,
+        ref SECURITY_ATTRIBUTES lpPipeAttributes,
+        uint nSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetHandleInformation(
+        SafeFileHandle hObject,
+        uint dwMask,
+        uint dwFlags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetStdHandle(int nStdHandle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DuplicateHandle(
+        IntPtr hSourceProcessHandle,
+        IntPtr hSourceHandle,
+        IntPtr hTargetProcessHandle,
+        out SafeFileHandle lpTargetHandle,
+        uint dwDesiredAccess,
+        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle,
+        uint dwOptions);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateProcessW(
+        string lpApplicationName,
+        StringBuilder lpCommandLine,
+        IntPtr lpProcessAttributes,
+        IntPtr lpThreadAttributes,
+        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+        uint dwCreationFlags,
+        IntPtr lpEnvironment,
+        string lpCurrentDirectory,
+        ref STARTUPINFO lpStartupInfo,
+        out PROCESS_INFORMATION lpProcessInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
 
     public static string QuoteArg(string value) {
         if (string.IsNullOrEmpty(value)) return "\"\"";
@@ -129,6 +259,91 @@ public static class OscarUsbBinaryPipe {
         return string.Join(" ", parts);
     }
 
+    // Use raw Win32 CreatePipe + CreateProcessW instead of .NET Framework 4.8 Process.Start
+    // with RedirectStandardInput=true: on UTF-8 consoles (chcp 65001), Process.Start wraps
+    // StandardInput in a StreamWriter with AutoFlush=true and Encoding.GetEncoding(65001),
+    // which immediately writes a 3-byte UTF-8 BOM (EF BB BF) into the stdin pipe and corrupts
+    // binary tar/gzip streams and secret lines.
+    private static void CreateRawPipe(out SafeFileHandle readEnd, out SafeFileHandle writeEnd, bool inheritRead, bool inheritWrite) {
+        var sa = new SECURITY_ATTRIBUTES {
+            nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)),
+            lpSecurityDescriptor = IntPtr.Zero,
+            bInheritHandle = true
+        };
+        if (!CreatePipe(out readEnd, out writeEnd, ref sa, 65536)) {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "CreatePipe failed.");
+        }
+        if (!inheritRead && !SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0)) {
+            int err = Marshal.GetLastWin32Error();
+            readEnd.Dispose();
+            writeEnd.Dispose();
+            throw new Win32Exception(err, "SetHandleInformation(readEnd) failed.");
+        }
+        if (!inheritWrite && !SetHandleInformation(writeEnd, HANDLE_FLAG_INHERIT, 0)) {
+            int err = Marshal.GetLastWin32Error();
+            readEnd.Dispose();
+            writeEnd.Dispose();
+            throw new Win32Exception(err, "SetHandleInformation(writeEnd) failed.");
+        }
+    }
+
+    private static IntPtr ResolveInheritedStdHandle(int stdHandleId, SafeFileHandle overrideHandle, List<SafeFileHandle> tempDups) {
+        if (overrideHandle != null) {
+            return overrideHandle.DangerousGetHandle();
+        }
+        IntPtr raw = GetStdHandle(stdHandleId);
+        if (raw == IntPtr.Zero || raw == new IntPtr(-1)) {
+            return IntPtr.Zero;
+        }
+        SafeFileHandle dup;
+        IntPtr me = GetCurrentProcess();
+        if (DuplicateHandle(me, raw, me, out dup, 0, true, DUPLICATE_SAME_ACCESS)) {
+            tempDups.Add(dup);
+            return dup.DangerousGetHandle();
+        }
+        return raw;
+    }
+
+    private static IntPtr SpawnRawProcess(string fileName, string[] args, SafeFileHandle stdIn, SafeFileHandle stdOut, SafeFileHandle stdErr) {
+        var cmdLine = new StringBuilder(QuoteArg(fileName));
+        string joined = JoinArgs(args);
+        if (!string.IsNullOrEmpty(joined)) {
+            cmdLine.Append(' ').Append(joined);
+        }
+        var tempDups = new List<SafeFileHandle>(3);
+        try {
+            var si = new STARTUPINFO {
+                cb = Marshal.SizeOf(typeof(STARTUPINFO)),
+                dwFlags = STARTF_USESTDHANDLES,
+                hStdInput = ResolveInheritedStdHandle(STD_INPUT_HANDLE, stdIn, tempDups),
+                hStdOutput = ResolveInheritedStdHandle(STD_OUTPUT_HANDLE, stdOut, tempDups),
+                hStdError = ResolveInheritedStdHandle(STD_ERROR_HANDLE, stdErr, tempDups)
+            };
+            PROCESS_INFORMATION pi;
+            if (!CreateProcessW(null, cmdLine, IntPtr.Zero, IntPtr.Zero, true, CREATE_NO_WINDOW, IntPtr.Zero, null, ref si, out pi)) {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateProcessW failed for " + fileName);
+            }
+            if (pi.hThread != IntPtr.Zero) {
+                CloseHandle(pi.hThread);
+            }
+            return pi.hProcess;
+        } finally {
+            foreach (var d in tempDups) {
+                try { d.Dispose(); } catch {}
+            }
+        }
+    }
+
+    private static int WaitAndCloseProcess(IntPtr hProcess) {
+        try {
+            WaitForSingleObject(hProcess, INFINITE);
+            uint code;
+            return GetExitCodeProcess(hProcess, out code) ? unchecked((int)code) : 1;
+        } finally {
+            CloseHandle(hProcess);
+        }
+    }
+
     private static Thread StartStreamCopy(Stream src, Stream dst, bool closeDst, List<Exception> errors) {
         var t = new Thread(() => {
             try {
@@ -149,82 +364,107 @@ public static class OscarUsbBinaryPipe {
         return t;
     }
 
+    private static ProcessResult RunStreamToProcess(Stream inputStream, string fileName, string[] args, bool captureStdout, bool suppressStderr) {
+        SafeFileHandle inRead = null, inWrite = null;
+        SafeFileHandle outRead = null, outWrite = null;
+        SafeFileHandle errRead = null, errWrite = null;
+        IntPtr hProc = IntPtr.Zero;
+        try {
+            lock (SpawnLock) {
+                CreateRawPipe(out inRead, out inWrite, true, false);
+                if (captureStdout) CreateRawPipe(out outRead, out outWrite, false, true);
+                if (suppressStderr) CreateRawPipe(out errRead, out errWrite, false, true);
+                try {
+                    hProc = SpawnRawProcess(fileName, args, inRead, outWrite, errWrite);
+                } finally {
+                    if (inRead != null) { inRead.Dispose(); inRead = null; }
+                    if (outWrite != null) { outWrite.Dispose(); outWrite = null; }
+                    if (errWrite != null) { errWrite.Dispose(); errWrite = null; }
+                }
+            }
+            var errors = new List<Exception>();
+            using (var inFs = new FileStream(inWrite, FileAccess.Write, 65536, false))
+            using (var outFs = outRead != null ? new FileStream(outRead, FileAccess.Read, 65536, false) : null)
+            using (var errFs = errRead != null ? new FileStream(errRead, FileAccess.Read, 65536, false) : null)
+            using (var stdoutMs = captureStdout ? new MemoryStream() : null)
+            using (var stderrMs = suppressStderr ? new MemoryStream() : null) {
+                inWrite = null; outRead = null; errRead = null;
+                Thread tOut = outFs != null ? StartStreamCopy(outFs, stdoutMs, false, errors) : null;
+                Thread tErr = errFs != null ? StartStreamCopy(errFs, stderrMs, false, errors) : null;
+                Thread tIn = StartStreamCopy(inputStream, inFs, true, errors);
+                tIn.Join();
+                if (tOut != null) tOut.Join();
+                if (tErr != null) tErr.Join();
+                int exitCode = WaitAndCloseProcess(hProc);
+                hProc = IntPtr.Zero;
+                return new ProcessResult {
+                    ExitCode = exitCode,
+                    StdOut = stdoutMs != null ? Encoding.UTF8.GetString(stdoutMs.ToArray()) : "",
+                    StdErr = stderrMs != null ? Encoding.UTF8.GetString(stderrMs.ToArray()) : ""
+                };
+            }
+        } finally {
+            if (inRead != null) inRead.Dispose();
+            if (inWrite != null) inWrite.Dispose();
+            if (outRead != null) outRead.Dispose();
+            if (outWrite != null) outWrite.Dispose();
+            if (errRead != null) errRead.Dispose();
+            if (errWrite != null) errWrite.Dispose();
+            if (hProc != IntPtr.Zero) {
+                uint ec;
+                if (GetExitCodeProcess(hProc, out ec) && ec == STILL_ACTIVE) {
+                    try { TerminateProcess(hProc, 1); } catch {}
+                }
+                CloseHandle(hProc);
+            }
+        }
+    }
+
     public static ProcessResult RunFileToProcess(string inputFile, string fileName, string[] args, bool captureStdout, bool suppressStderr) {
-        var psi = new ProcessStartInfo {
-            FileName = fileName,
-            Arguments = JoinArgs(args),
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = captureStdout,
-            RedirectStandardError = suppressStderr
-        };
-        var errors = new List<Exception>();
-        using (var proc = Process.Start(psi))
-        using (var fs = File.OpenRead(inputFile))
-        using (var stdoutMs = captureStdout ? new MemoryStream() : null)
-        using (var stderrMs = suppressStderr ? new MemoryStream() : null) {
-            Thread tOut = captureStdout ? StartStreamCopy(proc.StandardOutput.BaseStream, stdoutMs, false, errors) : null;
-            Thread tErr = suppressStderr ? StartStreamCopy(proc.StandardError.BaseStream, stderrMs, false, errors) : null;
-            Thread tIn = StartStreamCopy(fs, proc.StandardInput.BaseStream, true, errors);
-            tIn.Join();
-            if (tOut != null) tOut.Join();
-            if (tErr != null) tErr.Join();
-            proc.WaitForExit();
-            return new ProcessResult {
-                ExitCode = proc.ExitCode,
-                StdOut = stdoutMs != null ? Encoding.UTF8.GetString(stdoutMs.ToArray()) : "",
-                StdErr = stderrMs != null ? Encoding.UTF8.GetString(stderrMs.ToArray()) : ""
-            };
+        using (var fs = File.OpenRead(inputFile)) {
+            return RunStreamToProcess(fs, fileName, args, captureStdout, suppressStderr);
         }
     }
 
     public static ProcessResult RunBytesToProcess(byte[] inputBytes, string fileName, string[] args, bool captureStdout, bool suppressStderr) {
-        var psi = new ProcessStartInfo {
-            FileName = fileName,
-            Arguments = JoinArgs(args),
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = captureStdout,
-            RedirectStandardError = suppressStderr
-        };
-        var errors = new List<Exception>();
-        using (var proc = Process.Start(psi))
-        using (var msIn = new MemoryStream(inputBytes ?? new byte[0]))
-        using (var stdoutMs = captureStdout ? new MemoryStream() : null)
-        using (var stderrMs = suppressStderr ? new MemoryStream() : null) {
-            Thread tOut = captureStdout ? StartStreamCopy(proc.StandardOutput.BaseStream, stdoutMs, false, errors) : null;
-            Thread tErr = suppressStderr ? StartStreamCopy(proc.StandardError.BaseStream, stderrMs, false, errors) : null;
-            Thread tIn = StartStreamCopy(msIn, proc.StandardInput.BaseStream, true, errors);
-            tIn.Join();
-            if (tOut != null) tOut.Join();
-            if (tErr != null) tErr.Join();
-            proc.WaitForExit();
-            return new ProcessResult {
-                ExitCode = proc.ExitCode,
-                StdOut = stdoutMs != null ? Encoding.UTF8.GetString(stdoutMs.ToArray()) : "",
-                StdErr = stderrMs != null ? Encoding.UTF8.GetString(stderrMs.ToArray()) : ""
-            };
+        using (var msIn = new MemoryStream(inputBytes ?? new byte[0])) {
+            return RunStreamToProcess(msIn, fileName, args, captureStdout, suppressStderr);
         }
     }
 
     public static int RunProcessToFile(string fileName, string[] args, string outputFile) {
-        var psi = new ProcessStartInfo {
-            FileName = fileName,
-            Arguments = JoinArgs(args),
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true
-        };
-        var errors = new List<Exception>();
-        using (var proc = Process.Start(psi))
-        using (var fs = File.Create(outputFile)) {
-            Thread tOut = StartStreamCopy(proc.StandardOutput.BaseStream, fs, false, errors);
-            tOut.Join();
-            proc.WaitForExit();
-            if (errors.Count > 0) throw errors[0];
-            return proc.ExitCode;
+        SafeFileHandle outRead = null, outWrite = null;
+        IntPtr hProc = IntPtr.Zero;
+        try {
+            lock (SpawnLock) {
+                CreateRawPipe(out outRead, out outWrite, false, true);
+                try {
+                    hProc = SpawnRawProcess(fileName, args, null, outWrite, null);
+                } finally {
+                    if (outWrite != null) { outWrite.Dispose(); outWrite = null; }
+                }
+            }
+            var errors = new List<Exception>();
+            using (var outFs = new FileStream(outRead, FileAccess.Read, 65536, false))
+            using (var fs = File.Create(outputFile)) {
+                outRead = null;
+                Thread tOut = StartStreamCopy(outFs, fs, false, errors);
+                tOut.Join();
+                int exitCode = WaitAndCloseProcess(hProc);
+                hProc = IntPtr.Zero;
+                if (errors.Count > 0) throw errors[0];
+                return exitCode;
+            }
+        } finally {
+            if (outRead != null) outRead.Dispose();
+            if (outWrite != null) outWrite.Dispose();
+            if (hProc != IntPtr.Zero) {
+                uint ec;
+                if (GetExitCodeProcess(hProc, out ec) && ec == STILL_ACTIVE) {
+                    try { TerminateProcess(hProc, 1); } catch {}
+                }
+                CloseHandle(hProc);
+            }
         }
     }
 
@@ -233,36 +473,49 @@ public static class OscarUsbBinaryPipe {
             throw new ArgumentException("Pipeline requires at least two stages.");
         }
         int n = fileNames.Length;
-        var procs = new Process[n];
-        var pumps = new List<Thread>();
-        var errors = new List<Exception>();
+        var procHandles = new IntPtr[n];
+        SafeFileHandle prevRead = null;
         try {
-            for (int i = 0; i < n; i++) {
-                var psi = new ProcessStartInfo {
-                    FileName = fileNames[i],
-                    Arguments = JoinArgs(argVectors[i]),
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardInput = (i > 0),
-                    RedirectStandardOutput = (i < n - 1)
-                };
-                procs[i] = Process.Start(psi);
+            lock (SpawnLock) {
+                for (int i = 0; i < n; i++) {
+                    SafeFileHandle nextRead = null;
+                    SafeFileHandle nextWrite = null;
+                    if (i < n - 1) {
+                        CreateRawPipe(out nextRead, out nextWrite, false, true);
+                    }
+                    if (prevRead != null && !SetHandleInformation(prevRead, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) {
+                        int err = Marshal.GetLastWin32Error();
+                        if (nextRead != null) nextRead.Dispose();
+                        if (nextWrite != null) nextWrite.Dispose();
+                        throw new Win32Exception(err, "SetHandleInformation(prevRead) failed.");
+                    }
+                    try {
+                        procHandles[i] = SpawnRawProcess(fileNames[i], argVectors[i], prevRead, nextWrite, null);
+                    } catch {
+                        if (nextRead != null) nextRead.Dispose();
+                        throw;
+                    } finally {
+                        if (prevRead != null) { prevRead.Dispose(); prevRead = null; }
+                        if (nextWrite != null) { nextWrite.Dispose(); nextWrite = null; }
+                    }
+                    prevRead = nextRead;
+                }
             }
-            for (int i = 0; i < n - 1; i++) {
-                pumps.Add(StartStreamCopy(procs[i].StandardOutput.BaseStream, procs[i + 1].StandardInput.BaseStream, true, errors));
-            }
-            foreach (var t in pumps) t.Join();
             var codes = new int[n];
             for (int i = 0; i < n; i++) {
-                procs[i].WaitForExit();
-                codes[i] = procs[i].ExitCode;
+                codes[i] = WaitAndCloseProcess(procHandles[i]);
+                procHandles[i] = IntPtr.Zero;
             }
             return codes;
         } finally {
+            if (prevRead != null) prevRead.Dispose();
             for (int i = 0; i < n; i++) {
-                if (procs[i] != null) {
-                    try { if (!procs[i].HasExited) procs[i].Kill(); } catch {}
-                    procs[i].Dispose();
+                if (procHandles[i] != IntPtr.Zero) {
+                    uint ec;
+                    if (GetExitCodeProcess(procHandles[i], out ec) && ec == STILL_ACTIVE) {
+                        try { TerminateProcess(procHandles[i], 1); } catch {}
+                    }
+                    CloseHandle(procHandles[i]);
                 }
             }
         }
@@ -460,7 +713,7 @@ function Invoke-AuthorizeKeyExport([string[]]$Tokens) {
     $i = 0
     while ($i -lt $Tokens.Count) {
         switch -Regex ($Tokens[$i]) {
-            '^(-TtlSeconds|--ttl-seconds)$' { $ttlSec = [int]$Tokens[$i + 1]; $i += 2; continue }
+            '^(-TtlSeconds|--ttl-seconds)$' { $ttlSec = Get-RequiredIntOptionValue $Tokens $i; $i += 2; continue }
             '^(-Revoke|--revoke)$'          { $revoke = $true; $i += 1; continue }
             default { Fail "Unknown authorize-key-export option: $($Tokens[$i])" }
         }
@@ -609,12 +862,12 @@ function Invoke-PrepareDrive([string[]]$Tokens) {
     $i = 0
     while ($i -lt $Tokens.Count) {
         switch -Regex ($Tokens[$i]) {
-            '^(-DriveLetter|--drive-letter)$' { $driveLetter = $Tokens[$i + 1]; $i += 2; continue }
-            '^(-Path|--path)$'                { $pathOnly = $Tokens[$i + 1]; $i += 2; continue }
+            '^(-DriveLetter|--drive-letter)$' { $driveLetter = Get-RequiredOptionValue $Tokens $i; $i += 2; continue }
+            '^(-Path|--path)$'                { $pathOnly = Get-RequiredOptionValue $Tokens $i; $i += 2; continue }
             '^(-Format|--format)$'            { $doFormat = $true; $i += 1; continue }
-            '^(-Mode|--mode)$'                { $mode = $Tokens[$i + 1].ToLowerInvariant(); $i += 2; continue }
-            '^(-IntervalMinutes|--interval-minutes)$' { $interval = [int]$Tokens[$i + 1]; $i += 2; continue }
-            '^(-Confirm|--confirm)$'          { $confirm = $Tokens[$i + 1]; $i += 2; continue }
+            '^(-Mode|--mode)$'                { $mode = (Get-RequiredOptionValue $Tokens $i).ToLowerInvariant(); $i += 2; continue }
+            '^(-IntervalMinutes|--interval-minutes)$' { $interval = Get-RequiredIntOptionValue $Tokens $i; $i += 2; continue }
+            '^(-Confirm|--confirm)$'          { $confirm = Get-RequiredOptionValue $Tokens $i; $i += 2; continue }
             '^(-SkipInitialSync|--skip-initial-sync)$' { $skipSync = $true; $i += 1; continue }
             default { Fail "Unknown prepare-drive option: $($Tokens[$i])" }
         }
@@ -690,7 +943,7 @@ function Invoke-PrepareDrive([string[]]$Tokens) {
             '-i', '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges',
             '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
             '--user', '0:0', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c',
-            'mkdir -p /tmp/in /tmp/h && tar -C /tmp/in -xf - && bash /tmp/in/oscar-usb-backup-engine.sh write-helpers /tmp/h && tar -C /tmp/h -cf - .'
+            'mkdir -p /tmp/in /tmp/h && tar -C /tmp/in -xf - && bash /tmp/in/oscar-usb-backup-engine.sh write-helpers /tmp/h && tar -C /tmp/h -cf - README-DATA-ADMIN.txt COPY-TO-ANOTHER-DRIVE.bat copy-to-another-drive.sh'
         ),
         @('-C', (Format-TarDirectoryArg $targetRoot), '-xf', '-')
     )
@@ -719,7 +972,7 @@ function Invoke-Mode([string[]]$Tokens) {
     $i = 1
     while ($i -lt $Tokens.Count) {
         if ($Tokens[$i] -match '^(-IntervalMinutes|--interval-minutes)$') {
-            $interval = [int]$Tokens[$i + 1]
+            $interval = Get-RequiredIntOptionValue $Tokens $i
             $i += 2
             continue
         }
@@ -1193,7 +1446,7 @@ fi
         --exclude='./archive' --exclude='./backups' --exclude='./duckdb-tmp' \
         --exclude='./lib' --exclude='./web' --exclude='./rules' --exclude='./models' \
         --exclude='./documentation' --exclude='./trusted_certificates' --exclude='./config' \
-        --exclude='./logback.xml' --exclude='./.cache' --exclude='./logs' \
+        --exclude='./logback.xml' --exclude='./.cache' --exclude='./.javacpp' --exclude='./logs' \
         --exclude='./.moduledata/usb-backup-control' \
         --exclude='./files/videos/clips' --exclude='./files/videos/streams' \
         --exclude='./files/dailyfiles' --exclude='./files/.dailyfile-journal/segments' \
@@ -1516,8 +1769,8 @@ function Invoke-Verify([string[]]$Tokens) {
     $i = 0
     while ($i -lt $Tokens.Count) {
         switch -Regex ($Tokens[$i]) {
-            '^(-From|--from)$'            { $fromPath = $Tokens[$i + 1]; $i += 2; continue }
-            '^(-BackupKey|--backup-key)$' { $keyPath = $Tokens[$i + 1]; $i += 2; continue }
+            '^(-From|--from)$'            { $fromPath = Get-RequiredOptionValue $Tokens $i; $i += 2; continue }
+            '^(-BackupKey|--backup-key)$' { $keyPath = Get-RequiredOptionValue $Tokens $i; $i += 2; continue }
             '^(-Deep|--deep)$'            { $deep = $true; $i += 1; continue }
             default { Fail "Unknown verify option: $($Tokens[$i])" }
         }
@@ -1640,10 +1893,10 @@ function Invoke-Restore([string[]]$Tokens) {
     $i = 0
     while ($i -lt $Tokens.Count) {
         switch -Regex ($Tokens[$i]) {
-            '^(-From|--from)$'              { $fromPath = $Tokens[$i + 1]; $i += 2; continue }
-            '^(-BackupKey|--backup-key)$'   { $keyPath = $Tokens[$i + 1]; $i += 2; continue }
-            '^(-ArchiveDir|--archive-dir)$' { $archiveDir = $Tokens[$i + 1]; $i += 2; continue }
-            '^(-Confirm|--confirm)$'        { $confirm = $Tokens[$i + 1]; $i += 2; continue }
+            '^(-From|--from)$'              { $fromPath = Get-RequiredOptionValue $Tokens $i; $i += 2; continue }
+            '^(-BackupKey|--backup-key)$'   { $keyPath = Get-RequiredOptionValue $Tokens $i; $i += 2; continue }
+            '^(-ArchiveDir|--archive-dir)$' { $archiveDir = Get-RequiredOptionValue $Tokens $i; $i += 2; continue }
+            '^(-Confirm|--confirm)$'        { $confirm = Get-RequiredOptionValue $Tokens $i; $i += 2; continue }
             default { Fail "Unknown restore option: $($Tokens[$i])" }
         }
     }
@@ -1698,7 +1951,7 @@ function Invoke-Restore([string[]]$Tokens) {
                 '-i', '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges',
                 '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
                 '--user', '0:0', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c',
-                'mkdir -p /tmp/in /tmp/s && tar -C /tmp/in -xf - && openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/tmp/in/backup-key.txt -in /tmp/in/secrets.enc | tar -C /tmp/s --no-same-owner -xzf - && tar -C /tmp/s -cf - .'
+                'mkdir -p /tmp/in /tmp/s && tar -C /tmp/in -xf - && openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/tmp/in/backup-key.txt -in /tmp/in/secrets.enc | tar -C /tmp/s --no-same-owner -xzf - && find /tmp/s -mindepth 1 -maxdepth 1 -printf "%f\n" | LC_ALL=C sort | tar -C /tmp/s -cf - -T -'
             ),
             @('-C', (Format-TarDirectoryArg $credsStage), '-xf', '-')
         )
@@ -1791,6 +2044,10 @@ function Invoke-Restore([string[]]$Tokens) {
         }
 
         Write-Heading 'Step 3/5 - Extracting cold Parquet archive packs & OSCAR application state'
+        $targetArchiveObsDir = Join-Path $targetArchive 'datasets\observations'
+        if (-not (Test-Path -LiteralPath $targetArchiveObsDir)) {
+            New-Item -ItemType Directory -Path $targetArchiveObsDir -Force | Out-Null
+        }
         $targetArchiveArg = Format-TarDirectoryArg $targetArchive
         foreach ($line in [System.IO.File]::ReadAllLines((Join-Path $snapDir 'pack-index.txt'))) {
             if ($line -match '^[0-9a-f]{64}  (packs/archive/.+\.tar)$') {

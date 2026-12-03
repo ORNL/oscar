@@ -2119,12 +2119,18 @@ public static class OscarLongPathTestHelper {
     $usbBackupPs1 = Join-Path $repoRoot 'dist\release\oscar-usb-backup.ps1'
     $usbBackupSrc = [IO.File]::ReadAllText($usbBackupPs1)
     Assert-True (-not $usbBackupSrc.Contains('cmd.exe')) 'oscar-usb-backup.ps1 must not invoke cmd.exe /c.'
+    Assert-True (-not $usbBackupSrc.Contains('tar -C /tmp/h -cf - .')) 'oscar-usb-backup.ps1 helper pipeline must not archive root . directory entry.'
+    Assert-True ($usbBackupSrc.Contains('tar -C /tmp/h -cf - README-DATA-ADMIN.txt COPY-TO-ANOTHER-DRIVE.bat copy-to-another-drive.sh')) 'oscar-usb-backup.ps1 helper pipeline must explicitly archive laptop helper scripts.'
+    Assert-True (-not $usbBackupSrc.Contains('tar -C /tmp/s -cf - .')) 'oscar-usb-backup.ps1 credential decrypt pipeline must not archive root . directory entry.'
+    Assert-True ($usbBackupSrc.Contains("--exclude='./.javacpp'")) 'oscar-usb-backup.ps1 inline state tar must exclude ./.javacpp.'
+    Assert-True ($storageSource.Contains("--exclude='./.javacpp'")) 'oscar-storage.ps1 state backup tar must exclude ./.javacpp.'
     $tarFmtStart = $usbBackupSrc.IndexOf('function Format-TarDirectoryArg', [StringComparison]::Ordinal)
     $tarFmtEnd = $usbBackupSrc.IndexOf('function Assert-SafeOperatorPath', $tarFmtStart, [StringComparison]::Ordinal)
     $safePathEnd = $usbBackupSrc.IndexOf('function Initialize-BinaryPipeHelper', $tarFmtEnd, [StringComparison]::Ordinal)
-    Assert-True ($tarFmtStart -ge 0 -and $tarFmtEnd -gt $tarFmtStart -and $safePathEnd -gt $tarFmtEnd) `
-        'Could not isolate Format-TarDirectoryArg / Assert-SafeOperatorPath in oscar-usb-backup.ps1.'
-    $usbHelpersDef = $usbBackupSrc.Substring($tarFmtStart, $safePathEnd - $tarFmtStart)
+    $pipeEnd = $usbBackupSrc.IndexOf('function Get-FileSha256Lower', $safePathEnd, [StringComparison]::Ordinal)
+    Assert-True ($tarFmtStart -ge 0 -and $tarFmtEnd -gt $tarFmtStart -and $safePathEnd -gt $tarFmtEnd -and $pipeEnd -gt $safePathEnd) `
+        'Could not isolate Format-TarDirectoryArg / Assert-SafeOperatorPath / Invoke-ProcessPipeline in oscar-usb-backup.ps1.'
+    $usbHelpersDef = $usbBackupSrc.Substring($tarFmtStart, $pipeEnd - $tarFmtStart)
     & {
         function Fail([string]$Message) { throw $Message }
         Invoke-Expression $usbHelpersDef
@@ -2134,6 +2140,131 @@ public static class OscarLongPathTestHelper {
         $ctrlRejected = $false
         try { Assert-SafeOperatorPath "C:\safe`npath" '-Path' | Out-Null } catch { $ctrlRejected = $_.Exception.Message.Contains('control characters') }
         Assert-True $ctrlRejected 'Assert-SafeOperatorPath must reject control characters.'
+
+        # Exercise real Windows System32\tar.exe extraction onto a bare Windows drive root (subst X:\)
+        # using explicit file entries (no root ./ entry) via OscarUsbBinaryPipe::RunPipeline.
+        $tarExePath = Join-Path $env:SystemRoot 'System32\tar.exe'
+        $helperSrcDir = Join-Path $temporaryRoot 'usb-helper-src'
+        $bareRootBacking = Join-Path $temporaryRoot 'usb-bare-root'
+        $nestedSrcDir = Join-Path $temporaryRoot 'usb-nested-src'
+        New-Item -ItemType Directory -Path $helperSrcDir, $bareRootBacking, (Join-Path $nestedSrcDir 'datasets\observations\date=2026-01-01\profile=default') -Force | Out-Null
+        $utf8NoBomLocal = New-Object Text.UTF8Encoding($false)
+        [IO.File]::WriteAllText((Join-Path $helperSrcDir 'README-DATA-ADMIN.txt'), "OSCAR USB README`n", $utf8NoBomLocal)
+        [IO.File]::WriteAllText((Join-Path $helperSrcDir 'COPY-TO-ANOTHER-DRIVE.bat'), "@echo off`r`necho ok`r`n", $utf8NoBomLocal)
+        [IO.File]::WriteAllText((Join-Path $helperSrcDir 'copy-to-another-drive.sh'), "#!/usr/bin/env bash`necho ok`n", $utf8NoBomLocal)
+        [IO.File]::WriteAllText((Join-Path $nestedSrcDir 'datasets\observations\date=2026-01-01\profile=default\gen.parquet'), "parquet-bytes`n", $utf8NoBomLocal)
+
+        $testDrive = $null
+        foreach ($cand in @('Z','Y','X','W','V','U','T','S','R','Q','P','O','N','M')) {
+            if (-not [IO.Directory]::Exists("${cand}:\")) { $testDrive = $cand; break }
+        }
+        Assert-True ($null -ne $testDrive) 'No unused Windows drive letter available for bare drive-root tar.exe test.'
+        $substExe = Join-Path $env:SystemRoot 'System32\subst.exe'
+        & $substExe "${testDrive}:" $bareRootBacking
+        Assert-True ($LASTEXITCODE -eq 0) "subst.exe failed mapping ${testDrive}: to $bareRootBacking."
+        try {
+            $bareRoot = "${testDrive}:\"
+
+            # Verify OscarUsbBinaryPipe preserves exact binary stdin/stdout bytes with zero
+            # UTF-8 BOM (EF BB BF) injection even under chcp 65001 / UTF-8 consoles in PS 5.1.
+            $helperTarArchive = Join-Path $temporaryRoot 'helper-stream.tar'
+            $createTarRc = Invoke-ProcessToFile $tarExePath @('-C', (Format-TarDirectoryArg $helperSrcDir), '-cf', '-', 'README-DATA-ADMIN.txt', 'COPY-TO-ANOTHER-DRIVE.bat', 'copy-to-another-drive.sh') $helperTarArchive
+            Assert-True ($createTarRc -eq 0 -and (Test-Path -LiteralPath $helperTarArchive)) "Invoke-ProcessToFile tar.exe -cf - failed (exit $createTarRc)."
+            $roundtripFile = Join-Path $temporaryRoot 'stdin-roundtrip.tar'
+            $rtRes = Invoke-FileToProcess $helperTarArchive (Join-Path $PSHOME 'powershell.exe') @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+                "`$s = [Console]::OpenStandardInput(); `$o = [IO.File]::Create('$roundtripFile'); try { `$s.CopyTo(`$o) } finally { `$o.Dispose() }"
+            ) -CaptureStdout -SuppressStderr
+            Assert-True ($rtRes.ExitCode -eq 0) "Invoke-FileToProcess binary stdin roundtrip exited $($rtRes.ExitCode): $($rtRes.StdErr)"
+            $origSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $helperTarArchive).Hash.ToLowerInvariant()
+            $rtSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $roundtripFile).Hash.ToLowerInvariant()
+            Assert-True ($origSha -ceq $rtSha) "OscarUsbBinaryPipe corrupted binary stdin stream (orig=$origSha, roundtrip=$rtSha)."
+
+            $filePipeRes = Invoke-FileToProcess $helperTarArchive $tarExePath @('-C', (Format-TarDirectoryArg $bareRoot), '-xf', '-') -CaptureStdout -SuppressStderr
+            Assert-True ($filePipeRes.ExitCode -eq 0) "Invoke-FileToProcess tar.exe -C $bareRoot -xf - failed (exit $($filePipeRes.ExitCode)): $($filePipeRes.StdErr)"
+
+            foreach ($pass in @(1, 2)) {
+                $bareRc = Invoke-ProcessPipeline @($tarExePath, $tarExePath) @(
+                    @('-C', (Format-TarDirectoryArg $helperSrcDir), '-cf', '-', 'README-DATA-ADMIN.txt', 'COPY-TO-ANOTHER-DRIVE.bat', 'copy-to-another-drive.sh'),
+                    @('-C', (Format-TarDirectoryArg $bareRoot), '-xf', '-')
+                )
+                Assert-True ($bareRc -eq 0) "Windows tar.exe failed extracting explicit helper scripts onto bare drive root $bareRoot (pass $pass, exit $bareRc)."
+            }
+            Assert-True (([IO.File]::ReadAllText("${testDrive}:\README-DATA-ADMIN.txt")) -ceq "OSCAR USB README`n") 'README-DATA-ADMIN.txt missing or corrupted on bare drive root.'
+            Assert-True (([IO.File]::ReadAllText("${testDrive}:\COPY-TO-ANOTHER-DRIVE.bat")) -ceq "@echo off`r`necho ok`r`n") 'COPY-TO-ANOTHER-DRIVE.bat missing or corrupted on bare drive root.'
+            Assert-True (([IO.File]::ReadAllText("${testDrive}:\copy-to-another-drive.sh")) -ceq "#!/usr/bin/env bash`necho ok`n") 'copy-to-another-drive.sh missing or corrupted on bare drive root.'
+
+            $nestedPackTar = Join-Path $temporaryRoot 'archive-2026-01-01.tar'
+            & $tarExePath -C (Format-TarDirectoryArg $nestedSrcDir) -cf $nestedPackTar 'datasets/observations/date=2026-01-01'
+            Assert-True ($LASTEXITCODE -eq 0) 'Failed creating nested archive pack tar fixture.'
+            # Bare drive-root restore requires datasets\observations parent pre-created (as Invoke-Restore does)
+            # because Windows bsdtar's recursive parent mkdir cannot walk back past a volume root.
+            New-Item -ItemType Directory -Path (Join-Path $bareRoot 'datasets\observations') -Force | Out-Null
+            & $tarExePath -C (Format-TarDirectoryArg $bareRoot) -xf $nestedPackTar
+            Assert-True ($LASTEXITCODE -eq 0) "Windows tar.exe failed extracting nested archive pack onto bare drive root $bareRoot."
+            Assert-True (([IO.File]::ReadAllText("${testDrive}:\datasets\observations\date=2026-01-01\profile=default\gen.parquet")) -ceq "parquet-bytes`n") 'Nested archive pack file missing on bare drive root.'
+            $nestedSubTarget = Join-Path $temporaryRoot 'usb-nested-sub-target'
+            New-Item -ItemType Directory -Path $nestedSubTarget -Force | Out-Null
+            & $tarExePath -C (Format-TarDirectoryArg $nestedSubTarget) -xf $nestedPackTar
+            Assert-True ($LASTEXITCODE -eq 0) 'Windows tar.exe failed extracting nested archive pack into subdirectory.'
+            Assert-True (([IO.File]::ReadAllText((Join-Path $nestedSubTarget 'datasets\observations\date=2026-01-01\profile=default\gen.parquet'))) -ceq "parquet-bytes`n") 'Nested archive pack file missing in subdirectory.'
+        } finally {
+            $prevSubstEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+            try { & $substExe "${testDrive}:" /D *> $null } finally { $ErrorActionPreference = $prevSubstEap }
+        }
+    }
+
+    # Verify oscar-usb-backup.ps1 fails cleanly with ERROR: Missing value / Invalid integer instead of IndexOutOfRangeException
+    & {
+        $usbCliStage = Join-Path $temporaryRoot 'usb-cli-arg-hardening'
+        New-Item -ItemType Directory -Path $usbCliStage -Force | Out-Null
+        $stagedUsbScript = Join-Path $usbCliStage 'oscar-usb-backup.ps1'
+        Copy-Item -LiteralPath $usbBackupPs1 -Destination $stagedUsbScript -Force
+        $utf8NoBomCli = New-Object Text.UTF8Encoding($false)
+        [IO.File]::WriteAllText((Join-Path $usbCliStage '.env'), "OSCAR_VERSION=4.0.4`nOSCAR_DEPLOYMENT_ID=11111111-2222-4333-8444-555555555555`n", $utf8NoBomCli)
+        $usbCfgFixture = Join-Path $usbCliStage 'usb-backup.json'
+        [IO.File]::WriteAllText($usbCfgFixture, '{"targetPath":"C:\\oscar-unused","mode":"continual","intervalMinutes":15,"driveLetter":"","diskNumber":-1}', $utf8NoBomCli)
+
+        function Invoke-StagedUsbBackup([string[]]$ScriptArgs) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = Join-Path $PSHOME 'powershell.exe'
+            $quotedArgs = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$stagedUsbScript`"") + @($ScriptArgs | ForEach-Object {
+                if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+            })
+            $psi.Arguments = ($quotedArgs -join ' ')
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.EnvironmentVariables['OSCAR_USB_BACKUP_ALLOW_NONADMIN'] = '1'
+            $psi.EnvironmentVariables['OSCAR_USB_BACKUP_CONFIG'] = $usbCfgFixture
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            try {
+                $outTask = $proc.StandardOutput.ReadToEndAsync()
+                $errText = $proc.StandardError.ReadToEnd()
+                $proc.WaitForExit()
+                $outText = $outTask.GetAwaiter().GetResult()
+                return [pscustomobject]@{ ExitCode = $proc.ExitCode; StdOut = $outText; StdErr = $errText }
+            } finally {
+                $proc.Dispose()
+            }
+        }
+
+        $argCases = @(
+            @{ Args = @('prepare-drive', '-DriveLetter', 'D', '-Format', '-Confirm', 'FORMAT', '-Mode', 'continual', '-IntervalMinutes'); Expected = 'ERROR: Missing value for -IntervalMinutes' },
+            @{ Args = @('prepare-drive', '-DriveLetter'); Expected = 'ERROR: Missing value for -DriveLetter' },
+            @{ Args = @('prepare-drive', '-DriveLetter', 'D', '-IntervalMinutes', 'notanumber'); Expected = 'ERROR: Invalid integer value for -IntervalMinutes: notanumber' },
+            @{ Args = @('mode', 'continual', '-IntervalMinutes'); Expected = 'ERROR: Missing value for -IntervalMinutes' },
+            @{ Args = @('verify', '-From'); Expected = 'ERROR: Missing value for -From' },
+            @{ Args = @('restore', '-BackupKey'); Expected = 'ERROR: Missing value for -BackupKey' },
+            @{ Args = @('authorize-key-export', '-TtlSeconds'); Expected = 'ERROR: Missing value for -TtlSeconds' }
+        )
+        foreach ($c in $argCases) {
+            $res = Invoke-StagedUsbBackup $c.Args
+            Assert-True ($res.ExitCode -eq 1) "Expected exit 1 for oscar-usb-backup.ps1 $($c.Args -join ' '), got $($res.ExitCode)."
+            Assert-True ($res.StdErr.Contains($c.Expected)) "Expected stderr '$($c.Expected)' for $($c.Args -join ' '), got: $($res.StdErr)"
+            Assert-True (-not $res.StdErr.Contains('IndexOutOfRangeException')) "oscar-usb-backup.ps1 leaked raw IndexOutOfRangeException for $($c.Args -join ' ')."
+        }
     }
 
     # Verify Windows refresh-tls parity: static/AST checks, real CLI fail-fast,
@@ -2169,6 +2300,64 @@ public static class OscarLongPathTestHelper {
     $batText = [Text.Encoding]::ASCII.GetString($batBytes)
     Assert-True ($batText.Contains("echo   refresh-tls`r`n")) 'oscar.bat menu is missing refresh-tls.'
     Assert-True (-not $batText.Replace("`r`n", '').Contains("`n")) 'oscar.bat must preserve strict CRLF line endings.'
+    Assert-True (-not $batText.Contains('%1 %2 %3 %4 %5 %6 %7 %8 %9')) 'oscar.bat must not truncate subcommand arguments past %9.'
+    & {
+        $batStage = Join-Path $temporaryRoot 'oscar-bat-dispatch'
+        New-Item -ItemType Directory -Path $batStage -Force | Out-Null
+        $stagedBat = Join-Path $batStage 'oscar.bat'
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'dist\release\oscar.bat') -Destination $stagedBat -Force
+        $batArgLog = Join-Path $batStage 'captured-args.txt'
+        $utf8NoBomBat = New-Object Text.UTF8Encoding($false)
+        $stubPs1Body = @'
+$logPath = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'captured-args.txt'
+$scriptName = Split-Path -Leaf $MyInvocation.MyCommand.Path
+[IO.File]::WriteAllText($logPath, ("$scriptName|" + ($args.Count) + '|' + ($args -join '|')), (New-Object Text.UTF8Encoding($false)))
+if ($args -contains '-FailExit') { exit 42 }
+exit 0
+'@
+        foreach ($stubName in @('oscar-usb-backup.ps1', 'oscar-remote-access.ps1', 'oscar-sandbox.ps1', 'oscar-update.ps1')) {
+            [IO.File]::WriteAllText((Join-Path $batStage $stubName), $stubPs1Body, $utf8NoBomBat)
+        }
+        function Invoke-StagedBat([string]$ArgLine) {
+            if (Test-Path -LiteralPath $batArgLog) { Remove-Item -LiteralPath $batArgLog -Force }
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = Join-Path $env:SystemRoot 'System32\cmd.exe'
+            $psi.Arguments = "/d /c `"`"$stagedBat`" $ArgLine`""
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            try {
+                $outTask = $proc.StandardOutput.ReadToEndAsync()
+                $errText = $proc.StandardError.ReadToEnd()
+                $proc.WaitForExit()
+                $outText = $outTask.GetAwaiter().GetResult()
+                $captured = if (Test-Path -LiteralPath $batArgLog) { [IO.File]::ReadAllText($batArgLog) } else { '' }
+                return [pscustomobject]@{ ExitCode = $proc.ExitCode; Captured = $captured; StdOut = $outText; StdErr = $errText }
+            } finally {
+                $proc.Dispose()
+            }
+        }
+
+        $batCases = @(
+            @{ ArgLine = 'usb-backup prepare-drive -DriveLetter D -Format -Confirm FORMAT -Mode continual -IntervalMinutes 30'; Expected = 'oscar-usb-backup.ps1|10|prepare-drive|-DriveLetter|D|-Format|-Confirm|FORMAT|-Mode|continual|-IntervalMinutes|30'; ExitCode = 0 },
+            @{ ArgLine = 'continual-backup'; Expected = 'oscar-usb-backup.ps1|0|'; ExitCode = 0 },
+            @{ ArgLine = 'usb-backup'; Expected = 'oscar-usb-backup.ps1|0|'; ExitCode = 0 },
+            @{ ArgLine = 'remote-access'; Expected = 'oscar-remote-access.ps1|0|'; ExitCode = 0 },
+            @{ ArgLine = 'remote-access a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 "arg eleven"'; Expected = 'oscar-remote-access.ps1|11|a1|a2|a3|a4|a5|a6|a7|a8|a9|a10|arg eleven'; ExitCode = 0 },
+            @{ ArgLine = 'sandbox'; Expected = 'oscar-sandbox.ps1|0|'; ExitCode = 0 },
+            @{ ArgLine = 'training-sandbox s1 s2 s3 s4 s5 s6 s7 s8 s9 s10'; Expected = 'oscar-sandbox.ps1|10|s1|s2|s3|s4|s5|s6|s7|s8|s9|s10'; ExitCode = 0 },
+            @{ ArgLine = 'update'; Expected = 'oscar-update.ps1|0|'; ExitCode = 0 },
+            @{ ArgLine = 'self-update u1 u2 u3 u4 u5 u6 u7 u8 u9 u10'; Expected = 'oscar-update.ps1|10|u1|u2|u3|u4|u5|u6|u7|u8|u9|u10'; ExitCode = 0 },
+            @{ ArgLine = 'usb-backup status -FailExit'; Expected = 'oscar-usb-backup.ps1|2|status|-FailExit'; ExitCode = 42 }
+        )
+        foreach ($bc in $batCases) {
+            $res = Invoke-StagedBat $bc.ArgLine
+            Assert-True ($res.ExitCode -eq $bc.ExitCode) "oscar.bat '$($bc.ArgLine)' returned exit $($res.ExitCode), expected $($bc.ExitCode) (stderr=$($res.StdErr))."
+            Assert-True ($res.Captured -ceq $bc.Expected) "oscar.bat '$($bc.ArgLine)' forwarded '$($res.Captured)', expected '$($bc.Expected)'."
+        }
+    }
     $deploymentDoc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\DEPLOYMENT.md'))
     Assert-True ($deploymentDoc.Contains('| Refresh self-signed TLS SANs after IP change | `.\oscar.bat refresh-tls` |')) `
         'DEPLOYMENT.md is missing Windows refresh-tls table parity.'
