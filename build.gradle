@@ -142,6 +142,12 @@ distributions{
                     include 'daily-file-journal-v1.md'
                     include 'retained-media-v1.md'
                     include 'SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md'
+                    filesMatching('SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md') {
+                        filter { line ->
+                            line.replace('(../services/', '(https://github.com/ORNL/osh-oakridge-modules/blob/main/services/')
+                                .replace('(../sensors/', '(https://github.com/ORNL/osh-oakridge-modules/blob/main/sensors/')
+                        }
+                    }
                 }
                 filesMatching(['DEPLOYMENT.md', 'QUICKSTART.md']) {
                     filter { line -> line.replace('../../docs/', '') }
@@ -212,6 +218,12 @@ distributions{
                     include 'daily-file-journal-v1.md'
                     include 'retained-media-v1.md'
                     include 'SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md'
+                    filesMatching('SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md') {
+                        filter { line ->
+                            line.replace('(../services/', '(https://github.com/ORNL/osh-oakridge-modules/blob/main/services/')
+                                .replace('(../sensors/', '(https://github.com/ORNL/osh-oakridge-modules/blob/main/sensors/')
+                        }
+                    }
                 }
                 filesMatching(['DEPLOYMENT.md', 'QUICKSTART.md']) {
                     filter { line -> line.replace('../../docs/', '') }
