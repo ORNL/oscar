@@ -122,6 +122,7 @@ const expected = [
     'documentation/RPM_EDGE_PROXY_GUIDE.md',
     'documentation/daily-file-journal-v1.md',
     'documentation/retained-media-v1.md',
+    'documentation/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md',
 ];
 for (const relative of expected) {
     if (!fs.existsSync(path.join(root, relative))) fail(`missing required file: ${relative}`);

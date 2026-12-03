@@ -1,6 +1,6 @@
 # Status of Health
 
-The OSCAR 4.0.4 Status of Health page gives operators one current-status row for every lane visible in the current Viewer scope. Open it with the **Status of Health** navigation item — identified by the **heart-pulse monitor icon** in the left navigation rail (or click **Highlight Status of Health Icon** inside **Guided Walkthrough** / **Help (`?`)** to spotlight it on screen).
+The OSCAR 4.1.0 Status of Health page gives operators one current-status row for every lane visible in the current Viewer scope. Open it with the **Status of Health** navigation item — identified by the **heart-pulse monitor icon** in the left navigation rail (or click **Highlight Status of Health Icon** inside **Guided Walkthrough** / **Help (`?`)** to spotlight it on screen).
 
 > **Companion Video Guide:** Watch [Module 15 — Monitor Status of Health & Georeferenced Site Map (`15-status-of-health-and-site-map.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/15-status-of-health-and-site-map.mp4) ([WebVTT captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/15-status-of-health-and-site-map.vtt)) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md#15-status-of-health-and-site-map).
 
@@ -17,7 +17,7 @@ Operational views are a presentation boundary, not an authorization mechanism. S
 | Group | Meaning |
 | --- | --- |
 | RPM connection | **Online** or **Offline** from the RPM connection-status stream. **Waiting** means that the Viewer has not received a usable current value. |
-| Camera connections | One indicator per configured FFmpeg camera. OSCAR 4.0.4 publishes an explicit connection value immediately on stream startup (with post-connect confirmation), reconnection failure, and shutdown, then coalesces unchanged background heartbeats to every 15 minutes while the driver is running. |
+| Camera connections | One indicator per configured FFmpeg camera. OSCAR 4.1.0 publishes an explicit connection value immediately on stream startup (with post-connect confirmation), reconnection failure, and shutdown, then coalesces unchanged background heartbeats to every 15 minutes while the driver is running. |
 | Optional WebRelay lights & sound | Hidden when `webRelayConfig.enabled = false` (default). On enabled lanes, displays read-only `WebRelay (<mode>)` / `Offline` health chips for operators and a per-lane **Lights & Sound** control button for Administrators (see [LANE_WEBRELAY_GUIDE.md](LANE_WEBRELAY_GUIDE.md)). |
 | Gamma high / gamma low / neutron high | **Fault**, **Clear**, or **Unknown** from the corresponding detector alarm-state telemetry. Missing or failed telemetry remains Unknown rather than appearing clear. |
 | Tamper | **Fault**, **Clear**, or **Unknown** from the lane's tamper telemetry. |
