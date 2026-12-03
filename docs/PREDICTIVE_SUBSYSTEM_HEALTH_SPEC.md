@@ -1,7 +1,7 @@
 # OSCAR `v4.1.0` Engineering Specification: Predictive Subsystem Health ("Check Engine Light" Diagnostics), Collapsed Exception Strip & Privacy-Preserving Fleet Reliability Export
 
 - **Status:** Implemented Architecture Specification (`v4.1.0`)
-- **Tracking:** [Milestone `#11`](https://github.com/ORNL/oscar/milestone/11) · [`ORNL/oscar#146`](https://github.com/ORNL/oscar/issues/146) · Parent Roadmap: [`ARCHITECTURAL_ROADMAP.md`](ARCHITECTURAL_ROADMAP.md#81-planned-v410-track--predictive-subsystem-health-check-engine-light-diagnostics--collapsed-dashboard-exception-strip)
+- **Tracking:** [Milestone `#11`](https://github.com/ORNL/oscar/milestone/11) · [`ORNL/oscar#146`](https://github.com/ORNL/oscar/issues/146) · Parent Roadmap: [`ARCHITECTURAL_ROADMAP.md`](https://github.com/ORNL/oscar/blob/main/docs/ARCHITECTURAL_ROADMAP.md#81-planned-v410-track--predictive-subsystem-health-check-engine-light-diagnostics--collapsed-dashboard-exception-strip)
 - **Developer & Driver Telemetry Contract Guide:** [`SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md`](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md) (`ORNL/osh-oakridge-modules`)
 - **Target Repositories:** `ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`, `ORNL/oscar`, `ORNL/oscar-regression`, `ORNL/oscar-video-guides`
 

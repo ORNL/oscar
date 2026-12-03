@@ -106,7 +106,7 @@ const expected = [
     'documentation/CUSTOM_WIDGET_DASHBOARDS_GUIDE.md',
     'documentation/VEHICLE_OCR_GUIDE.md',
     'documentation/IDENTITY_AND_FEDERATION_GUIDE.md',
-    'documentation/STATUS_OF_HEALTH.md', 'documentation/TRANSLATION_SYSTEM.md',
+    'documentation/STATUS_OF_HEALTH.md', 'documentation/PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md', 'documentation/TRANSLATION_SYSTEM.md',
     'documentation/STORAGE_ARCHITECTURE.md', 'documentation/DATA_LIFECYCLE.md',
     'documentation/ARCHIVE_FORMAT.md', 'documentation/BACKUP_RESTORE.md',
     'documentation/STORAGE_OPERATIONS.md', 'documentation/DIAGNOSTICS_AND_FLIGHT_RECORDER.md',
