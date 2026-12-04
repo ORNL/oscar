@@ -1,6 +1,6 @@
-# OSCAR 4.1.1 storage architecture
+# OSCAR 4.1.2 storage architecture
 
-OSCAR 4.1.1 separates live operational data, durable RPM source records, retained media, and
+OSCAR 4.1.2 separates live operational data, durable RPM source records, retained media, and
 long-term observation history. PostgreSQL 19.0 + PostGIS 3.7.0 (native versioned
 `PGDATA=/var/lib/postgresql/19/docker` inside `oscar_postgres_data:/var/lib/postgresql`, zero
 anonymous Docker volumes) remains the authoritative hot store and metadata catalog; immutable Apache
@@ -513,7 +513,7 @@ policy to hot, cold, exported, and backup copies.
 
 ## 4.0.0 clean-start baseline & forward compatibility boundary
 
-OSCAR 4.1.1 establishes the permanent clean-start storage profile:
+OSCAR 4.1.2 establishes the permanent clean-start storage profile:
 
 - `OscarTieredObsSystemDatabaseConfig` with exclusive `PARQUET_PRIMARY` (`StorageMode.HOT_RETENTION`
   is `@Deprecated` and fails closed at startup), sequential IDs, batched commit-durable PostgreSQL

@@ -1,8 +1,8 @@
-# OSCAR 4.1.1 Pluggable Runtime Extensions & Regional Packs Guide
+# OSCAR 4.1.2 Pluggable Runtime Extensions & Regional Packs Guide
 
-OSCAR 4.1.1 ships out of the box with complete, unrestricted default implementations for **Vehicle Container & License Plate OCR**, **Basemap Layers**, **Secondary-Inspection Gamma Spectroscopy**, **TLS Certificate Trust**, and **Adjudication Disposition Codes**—so every fresh installation and upgrade works immediately with zero extra downloads.
+OSCAR 4.1.2 ships out of the box with complete, unrestricted default implementations for **Vehicle Container & License Plate OCR**, **Basemap Layers**, **Secondary-Inspection Gamma Spectroscopy**, **TLS Certificate Trust**, **Adjudication Disposition Codes**, and **Predictive Maintenance Diagnostic Rules & Equipment Advisors**—so every fresh installation and upgrade works immediately with zero extra downloads.
 
-At the same time, sites operating in non-Latin license-plate regions, air-gapped border facilities without internet map tiles, specialized radiological laboratories, private-PKI enterprise networks, or agencies with standardized national disposition taxonomies can hot-swap or extend any of these subsystems from the browser at **`OSCAR Viewer -> Extensions` (`/extensions`)** (or via the authenticated `/sensorhub/oscar/extensions/*` REST API) **without recompiling OSCAR and without losing customizations across `oscar upgrade`**. *(Developers or hardware vendors adding a new physical Radiation Portal Monitor or radiation detector protocol should see the companion [Radiation Portal Monitor & Detector Driver Integration Guide](RADIATION_DETECTOR_DRIVER_GUIDE.md).)*
+At the same time, sites operating in non-Latin license-plate regions, air-gapped border facilities without internet map tiles, specialized radiological laboratories, private-PKI enterprise networks, agencies with standardized national disposition taxonomies, or radiation-maintenance engineering teams tuning detector rules and hardware advisors can hot-swap or extend any of these subsystems from the browser at **`OSCAR Viewer -> Extensions` (`/extensions`)** (or via the authenticated `/sensorhub/oscar/extensions/*` REST API) **without recompiling OSCAR and without losing customizations across `oscar upgrade`**. *(Developers or hardware vendors adding a new physical Radiation Portal Monitor or radiation detector protocol should see the companion [Radiation Portal Monitor & Detector Driver Integration Guide](RADIATION_DETECTOR_DRIVER_GUIDE.md).)*
 
 ---
 
@@ -17,12 +17,13 @@ At the same time, sites operating in non-Latin license-plate regions, air-gapped
 | **5. Adjudication Policy Packs (`policy-packs`)** | ANSI/OSCAR Disposition Codes `1–11`, `Code 9998: Extended Occupancy Gamma Alarm`, `Code 9999: EML Non-Threat`, plus `config.customAdjudicationCodes` | **`policy-pack.json`** (`.json` or `.zip`) defining agency disposition codes, categories, and `en`/`es`/`fr`/`el` labels | `/var/lib/oscar/extensions/policy-packs/` *(in `oscar_oscar_state`)* | Removes active policy pack and republishes built-in codes + `config.customAdjudicationCodes` |
 | **6. EML Alarm Assessment (`eml`)** | Core portal gross-count & `N-Sigma` alarming (`Code 9999` inactive until a licensed LLNL EML or custom `.jar` is uploaded) | Separately licensed LLNL ERNIE VM-250 archive **or** custom **`EmlAlarmAssessmentAlgorithm` `.jar`** (see [EML Integration Guide](EML_INTEGRATION.md)) | `/var/lib/oscar/eml-plugin/` *(in `oscar_oscar_state`)* | Unloads EML/custom JAR from memory and deletes the stored plugin archive |
 | **7. Cargo NII (`uff`)** | **Disabled (`enabled = false`)** — `0` extra UI buttons/columns, `0` background threads, and `0` network polls (local `.uff` upload in Secondary Inspection remains available) | Read-only **SMBv2/SMBv3 network share** (`\\nas\oscar-uff`) or mounted directory serving **WCO `UFF 2.0` & `UFF 3.0.0`** `.uff` archives (see [Cargo UFF Integration Guide](CARGO_UFF_INTEGRATION.md)) | `/var/lib/oscar/extensions/uff/` (`uff-config.json` AES-256-GCM + monthly sharded `index/manifest.json.gz` & `index/shards/YYYY-MM.ndjson.gz` in `oscar_oscar_state`) | Disables share correlation, clears the sharded index, and restores zero-clutter default |
+| **8. Predictive Maintenance (`diagnostics`)** | **19 calibrated built-in `SubsystemAssessmentRule` algorithms** + **6 modular `EquipmentDiagnosticAdvisor` providers** (Rapiscan, Aspect, Mobile, Camera/OCR, Host/UPS, Generic) | **No-code `diagnostics-rules.json`** tuning/toggle pack (`.json`), Java **`SubsystemAssessmentRule` / `EquipmentDiagnosticAdvisor` SPI `.jar`**, or combined **`.zip`** bundle (see [Subsystem Health Developer Guide](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md)) | `/var/lib/oscar/extensions/diagnostics/` *(in `oscar_oscar_state`)* | Closes custom `URLClassLoader`, clears custom packs/JARs, restores all `19` built-in rules + `6` built-in advisors, and re-evaluates immediately |
 
 ---
 
 ## 2. Browser Management (`OSCAR Viewer -> Extensions`, `/extensions`)
 
-Any signed-in OSCAR **Administrator** can manage all seven extension domains from a single accessible workspace at **`https://<oscar-host>/extensions`** (**Extensions** in the OSCAR Viewer navigation bar), localized in **English, Spanish, French, and Greek** (`en`, `es`, `fr`, `el`):
+Any signed-in OSCAR **Administrator** can manage all eight extension domains from a single accessible workspace at **`https://<oscar-host>/extensions`** (**Extensions** in the OSCAR Viewer navigation bar), localized in **English, Spanish, French, and Greek** (`en`, `es`, `fr`, `el`):
 
 ![Pluggable Runtime Extensions & Regional Packs Hub](https://raw.githubusercontent.com/ORNL/osh-oakridge-modules/main/docs/oscar-operator-manual/images/46-runtime-extensions-hub.png)
 
@@ -41,7 +42,7 @@ Any signed-in OSCAR **Administrator** can manage all seven extension domains fro
 OSCAR separates shipped container binaries (`/app/...` inside the read-only image layers) from persistent administrator extensions:
 
 - **Preserved Across Every `oscar upgrade`:**
-  - `/var/lib/oscar/extensions/{ocr,maps,maps-storage,spectroscopy,trusted-certs,policy-packs,uff}/` and `/var/lib/oscar/eml-plugin/` reside inside the external named Docker volume **`oscar_oscar_state`**, which `oscar upgrade` mounts intact and never formats or overwrites (keeping `OSCAR_ARCHIVE_DIR` reserved exclusively for verified `datasets/` cold Parquet archives).
+  - `/var/lib/oscar/extensions/{ocr,maps,maps-storage,spectroscopy,trusted-certs,policy-packs,uff,diagnostics}/` and `/var/lib/oscar/eml-plugin/` reside inside the external named Docker volume **`oscar_oscar_state`**, which `oscar upgrade` mounts intact and never formats or overwrites (keeping `OSCAR_ARCHIVE_DIR` reserved exclusively for verified `datasets/` cold Parquet archives).
   - On startup (`OSCARServiceModule.doStart()` -> `RuntimeExtensionsManager.initialize()`), OSCAR inspects each domain's `.active.json` state file. Whenever a valid custom extension is present, OSCAR activates that custom extension automatically; whenever no custom extension is configured, OSCAR runs the latest shipped built-in default from the upgraded image.
 - **Included Automatically in Backups & Bare-Metal Restores:**
   - Both [Single-Snapshot Backups](BACKUP_RESTORE.md) (`oscar backup` / `oscar restore`) and [Continual & Occasional USB NVMe Incremental Backups](CONTINUAL_AND_USB_BACKUP_GUIDE.md) (`usb-backup` / `/usb-backups`) capture `oscar_oscar_state` (including `/var/lib/oscar/extensions/` and `/var/lib/oscar/eml-plugin/`).
@@ -215,7 +216,7 @@ org.example.oscar.ocr.CustomRegionalOcrEngine
 
 On fresh installations, OSCAR's Dashboard, Map, and Operational View maps use online OpenStreetMap Streets and Esri World Imagery tiles (plus any site diagram images uploaded in SensorHub Admin). For **air-gapped deployments**, **restricted border LANs**, or **high-resolution regional/drone orthomosaics**, administrators can upload single-file **PMTiles v3 (`.pmtiles`)** archives in **`/extensions -> Offline Maps`**.
 
-### How `.pmtiles` Basemaps Work in OSCAR 4.1.1
+### How `.pmtiles` Basemaps Work in OSCAR 4.1.2
 
 - **Zero External Network Calls (100% Air-Gapped Safe):**
   - **Vector `.pmtiles` (`MVT`)** render directly onto HTML5 `<canvas>` in the browser using `protomaps-leaflet` with local system UI fonts (`sans-serif`)—making **zero** outbound requests to `protomaps.github.io`, `openstreetmap.org`, or external glyph/sprite CDNs.
@@ -393,7 +394,47 @@ In addition to editing individual custom disposition codes in SensorHub Admin, a
 
 ---
 
-## 9. Unified EML Alarm Assessment (`eml`) & REST API Reference
+## 9. Predictive Maintenance Rules & Equipment Advisors (`diagnostics`)
+
+OSCAR's Predictive Subsystem Health engine (`/health`) ships with **19 calibrated built-in statistical/physics assessment rules** (`SubsystemAssessmentRule` Layer 1) and **6 modular hardware diagnostic advisors** (`EquipmentDiagnosticAdvisor` Layer 2). Administrators and partner engineering teams can tune thresholds, suppress site-inapplicable rules, or hot-load custom diagnostic algorithm/advisor JAR plugins directly from **`/extensions -> Predictive Maintenance`** (`/extensions?tab=diagnostics`) without rebuilding container images or editing classpath directories.
+
+### Option A — No-Code Tuning & Rule Toggle Pack (`diagnostics-rules.json`) *(Zero Java Code)*
+
+Download a starter pack from **`/extensions -> Predictive Maintenance -> Download Starter Rule Pack`** (`GET /sensorhub/oscar/extensions/templates/diagnostics-pack.json`) or export the site's current effective configuration (`GET /sensorhub/oscar/extensions/diagnostics/export`):
+
+```json
+{
+  "schema": "org.oscar.diagnostics-pack",
+  "version": 1,
+  "packId": "site-coastal-tuning",
+  "packVersion": "1.0.0",
+  "displayName": "Coastal Port Predictive Maintenance Tuning Pack",
+  "description": "Adjusts gamma diurnal sensitivity for high-temperature coastal corridors.",
+  "disabledRuleIds": [],
+  "ruleParameterOverrides": {
+    "oscar.builtin.gamma.diurnal-oscillation": {
+      "diurnalAmplitudeThresholdPct": 15.0,
+      "minConsecutiveDays": 3
+    }
+  }
+}
+```
+
+- **Fail-Fast Bounds Validation:** Every `ruleId`, parameter key, and numeric value is validated strictly against the registered rule's declared `ParameterSpec` (`[min, max]`) **before** activation. Unknown rule IDs, unknown parameter keys, non-finite values, or out-of-range thresholds are rejected with `HTTP 400` while leaving the active runtime untouched.
+- **Immediate Live Reflection:** Upon activation, `SubsystemHealthManager` applies the new parameter overrides and disabled rule IDs immediately, re-evaluates active indicators, and publishes updated provenance in **`/health?tab=issues` -> `Assessment Rules & Advisors`** (`GET /sensorhub/oscar/diagnostics/rules`).
+
+### Option B — Custom Java SPI `.jar` Plugin or Hybrid `.zip` Bundle
+
+To deploy a custom Layer 1 **`SubsystemAssessmentRule`** (for example, a harmonic FFT diurnal detector or regional detector algorithm with `priority() < 100` overriding a built-in DTC) and/or a custom Layer 2 **`EquipmentDiagnosticAdvisor`** (for vendor-specific field checks and spare-part guidance):
+
+1. Package your compiled classes with `META-INF/services/com.botts.impl.service.oscar.diagnostics.health.rule.SubsystemAssessmentRule` and/or `META-INF/services/com.botts.impl.service.oscar.diagnostics.health.advisor.EquipmentDiagnosticAdvisor` (see complete Java templates in [`SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md`](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md)).
+2. Upload the `.jar` directly (or bundle a `.jar` alongside a `diagnostics-rules.json` inside a `.zip`) in **`/extensions -> Predictive Maintenance`**.
+3. OSCAR stages the JAR privately inside `/var/lib/oscar/extensions/diagnostics/`, discovers all valid SPI providers in an isolated `URLClassLoader`, atomically hot-reloads `SubsystemAssessmentRegistry` and `EquipmentDiagnosticAdvisorRegistry`, and closes the prior `URLClassLoader` cleanly on subsequent swaps, resets, or shutdown.
+4. Click **Reset to Shipped Default** at any time to close the custom classloader, clear uploaded overrides, and immediately restore all `19` built-in rules and `6` built-in advisors with zero portal downtime.
+
+---
+
+## 10. Unified EML Alarm Assessment (`eml`) & REST API Reference
 
 For full developer instructions on packaging licensed LLNL ERNIE VM-250 archives or building standalone `EmlAlarmAssessmentAlgorithm` `.jar` plugins, see the [EML Integration & Custom Alarm Assessment Plugin Guide](EML_INTEGRATION.md). Administrators can upload, inspect, or unload EML plugins either in **`/extensions -> EML Assessment`** or in SensorHub Admin (**Services -> OSCAR Service**).
 
@@ -403,10 +444,10 @@ All mutating endpoints (`POST`) and administrative status/template endpoints req
 
 | Method & Path | Role | Description |
 | :--- | :--- | :--- |
-| `GET /sensorhub/oscar/extensions/status` | `Administrator` | Returns unified JSON status across `ocr`, `maps`, `spectroscopy`, `trustedCerts`, `policyPacks`, and `eml`. |
+| `GET /sensorhub/oscar/extensions/status` | `Administrator` | Returns unified JSON status across `ocr`, `maps`, `spectroscopy`, `trustedCerts`, `policyPacks`, `eml`, `uff`, and `diagnostics`. |
 | `GET /sensorhub/oscar/extensions/maps/active` | Any signed-in user | Returns public active offline `.pmtiles` layer metadata (`active`, `tileType`, `minZoom`, `maxZoom`, `bounds`, `tileUrl`). |
 | `GET /sensorhub/oscar/extensions/maps/tiles/<fileName>.pmtiles` | Any signed-in user | Serves `HTTP 200` / `HTTP 206 Partial Content` (`Range: bytes=start-end`) with `ETag` for Leaflet `pmtiles` / `protomaps-leaflet`. |
-| `GET /sensorhub/oscar/extensions/templates/{ocr-pack.zip,isotope-library.json,policy-pack.json}` | `Administrator` | Downloads starter templates for compliant OCR packs, photopeak libraries, and policy packs. |
+| `GET /sensorhub/oscar/extensions/templates/{ocr-pack.zip,isotope-library.json,policy-pack.json,diagnostics-pack.json}` | `Administrator` | Downloads starter templates for compliant OCR packs, photopeak libraries, adjudication policy packs, and predictive maintenance rule packs. |
 | `POST /sensorhub/oscar/extensions/ocr/upload?filename=<name>` | `Administrator` | Raw binary body upload (`.zip`, `.tar.gz`, `.tgz`, `.jar`, or `.json`) to activate a custom OCR model/rules pack or `OcrEngine` SPI plugin. |
 | `POST /sensorhub/oscar/extensions/ocr/action` | `Administrator` | JSON `{"action":"reset"}` — resets Vehicle OCR to shipped built-in ONNX models + `PlateRuleSet.DEFAULT`. |
 | `POST /sensorhub/oscar/extensions/maps/upload?filename=<name>.pmtiles&defaultBasemap=true` | `Administrator` | Raw binary upload of a PMTiles v3 archive into `/var/lib/oscar/extensions/maps-storage/` and optional default activation. |
@@ -419,5 +460,8 @@ All mutating endpoints (`POST`) and administrative status/template endpoints req
 | `GET /sensorhub/oscar/extensions/policy-packs/export` | `Administrator` | Downloads the currently active disposition policy pack as JSON. |
 | `POST /sensorhub/oscar/extensions/policy-packs/action` | `Administrator` | JSON `{"action":"reset"}` — restores shipped disposition codes + `config.customAdjudicationCodes`. |
 | `POST /sensorhub/oscar/extensions/eml/upload?filename=<name>.jar` | `Administrator` | Uploads and hot-loads an EML or custom `EmlAlarmAssessmentAlgorithm` archive (`POST .../eml/action` with `{"action":"reset"}` unloads it). |
+| `GET /sensorhub/oscar/extensions/diagnostics/export` | `Administrator` | Downloads the active predictive maintenance tuning/toggle configuration as an `org.oscar.diagnostics-pack` v1 JSON file. |
+| `POST /sensorhub/oscar/extensions/diagnostics/upload?filename=<name>` | `Administrator` | Uploads and hot-loads a bounds-validated `diagnostics-rules.json` pack, a Java `SubsystemAssessmentRule` / `EquipmentDiagnosticAdvisor` `.jar`, or a combined `.zip` bundle. |
+| `POST /sensorhub/oscar/extensions/diagnostics/action` | `Administrator` | JSON `{"action":"reset"}` — closes any custom classloader, clears custom overrides, and restores all `19` shipped built-in rules and `6` built-in advisors immediately. |
 
-See also the [Administrator Guide](../dist/release/DEPLOYMENT.md), [EML Integration Guide](EML_INTEGRATION.md), and [Continual & Occasional USB NVMe Incremental Backup Guide](CONTINUAL_AND_USB_BACKUP_GUIDE.md).
+See also the [Administrator Guide](../dist/release/DEPLOYMENT.md), [EML Integration Guide](EML_INTEGRATION.md), [Status of Health Guide](STATUS_OF_HEALTH.md), [NMT Integration Guide](NMT_INTEGRATION_GUIDE.md), and [Continual & Occasional USB NVMe Incremental Backup Guide](CONTINUAL_AND_USB_BACKUP_GUIDE.md).
