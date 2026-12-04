@@ -1,8 +1,8 @@
 # Status of Health
 
-The OSCAR 4.0.4 Status of Health page gives operators one current-status row for every lane visible in the current Viewer scope. Open it with the **Status of Health** navigation item — identified by the **heart-pulse monitor icon** in the left navigation rail (or click **Highlight Status of Health Icon** inside **Guided Walkthrough** / **Help (`?`)** to spotlight it on screen).
+The OSCAR 4.1.0 Status of Health page gives operators one current-status row for every lane visible in the current Viewer scope. Open it with the **Status of Health** navigation item — identified by the **heart-pulse monitor icon** in the left navigation rail (or click **Highlight Status of Health Icon** inside **Guided Walkthrough** / **Help (`?`)** to spotlight it on screen).
 
-> **Companion Video Guide:** Watch [Module 15 — Monitor Status of Health & Georeferenced Site Map (`15-status-of-health-and-site-map.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/15-status-of-health-and-site-map.mp4) ([WebVTT captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/15-status-of-health-and-site-map.vtt)) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md#15-status-of-health-and-site-map).
+> **Companion Video Guides:** Watch [Module 15 — Monitor Status of Health & Georeferenced Site Map (`15-status-of-health-and-site-map.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/15-status-of-health-and-site-map.mp4) and [Module 37 — Triage Predictive Subsystem Health, Fleet Matrix & Host Telemetry (`37-predictive-subsystem-health.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/37-predictive-subsystem-health.mp4) ([WebVTT captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/37-predictive-subsystem-health.vtt)) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md#37-predictive-subsystem-health).
 
 ## Lane scope
 
@@ -17,7 +17,7 @@ Operational views are a presentation boundary, not an authorization mechanism. S
 | Group | Meaning |
 | --- | --- |
 | RPM connection | **Online** or **Offline** from the RPM connection-status stream. **Waiting** means that the Viewer has not received a usable current value. |
-| Camera connections | One indicator per configured FFmpeg camera. OSCAR 4.0.4 publishes an explicit connection value immediately on stream startup (with post-connect confirmation), reconnection failure, and shutdown, then coalesces unchanged background heartbeats to every 15 minutes while the driver is running. |
+| Camera connections | One indicator per configured FFmpeg camera. OSCAR 4.1.0 publishes an explicit connection value immediately on stream startup (with post-connect confirmation), reconnection failure, and shutdown, then coalesces unchanged background heartbeats to every 15 minutes while the driver is running. |
 | Optional WebRelay lights & sound | Hidden when `webRelayConfig.enabled = false` (default). On enabled lanes, displays read-only `WebRelay (<mode>)` / `Offline` health chips for operators and a per-lane **Lights & Sound** control button for Administrators (see [LANE_WEBRELAY_GUIDE.md](LANE_WEBRELAY_GUIDE.md)). |
 | Gamma high / gamma low / neutron high | **Fault**, **Clear**, or **Unknown** from the corresponding detector alarm-state telemetry. Missing or failed telemetry remains Unknown rather than appearing clear. |
 | Tamper | **Fault**, **Clear**, or **Unknown** from the lane's tamper telemetry. |
@@ -97,7 +97,10 @@ Starting in OSCAR `v4.1.0`, the Status of Health page (`/health`) pairs real-tim
   - Hours tagged as benign rainfall washout (`DIAG-WEATHER-RAINFALL`) are excluded automatically from gamma diurnal, drift, alignment, and repeat Gamma High alerts.
   - Lanes involved in a site-wide AC power outage (`DIAG-POWER-LOSS-TAMPER`) are suppressed from single-lane tamper switch chatter (`DIAG-TAMPER-FLAP`).
   - Simultaneous multi-lane counter resets in the same UTC hour (`>= siteRolloverMinLanes`, default `3`) are treated as normal midnight rollovers or planned restarts rather than isolated controller faults.
-- **Smart Re-Arming:** Operators and administrators can **Snooze** (`24h`, `7d`, `30d`), **Dismiss at Baseline**, or **Resolve** an indicator (optionally logging a Before/After Service Annotation). Snoozed indicators re-arm automatically when the timer expires. Both Snoozed and Dismissed indicators immediately re-arm to `ACTIVE` if severity escalates (for example `ADVISORY -> MAINTENANCE`) or if the observed rate doubles (`>= 2.0x` acknowledged baseline).
+- **Smart Re-Arming & Maintenance Triage:** Operators and administrators can **Snooze** (`24h`, `7d`, `30d`), **Defer to Maintenance (Hide from Dashboard)** (`DEFER_FOR_MAINTENANCE`), **Dismiss at Baseline**, or **Mark Resolved** (optionally logging a Before/After Service Annotation).
+  - **Defer to Maintenance (`DEFERRED_MAINTENANCE`):** Removes the indicator from the main Dashboard (`/`) exception strip indefinitely so gatehouse operators are not distracted while waiting on parts or scheduled service, while keeping the issue visibly open on `/health` until maintenance repairs it.
+  - **Snooze & Dismiss at Baseline:** Snoozed indicators re-arm automatically when the timer expires. Snoozed, Deferred-to-Maintenance, and Dismissed indicators all immediately re-arm to `ACTIVE` (returning to the main Dashboard) if severity escalates (for example `ADVISORY -> MAINTENANCE` or `MAINTENANCE -> CRITICAL`) or if the observed rate doubles (`>= 2.0x` acknowledged baseline).
+  - **Mark Resolved (`RESOLVE`):** Anchors future evaluation for that `(target, DTC)` strictly to new data recorded after `resolvedAt`. Pre-resolution history will not immediately re-trigger the alert; the indicator reappears (`RESOLVED -> ACTIVE`) only if the behavior returns in new post-resolution data and crosses the rule threshold again.
 
 ### How Each Long-Term Maintenance Indicator Works
 
