@@ -1,0 +1,52 @@
+{
+  "schema": "org.oscar.service-receipt",
+  "version": 1,
+  "receiptId": "nmt-rcpt-20261204-example-001",
+  "sourceSystem": "NMT",
+  "handoffId": "mh-20261204T120000Z-1c97f37c",
+  "completedAt": "2026-12-04T15:45:00Z",
+  "technician": "Example Field Tech",
+  "entries": [
+    {
+      "indicatorId": "ind-lane2-hv",
+      "targetUid": "urn:osh:system:lane:example-lane-02",
+      "targetLabel": "Lane 2",
+      "dtcCode": "DIAG-GAMMA-HV-SHORT",
+      "externalTicketId": "NMT-2026-0412",
+      "serviceCategory": "PMT_REPLACEMENT",
+      "workPerformed": "Replaced PMT high-voltage divider board on detector g2 and verified Poisson Fano ratio.",
+      "partsReplaced": [
+        "PMT-HV-DIV-4",
+        "HV-COAX-2M"
+      ],
+      "resolutionAction": "RESOLVE",
+      "serviceTimestamp": "2026-12-04T15:10:00Z"
+    },
+    {
+      "indicatorId": "ind-lane4-diurnal",
+      "targetUid": "urn:osh:system:lane:example-lane-04",
+      "targetLabel": "Lane 4",
+      "dtcCode": "DIAG-GAMMA-DIURNAL",
+      "externalTicketId": "NMT-2026-0413",
+      "serviceCategory": "CALIBRATION",
+      "workPerformed": "Replaced pillar intake filter and ordered replacement thermal baffle kit.",
+      "partsReplaced": [
+        "CABINET-FILTER-04"
+      ],
+      "resolutionAction": "DEFER_FOR_MAINTENANCE",
+      "serviceTimestamp": "2026-12-04T15:30:00Z"
+    },
+    {
+      "indicatorId": "ind-lane7-tamper",
+      "targetUid": "urn:osh:system:lane:example-lane-07",
+      "targetLabel": "Lane 7",
+      "dtcCode": "DIAG-TAMPER-FLAP",
+      "externalTicketId": "NMT-2026-0414",
+      "serviceCategory": "CLEANING_ALIGNMENT",
+      "workPerformed": "Re-aligned Master cabinet tamper reed switch striker plate and verified zero chatter.",
+      "partsReplaced": [],
+      "resolutionAction": "RESOLVE",
+      "serviceTimestamp": "2026-12-04T15:45:00Z"
+    }
+  ]
+}

@@ -1,0 +1,173 @@
+{
+  "schema": "org.oscar.maintenance-handoff",
+  "version": 1,
+  "payloadEncoding": "utf8-json-base64url",
+  "payloadB64": "eyJzY2hlbWEiOiJvcmcub3NjYXIubWFpbnRlbmFuY2UtaGFuZG9mZiIsInZlcnNpb24iOjEsImhhbmRvZmZJZCI6Im1oLTIwMjYxMjA0VDEyMDAwMFotMWM5N2YzN2MiLCJnZW5lcmF0ZWRBdCI6IjIwMjYtMTItMDRUMTI6MDA6MDBaIiwic2l0ZSI6eyJkZXBsb3ltZW50TmFtZSI6IkV4YW1wbGUgUG9ydCBUZXJtaW5hbCIsIm9zY2FyVmVyc2lvbiI6IjQuMS4xIiwibm9kZUlkIjoiZXhhbXBsZS1zaXRlLTAxIiwidG90YWxMYW5lcyI6OCwib25saW5lTGFuZXMiOjcsImRlZ3JhZGVkTGFuZXMiOjN9LCJzY29wZSI6eyJzdGF0dXNlcyI6WyJBQ1RJVkUiLCJERUZFUlJFRF9NQUlOVEVOQU5DRSJdLCJvcGVyYXRpb25hbFZpZXciOm51bGwsImZpbHRlcmVkSW5kaWNhdG9ySWRzIjpbXX0sInN1bW1hcnkiOnsidG90YWxJc3N1ZXMiOjMsImNyaXRpY2FsIjoxLCJtYWludGVuYW5jZSI6MSwiYWR2aXNvcnkiOjEsInRhcmdldHNOZWVkaW5nU2VydmljZSI6WyJMYW5lIDIiLCJMYW5lIDQiLCJMYW5lIDciXX0sImlzc3VlcyI6W3siaW5kaWNhdG9ySWQiOiJpbmQtbGFuZTItaHYiLCJ0YXJnZXRVaWQiOiJ1cm46b3NoOnN5c3RlbTpsYW5lOmV4YW1wbGUtbGFuZS0wMiIsInRhcmdldExhYmVsIjoiTGFuZSAyIiwiZG9tYWluIjoiU0VOU09SUyIsInN1YnN5c3RlbVR5cGUiOiJHQU1NQSIsImVxdWlwbWVudEZhbWlseSI6IlJBUElTQ0FOX1JQTSIsImR0Y0NvZGUiOiJESUFHLUdBTU1BLUhWLVNIT1JUIiwicnVsZUlkIjoib3NjYXIuYnVpbHRpbi5nYW1tYS5odi1zaG9ydC1hbmQtZ2wiLCJydWxlVmVyc2lvbiI6IjQuMS4wIiwic2V2ZXJpdHkiOiJDUklUSUNBTCIsInN0YXRlIjoiQUNUSVZFIiwib2JzZXJ2ZWRUZXh0IjoiRGV0ZWN0b3IgZzIgZXhoaWJpdHMgYmlkaXJlY3Rpb25hbCBIViBzd2luZ3Mgd2l0aCBGYW5vIHJhdGlvIDkuNCBhY3Jvc3MgMTAgaG91cnMgaW4gMjRoLiIsIm9wZXJhdG9ySW1wYWN0IjoiSGlnaC12b2x0YWdlIGluc3RhYmlsaXR5IGNhbiBjYXVzZSBmYWxzZSBHYW1tYSBMb3cgZmF1bHRzIGFuZCBkZWdyYWRlZCBkZXRlY3Rpb24gc2Vuc2l0aXZpdHkuIiwibWV0cmljcyI6eyJtYXhGYW5vUmF0aW8iOjkuNCwiYmFkSG91cnMyNGgiOjEwLCJhZmZlY3RlZENoYW5uZWwiOiJnMiJ9LCJwb3NzaWJsZUNhdXNlcyI6WyJGYWlsaW5nIFBNVCBoaWdoLXZvbHRhZ2UgZGl2aWRlciBib2FyZCIsIk1vaXN0dXJlIGluZ3Jlc3MgaW4gSFYgY29heGlhbCBjb25uZWN0b3IiXSwicmVjb21tZW5kZWRDaGVja3MiOlsiSW5zcGVjdCBnMiBIViBjb25uZWN0b3IgZm9yIG1vaXN0dXJlIG9yIGFyY2luZyIsIk1lYXN1cmUgUE1UIEhWIHJhaWwgc3RhYmlsaXR5Il0sImZpcnN0U2VlbkF0IjoiMjAyNi0xMi0wM1QxODowMDowMFoiLCJsYXN0U2VlbkF0IjoiMjAyNi0xMi0wNFQxMjowMDowMFoiLCJvY2N1cnJlbmNlQ291bnQiOjEwLCJhY2siOnsiYWN0aW9uIjpudWxsLCJhdXRob3IiOm51bGwsInRpbWVzdGFtcFV0YyI6bnVsbCwibm90ZSI6bnVsbH19LHsiaW5kaWNhdG9ySWQiOiJpbmQtbGFuZTQtZGl1cm5hbCIsInRhcmdldFVpZCI6InVybjpvc2g6c3lzdGVtOmxhbmU6ZXhhbXBsZS1sYW5lLTA0IiwidGFyZ2V0TGFiZWwiOiJMYW5lIDQiLCJkb21haW4iOiJTRU5TT1JTIiwic3Vic3lzdGVtVHlwZSI6IkdBTU1BIiwiZXF1aXBtZW50RmFtaWx5IjoiUkFQSVNDQU5fUlBNIiwiZHRjQ29kZSI6IkRJQUctR0FNTUEtRElVUk5BTCIsInJ1bGVJZCI6Im9zY2FyLmJ1aWx0aW4uZ2FtbWEuZGl1cm5hbC1vc2NpbGxhdGlvbiIsInJ1bGVWZXJzaW9uIjoiNC4xLjAiLCJzZXZlcml0eSI6Ik1BSU5URU5BTkNFIiwic3RhdGUiOiJBQ1RJVkUiLCJvYnNlcnZlZFRleHQiOiJDbGVhbi1kYXkgZ2FtbWEgYmFja2dyb3VuZCBkaXVybmFsIHN3aW5nIGF2ZXJhZ2VkIDI4LjQlIGFjcm9zcyA0IGNvbnNlY3V0aXZlIGRheXMgKDQuMXggc2l0ZSBwZWVyIG1lZGlhbikuIiwib3BlcmF0b3JJbXBhY3QiOiJUaGVybWFsIGdhaW4gZHJpZnQgbmFycm93cyBhbGFybSBtYXJnaW4gZHVyaW5nIHBlYWsgZGF5dGltZSBjYWJpbmV0IHRlbXBlcmF0dXJlcy4iLCJtZXRyaWNzIjp7Im1heFN3aW5nUGN0IjoyOC40LCJwZWVyUmF0aW8iOjQuMSwiZmxhZ2dlZERheXMiOjR9LCJwb3NzaWJsZUNhdXNlcyI6WyJCbG9ja2VkIHBpbGxhciB2ZW50aWxhdGlvbiBmaWx0ZXIiLCJBZ2luZyBQTVQgdGhlcm1hbCBnYWluIGRyaWZ0Il0sInJlY29tbWVuZGVkQ2hlY2tzIjpbIkNoZWNrIHBpbGxhciBpbnRha2UgZmlsdGVyIGFpcmZsb3ciLCJDb21wYXJlIDctZGF5IGRpdXJuYWwgaGVhdG1hcCBhZ2FpbnN0IHBlZXIgbGFuZXMiXSwiZmlyc3RTZWVuQXQiOiIyMDI2LTEyLTAxVDE0OjAwOjAwWiIsImxhc3RTZWVuQXQiOiIyMDI2LTEyLTA0VDEyOjAwOjAwWiIsIm9jY3VycmVuY2VDb3VudCI6NCwiYWNrIjp7ImFjdGlvbiI6bnVsbCwiYXV0aG9yIjpudWxsLCJ0aW1lc3RhbXBVdGMiOm51bGwsIm5vdGUiOm51bGx9fSx7ImluZGljYXRvcklkIjoiaW5kLWxhbmU3LXRhbXBlciIsInRhcmdldFVpZCI6InVybjpvc2g6c3lzdGVtOmxhbmU6ZXhhbXBsZS1sYW5lLTA3IiwidGFyZ2V0TGFiZWwiOiJMYW5lIDciLCJkb21haW4iOiJTRU5TT1JTIiwic3Vic3lzdGVtVHlwZSI6IlRBTVBFUiIsImVxdWlwbWVudEZhbWlseSI6IlJBUElTQ0FOX1JQTSIsImR0Y0NvZGUiOiJESUFHLVRBTVBFUi1GTEFQIiwicnVsZUlkIjoib3NjYXIuYnVpbHRpbi50YW1wZXIuc3dpdGNoLWNoYXR0ZXIiLCJydWxlVmVyc2lvbiI6IjQuMS4wIiwic2V2ZXJpdHkiOiJBRFZJU09SWSIsInN0YXRlIjoiREVGRVJSRURfTUFJTlRFTkFOQ0UiLCJvYnNlcnZlZFRleHQiOiJNYXN0ZXIgY2FiaW5ldCB0YW1wZXIgc3dpdGNoIHJlY29yZGVkIDkgYnJpZWYgdHJhbnNpdGlvbnMgKG1lZGlhbiBkd2VsbCA2LjAgcykgaW4gMjRoLiIsIm9wZXJhdG9ySW1wYWN0IjoiSW50ZXJtaXR0ZW50IHN3aXRjaCBjaGF0dGVyIHByb2R1Y2VzIG51aXNhbmNlIHRhbXBlciBldmVudHMgd2hlbiBjYWJpbmV0IGRvb3JzIGFyZSBjbG9zZWQuIiwibWV0cmljcyI6eyJ0cmFuc2l0aW9uczI0aCI6OSwibWVkaWFuRHdlbGxTZWMiOjYuMH0sInBvc3NpYmxlQ2F1c2VzIjpbIk1pc2FsaWduZWQgbWFnbmV0aWMgcmVlZCBzd2l0Y2ggc3RyaWtlciBwbGF0ZSIsIkxvb3NlIGNhYmluZXQgZG9vciBsYXRjaCJdLCJyZWNvbW1lbmRlZENoZWNrcyI6WyJJbnNwZWN0IE1hc3RlciBkb29yIGxhdGNoIHRlbnNpb24iLCJSZS1hbGlnbiB0YW1wZXIgcmVlZCBzd2l0Y2ggc3RyaWtlciJdLCJmaXJzdFNlZW5BdCI6IjIwMjYtMTItMDNUMDY6MDA6MDBaIiwibGFzdFNlZW5BdCI6IjIwMjYtMTItMDRUMTI6MDA6MDBaIiwib2NjdXJyZW5jZUNvdW50Ijo5LCJhY2siOnsiYWN0aW9uIjoiREVGRVJfRk9SX01BSU5URU5BTkNFIiwiYXV0aG9yIjoic2hpZnQtbGVhZCIsInRpbWVzdGFtcFV0YyI6IjIwMjYtMTItMDRUMTE6MzA6MDBaIiwibm90ZSI6IlNjaGVkdWxlZCB3aXRoIE5NVCBjcmV3In19XSwicmVjZW50U2VydmljZUhpc3RvcnkiOlt7ImFubm90YXRpb25JZCI6ImFubi1leGFtcGxlLTAwMSIsInNjb3BlVHlwZSI6IkxBTkUiLCJ0YXJnZXRVaWQiOiJ1cm46b3NoOnN5c3RlbTpsYW5lOmV4YW1wbGUtbGFuZS0wNCIsInRhcmdldExhYmVsIjoiTGFuZSA0Iiwic2VydmljZVRpbWVVdGMiOiIyMDI2LTExLTI4VDA5OjE1OjAwWiIsImNhdGVnb3J5IjoiQ0FMSUJSQVRJT04iLCJzdW1tYXJ5IjoiVmVyaWZpZWQgYmFzZWxpbmUgc2lnbWEgYW5kIGhpZ2gtdm9sdGFnZSBwbGF0ZWF1IGR1cmluZyBtb250aGx5IHByZXZlbnRpdmUgaW5zcGVjdGlvbi4iLCJhdXRob3IiOiJvcGVyYXRvciIsImxpbmtlZEluZGljYXRvcklkcyI6W119XSwic2FuZGJveE1vZGUiOmZhbHNlfQ",
+  "payloadSha256": "182b4e1b05b7dbfc7db0de1e32d733add99bd6810d9cf152e1963eb01169e9fb",
+  "signature": {
+    "algorithm": "Ed25519",
+    "keyId": "674f1e7becb48a17",
+    "keyFingerprintSha256": "674f1e7becb48a1763afbab878cdaf5b1e9990349edd68db201150fc6cf98872",
+    "publicKeyB64": "rGgU1yYe8_KwhQN_DSdNTJkW8hugTubgFUyDx-B0wy8",
+    "signatureB64": "kzDwxItWPP26ygNkVqlRWNG-b6AcLn8Olt5176WPTpsCwyI1_10rCYWAS-b8811oF3rZRLWt2KY7YqSoAfsFBw"
+  },
+  "payload": {
+    "schema": "org.oscar.maintenance-handoff",
+    "version": 1,
+    "handoffId": "mh-20261204T120000Z-1c97f37c",
+    "generatedAt": "2026-12-04T12:00:00Z",
+    "site": {
+      "deploymentName": "Example Port Terminal",
+      "oscarVersion": "4.1.1",
+      "nodeId": "example-site-01",
+      "totalLanes": 8,
+      "onlineLanes": 7,
+      "degradedLanes": 3
+    },
+    "scope": {
+      "statuses": [
+        "ACTIVE",
+        "DEFERRED_MAINTENANCE"
+      ],
+      "operationalView": null,
+      "filteredIndicatorIds": []
+    },
+    "summary": {
+      "totalIssues": 3,
+      "critical": 1,
+      "maintenance": 1,
+      "advisory": 1,
+      "targetsNeedingService": [
+        "Lane 2",
+        "Lane 4",
+        "Lane 7"
+      ]
+    },
+    "issues": [
+      {
+        "indicatorId": "ind-lane2-hv",
+        "targetUid": "urn:osh:system:lane:example-lane-02",
+        "targetLabel": "Lane 2",
+        "domain": "SENSORS",
+        "subsystemType": "GAMMA",
+        "equipmentFamily": "RAPISCAN_RPM",
+        "dtcCode": "DIAG-GAMMA-HV-SHORT",
+        "ruleId": "oscar.builtin.gamma.hv-short-and-gl",
+        "ruleVersion": "4.1.0",
+        "severity": "CRITICAL",
+        "state": "ACTIVE",
+        "observedText": "Detector g2 exhibits bidirectional HV swings with Fano ratio 9.4 across 10 hours in 24h.",
+        "operatorImpact": "High-voltage instability can cause false Gamma Low faults and degraded detection sensitivity.",
+        "metrics": {
+          "maxFanoRatio": 9.4,
+          "badHours24h": 10,
+          "affectedChannel": "g2"
+        },
+        "possibleCauses": [
+          "Failing PMT high-voltage divider board",
+          "Moisture ingress in HV coaxial connector"
+        ],
+        "recommendedChecks": [
+          "Inspect g2 HV connector for moisture or arcing",
+          "Measure PMT HV rail stability"
+        ],
+        "firstSeenAt": "2026-12-03T18:00:00Z",
+        "lastSeenAt": "2026-12-04T12:00:00Z",
+        "occurrenceCount": 10,
+        "ack": {
+          "action": null,
+          "author": null,
+          "timestampUtc": null,
+          "note": null
+        }
+      },
+      {
+        "indicatorId": "ind-lane4-diurnal",
+        "targetUid": "urn:osh:system:lane:example-lane-04",
+        "targetLabel": "Lane 4",
+        "domain": "SENSORS",
+        "subsystemType": "GAMMA",
+        "equipmentFamily": "RAPISCAN_RPM",
+        "dtcCode": "DIAG-GAMMA-DIURNAL",
+        "ruleId": "oscar.builtin.gamma.diurnal-oscillation",
+        "ruleVersion": "4.1.0",
+        "severity": "MAINTENANCE",
+        "state": "ACTIVE",
+        "observedText": "Clean-day gamma background diurnal swing averaged 28.4% across 4 consecutive days (4.1x site peer median).",
+        "operatorImpact": "Thermal gain drift narrows alarm margin during peak daytime cabinet temperatures.",
+        "metrics": {
+          "maxSwingPct": 28.4,
+          "peerRatio": 4.1,
+          "flaggedDays": 4
+        },
+        "possibleCauses": [
+          "Blocked pillar ventilation filter",
+          "Aging PMT thermal gain drift"
+        ],
+        "recommendedChecks": [
+          "Check pillar intake filter airflow",
+          "Compare 7-day diurnal heatmap against peer lanes"
+        ],
+        "firstSeenAt": "2026-12-01T14:00:00Z",
+        "lastSeenAt": "2026-12-04T12:00:00Z",
+        "occurrenceCount": 4,
+        "ack": {
+          "action": null,
+          "author": null,
+          "timestampUtc": null,
+          "note": null
+        }
+      },
+      {
+        "indicatorId": "ind-lane7-tamper",
+        "targetUid": "urn:osh:system:lane:example-lane-07",
+        "targetLabel": "Lane 7",
+        "domain": "SENSORS",
+        "subsystemType": "TAMPER",
+        "equipmentFamily": "RAPISCAN_RPM",
+        "dtcCode": "DIAG-TAMPER-FLAP",
+        "ruleId": "oscar.builtin.tamper.switch-chatter",
+        "ruleVersion": "4.1.0",
+        "severity": "ADVISORY",
+        "state": "DEFERRED_MAINTENANCE",
+        "observedText": "Master cabinet tamper switch recorded 9 brief transitions (median dwell 6.0 s) in 24h.",
+        "operatorImpact": "Intermittent switch chatter produces nuisance tamper events when cabinet doors are closed.",
+        "metrics": {
+          "transitions24h": 9,
+          "medianDwellSec": 6.0
+        },
+        "possibleCauses": [
+          "Misaligned magnetic reed switch striker plate",
+          "Loose cabinet door latch"
+        ],
+        "recommendedChecks": [
+          "Inspect Master door latch tension",
+          "Re-align tamper reed switch striker"
+        ],
+        "firstSeenAt": "2026-12-03T06:00:00Z",
+        "lastSeenAt": "2026-12-04T12:00:00Z",
+        "occurrenceCount": 9,
+        "ack": {
+          "action": "DEFER_FOR_MAINTENANCE",
+          "author": "shift-lead",
+          "timestampUtc": "2026-12-04T11:30:00Z",
+          "note": "Scheduled with NMT crew"
+        }
+      }
+    ],
+    "recentServiceHistory": [
+      {
+        "annotationId": "ann-example-001",
+        "scopeType": "LANE",
+        "targetUid": "urn:osh:system:lane:example-lane-04",
+        "targetLabel": "Lane 4",
+        "serviceTimeUtc": "2026-11-28T09:15:00Z",
+        "category": "CALIBRATION",
+        "summary": "Verified baseline sigma and high-voltage plateau during monthly preventive inspection.",
+        "author": "operator",
+        "linkedIndicatorIds": []
+      }
+    ],
+    "sandboxMode": false
+  }
+}

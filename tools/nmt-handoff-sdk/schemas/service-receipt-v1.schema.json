@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ornl.github.io/oscar/schemas/service-receipt-v1.schema.json",
+  "title": "OSCAR Closed-Loop Service Receipt (v1)",
+  "description": "Draft 2020-12 JSON Schema for NMT -> OSCAR Closed-Loop Service Receipts (org.oscar.service-receipt v1) imported via QR frames (OSCAR-SR:1:) or POST /sensorhub/oscar/diagnostics/handoff/import-receipt.",
+  "type": "object",
+  "required": [
+    "schema",
+    "version",
+    "receiptId",
+    "sourceSystem",
+    "entries"
+  ],
+  "properties": {
+    "schema": {
+      "const": "org.oscar.service-receipt"
+    },
+    "version": {
+      "const": 1
+    },
+    "receiptId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Globally unique idempotency key assigned by NMT. Re-importing an already-applied receiptId returns a safe idempotent response without duplicating annotations."
+    },
+    "sourceSystem": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Identifier of the external maintenance tracker or work-order platform generating this receipt (e.g., NMT-Regional-01)."
+    },
+    "handoffId": {
+      "type": ["string", "null"],
+      "maxLength": 128,
+      "description": "Optional handoffId copied from the originating org.oscar.maintenance-handoff package for end-to-end audit correlation."
+    },
+    "completedAt": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "UTC ISO-8601 timestamp when the service visit or work-order batch completed."
+    },
+    "technician": {
+      "type": ["string", "null"],
+      "maxLength": 128,
+      "description": "Optional technician name, badge ID, or LMP team identifier recorded in the OSCAR service annotation summary."
+    },
+    "entries": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": {
+        "$ref": "#/$defs/ServiceReceiptEntry"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "ServiceReceiptEntry": {
+      "type": "object",
+      "required": [
+        "serviceCategory",
+        "workPerformed",
+        "resolutionAction"
+      ],
+      "anyOf": [
+        {
+          "required": ["indicatorId"]
+        },
+        {
+          "required": ["targetUid", "dtcCode"]
+        },
+        {
+          "required": ["targetLabel", "dtcCode"]
+        },
+        {
+          "properties": {
+            "resolutionAction": { "const": "ANNOTATION_ONLY" }
+          },
+          "anyOf": [
+            { "required": ["targetUid"] },
+            { "required": ["targetLabel"] }
+          ]
+        }
+      ],
+      "properties": {
+        "indicatorId": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Preferred exact OSCAR indicatorId copied from the Maintenance Handoff package."
+        },
+        "targetUid": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Fallback target URN (e.g., urn:osh:system:lane:lane-07) paired with dtcCode when indicatorId is absent."
+        },
+        "targetLabel": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Fallback human-readable target label (e.g., Lane 7) paired with dtcCode when indicatorId is absent."
+        },
+        "dtcCode": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Diagnostic trouble code (e.g., DIAG-GAMMA-DIURNAL) used for fallback matching when indicatorId is omitted."
+        },
+        "externalTicketId": {
+          "type": ["string", "null"],
+          "maxLength": 128,
+          "description": "NMT or CMMS work-order / ticket reference number (e.g., WO-2026-0411)."
+        },
+        "serviceCategory": {
+          "type": "string",
+          "enum": [
+            "HARDWARE_REPLACE",
+            "CALIBRATION",
+            "CLEANING_ALIGNMENT",
+            "NETWORK_FIX",
+            "FIRMWARE_UPDATE",
+            "OTHER"
+          ],
+          "description": "Canonical OSCAR service annotation category (friendly aliases may also be normalized by receivers and OSCAR)."
+        },
+        "workPerformed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "description": "Concise factual summary of inspection findings and corrective work completed by the LMP technician."
+        },
+        "partsReplaced": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "description": "Optional list of physical components or consumables replaced during service."
+        },
+        "resolutionAction": {
+          "type": "string",
+          "enum": [
+            "RESOLVE",
+            "DEFER_FOR_MAINTENANCE",
+            "SNOOZE_24H",
+            "SNOOZE_7D",
+            "SNOOZE_30D",
+            "DISMISS_AT_BASELINE",
+            "ANNOTATION_ONLY"
+          ],
+          "description": "Requested OSCAR indicator state transition. RESOLVE anchors future evaluation strictly to post-service data; ANNOTATION_ONLY logs a service marker without mutating indicator state."
+        },
+        "serviceTimestamp": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "Optional UTC ISO-8601 timestamp when work on this target was completed (defaults to receipt completedAt or import time)."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
