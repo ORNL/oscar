@@ -197,6 +197,7 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar-regression', kind: 'pr', number: 61, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-video-guides', kind: 'pr', number: 18, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 154, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 163, targetColumn: 'Done' },
 
     // Planned / Todo (v4.2.0 — Rollup-Index Multi-Year Analytics, Automated Post-Maintenance Verification & Fleet Benchmarking)
     { repo: 'ORNL/oscar', kind: 'issue', number: 159, targetColumn: 'Todo' },
