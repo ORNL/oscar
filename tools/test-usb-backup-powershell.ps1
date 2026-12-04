@@ -85,9 +85,9 @@ try {
     $verifiedFileIdx = $syncSrc.IndexOf("(Join-Path `$finalSnapDir 'VERIFIED')", [StringComparison]::Ordinal)
     $latestMoveIdx = $syncSrc.IndexOf("Move-Item -LiteralPath `$latestTmp -Destination (Join-Path `$backupRoot 'LATEST') -Force", [StringComparison]::Ordinal)
     $catalogCommitIdx = $syncSrc.IndexOf('Move-Item -LiteralPath $stagedCatalogPath -Destination $catalogFile -Force', [StringComparison]::Ordinal)
-    $gcOldSnapsIdx = $syncSrc.IndexOf('Get-ChildItem -LiteralPath $snapshotsDir -Directory', [StringComparison]::Ordinal)
-    $gcArchiveIdx = $syncSrc.IndexOf("Get-ChildItem -LiteralPath `$archivePacksDir -File -Filter 'archive-*.tar'", [StringComparison]::Ordinal)
-    $gcStateIdx = $syncSrc.IndexOf("Get-ChildItem -LiteralPath `$statePacksDir -File -Filter 'pack-*.tar'", [StringComparison]::Ordinal)
+    $gcOldSnapsIdx = $syncSrc.IndexOf('foreach ($oldDir in @(Get-ChildItem -LiteralPath $snapshotsDir -Directory', [StringComparison]::Ordinal)
+    $gcArchiveIdx = $syncSrc.IndexOf("foreach (`$oldArch in @(Get-ChildItem -LiteralPath `$archivePacksDir -File -Filter 'archive-*.tar'", [StringComparison]::Ordinal)
+    $gcStateIdx = $syncSrc.IndexOf("foreach (`$oldSt in @(Get-ChildItem -LiteralPath `$statePacksDir -File -Filter 'pack-*.tar'", [StringComparison]::Ordinal)
 
     Assert-True ($verifyCallIdx -gt 0 -and $moveSnapIdx -gt $verifyCallIdx) 'Invoke-Sync must run Test-UsbSnapshotPayload BEFORE moving $workDir into snapshots/.'
     Assert-True ($verifiedFileIdx -gt $moveSnapIdx -and $latestMoveIdx -gt $verifiedFileIdx) 'Invoke-Sync must write VERIFIED and atomically move LATEST only after pre-commit verify.'
