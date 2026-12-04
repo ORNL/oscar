@@ -1,12 +1,16 @@
-# OSCAR 4.1.1 (Beignet) Release Overview, Architectural Rationale, and User Guide
+# OSCAR 4.1.2 (Beignet) Release Overview, Architectural Rationale, and User Guide
 
-**OSCAR 4.1.1 (Beignet)** builds on the permanent **`4.0.0+` (`Latest`) general-availability baseline**, engineered for continuous 24/7 radiation portal monitoring (RPM) and mobile radiation detection across 10-year retention windows (up to `50` fixed RPM/camera lanes plus mobile `RS-350` / `Kromek D5` walkers per server) on **Ubuntu Server 24.04 & 26.04 LTS x86-64** and **Windows 11 x86-64**.
+**OSCAR 4.1.2 (Beignet)** builds on the permanent **`4.0.0+` (`Latest`) general-availability baseline**, engineered for continuous 24/7 radiation portal monitoring (RPM) and mobile radiation detection across 10-year retention windows (up to `50` fixed RPM/camera lanes plus mobile `RS-350` / `Kromek D5` walkers per server) on **Ubuntu Server 24.04 & 26.04 LTS x86-64** and **Windows 11 x86-64**.
 
 This guide gives site administrators, supervisors, and architects:
-- What is new in **OSCAR 4.1.1 (Beignet)** and across the `4.x` platform since `3.8` / `3.9`
+- What is new in **OSCAR 4.1.2 (Beignet)** and across the `4.x` platform since `3.8` / `3.9`
 - Step-by-step **new installation** (`Path A`) and **continual `4.0.0+` in-place upgrade** (`Path B`) workflows, plus Ed25519 release signing and key rotation
 - Concise subsystem rationale with direct links to each authoritative topic guide
 - Updated **1-year through 10-year hardware, storage, and certified latency projections** (`5`-lane vs. `50`-lane)
+
+> **What's New in 4.1.2 (Beignet) *(2026-12-04 — Browser-Uploadable Predictive Maintenance Extensions & ISA-101 HMI Refinements)*:**
+> - **Runtime Extension Domain #8 — Predictive Maintenance Rules & Advisors (`/extensions?tab=diagnostics`):** Wires Predictive Subsystem Health directly into **`OSCAR Viewer -> Extensions` (`/extensions`)** alongside OCR, Offline Maps, Spectroscopy, Trusted CAs, Adjudication Policy Packs, EML, and Cargo NII. Administrators can download a starter pack (`diagnostics-pack.json`), export active settings, upload bounds-validated no-code `diagnostics-rules.json` threshold/toggle packs, Java `SubsystemAssessmentRule` / `EquipmentDiagnosticAdvisor` SPI `.jar` plugins, or combined `.zip` bundles into upgrade-safe `/var/lib/oscar/extensions/diagnostics/` with zero downtime, live reflection in `/health?tab=issues -> Assessment Rules & Advisors`, and 1-click **Reset to Shipped Default** (full 4-language `en`/`es`/`fr`/`el` UI and docs; see [`docs/PLUGGABLE_EXTENSIONS_GUIDE.md`](PLUGGABLE_EXTENSIONS_GUIDE.md#9-predictive-maintenance-rules--equipment-advisors-diagnostics)).
+> - **ISA-101 High-Performance HMI Ergonomics:** Places Lane Events above a collapsed-when-healthy Long-Term Health bar on `/lane-view` (surfacing a compact 1-row "Check Engine" warning strip above Events only when an active maintenance/critical issue exists), replaces the default UTC diurnal heatmap with an intuitive 24-hour **Local-Time Average Day Curve + `±10%` Normal Band** (with a `Local | UTC` toggle and collapsed `Advanced: Day-by-Day Matrix`), and updates the global Active Alarm banner with explicit **`Watch Live: <Lane>`** + **`Alarm Queue`** buttons.
 
 > **What's New in 4.1.1 (Beignet) *(2026-12-04 — Air-Gapped NMT Maintenance Handoff, Closed-Loop Service Receipts, Drop-In NMT SDK & Supervisor Lab 2.6)*:**
 > - **NMT Maintenance Handoff (`OSCAR-MH:1:` QR / Ed25519 JSON / CSV / REST) & Closed-Loop Service Receipt (`OSCAR-SR:1:`):** Adds an air-gap-safe closed-loop handoff protocol between OSCAR Predictive Subsystem Health (`/health`) and external National Maintenance Tracker (NMT) / CMMS systems via `GET /sensorhub/oscar/diagnostics/handoff/public-key`, `GET /sensorhub/oscar/diagnostics/handoff/package`, and `POST /sensorhub/oscar/diagnostics/handoff/import-receipt` (with Dry-Run preview, `receiptId` idempotency, site Ed25519 key pinning, and mandatory signed `sandboxMode: true` quarantine). Ships with the full developer guide ([`docs/NMT_INTEGRATION_GUIDE.md`](NMT_INTEGRATION_GUIDE.md)) and zero-dependency multi-language **NMT Handoff Receiver & Service-Receipt SDKs** (`tools/nmt-handoff-sdk/` for TypeScript/Node.js, Python 3.10+, C#/.NET 8/9, and Draft 2020-12 JSON Schemas).
@@ -26,18 +30,18 @@ This guide gives site administrators, supervisors, and architects:
 
 ### Path A — New Deployments & Pre-4.0 Pilot Clean Installs
 
-Pre-4.0 pilot deployments (`3.5`–`3.12`) perform a one-time clean `oscar init` installation onto **OSCAR 4.1.1** so PostgreSQL 19.0 + PostGIS 3.7.0 initializes with native versioned `PGDATA=/var/lib/postgresql/19/docker`, `--data-checksums`, zero anonymous volumes, and the `PARQUET_PRIMARY` profile. Every subsequent `4.x` and `5.x` release — including future PostgreSQL major versions — upgrades cleanly in place.
+Pre-4.0 pilot deployments (`3.5`–`3.12`) perform a one-time clean `oscar init` installation onto **OSCAR 4.1.2** so PostgreSQL 19.0 + PostGIS 3.7.0 initializes with native versioned `PGDATA=/var/lib/postgresql/19/docker`, `--data-checksums`, zero anonymous volumes, and the `PARQUET_PRIMARY` profile. Every subsequent `4.x` and `5.x` release — including future PostgreSQL major versions — upgrades cleanly in place.
 
 1. **Choose your deployment method & release package** from [GitHub Releases](https://github.com/ORNL/oscar/releases):
-   - **Preferred Production — Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB:** Download `oscar-4.1.1-autoinstall-usb-creator.zip` + `oscar-4.1.1-ubuntu-x86_64-offline-full.zip` (+ Ubuntu Server LTS ISO for default headless **`server`** portals, or Ubuntu Desktop LTS ISO with `-InstallProfile desktop` / `--profile desktop` for single-PC standalone workstations with non-`sudo`/non-`docker` `oscarop`, 1-click **OSCAR Console** launcher, GNOME AC no-sleep, and automatic Firefox TLS trust; see [Ubuntu Bare-Metal & Field Setup Guide](UBUNTU_FIELD_SETUP_GUIDE.md)).
-   - **Supported Alternative — Existing Ubuntu Server or Desktop 24.04 / 26.04 LTS Host (`oscar.sh`):** Download `oscar-4.1.1.zip` (`~476 MiB`, connected) or `oscar-4.1.1-ubuntu-x86_64-offline-full.zip` (air-gapped).
-   - **Supported Alternative — Windows 11 x86-64 + WSL 2 (`oscar.bat`):** Download `oscar-4.1.1.zip` (connected), `oscar-4.1.1-windows-x86_64-offline-full.zip` (no Docker installed), or `oscar-4.1.1-windows-x86_64-offline-images.zip` (Docker Desktop & WSL 2 already running).
+   - **Preferred Production — Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB:** Download `oscar-4.1.2-autoinstall-usb-creator.zip` + `oscar-4.1.2-ubuntu-x86_64-offline-full.zip` (+ Ubuntu Server LTS ISO for default headless **`server`** portals, or Ubuntu Desktop LTS ISO with `-InstallProfile desktop` / `--profile desktop` for single-PC standalone workstations with non-`sudo`/non-`docker` `oscarop`, 1-click **OSCAR Console** launcher, GNOME AC no-sleep, and automatic Firefox TLS trust; see [Ubuntu Bare-Metal & Field Setup Guide](UBUNTU_FIELD_SETUP_GUIDE.md)).
+   - **Supported Alternative — Existing Ubuntu Server or Desktop 24.04 / 26.04 LTS Host (`oscar.sh`):** Download `oscar-4.1.2.zip` (`~476 MiB`, connected) or `oscar-4.1.2-ubuntu-x86_64-offline-full.zip` (air-gapped).
+   - **Supported Alternative — Windows 11 x86-64 + WSL 2 (`oscar.bat`):** Download `oscar-4.1.2.zip` (connected), `oscar-4.1.2-windows-x86_64-offline-full.zip` (no Docker installed), or `oscar-4.1.2-windows-x86_64-offline-images.zip` (Docker Desktop & WSL 2 already running).
 2. **Prepare the host and initialize OSCAR:** Follow [Quick Start](../dist/release/QUICKSTART.md) (`prepare-host` + `init`), then review [Administrator Guide](../dist/release/DEPLOYMENT.md) for static IPv4 assignment, TLS trust, Tailscale SANs, and external USB NVMe (`continual`/`occasional`) or opt-in `single`-snapshot backups.
 3. **Configure lanes, mobile detectors, users, and training:**
    - Follow the localized Operator & Administrator Manuals ([English](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README.md) · [Español](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_es.md) · [Français](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_fr.md) · [Ελληνικά](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_el.md), also published as release PDFs).
    - Watch the **37** single-task (`< 2 min`) captioned screen recordings (`296` subtitle tracks across `en`, `es`, `fr`, `el`) in [How-To Video Guides](VIDEO_GUIDES.md) or offline inside `/video-guides/`.
    - Use **Guided Walkthrough** (`:443` read-only refresher across 23 localized labs) or 1-click **Practice Sandbox (`:8444`)** before live cutover; see [Training Sandbox Guide](TRAINING_SANDBOX_GUIDE.md).
-   - When replacing a pre-4.0 pilot site, preserve any required historical export separately, initialize OSCAR 4.1.1 cleanly, re-import your lane CSV (with optional `OperationalViews`; see [Operational Views](OPERATIONAL_VIEWS.md)), click **Apply** and **Save**, and verify clean reload across `oscar restart`.
+   - When replacing a pre-4.0 pilot site, preserve any required historical export separately, initialize OSCAR 4.1.2 cleanly, re-import your lane CSV (with optional `OperationalViews`; see [Operational Views](OPERATIONAL_VIEWS.md)), click **Apply** and **Save**, and verify clean reload across `oscar restart`.
 
 ### Path B — Continual In-Place Upgrades (`4.0.0 -> 4.x -> 5.x`)
 
@@ -107,7 +111,7 @@ Every connected and offline release archive (`.zip.sig`) and checksum manifest (
 - **What changed:**
   - **Users, Passkeys, SSO & Federation (`/users`, `/servers`):** Persistent sessions (with kiosk timeouts), PBKDF2 local accounts + automatic bootstrap secret scrubbing (`# CONSUMED_AT_INIT`), bulk CSV enrollment (`<= 500` users) with 1-tap QR invites & phone-free codes, 100% offline WebAuthn/FIDO2 Passkeys (skipping IP-literal probes to eliminate console `400` errors), Corporate OIDC + PKCE, turnkey self-hosted [`ORNL/oscar-federation-hub`](https://github.com/ORNL/oscar-federation-hub) (Headscale + Caddy + Authentik with instant revocation and guaranteed offline local fallback), revocable `oscar_fed_*` Federation Service Tokens, and zero-downtime `reset-admin-password` break-glass recovery.
   - **Pluggable Runtime Extensions (`/extensions`):** Upgrade-safe hot-swap management across **7** domains — Vehicle OCR packs/SPI, offline `.pmtiles` basemaps, secondary spectroscopy libraries/SPI, enterprise CA certs, agency disposition policy packs, EML plugins, and default-off **Cargo NII (`WCO UFF 2.0` & `3.0.0`)** read-only SMBv2/SMBv3 shares with `4.0.4` monthly sharded NDJSON.gz + `32 KiB` Bloom index (`55,000+` scans, `66 s` cold index), `OCR ±1` fuzzy matching, Tier-1 UUID lookup, progressive 16-bit TIFF/HEMD inspection, and `< 4 KB` zero-download `.uffref.json` linking.
-  - **Side-by-Side CAS RPM Proxy & WebRelay-Quad:** Optional isolated `oscar-rpm-proxy` (`oscar-rpm-proxy:4.1.1`) fans out single-client Rapiscan `:1600` streams to an existing CAS + OSCAR with `<= 4.0 s` upstream-gated disconnect detection (`Port-Mapped` or Ubuntu `Virtual-IP :1600`); optional per-lane ControlByWeb **WebRelay-Quad** suppresses nuisance sirens on `Code 9999`/`Code 9998` while preserving `0,0,0,0` fail-safe pass-through.
+  - **Side-by-Side CAS RPM Proxy & WebRelay-Quad:** Optional isolated `oscar-rpm-proxy` (`oscar-rpm-proxy:4.1.2`) fans out single-client Rapiscan `:1600` streams to an existing CAS + OSCAR with `<= 4.0 s` upstream-gated disconnect detection (`Port-Mapped` or Ubuntu `Virtual-IP :1600`); optional per-lane ControlByWeb **WebRelay-Quad** suppresses nuisance sirens on `Code 9999`/`Code 9998` while preserving `0,0,0,0` fail-safe pass-through.
   - **Built-In Training, 37 Offline Video Guides & Redacted Support Bundles:** Anytime `:443` **Guided Walkthrough** + 1-click disposable `:8444` **Hands-On Training Sandbox** (23 localized labs, loopback Rapiscan/RTSP/WebRelay/RS-350 emulators, `120 min` TTL + `+2h` extend up to `8h`), **37** bundled `1080p` 4-language captioned videos (`296` tracks), and 1-click UI/CLI secret-redacted Support Bundles.
   - **Host Readiness (`prepare-host` / `host-check`):** 21-check Windows 11 readiness (Modern Standby fix, Session-0 pre-login Docker Desktop, `sparseVhd=true` reclamation) and Ubuntu 24.04/26.04 LVM/firewall/hotel-to-site static-IP staging (`stage-site-network` / `apply-site-network` / `discover-devices`).
 - **Why:** Supports air-gapped, private-LAN, and multi-site federated operations out of the box without vendor lock-in, custom builds, or operational downtime during upgrades or staff training.
@@ -115,7 +119,7 @@ Every connected and offline release archive (`.zip.sig`) and checksum manifest (
 
 ---
 
-## 2.6 End-to-End Data Lifecycle Summary (`OSCAR 4.1.1`)
+## 2.6 End-to-End Data Lifecycle Summary (`OSCAR 4.1.2`)
 
 | Data Category | Hot Tier Landing | Transition / Aging | Long-Term Retention & Cleanup | Operator / Query Access |
 | :--- | :--- | :--- | :--- | :--- |
@@ -132,7 +136,7 @@ Every connected and offline release archive (`.zip.sig`) and checksum manifest (
 
 ## 3. Multi-Year System Resources & Performance Projections (5-Lane & 50-Lane Reference Deployments)
 
-The projections below are anchored directly to empirical measurements from **OSCAR 4.1.1 (Beignet)** and the `4.0.4` / `4.1.0` 10-year 50-lane torture baseline across live 50-lane Ubuntu 24.04 LTS, 10-year 50-lane OpenZFS/Btrfs torture staging, 34-day `236.1M`-row bare-metal staging, and 6-lane Windows 11 WSL 2 systems.
+The projections below are anchored directly to empirical measurements from **OSCAR 4.1.2 (Beignet)** and the `4.0.4` / `4.1.0` 10-year 50-lane torture baseline across live 50-lane Ubuntu 24.04 LTS, 10-year 50-lane OpenZFS/Btrfs torture staging, 34-day `236.1M`-row bare-metal staging, and 6-lane Windows 11 WSL 2 systems.
 
 ### 3.1 Reference Hardware, OCR Camera Profile & Workload Assumptions
 
@@ -145,9 +149,9 @@ The projections below are anchored directly to empirical measurements from **OSC
   - **Mobile detectors (`RS-350` / `Kromek D5`):** Add `~1.5–4.4 GiB/yr` (`8 h/d` patrol) or `~4.4–13 GiB/yr` (`24/7`) in write-once `RAW_TELEMETRY`, `< 20 MiB` JVM heap.
   - **Hybrid OCR:** `< 0.02–0.12 GiB/yr` Parquet (`alarmsOnly=true`) + `~0.05–0.5 GiB` steady OCR crops (`365 d` retention).
 
-### 3.2 Subsystem Comparison (`Legacy v3.8 / v3.9` vs. `OSCAR 4.1.1 (Beignet)`)
+### 3.2 Subsystem Comparison (`Legacy v3.8 / v3.9` vs. `OSCAR 4.1.2 (Beignet)`)
 
-| Dimension | Legacy `v3.8` / `v3.9` | Current `v4.1.1 (Beignet)` | Operational Impact |
+| Dimension | Legacy `v3.8` / `v3.9` | Current `v4.1.2 (Beignet)` | Operational Impact |
 | :--- | :--- | :--- | :--- |
 | **Observation Storage** | Unpartitioned PostgreSQL `obs` table forever | 30-min `LOGGED` PG 19 staging -> zero-spill (`0.00 MiB`) write-once `RAW_TELEMETRY` + Bloom-indexed `MONTHLY_EVENTS`, live-only `dailyFile` | Eliminates B-tree/GIN bloat, `~22.4 TB` 10-yr temp-spill wear, and `~560–680 GiB` telemetry rewrites |
 | **PostgreSQL Working Set & Catalog (Year 10, 50L)** | `~51 TiB` hot B-tree (`73B` tuples) | `< 180 MiB` hot stage + `~13–25 MiB` sparse `oscar_archive_schema` (`-99.9%`) -> **`~1.5–4.0 GiB` total PG** (`~0.4–0.9 GiB` on 5L) | Entire hot working set and schema catalog stay memory-resident in `shared_buffers` through Year 10 |

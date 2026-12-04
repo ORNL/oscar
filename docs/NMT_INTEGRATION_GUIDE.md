@@ -1,6 +1,6 @@
-# OSCAR 4.1.1 National Maintenance Tracker (NMT) Integration Guide
+# OSCAR 4.1.2 National Maintenance Tracker (NMT) Integration Guide
 
-**OSCAR 4.1.1** introduces a cryptographically authenticated, air-gap-safe **Maintenance Handoff & Closed-Loop Service Receipt** protocol connecting OSCAR's Predictive Subsystem Health engine on the Central Alarm Station (CAS) with external **National Maintenance Tracker (NMT)** / CMMS ticketing systems and **Local Maintenance Providers (LMPs)**.
+**OSCAR 4.1.1+** introduces a cryptographically authenticated, air-gap-safe **Maintenance Handoff & Closed-Loop Service Receipt** protocol connecting OSCAR's Predictive Subsystem Health engine on the Central Alarm Station (CAS) with external **National Maintenance Tracker (NMT)** / CMMS ticketing systems and **Local Maintenance Providers (LMPs)**—and **OSCAR 4.1.2** adds browser-uploadable **Predictive Maintenance** tuning packs and Java SPI rule/advisor plugins under **`OSCAR Viewer -> Extensions` (`/extensions?tab=diagnostics`)**.
 
 This guide provides NMT backend engineers, mobile/scanner application developers, and field integration teams with the complete wire specification, Ed25519 verification contract, REST API reference, all **19 built-in `DIAG-*` work-order mappings**, security/sandbox rules, and drop-in multi-language receiver SDKs ([`tools/nmt-handoff-sdk/`](../tools/nmt-handoff-sdk/README.md)).
 
@@ -641,8 +641,9 @@ Copy [`tools/nmt-handoff-sdk/csharp/OscarHandoffReceiver.cs`](../tools/nmt-hando
 
 ## 9. Related Documentation
 
+- [Pluggable Runtime Extensions Guide — Section 9: Predictive Maintenance Rules & Equipment Advisors (`/extensions?tab=diagnostics`)](PLUGGABLE_EXTENSIONS_GUIDE.md#9-predictive-maintenance-rules--equipment-advisors-diagnostics)
 - [Status of Health & Predictive Subsystem Health Guide](STATUS_OF_HEALTH.md)
 - [Predictive Subsystem Health Architecture Specification](PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md)
 - [Subsystem Health Developer Guide (`ORNL/osh-oakridge-modules`)](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md)
 - [Guided Walkthrough & Hands-On Training Sandbox Guide](TRAINING_SANDBOX_GUIDE.md)
-- [OSCAR 4.1.1 Release Notes & Upgrade Guide](RELEASE_NOTES_AND_UPGRADE_GUIDE.md)
+- [OSCAR 4.1.2 Release Notes & Upgrade Guide](RELEASE_NOTES_AND_UPGRADE_GUIDE.md)
