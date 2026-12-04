@@ -2290,7 +2290,8 @@ function Confirm-BackupArchiveMembers([string]$Root, [string]$Image, [int]$Schem
     $walValidation = if ($SchemaVersion -eq 1) { "    wal-archive /backup/wal-archive.tar.gz \`n" } else { '' }
     $validation = @'
 secret_archive=$(mktemp /tmp/oscar-secrets.XXXXXX.tar.gz)
-trap 'rm -f -- "$secret_archive"' EXIT HUP INT TERM
+trap 'rm -f -- "$secret_archive"' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/backup-key.txt -in /backup/deployment-secrets.tar.gz.enc -out "$secret_archive"
 sh /validator/validate-storage-archive.sh \
     oscar-state /backup/oscar-state.tar.gz \

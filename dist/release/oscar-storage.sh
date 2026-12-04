@@ -279,7 +279,11 @@ fsync_path() {
 durably_flush_tree() (
     local root=$1 path scratch files directories
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/oscar-durable-tree.XXXXXX")
-    trap 'case $scratch in "${TMPDIR:-/tmp}"/oscar-durable-tree.*) rm -rf -- "$scratch" ;; esac' EXIT HUP INT TERM
+    cleanup_durable_tree_scratch() { local rc=$?; set +e; trap '' HUP INT TERM; case $scratch in "${TMPDIR:-/tmp}"/oscar-durable-tree.*) rm -rf -- "$scratch" ;; esac; return "$rc"; }
+    trap cleanup_durable_tree_scratch EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     files=$scratch/files
     directories=$scratch/directories
     find "$root" -type f -print0 >"$files" || fail "Could not enumerate files for durable flush: $root"
@@ -667,7 +671,11 @@ write_verified_marker() (
         [[ -f $marker && ! -L $marker ]] || fail "VERIFIED marker is not a regular, non-symlink file: $marker"
     fi
     marker_temp=$(mktemp "$root/.VERIFIED.XXXXXX")
-    trap 'rm -f -- "$marker_temp"' EXIT HUP INT TERM
+    cleanup_verified_marker_temp() { local rc=$?; set +e; trap '' HUP INT TERM; rm -f -- "$marker_temp"; return "$rc"; }
+    trap cleanup_verified_marker_temp EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     date -u +%Y-%m-%dT%H:%M:%SZ >"$marker_temp"
     chown "${EUID:-$(id -u)}" "$marker_temp"
     chmod 0600 "$marker_temp"
@@ -697,7 +705,11 @@ write_journal_confirmation_receipt() (
     [[ $oscar_state_sha =~ ^[0-9a-f]{64}$ ]] || fail 'Invalid OSCAR-state hash for journal confirmation receipt.'
     [[ ! -e $receipt && ! -L $receipt ]] || fail "Journal confirmation receipt already exists: $receipt"
     temporary=$(mktemp "$root/.JOURNAL_CONFIRMED.XXXXXX")
-    trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
+    cleanup_journal_confirmation_temp() { local rc=$?; set +e; trap '' HUP INT TERM; rm -f -- "$temporary"; return "$rc"; }
+    trap cleanup_journal_confirmation_temp EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     {
         printf 'format=oscar-journal-backup-confirmation\n'
         printf 'version=2\n'
@@ -1005,7 +1017,11 @@ cleanup_snapshot_sidecar_temps() (
     local -a temporaries=()
     assert_private_backup_snapshot_directory "$root"
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/oscar-backup-sidecars.XXXXXX")
-    trap 'case $scratch in "${TMPDIR:-/tmp}"/oscar-backup-sidecars.*) rm -rf -- "$scratch" ;; esac' EXIT HUP INT TERM
+    cleanup_sidecars_scratch() { local rc=$?; set +e; trap '' HUP INT TERM; case $scratch in "${TMPDIR:-/tmp}"/oscar-backup-sidecars.*) rm -rf -- "$scratch" ;; esac; return "$rc"; }
+    trap cleanup_sidecars_scratch EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     entries=$scratch/entries
     capture_checked_directory_entries "$root" "$entries"
     while IFS= read -r -d '' path; do
@@ -1037,7 +1053,11 @@ cleanup_noncurrent_backup_snapshots() (
     accepted_schema_v2_backup_for_cleanup "$current_id" ||
         fail 'Refusing snapshot cleanup because CURRENT is not a fully authenticated, accepted schema-version-2 recovery point.'
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/oscar-backup-cleanup.XXXXXX")
-    trap 'case $scratch in "${TMPDIR:-/tmp}"/oscar-backup-cleanup.*) rm -rf -- "$scratch" ;; esac' EXIT HUP INT TERM
+    cleanup_backup_cleanup_scratch() { local rc=$?; set +e; trap '' HUP INT TERM; case $scratch in "${TMPDIR:-/tmp}"/oscar-backup-cleanup.*) rm -rf -- "$scratch" ;; esac; return "$rc"; }
+    trap cleanup_backup_cleanup_scratch EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     entries=$scratch/entries
     capture_checked_directory_entries "$backup_dir" "$entries"
     cleanup_snapshot_sidecar_temps "$backup_dir/$current_id"
@@ -1108,7 +1128,11 @@ cleanup_uncommitted_schema_v2_snapshots() (
     local image=$1 path name backup_id final deleting owner mode cleanup_status accepted_count scratch entries index
     local -a accepted_ids=() accepted_paths=() legacy_ids=() legacy_paths=()
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/oscar-backup-recovery.XXXXXX")
-    trap 'case $scratch in "${TMPDIR:-/tmp}"/oscar-backup-recovery.*) rm -rf -- "$scratch" ;; esac' EXIT HUP INT TERM
+    cleanup_backup_recovery_scratch() { local rc=$?; set +e; trap '' HUP INT TERM; case $scratch in "${TMPDIR:-/tmp}"/oscar-backup-recovery.*) rm -rf -- "$scratch" ;; esac; return "$rc"; }
+    trap cleanup_backup_recovery_scratch EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     entries=$scratch/entries
     capture_checked_directory_entries "$backup_dir" "$entries"
     while IFS= read -r -d '' path; do
@@ -1216,7 +1240,11 @@ cleanup_uncommitted_schema_v2_snapshots() (
 cleanup_abandoned_single_backup_staging() (
     local path name backup_id owner group mode scratch entries
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/oscar-backup-staging.XXXXXX")
-    trap 'case $scratch in "${TMPDIR:-/tmp}"/oscar-backup-staging.*) rm -rf -- "$scratch" ;; esac' EXIT HUP INT TERM
+    cleanup_backup_staging_scratch() { local rc=$?; set +e; trap '' HUP INT TERM; case $scratch in "${TMPDIR:-/tmp}"/oscar-backup-staging.*) rm -rf -- "$scratch" ;; esac; return "$rc"; }
+    trap cleanup_backup_staging_scratch EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     entries=$scratch/entries
     capture_checked_directory_entries "$backup_dir" "$entries"
     while IFS= read -r -d '' path; do

@@ -126,15 +126,130 @@ ensure_backup_key() {
     printf '%s' "$key_path"
 }
 
+file_owner_id() {
+    if stat -c %u "$1" >/dev/null 2>&1; then stat -c %u "$1"; else stat -f %u "$1"; fi
+}
+
+file_mode() {
+    local raw
+    if stat -c %a "$1" >/dev/null 2>&1; then
+        stat -c %a "$1"
+    else
+        raw=$(stat -f %p "$1") || return
+        printf '%o\n' "$((8#$raw & 07777))"
+    fi
+}
+
+assert_no_symlink_components() {
+    local value=$1 remainder=${1#/} current='' component
+    IFS='/' read -r -a components <<<"$remainder"
+    for component in "${components[@]}"; do
+        [[ -n $component ]] || continue
+        current="$current/$component"
+        [[ ! -L $current ]] || fail "Privileged storage paths must not contain symbolic links: $current"
+    done
+}
+
+assert_safe_creatable_directory_path() {
+    local value=$1 remainder=${1#/} current='' component
+    IFS='/' read -r -a components <<<"$remainder"
+    for component in "${components[@]}"; do
+        [[ -n $component ]] || continue
+        current="$current/$component"
+        [[ ! -L $current ]] || fail "Privileged storage paths must not contain symbolic links: $current"
+        if [[ -e $current ]]; then
+            [[ -d $current ]] || fail "Privileged storage path component is not a directory: $current"
+        else
+            return 0
+        fi
+    done
+}
+
+valid_lock_deployment_id() {
+    local id=${1:-}
+    [[ $id =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ || $id == uninitialized ]]
+}
+
+_oscar_storage_lock_file_fd9=''
+_oscar_storage_lock_file_fd10=''
+
 acquire_storage_lock() {
-    local dep_id
-    dep_id=$(env_value OSCAR_DEPLOYMENT_ID 'uninitialized')
-    local lock_root=${OSCAR_STORAGE_LOCK_DIR:-/run/lock/oscar-storage}
-    install -d -m 0700 "$lock_root"
-    local lock_file="$lock_root/oscar-storage-${dep_id}.lock"
-    exec 9>"$lock_file"
-    if ! flock -w "${1:-60}" 9; then
-        fail "Another OSCAR storage or backup operation is currently holding $lock_file."
+    local wait_sec=${1:-60}
+    local dep_id=${2:-}
+    local lock_fd=${3:-9}
+    if [[ -n ${OSCAR_USB_LOCK_WAIT_SECONDS:-} && ${OSCAR_USB_LOCK_WAIT_SECONDS} =~ ^[0-9]+$ ]]; then
+        wait_sec=$OSCAR_USB_LOCK_WAIT_SECONDS
+    fi
+    if [[ -z $dep_id ]]; then
+        dep_id=$(env_value OSCAR_DEPLOYMENT_ID 'uninitialized')
+    fi
+    valid_lock_deployment_id "$dep_id" ||
+        fail "OSCAR_DEPLOYMENT_ID is invalid; refusing to acquire deployment storage lock: $dep_id"
+
+    local lock_root
+    if [[ -n ${OSCAR_STORAGE_LOCK_DIR:-} ]]; then
+        lock_root=$OSCAR_STORAGE_LOCK_DIR
+    else
+        case $(uname -s) in
+            Linux) lock_root=/run/lock/oscar-storage ;;
+            Darwin) lock_root=/private/var/run/oscar-storage ;;
+            *) lock_root=/var/run/oscar-storage ;;
+        esac
+    fi
+    assert_safe_creatable_directory_path "$lock_root"
+    mkdir -p "$lock_root" || fail "Cannot create stable storage lock directory: $lock_root"
+    [[ -d $lock_root && ! -L $lock_root ]] || fail "Storage lock directory is unsafe: $lock_root"
+    assert_no_symlink_components "$lock_root"
+    chmod 0700 "$lock_root"
+    local owner mode status
+    owner=$(file_owner_id "$lock_root") || fail "Cannot inspect storage lock directory owner: $lock_root"
+    [[ $owner == "${EUID:-$(id -u)}" ]] || fail "Storage lock directory is not administrator-owned: $lock_root"
+
+    local lock_file="$lock_root/${dep_id}.lock"
+    if [[ $lock_fd == 9 && ${_oscar_storage_lock_file_fd9:-} == "$lock_file" ]]; then
+        return 0
+    fi
+    if [[ $lock_fd == 10 && ${_oscar_storage_lock_file_fd10:-} == "$lock_file" ]]; then
+        return 0
+    fi
+
+    if [[ -e $lock_file || -L $lock_file ]]; then
+        [[ -f $lock_file && ! -L $lock_file ]] || fail "Storage administration lock is not a regular file: $lock_file"
+    else
+        (umask 077; : >"$lock_file") || fail "Cannot create storage administration lock: $lock_file"
+    fi
+    chmod 0600 "$lock_file"
+    owner=$(file_owner_id "$lock_file") || fail "Cannot inspect storage administration lock owner: $lock_file"
+    mode=$(file_mode "$lock_file") || fail "Cannot inspect storage administration lock permissions: $lock_file"
+    [[ $owner == "${EUID:-$(id -u)}" && $((8#$mode & 022)) -eq 0 ]] ||
+        fail "Storage administration lock is not administrator-owned and private: $lock_file"
+
+    if [[ $lock_fd == 10 ]]; then
+        exec 10>>"$lock_file"
+    else
+        lock_fd=9
+        exec 9>>"$lock_file"
+    fi
+    if command -v flock >/dev/null 2>&1; then
+        if ! flock -w "$wait_sec" "$lock_fd"; then
+            fail "Another OSCAR storage or backup operation is currently holding $lock_file."
+        fi
+    elif command -v lockf >/dev/null 2>&1; then
+        set +e
+        lockf -s -t "$wait_sec" "$lock_fd"
+        status=$?
+        set -e
+        if ((status == 75)); then
+            fail "Another OSCAR storage or backup operation is currently holding $lock_file."
+        fi
+        ((status == 0)) || fail "The OSCAR storage administration lock could not be acquired: $lock_file"
+    else
+        fail 'Neither flock nor lockf is available; refusing to run USB backup/restore without a crash-safe lock.'
+    fi
+    if [[ $lock_fd == 10 ]]; then
+        _oscar_storage_lock_file_fd10=$lock_file
+    else
+        _oscar_storage_lock_file_fd9=$lock_file
     fi
 }
 
@@ -636,11 +751,46 @@ cmd_sync() {
     _usb_sync_resume_gateway=false
     _usb_sync_resume_oscar=false
     _usb_sync_pg_stage_vol=''
+    _usb_sync_uncommitted_snap_id=''
+    _usb_sync_uncommitted_backup_root=''
+    _usb_sync_uncommitted_pg_rel=''
     cleanup_quiesce() {
         local rc=$?
         # A failed base backup, verify, or tar-to-USB must not strand a database-sized staging volume.
         [[ -z ${_usb_sync_pg_stage_vol:-} ]] || docker volume rm -f "$_usb_sync_pg_stage_vol" >/dev/null 2>&1 || true
         _usb_sync_pg_stage_vol=''
+        if [[ -n ${_usb_sync_uncommitted_snap_id:-} && -n ${_usb_sync_uncommitted_backup_root:-} ]]; then
+            local _br=$_usb_sync_uncommitted_backup_root
+            local _sid=$_usb_sync_uncommitted_snap_id
+            local _latest_sid=''
+            if [[ -f "$_br/LATEST" && ! -L "$_br/LATEST" ]]; then
+                _latest_sid=$(awk -F= '$1 == "snapshot_id" { print $2; exit }' "$_br/LATEST" 2>/dev/null | tr -d '\r[:space:]' || true)
+            fi
+            if [[ $_latest_sid != "$_sid" ]]; then
+                rm -rf -- "$_br/snapshots/$_sid.partial" "$_br/snapshots/$_sid" 2>/dev/null || true
+                local _latest_idx=''
+                [[ -n $_latest_sid && -f "$_br/snapshots/$_latest_sid/pack-index.txt" ]] && _latest_idx="$_br/snapshots/$_latest_sid/pack-index.txt"
+                local _created_list="$_br/packs/state/.staged-${_sid}-created-packs.list"
+                local _rel_p
+                if [[ -f $_created_list ]]; then
+                    while IFS= read -r _rel_p || [[ -n $_rel_p ]]; do
+                        [[ -n $_rel_p && $_rel_p =~ ^packs/(archive|state|postgres)/[A-Za-z0-9._-]+\.tar$ ]] || continue
+                        if [[ -z $_latest_idx ]] || ! grep -Fq "  $_rel_p" "$_latest_idx" 2>/dev/null; then
+                            rm -f -- "$_br/$_rel_p" "$_br/$_rel_p.sha256" "$_br/$_rel_p.tree" 2>/dev/null || true
+                        fi
+                    done <"$_created_list"
+                fi
+                if [[ -n ${_usb_sync_uncommitted_pg_rel:-} ]]; then
+                    if [[ -z $_latest_idx ]] || ! grep -Fq "  $_usb_sync_uncommitted_pg_rel" "$_latest_idx" 2>/dev/null; then
+                        rm -f -- "$_br/$_usb_sync_uncommitted_pg_rel" "$_br/$_usb_sync_uncommitted_pg_rel.sha256" 2>/dev/null || true
+                    fi
+                fi
+                rm -f -- "$_br/packs/state/.staged-${_sid}-"* 2>/dev/null || true
+            fi
+            _usb_sync_uncommitted_snap_id=''
+            _usb_sync_uncommitted_backup_root=''
+            _usb_sync_uncommitted_pg_rel=''
+        fi
         if [[ ${_usb_sync_resume_oscar:-false} == true || ${_usb_sync_resume_gateway:-false} == true ]]; then
             local -a svcs=()
             [[ ${_usb_sync_resume_oscar:-false} == true ]] && svcs+=(oscar)
@@ -666,6 +816,8 @@ cmd_sync() {
     rand=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
     snap_id="${ts}-${rand}"
     work="$mount_path/OSCAR-Backup/snapshots/$snap_id.partial"
+    _usb_sync_uncommitted_snap_id=$snap_id
+    _usb_sync_uncommitted_backup_root="$mount_path/OSCAR-Backup"
     rm -rf -- "$work"
     mkdir -p "$work"
 
@@ -747,6 +899,7 @@ cmd_sync() {
             --volume "${_usb_sync_pg_stage_vol}:/pgbackup:ro" \
             "$pg_img" --quiet /pgbackup
         pg_pack_rel="packs/postgres/pg-${snap_id}.tar"
+        _usb_sync_uncommitted_pg_rel=$pg_pack_rel
         pg_pack_sha=$(docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
             --cpus=1 --cpu-shares=128 \
             --user 0:0 --entrypoint sh \
@@ -789,6 +942,17 @@ cmd_sync() {
     }
     rm -rf -- "$sync_scratch"
 
+    # Verify staged candidate snapshot HMAC, manifest digests, packs & decryptable secrets
+    # BEFORE renaming, stamping VERIFIED, advancing LATEST, or pruning any prior snapshot/packs.
+    docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
+        --cpus=1 --cpu-shares=128 \
+        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=512m \
+        --user 0:0 --entrypoint bash \
+        --volume "$engine_script:/engine.sh:ro" \
+        --volume "$key_path:/backup-key.txt:ro" \
+        --volume "$mount_path:/backup:ro" \
+        "$img" /engine.sh verify-snapshot false "$snap_id" >/dev/null
+
     mv -- "$work" "$mount_path/OSCAR-Backup/snapshots/$snap_id"
 
     docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
@@ -800,15 +964,9 @@ cmd_sync() {
         --volume "$mount_path:/backup" \
         "$img" /engine.sh commit-latest "$snap_id" "$ts_iso"
 
-    # Verify committed snapshot HMAC + manifest digests
-    docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
-        --cpus=1 --cpu-shares=128 \
-        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=512m \
-        --user 0:0 --entrypoint bash \
-        --volume "$engine_script:/engine.sh:ro" \
-        --volume "$key_path:/backup-key.txt:ro" \
-        --volume "$mount_path:/backup:ro" \
-        "$img" /engine.sh verify-snapshot false >/dev/null
+    _usb_sync_uncommitted_snap_id=''
+    _usb_sync_uncommitted_backup_root=''
+    _usb_sync_uncommitted_pg_rel=''
 
     if $_usb_sync_resume_oscar || $_usb_sync_resume_gateway; then
         local -a svcs=()
@@ -1033,6 +1191,21 @@ cmd_restore() {
     [[ -f $key_path ]] || fail "Backup key file not found: $key_path (supply --backup-key /path/to/backup-key.txt)"
     key_path=$(realpath -- "$key_path")
 
+    # Acquire the unified deployment storage lock before mutating or racing with oscar-storage.sh.
+    # On cold-host restores where .env does not exist yet, lock using the carrier's deployment_id
+    # (falling back to 'uninitialized') and also lock restored_dep_id once credentials are decrypted.
+    local initial_lock_dep_id=''
+    if [[ -f "$script_dir/.env" ]]; then
+        initial_lock_dep_id=$(env_value OSCAR_DEPLOYMENT_ID '')
+    fi
+    if [[ -z $initial_lock_dep_id && -f "$from_path/OSCAR-Backup/.oscar-usb-backup-root" && ! -L "$from_path/OSCAR-Backup/.oscar-usb-backup-root" ]]; then
+        initial_lock_dep_id=$(awk -F= '$1 == "deployment_id" { print $2; exit }' "$from_path/OSCAR-Backup/.oscar-usb-backup-root" | tr -d '\r[:space:]')
+    fi
+    if ! valid_lock_deployment_id "$initial_lock_dep_id"; then
+        initial_lock_dep_id='uninitialized'
+    fi
+    acquire_storage_lock 120 "$initial_lock_dep_id" 9
+
     # If this is a brand-new air-gapped machine with offline-images.tar, load images automatically if needed
     local ver
     ver=$(oscar_version)
@@ -1075,6 +1248,9 @@ cmd_restore() {
     local restored_dep_id
     restored_dep_id=$(env_value OSCAR_DEPLOYMENT_ID '' "$creds_stage/.env")
     [[ -n $restored_dep_id ]] || fail 'Restored .env does not contain a valid OSCAR_DEPLOYMENT_ID.'
+    if valid_lock_deployment_id "$restored_dep_id" && [[ $restored_dep_id != "$initial_lock_dep_id" ]]; then
+        acquire_storage_lock 120 "$restored_dep_id" 10
+    fi
 
     # Preserve pre-existing credentials if restoring over an initialized host
     if [[ -f "$script_dir/.env" ]]; then
@@ -1871,8 +2047,19 @@ cmd_agent_tick() {
     fi
 
     local lock_root=${OSCAR_STORAGE_LOCK_DIR:-/run/lock/oscar-storage}
-    install -d -m 0700 "$lock_root"
-    exec 8>"$lock_root/oscar-usb-agent.lock"
+    assert_safe_creatable_directory_path "$lock_root"
+    mkdir -p "$lock_root"
+    [[ -d $lock_root && ! -L $lock_root ]] || fail "Storage lock directory is unsafe: $lock_root"
+    assert_no_symlink_components "$lock_root"
+    chmod 0700 "$lock_root"
+    local agent_lock_file="$lock_root/oscar-usb-agent.lock"
+    if [[ -e $agent_lock_file || -L $agent_lock_file ]]; then
+        [[ -f $agent_lock_file && ! -L $agent_lock_file ]] || fail "USB agent lock is not a regular file: $agent_lock_file"
+    else
+        (umask 077; : >"$agent_lock_file")
+    fi
+    chmod 0600 "$agent_lock_file"
+    exec 8>>"$agent_lock_file"
     if usb_bridge_helper has-request "$ctrl_dir" 2>/dev/null; then
         flock -w 10 8 || return 0
     else

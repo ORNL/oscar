@@ -207,18 +207,19 @@ class TCPProxy:
         upstream_reader: asyncio.StreamReader,
         upstream_writer: asyncio.StreamWriter,
     ) -> None:
+        idle_timeout = self.config.idle_timeout_seconds
+        last_activity = time.monotonic()
+
         async def pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, from_client: bool) -> None:
+            nonlocal last_activity
             while True:
-                read = reader.read(BUFFER_SIZE)
-                data = (
-                    await asyncio.wait_for(read, timeout=self.config.idle_timeout_seconds)
-                    if self.config.idle_timeout_seconds > 0
-                    else await read
-                )
+                data = await reader.read(BUFFER_SIZE)
                 if not data:
                     return
+                last_activity = time.monotonic()
                 writer.write(data)
                 await asyncio.wait_for(writer.drain(), timeout=self.config.drain_timeout_seconds)
+                last_activity = time.monotonic()
                 if from_client:
                     self.stats.bytes_from_clients += len(data)
                     self.stats.bytes_to_upstream += len(data)
@@ -226,14 +227,27 @@ class TCPProxy:
                     self.stats.bytes_from_upstream += len(data)
                     self.stats.bytes_to_clients += len(data)
 
+        async def idle_watchdog() -> None:
+            while True:
+                remaining = idle_timeout - (time.monotonic() - last_activity)
+                if remaining <= 0:
+                    self.stats.idle_timeouts += 1
+                    return
+                await asyncio.sleep(remaining)
+
         tasks = {
             asyncio.create_task(pump(client_reader, upstream_writer, True)),
             asyncio.create_task(pump(upstream_reader, client_writer, False)),
         }
-        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*done, *pending, return_exceptions=True)
+        if idle_timeout > 0:
+            tasks.add(asyncio.create_task(idle_watchdog()))
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @dataclass

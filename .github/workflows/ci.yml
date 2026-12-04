@@ -35,6 +35,10 @@ jobs:
         shell: powershell
         run: .\tools\test-storage-powershell.ps1
 
+      - name: Run PowerShell 5.1 USB backup and restore safety tests
+        shell: powershell
+        run: .\tools\test-usb-backup-powershell.ps1
+
   postgres-restore-timeline:
     name: PostgreSQL restore timeline and WAL proof
     runs-on: ubuntu-latest

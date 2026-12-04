@@ -44,18 +44,32 @@ for ($i = 0; $i -lt $ExtraArgs.Count; $i++) {
     }
 }
 
+function ConvertTo-ShellStdin([string]$InputText) {
+    if ([string]::IsNullOrWhiteSpace($InputText) -or $Utf8NoBom.GetByteCount($InputText) -gt 1048576 -or $InputText.IndexOf([char]0) -ge 0) {
+        throw 'Shell input must be nonempty, NUL-free, and at most 1048576 UTF-8 bytes.'
+    }
+    # Windows PowerShell 5.1 appends CRLF when piping one scalar to a native
+    # process. Normalize executable lines, then put the appended CR on a final
+    # shell-comment sentinel where it cannot alter syntax or data.
+    $normalized = $InputText.Replace("`r`n", "`n").Replace("`r", "`n").TrimEnd([char[]]@([char]10))
+    return "$normalized`n# oscar-powershell-stdin-terminator"
+}
+
 function Invoke-DockerSafe {
     param([string[]]$DockerArgs, [string]$StdinScript = '')
     $prev = $ErrorActionPreference
+    $prevOutputEncoding = $OutputEncoding
     try {
         $ErrorActionPreference = 'Continue'
         if ($StdinScript) {
-            $out = ($StdinScript -replace "`r`n", "`n") | & docker @DockerArgs 2>$null
+            $OutputEncoding = $Utf8NoBom
+            $out = (ConvertTo-ShellStdin $StdinScript) | & docker @DockerArgs 2>$null
         } else {
             $out = & docker @DockerArgs 2>$null
         }
         return @{ ExitCode = $LASTEXITCODE; Output = ($out -join "`n") }
     } finally {
+        $OutputEncoding = $prevOutputEncoding
         $ErrorActionPreference = $prev
     }
 }
@@ -680,7 +694,26 @@ function Start-SandboxStack {
     [void](Invoke-DockerSafe @('volume', 'create', 'oscar_sandbox_pg'))
     [void](Invoke-DockerSafe @('run', '--rm', '-v', 'oscar_sandbox_state:/sb', '--user', 'root', '--entrypoint', '/bin/sh', "oscar:$ver", '-c', 'chown 10001:10001 /sb && chmod 0700 /sb'))
     if (-not $AdminPassword) {
-        [void](Invoke-DockerSafe @('run', '--rm', '-v', 'oscar_oscar_state:/prod:ro', '-v', 'oscar_sandbox_state:/sb', '--user', 'root', '--entrypoint', '/bin/sh', "oscar:$ver", '-c', 'chown 10001:10001 /sb && chmod 0700 /sb && install -d -m 0700 -o 10001 -g 10001 /sb/.moduledata && if [ -f /prod/.moduledata/oscar-identity.json ]; then cp -f /prod/.moduledata/oscar-identity.json /sb/.moduledata/oscar-identity.json && chown 10001:10001 /sb/.moduledata/oscar-identity.json && chmod 0600 /sb/.moduledata/oscar-identity.json; fi && if [ -f /prod/config.json ]; then java -classpath "/opt/oscar/lib/*" com.botts.impl.service.oscar.sandbox.SandboxAuthConfigSeeder extract /prod/config.json /sb/.moduledata/sandbox-auth-seed.json >/dev/null 2>&1 || true; if [ -f /sb/.moduledata/sandbox-auth-seed.json ]; then chown 10001:10001 /sb/.moduledata/sandbox-auth-seed.json && chmod 0600 /sb/.moduledata/sandbox-auth-seed.json; fi; fi'))
+        # Pipe via stdin (ConvertTo-ShellStdin) instead of -c argv: Windows PowerShell 5.1
+        # strips inner double quotes from native arguments, which would unquote
+        # "/opt/oscar/lib/*" and break SandboxAuthConfigSeeder classpath expansion.
+        $seedStdin = @'
+set -eu
+chown 10001:10001 /sb && chmod 0700 /sb && install -d -m 0700 -o 10001 -g 10001 /sb/.moduledata
+if [ -f /prod/.moduledata/oscar-identity.json ]; then
+    cp -f /prod/.moduledata/oscar-identity.json /sb/.moduledata/oscar-identity.json
+    chown 10001:10001 /sb/.moduledata/oscar-identity.json
+    chmod 0600 /sb/.moduledata/oscar-identity.json
+fi
+if [ -f /prod/config.json ]; then
+    java -classpath '/opt/oscar/lib/*' com.botts.impl.service.oscar.sandbox.SandboxAuthConfigSeeder extract /prod/config.json /sb/.moduledata/sandbox-auth-seed.json >/dev/null 2>&1 || true
+    if [ -f /sb/.moduledata/sandbox-auth-seed.json ]; then
+        chown 10001:10001 /sb/.moduledata/sandbox-auth-seed.json
+        chmod 0600 /sb/.moduledata/sandbox-auth-seed.json
+    fi
+fi
+'@
+        [void](Invoke-DockerSafe -DockerArgs @('run', '--rm', '-i', '-v', 'oscar_oscar_state:/prod:ro', '-v', 'oscar_sandbox_state:/sb', '--user', 'root', '--entrypoint', '/bin/sh', "oscar:$ver") -StdinScript $seedStdin)
     }
 
     $utcNow = [DateTime]::UtcNow
@@ -800,6 +833,10 @@ function Extend-SandboxStack {
     $msg = "Extended Training Sandbox session (+$AddMinutes min; $remMin min remaining, expires $newExpUtc, max 8h cap)."
     Write-BridgeStatusJson ([ordered]@{ requestId = ''; action = 'extend'; state = 'COMPLETED'; startedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); message = $msg })
     return $msg
+}
+
+if ($env:OSCAR_SANDBOX_TEST_MODE -eq '1') {
+    return
 }
 
 switch ($Action.ToLowerInvariant()) {

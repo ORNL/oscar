@@ -177,8 +177,8 @@ sudo ./oscar.sh rpm-proxy disable --remove-vips
 
 ### Local HTTP Observability Endpoints (`127.0.0.1:9090` by Default)
 
-- `GET http://127.0.0.1:9090/healthz` — Returns `200 OK` when the asyncio event-loop watchdog is healthy (`503` if stalled).
-- `GET http://127.0.0.1:9090/readyz` — Returns `200 OK` when all upstream-gated lanes have live RPM telemetry and open downstream listeners (`503` when any lane is offline, listing `offline_lanes`).
+- `GET http://127.0.0.1:9090/healthz` — Process liveness probe returning `200 OK` (`ok`) while the HTTP server is responsive (intentionally decoupled from upstream RPM connectivity so offline lanes do not cause Docker container restart churn). If the asyncio event loop stalls past `OSCAR_RPM_PROXY_WATCHDOG_SECONDS` (default `30`), `EventLoopWatchdog` exits the process with code `70` so Docker restarts the container automatically.
+- `GET http://127.0.0.1:9090/readyz` — Lane readiness probe returning `200 OK` (`ready`) when all required lanes are running and upstream-gated lanes have live RPM telemetry, or `503 Service Unavailable` (`degraded`) when any required lane is offline (query `/status` for per-lane details).
 - `GET http://127.0.0.1:9090/status` — Detailed per-lane JSON (`upstream_connected`, `listener_open`, `active_clients`, `lines_from_upstream`, `cached_setup_keys`, `idle_timeouts`, `reconnects`, `last_error`).
 - `GET http://127.0.0.1:9090/metrics` — Prometheus exposition metrics (`oscar_rpm_proxy_upstream_connected`, `oscar_rpm_proxy_listener_open`, `oscar_rpm_proxy_active_clients`, `oscar_rpm_proxy_lines_from_upstream_total`, `oscar_rpm_proxy_idle_timeouts_total`).
 - **Support Bundle Integration:** Running `sudo ./oscar.sh support-bundle` (or downloading a Support Bundle from the **Help (`?`)** dialog — **circled question-mark icon** in the top bar) automatically captures `rpm-proxy/config.json`, `status.json`, `metrics.prom`, and recent `rpm-proxy.log` entries.

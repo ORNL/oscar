@@ -1022,7 +1022,8 @@ assert_contains '/var/lib/oscar /run/oscar-native' "$oscar_dockerfile"
 assert_contains '^NATIVE_TMP_DIR=/run/oscar-native$' "$oscar_entrypoint"
 assert_contains '^READY_FILE=/tmp/oscar-ready$' "$oscar_entrypoint"
 assert_contains 'rm -f -- "\$\{READY_FILE\}" "\$\{READY_FILE\}\.tmp"' "$oscar_entrypoint"
-assert_contains 'test -f /tmp/oscar-ready && curl --silent --show-error' "$compose_file"
+assert_contains 'test -f /tmp/oscar-ready && curl --silent --show-error --fail --output /dev/null http://127\.0\.0\.1:8282/login' "$compose_file"
+assert_contains 'test -f /tmp/oscar-ready && curl --silent --show-error --fail --output /dev/null http://127\.0\.0\.1:8282/login' "$repo_root/dist/release/compose.sandbox.yaml"
 for g1_uncommit_flag in \
     '-XX:+UseCompactObjectHeaders' \
     '-XX:G1PeriodicGCInterval=300000' \
@@ -5443,5 +5444,16 @@ assert_not_contains 'tar -C /tmp/s -cf - \.' "$repo_root/dist/release/oscar-usb-
         printf 'Filtered mutable-state.tar still contains a symlink entry!\n' >&2; exit 1
     fi
 )
+
+# 9) Regression guards for ORNL/oscar #135, #138, #139, #140
+if grep -rnE '(^|[^[:alnum:]_])trap[[:space:]]+[^-].*EXIT HUP INT TERM' "$repo_root/dist/release/"; then
+    printf 'Found combined EXIT HUP INT TERM cleanup trap in dist/release/ (ORNL/oscar#135).\n' >&2
+    exit 1
+fi
+assert_not_contains "from 'scripts/trusted_certificates'" "$repo_root/build.gradle"
+assert_not_contains "from 'dist/rules'" "$repo_root/build.gradle"
+assert_contains 'function Get-ValidatedReleaseZipVersion' "$repo_root/dist/release/oscar-update.ps1"
+assert_contains 'function ConvertTo-ShellStdin' "$repo_root/dist/release/oscar-sandbox.ps1"
+assert_not_contains 'java -classpath "/opt/oscar/lib/\*"' "$repo_root/dist/release/oscar-sandbox.ps1"
 
 printf 'OSCAR storage script safety tests passed.\n'
