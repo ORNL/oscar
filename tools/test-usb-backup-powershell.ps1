@@ -42,7 +42,9 @@ try {
     $tokens = $null
     $parseErrors = $null
     $usbAst = [Management.Automation.Language.Parser]::ParseFile($usbBackupScript, [ref]$tokens, [ref]$parseErrors)
-    Assert-True ($parseErrors.Count -eq 0) "PowerShell 5.1 parser rejected oscar-usb-backup.ps1: $($parseErrors[0].Message)"
+    if ($parseErrors.Count -ne 0) {
+        throw "PowerShell 5.1 parser rejected oscar-usb-backup.ps1: $($parseErrors[0].Message)"
+    }
 
     $usbSrc = [IO.File]::ReadAllText($usbBackupScript)
     foreach ($forbidden in @('Path]::GetRelativePath', 'Path]::IsPathFullyQualified', 'cat /run/secrets/', 'cmd.exe', 'oscar-storage-$depId.lock')) {
