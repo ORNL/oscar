@@ -1,8 +1,8 @@
-# OSCAR 4.1.0 Guided Walkthrough Refresher (`:443`) & Ephemeral Hands-On Training Sandbox (`oscar-sandbox` `:8444`)
+# OSCAR 4.1.1 Guided Walkthrough Refresher (`:443`) & Ephemeral Hands-On Training Sandbox (`oscar-sandbox` `:8444`)
 
-OSCAR 4.1.0 provides two complementary, built-in training and refresher experiences for gatehouse operators, shift supervisors, and system administrators:
+OSCAR 4.1.1 provides two complementary, built-in training and refresher experiences for gatehouse operators, shift supervisors, and system administrators:
 
-1. **Anytime Live Console Guided Walkthrough (`:443` — Read-Only Refresher Mode):** Click **Guided Walkthrough** (*graduation-cap icon* in the top navigation bar, or inside **Help (`?`)** — *circled question-mark icon* — `-> Manual & Video Guides`) at any time during a live shift to open the side-by-side coach (`READ-ONLY REFRESHER` badge). Designed as a complete, self-contained primary learning path for operators, supervisors, and administrators, users can browse all **22 role-based labs** (100% localized across `en`, `es`, `fr`, `el` with per-lab **Plain-Language Key Terms** glossaries, **Watch Out / Common Pitfalls** callouts, role permission summaries, and track progress bars), watch offline `1080p` 4-language captioned videos, view annotated `1920×1080` reference screenshots, read inline visual symbol introductions for every navigation icon, navigate to pages, and click **Highlight [Page / Tool] Icon** with **zero** simulated alarm injections, **zero** `/stage-track` server mutations, and **zero** background polling when closed.
+1. **Anytime Live Console Guided Walkthrough (`:443` — Read-Only Refresher Mode):** Click **Guided Walkthrough** (*graduation-cap icon* in the top navigation bar, or inside **Help (`?`)** — *circled question-mark icon* — `-> Manual & Video Guides`) at any time during a live shift to open the side-by-side coach (`READ-ONLY REFRESHER` badge). Designed as a complete, self-contained primary learning path for operators, supervisors, and administrators, users can browse all **23 role-based labs** (100% localized across `en`, `es`, `fr`, `el` with per-lab **Plain-Language Key Terms** glossaries, **Watch Out / Common Pitfalls** callouts, role permission summaries, and track progress bars), watch offline `1080p` 4-language captioned videos, view annotated `1920×1080` reference screenshots, read inline visual symbol introductions for every navigation icon, navigate to pages, and click **Highlight [Page / Tool] Icon** with **zero** simulated alarm injections, **zero** `/stage-track` server mutations, and **zero** background polling when closed.
 2. **Isolated Ephemeral Hands-On Practice Sandbox (`oscar-sandbox` on `:8444`):** Launch a completely isolated disposable practice stack (`1-click` from inside **Guided Walkthrough** or **Help (`?`)** when `enable-ui-bridge` is active on Ubuntu, or via `oscar.sh` / `oscar.bat sandbox start`) to inject simulated radiation alarms and detector faults, upload practice `.n42` / `.uff` / `.csv` / `.pmtiles` files, and practice **Split-Pane SensorHub Admin** edits with 100% zero impact on live PostgreSQL, Parquet archives, `config.json`, or physical RPM relays.
 
 ---
@@ -31,7 +31,7 @@ A core requirement of radiation portal operations is that training data, practic
 | Dimension | Operational OSCAR (`compose.yaml`, `:443`) | Ephemeral Training Sandbox (`compose.sandbox.yaml`, `:8444`) |
 | :--- | :--- | :--- |
 | **Docker Compose Project** | `oscar` | `oscar-sandbox` |
-| **Container Images** | `oscar:4.0.4`, `oscar-postgis:4.0.4`, `nginx-unprivileged:1.30.8-alpine` | Reuses the exact already-installed `4.0.4` images (`0 B` extra image download) |
+| **Container Images** | `oscar:4.1.1`, `oscar-postgis:4.1.1`, `nginx-unprivileged:1.30.8-alpine` | Reuses the exact already-installed `4.1.1` images (`0 B` extra image download) |
 | **PostgreSQL Volume** | `oscar_postgres_data:/var/lib/postgresql` (persistent PG 19.0 native versioned `PGDATA=/var/lib/postgresql/19/docker`, checksummed, `0` anonymous volumes) | `oscar_sandbox_pg:/var/lib/postgresql` (disposable PG 19.0 native versioned `PGDATA`, `0` anonymous volumes, wiped on `stop`/`reset`/TTL) |
 | **Application State Volume** | `oscar_oscar_state` (persistent `config.json`, Passkeys, journals) | `oscar_sandbox_state` (disposable, wiped on `stop`/`reset`/TTL) |
 | **Parquet Cold Archive** | Host bind-mount `OSCAR_ARCHIVE_DIR` (`"storageMode": "PARQUET_PRIMARY"`, `"enabled": true`) | **Zero host bind-mounts**; `tmpfs` `/var/lib/oscar/archive` + `"storageMode": "PARQUET_PRIMARY"` with `"enabled": false` (no `HOT_RETENTION` rewrite in `entrypoint.sh`, full ephemeral CRUD, `0` `.parquet` files, `0` `osg_*` stage partitions, `0` legacy GIN indexes) |
@@ -46,7 +46,7 @@ A core requirement of radiation portal operations is that training data, practic
 
 ### 2.1 Ubuntu Server 24.04 & 26.04 LTS CLI
 
-From the extracted OSCAR 4.1.0 release directory:
+From the extracted OSCAR 4.1.1 release directory:
 
 ```bash
 # Launch the isolated sandbox on HTTPS port 8444 (default 120-minute auto-expiry TTL)
@@ -70,7 +70,7 @@ sudo bash oscar.sh sandbox stop
 
 ### 2.2 Windows 11 + Docker Desktop (WSL 2) CLI
 
-From an Administrator PowerShell or Command Prompt in the OSCAR 4.1.0 release directory:
+From an Administrator PowerShell or Command Prompt in the OSCAR 4.1.1 release directory:
 
 ```powershell
 # Launch the isolated sandbox on HTTPS port 8444
@@ -123,9 +123,9 @@ When `OSCAR_SANDBOX_MODE=true`, `TrainingSandboxManager` starts a zero-hardware 
 
 ---
 
-## 4. Multi-Modal Guided Academy Curriculum (3 Role Tracks · 22 Guided Labs · 4 Languages)
+## 4. Multi-Modal Guided Academy Curriculum (3 Role Tracks · 23 Guided Labs · 4 Languages)
 
-Inside `:8444` (and in Read-Only Refresher Mode via **Guided Walkthrough** on `:443`), the collapsible **Training Coach** dock (`en`, `es`, `fr`, `el` — every title, step, key term, pitfall tip, and action button fully localized) covers **22 guided labs** across three role tracks so users can master their entire role even without reading the full documentation. Every lab combines **five learning scaffolds** (`Do · Decode · Watch · Read · Auto-Verify`):
+Inside `:8444` (and in Read-Only Refresher Mode via **Guided Walkthrough** on `:443`), the collapsible **Training Coach** dock (`en`, `es`, `fr`, `el` — every title, step, key term, pitfall tip, and action button fully localized) covers **23 guided labs** across three role tracks so users can master their entire role even without reading the full documentation. Every lab combines **five learning scaffolds** (`Do · Decode · Watch · Read · Auto-Verify`):
 
 1. **Do & Troubleshoot:** Numbered step-by-step actions paired with 1-click **Inject Practice Event**, **Download Practice File**, **Copy Endpoint**, **Highlight Control on Screen**, **Split-Pane SensorHub Admin**, and per-lab **Watch Out / Common Pitfalls** tips.
 2. **Decode (Key Terms Cheat Sheet):** Expandable plain-language glossary (`<dl>`) defining radiation portal and OSCAR terminology right where learners encounter it (`NSIGMA`, `NORM`, `EML`, `HEMD`, `Z_eff`, `PARQUET_PRIMARY`, `PGDATA`, `oscar_fed_...`, `SAFE_TO_UNPLUG`, etc.).
@@ -146,13 +146,14 @@ Inside `:8444` (and in Read-Only Refresher Mode via **Guided Walkthrough** on `:
 - **Lab 1.7 (`op-5`) — 16-Bit WCO UFF Cargo X-Ray & HEMD Material Inspection:** Search by UFF UUID (`dfb985c4-eb26-41ab-938b-ad2a1f5966d4`) or container ID (`SCFU8572724`), adjust 16-bit TIFF Window/Level contrast, toggle HEMD High-Z (`Z_eff > 72`) shielding bands aligned with the RPM radiation strip, and link scans with zero duplication.
 - **Lab 1.8 (`op-custom-dashboards`) — Build, Customize & Share Custom Widget Dashboards (`/dashboards`):** Assemble opt-in multi-widget workspaces from starter templates within the `<= 4` video and `<= 6` chart per-page guardrails while keeping canonical `/` untouched, and export/import validated JSON layouts (`<= 512 KiB`).
 
-### Track 2 — Shift Supervisor & Analyst (`supervisor`, 5 Labs)
+### Track 2 — Shift Supervisor & Analyst (`supervisor`, 6 Labs)
 *Stages 2 lanes (`DemoLane01` `north-gate` & `DemoLane02` `south-gate`) and seeds multi-category `SNM`, `Medical`, `NORM`, and multi-pass container history.*
 - **Lab 2.1 (`sup-1`) — Operational Views (`north-gate` / `south-gate`) & Multi-Pass Correlation:** Scope consoles fail-closed via `Scoped View` (`?view=<key>`), correlate multi-pass container `SCFU8572724` in `VehiclePassComparisonDialog`, and bookmark Saved Queries.
 - **Lab 2.2 (`sup-audit`) — Deep Event Auditing, Bulk Adjudication, Spectroscopy & Legal Holds:** Audit `Code 9999`/`9998` vs. `Code 1` passes with composite filters, execute Bulk Adjudication safely, inspect raw Daily File & `.n42` evidence, and apply 30-day/365-day retention rules and Legal Holds (`oscar archive hold`).
 - **Lab 2.3 (`sup-2`) — All 6 Report Types, 3 Scopes & UpSet `SNM` Co-Occurrence Analytics:** Master all 6 report types (`RDS_SITE`, `LANE`, `EVENT`, `ADJUDICATION` with `ALL_LANES` UpSet `SNM` chart, `ADJUDICATION_DETAILS`, and `VEHICLE_INCIDENT`), all 3 scopes (`Entire Node`, `Operational View`, `Specific Lanes`), and all 4 export formats (`PDF`, `CSV`, `JSON`, `.xlsx`).
 - **Lab 2.4 (`sup-federation`) — Multi-Node Federation & Cross-Site Vehicle Investigation:** Connect federated OSCAR portals in `/servers` using least-privilege `oscar_fed_...` Bearer tokens, run cross-port vehicle searches in `/event-log`, record Linked Adjudications, and generate multi-node `VEHICLE_INCIDENT` reports.
 - **Lab 2.5 (`sup-3`) — National Node Summary & Secret-Redacted Support Bundles:** Review aggregated KPIs on `/national-view` and export credential-scrubbed (`[REDACTED]`) Browser + Server Support Bundles from `Help (?)` or host CLI.
+- **Lab 2.6 (`sup-health`) — Predictive Subsystem Health, Bulk Maintenance Triage & NMT Handoff:** Navigate the 4-tab **Status of Health (`/health`)** workspace (`Live Lanes`, `Maintenance Issues`, `Fleet Matrix & Mobile`, `Host, Power & Rules`), inspect `7d`–`365d` trend drawers and Rules & Advisors metadata, perform **Bulk Multi-Select Maintenance Triage** (`Defer to Maintenance`, `Snooze`, `Resolve` + Service Annotations), and practice air-gap-safe **NMT Maintenance Handoff** (`OSCAR-MH:1:` QR / signed `.oscar-handoff.json` tagged `sandboxMode: true`) and **Closed-Loop Service Receipt** (`OSCAR-SR:1:`) dry-run & apply workflows.
 
 ### Track 3 — System Administrator (`administrator`, 9 Labs)
 *Resets to a Day-1 Blank Slate (`0` lanes configured) while loopback Rapiscan `127.0.0.1:10099`, loopback WebRelay `127.0.0.1:10180`, loopback RS-350 walker `127.0.0.1:10110`, and RTSP `127.0.0.1:8554/tutorial-cam` run in the background.*
@@ -173,7 +174,9 @@ Inside `:8444` (and in Read-Only Refresher Mode via **Guided Walkthrough** on `:
 - [Quick Start Guide](../dist/release/QUICKSTART.md)
 - [Administrator Deployment Guide](../dist/release/DEPLOYMENT.md)
 - [Operator & Administrator Manual (English)](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README.md)
-- [How-To Video Guides (`#01`–`#36`)](VIDEO_GUIDES.md)
+- [How-To Video Guides (`#01`–`#37`)](VIDEO_GUIDES.md)
+- [Status of Health & Predictive Subsystem Health Guide](STATUS_OF_HEALTH.md)
+- [National Maintenance Tracker (NMT) Integration Guide](NMT_INTEGRATION_GUIDE.md)
 - [Operational Views & Opt-In Custom Widget Dashboards (`/dashboards`)](OPERATIONAL_VIEWS.md)
 - [Radiation Detector & Mobile Detector System Guide](RADIATION_DETECTOR_DRIVER_GUIDE.md)
 - [Per-Lane Physical RPM Lights & Sound (`WebRelay-Quad`) Guide](LANE_WEBRELAY_GUIDE.md)

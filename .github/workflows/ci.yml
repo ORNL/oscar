@@ -84,6 +84,11 @@ jobs:
       - name: Verify real-time 50-lane Rapiscan RPM Edge Proxy fan-out and disconnect gating
         run: python3 ./tools/test-rpm-proxy.py
 
+      - name: Verify NMT Maintenance Handoff & Service Receipt SDKs (TypeScript/Node.js & Python)
+        run: |
+          node tools/nmt-handoff-sdk/typescript/test_oscar_handoff_sdk.mjs
+          python3 -m unittest discover -s tools/nmt-handoff-sdk/python -v
+
       - name: Verify zero-login GitHub System Update agent, standalone Autoinstall USB Creator, and Read-Only Host Health agent
         run: |
           ./tools/test-system-update.sh

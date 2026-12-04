@@ -1,0 +1,313 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ornl.github.io/oscar/schemas/maintenance-handoff-v1.schema.json",
+  "title": "OSCAR Maintenance Handoff Signed Envelope & Payload (v1)",
+  "description": "Draft 2020-12 JSON Schema for OSCAR 4.1.1 Ed25519-signed Maintenance Handoff packages (org.oscar.maintenance-handoff v1) exchanged via QR frames (OSCAR-MH:1:), JSON download, or authenticated REST API.",
+  "type": "object",
+  "required": [
+    "schema",
+    "version",
+    "payloadEncoding",
+    "payloadB64",
+    "payloadSha256",
+    "signature"
+  ],
+  "properties": {
+    "schema": {
+      "const": "org.oscar.maintenance-handoff"
+    },
+    "version": {
+      "const": 1
+    },
+    "payloadEncoding": {
+      "const": "utf8-json-base64url"
+    },
+    "payloadB64": {
+      "type": "string",
+      "minLength": 4,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "Unpadded RFC 4648 base64url encoding of the exact UTF-8 compact JSON payload bytes covered by the Ed25519 signature."
+    },
+    "payloadSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase hexadecimal SHA-256 digest of the decoded payloadB64 bytes."
+    },
+    "signature": {
+      "$ref": "#/$defs/Ed25519Signature"
+    },
+    "payload": {
+      "oneOf": [
+        { "$ref": "#/$defs/MaintenanceHandoffPayload" },
+        { "type": "null" }
+      ],
+      "description": "Optional human-readable payload mirror included in JSON file/REST responses and omitted in QR wire envelopes to minimize frame count. Receivers MUST verify and parse payloadB64 as the authoritative signed payload."
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "Ed25519Signature": {
+      "type": "object",
+      "required": [
+        "algorithm",
+        "keyId",
+        "keyFingerprintSha256",
+        "publicKeyB64",
+        "signatureB64"
+      ],
+      "properties": {
+        "algorithm": {
+          "const": "Ed25519"
+        },
+        "keyId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8,64}$",
+          "description": "Lowercase hexadecimal prefix of keyFingerprintSha256 identifying the site Ed25519 signing key."
+        },
+        "keyFingerprintSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Lowercase hexadecimal SHA-256 digest of the 44-byte X.509 SPKI DER encoding (302a300506032b6570032100 || raw32PublicKey)."
+        },
+        "publicKeyB64": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43}$",
+          "description": "Unpadded RFC 4648 base64url encoding of the 32-byte raw Ed25519 public key."
+        },
+        "signatureB64": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{86}$",
+          "description": "Unpadded RFC 4648 base64url encoding of the 64-byte raw Ed25519 signature over the exact decoded payloadB64 bytes."
+        }
+      },
+      "additionalProperties": true
+    },
+    "MaintenanceHandoffPayload": {
+      "type": "object",
+      "required": [
+        "schema",
+        "version",
+        "handoffId",
+        "generatedAt",
+        "site",
+        "scope",
+        "summary",
+        "issues",
+        "recentServiceHistory",
+        "sandboxMode"
+      ],
+      "properties": {
+        "schema": {
+          "const": "org.oscar.maintenance-handoff"
+        },
+        "version": {
+          "const": 1
+        },
+        "handoffId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "site": {
+          "$ref": "#/$defs/SiteMetadata"
+        },
+        "scope": {
+          "$ref": "#/$defs/HandoffScope"
+        },
+        "summary": {
+          "$ref": "#/$defs/HandoffSummary"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HandoffIssue"
+          }
+        },
+        "recentServiceHistory": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ServiceHistoryEntry"
+          }
+        },
+        "sandboxMode": {
+          "type": "boolean",
+          "description": "True when generated inside an ephemeral OSCAR Training Sandbox (:8444). NMT receivers MUST quarantine or reject sandboxMode=true packages so training drills never open live work orders."
+        }
+      },
+      "additionalProperties": true
+    },
+    "SiteMetadata": {
+      "type": "object",
+      "required": [
+        "deploymentName",
+        "oscarVersion",
+        "nodeId",
+        "totalLanes",
+        "onlineLanes",
+        "degradedLanes"
+      ],
+      "properties": {
+        "deploymentName": { "type": "string" },
+        "oscarVersion": { "type": "string" },
+        "nodeId": { "type": "string" },
+        "totalLanes": { "type": "integer", "minimum": 0 },
+        "onlineLanes": { "type": "integer", "minimum": 0 },
+        "degradedLanes": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "HandoffScope": {
+      "type": "object",
+      "required": [
+        "statuses",
+        "operationalView",
+        "filteredIndicatorIds"
+      ],
+      "properties": {
+        "statuses": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "operationalView": {
+          "type": ["string", "null"]
+        },
+        "filteredIndicatorIds": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": true
+    },
+    "HandoffSummary": {
+      "type": "object",
+      "required": [
+        "totalIssues",
+        "critical",
+        "maintenance",
+        "advisory",
+        "targetsNeedingService"
+      ],
+      "properties": {
+        "totalIssues": { "type": "integer", "minimum": 0 },
+        "critical": { "type": "integer", "minimum": 0 },
+        "maintenance": { "type": "integer", "minimum": 0 },
+        "advisory": { "type": "integer", "minimum": 0 },
+        "targetsNeedingService": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "HandoffIssue": {
+      "type": "object",
+      "required": [
+        "indicatorId",
+        "targetUid",
+        "targetLabel",
+        "domain",
+        "subsystemType",
+        "equipmentFamily",
+        "dtcCode",
+        "ruleId",
+        "ruleVersion",
+        "severity",
+        "state",
+        "observedText",
+        "operatorImpact",
+        "metrics",
+        "possibleCauses",
+        "recommendedChecks",
+        "firstSeenAt",
+        "lastSeenAt",
+        "occurrenceCount",
+        "ack"
+      ],
+      "properties": {
+        "indicatorId": { "type": "string", "minLength": 1 },
+        "targetUid": { "type": "string", "minLength": 1 },
+        "targetLabel": { "type": "string", "minLength": 1 },
+        "domain": {
+          "type": "string",
+          "enum": ["SENSORS", "NETWORK", "HOST"]
+        },
+        "subsystemType": { "type": "string" },
+        "equipmentFamily": { "type": ["string", "null"] },
+        "dtcCode": { "type": "string", "minLength": 1 },
+        "ruleId": { "type": "string" },
+        "ruleVersion": { "type": "string" },
+        "severity": {
+          "type": "string",
+          "enum": ["ADVISORY", "MAINTENANCE", "CRITICAL"]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "ACTIVE",
+            "SNOOZED",
+            "DEFERRED_MAINTENANCE",
+            "DISMISSED_AT_BASELINE",
+            "RESOLVED"
+          ]
+        },
+        "observedText": { "type": "string" },
+        "operatorImpact": { "type": ["string", "null"] },
+        "metrics": {
+          "type": ["object", "null"],
+          "additionalProperties": {
+            "type": ["number", "string", "boolean", "null"]
+          }
+        },
+        "possibleCauses": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "recommendedChecks": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "firstSeenAt": { "type": ["string", "null"], "format": "date-time" },
+        "lastSeenAt": { "type": ["string", "null"], "format": "date-time" },
+        "occurrenceCount": { "type": "integer", "minimum": 0 },
+        "ack": {
+          "oneOf": [
+            { "$ref": "#/$defs/IssueAck" },
+            { "type": "null" }
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "IssueAck": {
+      "type": "object",
+      "properties": {
+        "action": { "type": ["string", "null"] },
+        "byUser": { "type": ["string", "null"] },
+        "at": { "type": ["string", "null"], "format": "date-time" },
+        "until": { "type": ["string", "null"], "format": "date-time" },
+        "note": { "type": ["string", "null"] },
+        "baselineRate": { "type": ["number", "null"] },
+        "rearmCount": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "ServiceHistoryEntry": {
+      "type": "object",
+      "properties": {
+        "annotationId": { "type": "string" },
+        "scopeType": { "type": "string" },
+        "targetUid": { "type": "string" },
+        "targetLabel": { "type": "string" },
+        "serviceTimeUtc": { "type": "string", "format": "date-time" },
+        "category": { "type": "string" },
+        "summary": { "type": "string" },
+        "author": { "type": "string" },
+        "linkedIndicatorIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

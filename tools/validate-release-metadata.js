@@ -392,6 +392,7 @@ for (const relativePath of [
     'docs/CUSTOM_WIDGET_DASHBOARDS_GUIDE.md',
     'docs/VEHICLE_OCR_GUIDE.md',
     'docs/IDENTITY_AND_FEDERATION_GUIDE.md',
+    'docs/NMT_INTEGRATION_GUIDE.md',
     'include/osh-oakridge-modules/README.md',
     'include/osh-oakridge-modules/docs/oscar-operator-manual/README.md',
     'include/osh-oakridge-modules/services/sensorhub-service-oscar/src/main/resources/README.md',

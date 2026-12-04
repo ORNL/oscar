@@ -1,6 +1,24 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.1.1 (Beignet) 2026-12-04
+
+**OSCAR 4.1.1 (Beignet)** adds air-gap-safe **NMT Maintenance Handoff & Closed-Loop Service Receipt** (`org.oscar.maintenance-handoff` v1 & `org.oscar.service-receipt` v1) across QR (`OSCAR-MH:1:` / `OSCAR-SR:1:`), Ed25519-signed JSON, CSV, and authenticated REST endpoints together with a drop-in multi-language **NMT Handoff Receiver & Service-Receipt SDK** (`tools/nmt-handoff-sdk/` for TypeScript/Node.js, Python 3.10+, C#/.NET 8/9, and Draft 2020-12 JSON Schemas), resolves a predictive diagnostics trigger-flag edge case, adds **Supervisor Lab 2.6 (`sup-health`)** to the Guided Walkthrough & Training Sandbox (`23` total localized labs), and synchronizes 4-language documentation and Video Guide `#37`. Existing `4.0.0`–`4.1.0` deployments upgrade cleanly in place via 1-Click Browser GUI System Update (`Users & Access -> System Update`), `sudo bash oscar.sh update apply`, or clean-directory `oscar upgrade`.
+
+### Added
+
+- **Air-Gapped NMT Maintenance Handoff & Closed-Loop Service Receipt Protocol (`docs/NMT_INTEGRATION_GUIDE.md`, `tools/nmt-handoff-sdk/`):**
+  - Added signed outbound Maintenance Handoff (`org.oscar.maintenance-handoff` v1) via `GET /sensorhub/oscar/diagnostics/handoff/public-key` (`json` or X.509 SPKI `pem`) and `GET /sensorhub/oscar/diagnostics/handoff/package` (`format=json|csv|qr`, `statuses`, `indicatorIds`, `view`, `includeHistory`, `download`) using persistent site Ed25519 keys, 100% QR Alphanumeric mode RFC 9285 Base45 + RFC 1950 zlib multi-frame framing (`OSCAR-MH:1:<PART>/<TOTAL>/<MSG_ID>:<CHUNK>`, `1..32` frames, streaming `256 KiB` zip-bomb ceiling), and signed `"sandboxMode": true` quarantine markers for Training Sandbox drills.
+  - Added inbound Closed-Loop Service Receipt (`org.oscar.service-receipt` v1) import via `POST /sensorhub/oscar/diagnostics/handoff/import-receipt` (Operator/Admin only; accepts wrapped JSON, `qrFrames`, `qrTransport`, or raw receipt JSON with `?dryRun=true|false` preview and `receiptId` idempotency) supporting `RESOLVE`, `DEFER_FOR_MAINTENANCE`, `SNOOZE_24H`/`7D`/`30D`, `DISMISS_AT_BASELINE`, and `ANNOTATION_ONLY` with automatic Before/After Service Annotation recording.
+  - Bundled zero-dependency multi-language drop-in NMT SDKs (`tools/nmt-handoff-sdk/typescript/oscarHandoffReceiver.{mjs,d.ts}`, `tools/nmt-handoff-sdk/python/oscar_handoff_receiver.py` + CLI, `tools/nmt-handoff-sdk/csharp/OscarHandoffReceiver.cs`, and Draft 2020-12 JSON Schemas) plus CI unit tests covering Ed25519 verification, SPKI key pinning, out-of-order QR frame reassembly, zip-bomb abort, receipt encoding, and cross-language golden vectors.
+- **Supervisor Lab 2.6 (`sup-health`) & 4-Language Documentation / Video Guide `#37` Refresh (`docs/TRAINING_SANDBOX_GUIDE.md`, `docs/STATUS_OF_HEALTH.md`, `docs/NMT_INTEGRATION_GUIDE.md`):**
+  - Expanded the localized Guided Walkthrough (`:443`) and Ephemeral Training Sandbox (`:8444`) curriculum from `22` to **`23` guided labs** (`6` Supervisor labs) with **Lab 2.6 (`sup-health`) — Predictive Subsystem Health, Bulk Maintenance Triage & NMT Handoff**.
+  - Published the complete [`docs/NMT_INTEGRATION_GUIDE.md`](docs/NMT_INTEGRATION_GUIDE.md) including REST examples, QR wire protocol specification, 6-step Ed25519 verification & key-pinning workflow, and the 19-code `DIAG-*` -> NMT work-order mapping table.
+
+### Fixed
+
+- **Predictive Diagnostics Trigger-Flag Evaluation:** Hardened built-in rule trigger-flag tracking and indicator state synchronization across `ORNL/osh-oakridge-modules` and `ORNL/oscar-viewer` so maintenance triage, bulk acknowledgement, and NMT handoff states remain strictly consistent.
+
 ## 4.1.0 (Beignet) 2026-12-04
 
 **OSCAR 4.1.0 (Beignet)** introduces **Predictive Subsystem Health ("Long-Term Status of Health")**, a zero-SQL-overhead, 10-year-scalable predictive maintenance and diagnostic subsystem across fixed RPM lanes, cameras, OCR, mobile detectors (`RS-350` & `Kromek D5`), and host hardware, paired with a **Collapsed Dashboard Exception Strip**, a redesigned **4-tab Status of Health console (`/health`)**, operator-requested workflow polish, two pluggable diagnostic SPIs, automated newest-first historical backfill, streaming `SUBSYSTEM_HEALTH` reports, voluntary air-gap-safe **Fleet Reliability Export**, and `37` bundled 4-language workflow video guides (`64` operator manual screenshots). Existing `4.0.0`–`4.0.4` deployments upgrade cleanly in place via 1-Click Browser GUI System Update (`Users & Access -> System Update`), `sudo bash oscar.sh update apply`, or clean-directory `oscar upgrade`.

@@ -1,0 +1,496 @@
+{
+  "schema": "org.oscar.dtc-catalog-i18n",
+  "version": 1,
+  "oscarVersion": "4.1.1",
+  "languages": [
+    "en",
+    "es",
+    "fr",
+    "el"
+  ],
+  "notes": "Universal language-invariant Diagnostic Trouble Codes (dtcCode), rule IDs, severities, indicator states, service categories, and resolution actions for multilingual operator <-> technician (NMT) workflows. Key NMT UI localization on dtcCode + structured metrics rather than scraping English observedText prose.",
+  "dtcCodes": {
+    "DIAG-GAMMA-DIURNAL": {
+      "ruleId": "oscar.builtin.gamma.diurnal-oscillation",
+      "domain": "SENSORS",
+      "subsystemType": "GAMMA",
+      "defaultSeverity": "MAINTENANCE",
+      "title": {
+        "en": "Daily Gamma Background Swing",
+        "es": "Oscilación diaria del fondo gamma",
+        "fr": "Oscillation journalière du bruit de fond gamma",
+        "el": "Ημερήσια διακύμανση υποβάθρου γάμμα"
+      },
+      "summary": {
+        "en": "Flags repeated 24-hour thermal/PMT diurnal gamma background swings exceeding threshold and deviating from site peer diurnal behavior.",
+        "es": "Marca oscilaciones diarias repetidas de 24 h por temperatura/PMT que superan el umbral y se desvían del comportamiento de los portales pares del sitio.",
+        "fr": "Signale les oscillations diurnes thermiques/PMT répétées sur 24 h dépassant le seuil et divergeant du comportement des portiques pairs du site.",
+        "el": "Επισημαίνει επαναλαμβανόμενες 24ωρες θερμικές/PMT διακυμάνσεις υποβάθρου γάμμα πάνω από το όριο που αποκλίνουν από τις ομότιμες πύλες του σταθμού."
+      }
+    },
+    "DIAG-GAMMA-DRIFT": {
+      "ruleId": "oscar.builtin.gamma.baseline-drift",
+      "domain": "SENSORS",
+      "subsystemType": "GAMMA",
+      "defaultSeverity": "ADVISORY",
+      "title": {
+        "en": "Sustained Gamma Background Drift",
+        "es": "Deriva sostenida del fondo gamma",
+        "fr": "Dérive prolongée du bruit de fond gamma",
+        "el": "Παρατεταμένη ολίσθηση υποβάθρου γάμμα"
+      },
+      "summary": {
+        "en": "Combines 14-day baseline step-shift detection (with post-tamper correlation) and 60–180 d peer-normalized slow-ramp PMT/HV aging drift detection.",
+        "es": "Combina detección de cambios bruscos de línea base a 14 días (con correlación tras manipulación) y detección de deriva gradual por envejecimiento de PMT/HV en 60–180 días.",
+        "fr": "Combine la détection d'un décalage de ligne de base sur 14 jours (corrélé aux sabotages) et la dérive lente sur 60–180 jours liée au vieillissement PMT/HT.",
+        "el": "Συνδυάζει ανίχνευση απότομης μετατόπισης βάσης 14 ημερών (με συσχέτιση παραβίασης) και σταδιακής ολίσθησης γήρανσης PMT/υψηλής τάσης σε βάθος 60–180 ημερών."
+      }
+    },
+    "DIAG-GAMMA-ALIGNMENT": {
+      "ruleId": "oscar.builtin.gamma.channel-alignment",
+      "domain": "SENSORS",
+      "subsystemType": "GAMMA",
+      "defaultSeverity": "MAINTENANCE",
+      "title": {
+        "en": "Gamma Detector Channel Imbalance",
+        "es": "Desequilibrio entre canales del detector gamma",
+        "fr": "Déséquilibre entre canaux du détecteur gamma",
+        "el": "Ασυμμετρία καναλιών ανιχνευτή γάμμα"
+      },
+      "summary": {
+        "en": "Detects single gamma detector or master/slave pillar divergence from sibling channels sustained across ≥12 hours in 24 h.",
+        "es": "Detecta divergencia de un detector gamma o pilar maestro/esclavo frente a canales hermanos sostenida durante ≥12 horas en 24 h.",
+        "fr": "Détecte la divergence d'un détecteur gamma ou d'un pilier maître/esclave par rapport aux canaux frères sur ≥12 heures en 24 h.",
+        "el": "Εντοπίζει απόκλιση μεμονωμένου ανιχνευτή γάμμα ή κύριας/δευτερεύουσας στήλης από τα υπόλοιπα κανάλια για ≥12 ώρες εντός 24ώρου."
+      }
+    },
+    "DIAG-GAMMA-HV-SHORT": {
+      "ruleId": "oscar.builtin.gamma.hv-short-and-gl",
+      "domain": "SENSORS",
+      "subsystemType": "GAMMA",
+      "defaultSeverity": "MAINTENANCE",
+      "title": {
+        "en": "Gamma High-Voltage Noise or Low-Count Fault",
+        "es": "Ruido de alta tensión o fallo de bajo conteo gamma",
+        "fr": "Bruit haute tension ou défaut Gamma Bas",
+        "el": "Θόρυβος υψηλής τάσης ή σφάλμα χαμηλού γάμμα"
+      },
+      "summary": {
+        "en": "Detects bidirectional HV spikes, excessive Fano noise, isolated stuck/dead scalers, and repeated Gamma Low (GL) faults.",
+        "es": "Detecta picos bidireccionales de alta tensión, ruido Fano excesivo, escaladores bloqueados o sin señal y fallos repetidos de Gamma Bajo (GL).",
+        "fr": "Détecte les pics bidirectionnels HT, le bruit de Fano excessif, les compteurs figés ou inactifs et les défauts Gamma Bas (GL) répétés.",
+        "el": "Εντοπίζει αμφίδρομες αιχμές υψηλής τάσης, υπερβολικό θόρυβο Fano, κολλημένους ή νεκρούς μετρητές και επαναλαμβανόμενα σφάλματα Χαμηλού Γάμμα (GL)."
+      }
+    },
+    "DIAG-GAMMA-SUPPRESSION": {
+      "ruleId": "oscar.builtin.gamma.background-suppression",
+      "domain": "SENSORS",
+      "subsystemType": "GAMMA",
+      "defaultSeverity": "ADVISORY",
+      "title": {
+        "en": "Gamma Background Suppression",
+        "es": "Supresión del fondo gamma",
+        "fr": "Suppression du bruit de fond gamma",
+        "el": "Καταστολή υποβάθρου γάμμα"
+      },
+      "summary": {
+        "en": "Flags repeated ≥10% background suppression dips paired with sub-threshold gamma alarms indicating shielding interference or parked vehicles.",
+        "es": "Marca caídas repetidas de supresión de fondo ≥10% combinadas con alarmas gamma por debajo del umbral, indicativas de blindaje o vehículos estacionados.",
+        "fr": "Signale les baisses répétées ≥10 % du fond par écran associées à des alarmes gamma sous-seuil, signe de masquage ou de véhicules stationnés.",
+        "el": "Επισημαίνει επαναλαμβανόμενες πτώσεις καταστολής υποβάθρου ≥10% σε συνδυασμό με υπο-κατωφλικούς συναγερμούς γάμμα λόγω θωράκισης ή σταθμευμένων οχημάτων."
+      }
+    },
+    "DIAG-GAMMA-HIGH-REPEAT": {
+      "ruleId": "oscar.builtin.gamma.high-fault-repeat",
+      "domain": "SENSORS",
+      "subsystemType": "GAMMA",
+      "defaultSeverity": "ADVISORY",
+      "title": {
+        "en": "Repeated Gamma High Faults",
+        "es": "Fallos repetidos de Gamma Alto",
+        "fr": "Défauts Gamma Haut répétés",
+        "el": "Επαναλαμβανόμενα σφάλματα Υψηλού Γάμμα"
+      },
+      "summary": {
+        "en": "Detects recurring quick-recovery Gamma High faults outside rainfall washout windows and reports shift-hour clustering (e.g., adjacent NII X-ray).",
+        "es": "Detecta fallos recurrentes de Gamma Alto con recuperación rápida fuera de episodios de lluvia e informa de agrupaciones por turno (p. ej., escáner NII adyacente).",
+        "fr": "Détecte les défauts Gamma Haut récurrents à reprise rapide hors épisodes de pluie et identifie le regroupement par créneau horaire (ex. scanner NII voisin).",
+        "el": "Εντοπίζει επαναλαμβανόμενα σφάλματα Υψηλού Γάμμα ταχείας επαναφοράς εκτός περιόδων βροχόπτωσης και αναφέρει ομαδοποίηση ανά βάρδια (π.χ. γειτονικό X-ray NII)."
+      }
+    },
+    "DIAG-NEUTRON-CORONA": {
+      "ruleId": "oscar.builtin.neutron.corona-and-spikes",
+      "domain": "SENSORS",
+      "subsystemType": "NEUTRON",
+      "defaultSeverity": "MAINTENANCE",
+      "title": {
+        "en": "Neutron Moisture or High-Voltage Noise",
+        "es": "Humedad o ruido de alta tensión en neutrones",
+        "fr": "Humidité ou bruit haute tension neutrons",
+        "el": "Υγρασία ή θόρυβος υψηλής τάσης νετρονίων"
+      },
+      "summary": {
+        "en": "Identifies single-channel neutron spike bursts and early-morning (04:00–08:00 UTC) humidity-cycle anti-phase elevation.",
+        "es": "Identifica ráfagas de picos en un solo canal de neutrones y elevaciones en contrafase a primera hora de la mañana (04:00–08:00 UTC) por ciclo de humedad.",
+        "fr": "Identifie les rafales de pics sur un seul canal neutrons et les élévations matinales (04:00–08:00 UTC) en opposition de phase liées à l'humidité.",
+        "el": "Αναγνωρίζει ριπές αιχμών σε μεμονωμένο κανάλι νετρονίων και πρωινή (04:00–08:00 UTC) άνοδο σε αντίφαση λόγω κύκλου υγρασίας."
+      }
+    },
+    "DIAG-NEUTRON-DRIFT": {
+      "ruleId": "oscar.builtin.neutron.baseline-drift",
+      "domain": "SENSORS",
+      "subsystemType": "NEUTRON",
+      "defaultSeverity": "ADVISORY",
+      "title": {
+        "en": "Neutron Background Drift",
+        "es": "Deriva del fondo de neutrones",
+        "fr": "Dérive du bruit de fond neutrons",
+        "el": "Ολίσθηση υποβάθρου νετρονίων"
+      },
+      "summary": {
+        "en": "Detects sustained 14-day neutron background rate shifts or prolonged abnormal neutron Fano variance ratios.",
+        "es": "Detecta desplazamientos sostenidos de 14 días en la tasa de fondo de neutrones o relaciones de varianza Fano anómalas prolongadas.",
+        "fr": "Détecte les dérives durables sur 14 jours du fond neutrons ou les rapports de variance Fano anormaux prolongés.",
+        "el": "Εντοπίζει παρατεταμένη 14ήμερη μετατόπιση υποβάθρου νετρονίων ή παρατεταμένη μη φυσιολογική διακύμανση λόγου Fano νετρονίων."
+      }
+    },
+    "DIAG-RF-GAMMA-NEUTRON": {
+      "ruleId": "oscar.builtin.neutron.rf-gamma-crosstalk",
+      "domain": "SENSORS",
+      "subsystemType": "NEUTRON",
+      "defaultSeverity": "MAINTENANCE",
+      "title": {
+        "en": "Suspected Gamma-to-Neutron Interference",
+        "es": "Posible interferencia gamma-neutrón",
+        "fr": "Interférence suspectée gamma vers neutrons",
+        "el": "Ύποπτη παρεμβολή γάμμα προς νετρόνια"
+      },
+      "summary": {
+        "en": "Detects simultaneous gamma and neutron alarms where neutron counts occur strictly in the Master pillar (n1+n2 ≥ 4× n3+n4).",
+        "es": "Detecta alarmas simultáneas de gamma y neutrones donde el aumento de neutrones ocurre solo en el pilar maestro (n1+n2 ≥ 4× n3+n4).",
+        "fr": "Détecte les alarmes simultanées gamma+neutrons où l'élévation neutrons survient strictement dans le pilier maître (n1+n2 ≥ 4× n3+n4).",
+        "el": "Εντοπίζει ταυτόχρονους συναγερμούς γάμμα+νετρονίων όπου οι μετρήσεις νετρονίων αυξάνονται αποκλειστικά στην κύρια στήλη (n1+n2 ≥ 4× n3+n4)."
+      }
+    },
+    "DIAG-WEATHER-RAINFALL": {
+      "ruleId": "oscar.builtin.weather.rainfall-washout",
+      "domain": "SENSORS",
+      "subsystemType": "GAMMA",
+      "defaultSeverity": "ADVISORY",
+      "title": {
+        "en": "Rainfall Background Elevation (Radon Washout)",
+        "es": "Elevación del fondo por lluvia (lavado de radón)",
+        "fr": "Élévation du fond par pluie (lessivage du radon)",
+        "el": "Αύξηση υποβάθρου λόγω βροχόπτωσης (έκπλυση ραδονίου)"
+      },
+      "summary": {
+        "en": "Detects concerted all-channel gamma background elevation (≥15%) paired with flat neutron counts and a characteristic 2–4 h Pb-214 decay tail.",
+        "es": "Detecta elevaciones coordinadas del fondo gamma en todos los canales (≥15%) con cuentas de neutrones estables y una cola de decaimiento característica de Pb-214 de 2–4 h.",
+        "fr": "Détecte une hausse coordonnée du fond gamma sur tous les canaux (≥15 %) avec un fond neutrons stable et une décroissance caractéristique Pb-214 sur 2–4 h.",
+        "el": "Εντοπίζει ταυτόχρονη άνοδο του υποβάθρου γάμμα σε όλα τα κανάλια (≥15%) με σταθερές μετρήσεις νετρονίων και χαρακτηριστική αποσύνθεση Pb-214 διάρκειας 2–4 ωρών."
+      }
+    },
+    "DIAG-TAMPER-FLAP": {
+      "ruleId": "oscar.builtin.tamper.switch-chatter",
+      "domain": "SENSORS",
+      "subsystemType": "TAMPER",
+      "defaultSeverity": "ADVISORY",
+      "title": {
+        "en": "Intermittent Cabinet Tamper Switch Chatter",
+        "es": "Conmutación intermitente del interruptor de manipulación",
+        "fr": "Battement intermittent du contact de sabotage",
+        "el": "Διαλείπουσα ενεργοποίηση διακόπτη παραβίασης ερμαρίου"
+      },
+      "summary": {
+        "en": "Identifies single-lane rapid tamper switch chatter (≥5 transitions/24 h with median dwell <30 s), suppressed during site AC outages.",
+        "es": "Identifica rebotes rápidos del interruptor de manipulación en un solo carril (≥5 transiciones/24 h con permanencia mediana <30 s), suprimido durante cortes de CA del sitio.",
+        "fr": "Identifie le battement rapide du contact de sabotage sur une seule voie (≥5 transitions/24 h, durée médiane <30 s), filtré lors des coupures CA du site.",
+        "el": "Αναγνωρίζει ταχείες μεταπτώσεις διακόπτη παραβίασης σε μία λωρίδα (≥5 μεταπτώσεις/24ωρο με διάμεση διάρκεια <30 δευτ.), με καταστολή σε διακοπές AC του σταθμού."
+      }
+    },
+    "DIAG-POWER-LOSS-TAMPER": {
+      "ruleId": "oscar.builtin.power.tamper-and-battery-survival",
+      "domain": "HOST",
+      "subsystemType": "UPS",
+      "defaultSeverity": "CRITICAL",
+      "title": {
+        "en": "Site AC Power Loss or Backup Battery Depletion",
+        "es": "Pérdida de alimentación CA o agotamiento de batería de respaldo",
+        "fr": "Coupure secteur CA ou épuisement de batterie de secours",
+        "el": "Απώλεια ισχύος AC ή εξάντληση εφεδρικής μπαταρίας"
+      },
+      "summary": {
+        "en": "Correlates multi-lane simultaneous tamper onset (≤30 s), 5–9 h backup depletion signatures, and <120 min early backup battery collapse.",
+        "es": "Correlaciona activaciones simultáneas de manipulación en varios carriles (≤30 s), firmas de agotamiento de batería a las 5–9 h y caídas tempranas de respaldo (<120 min).",
+        "fr": "Corrèle les déclenchements simultanés de sabotage multi-voies (≤30 s), l'épuisement batterie après 5–9 h et les pertes précoces d'autonomie (<120 min).",
+        "el": "Συσχετίζει ταυτόχρονη παραβίαση σε πολλές λωρίδες (≤30 δευτ.), εξάντληση εφεδρικής μπαταρίας στις 5–9 ώρες και πρόωρη απώλεια (<120 λεπτά)."
+      }
+    },
+    "DIAG-OCC-SPEED-ANOMALY": {
+      "ruleId": "oscar.builtin.occupancy.speed-and-alarm-anomaly",
+      "domain": "SENSORS",
+      "subsystemType": "OCCUPANCY",
+      "defaultSeverity": "ADVISORY",
+      "title": {
+        "en": "Occupancy, Speed Sensor or Alarm-Rate Anomaly",
+        "es": "Anomalía de ocupación, velocidad o tasa de alarmas",
+        "fr": "Anomalie d'occupation, de vitesse ou de taux d'alarmes",
+        "el": "Ανωμαλία παρουσίας, αισθητήρα ταχύτητας ή ρυθμού συναγερμών"
+      },
+      "summary": {
+        "en": "Detects dead occupancy sensors (0 occ/48 h vs. active peers), stuck every-occupancy alarming, ghost <1 s triggers, missing speed sensors, excessive modal speed, and peer-normalized high gamma alarm rates.",
+        "es": "Detecta sensores de ocupación inactivos (0 ocup./48 h frente a carriles activos), alarmas en casi cada ocupación, detecciones fantasma <1 s, velocidad ausente o excesiva y tasas altas de alarmas gamma.",
+        "fr": "Détecte les capteurs d'occupation inactifs (0 occ./48 h face aux voies actives), les alarmes sur chaque passage, les passages fantômes <1 s, l'absence de vitesse, les vitesses excessives et les taux élevés d'alarmes gamma.",
+        "el": "Εντοπίζει ανενεργούς αισθητήρες παρουσίας (0 διελεύσεις/48ωρο έναντι ενεργών λωρίδων), συναγερμούς σε κάθε διέλευση, ψευδείς διελεύσεις <1 δευτ., ελλείπουσα ή υπερβολική ταχύτητα και υψηλό ποσοστό συναγερμών γάμμα."
+      }
+    },
+    "DIAG-CAM-OPTICS-OCR": {
+      "ruleId": "oscar.builtin.camera.optics-rtsp-and-ocr",
+      "domain": "SENSORS",
+      "subsystemType": "CAMERA",
+      "defaultSeverity": "MAINTENANCE",
+      "title": {
+        "en": "Camera, Optics & OCR Degradation",
+        "es": "Degradación de cámara, óptica u OCR",
+        "fr": "Dégradation caméra, optique ou OCR",
+        "el": "Υποβάθμιση κάμερας, οπτικών ή OCR"
+      },
+      "summary": {
+        "en": "Detects RTSP disconnect churn, nighttime low-luminance IR degradation, declining OCR P50 confidence, and WebRelay control error bursts.",
+        "es": "Detecta desconexiones frecuentes de RTSP, degradación de iluminación nocturna IR, caída de confianza OCR P50 y ráfagas de errores de control WebRelay.",
+        "fr": "Détecte les déconnexions RTSP fréquentes, la baisse de luminance nocturne IR, la chute de confiance OCR P50 et les rafales d'erreurs WebRelay.",
+        "el": "Εντοπίζει συχνές αποσυνδέσεις RTSP, νυχτερινή υποβάθμιση φωτισμού IR, πτώση εμπιστοσύνης OCR P50 και ριπές σφαλμάτων WebRelay."
+      }
+    },
+    "DIAG-MOBILE-STAB-BATT": {
+      "ruleId": "oscar.builtin.mobile.stabilization-and-battery",
+      "domain": "SENSORS",
+      "subsystemType": "MOBILE",
+      "defaultSeverity": "ADVISORY",
+      "title": {
+        "en": "Mobile Detector Battery, Stabilization or Sync Issue",
+        "es": "Problema de batería, estabilización o sincronización en unidad móvil",
+        "fr": "Batterie, stabilisation ou synchronisation d'unité mobile",
+        "el": "Πρόβλημα μπαταρίας, σταθεροποίησης ή συγχρονισμού κινητής μονάδας"
+      },
+      "summary": {
+        "en": "Monitors RS-350 and Kromek D5 battery runtime decay, K-40 stabilization latency and lock losses, energy resolution (FWHM), RTC skew, and GPS fix loss.",
+        "es": "Supervisa pérdida de autonomía de batería en RS-350 y Kromek D5, latencia y pérdidas de enganche K-40, resolución energética (FWHM), desfase RTC y pérdida de señal GPS.",
+        "fr": "Surveille la perte d'autonomie batterie des RS-350 et Kromek D5, la latence et les pertes de verrouillage K-40, la résolution énergétique (FWHM), l'écart RTC et la perte GPS.",
+        "el": "Παρακολουθεί μείωση αυτονομίας μπαταρίας RS-350 και Kromek D5, καθυστέρηση και απώλειες κλειδώματος K-40, ενεργειακή διακριτικότητα (FWHM), απόκλιση RTC και απώλεια GPS."
+      }
+    },
+    "DIAG-NET-CORRELATED-DROP": {
+      "ruleId": "oscar.builtin.network.correlated-outage-and-uplink",
+      "domain": "NETWORK",
+      "subsystemType": "NETWORK",
+      "defaultSeverity": "MAINTENANCE",
+      "title": {
+        "en": "Shared Network or Multi-Lane Outage",
+        "es": "Fallo de red compartida o caída de múltiples carriles",
+        "fr": "Panne réseau partagée ou coupure multi-voies",
+        "el": "Βλάβη κοινού δικτύου ή ταυτόχρονη διακοπή λωρίδων"
+      },
+      "summary": {
+        "en": "Clusters ≥3 lanes dropping offline within ≤3 s and flags host NIC link downgrade/errors, NTP drift, Cargo UFF SMB stalls, and Zero-Trust tunnel churn.",
+        "es": "Agrupa caídas simultáneas de ≥3 carriles en ≤3 s y señala degradación o errores de NIC del servidor, deriva NTP, bloqueos SMB de Cargo UFF e inestabilidad del túnel Zero-Trust.",
+        "fr": "Regroupe les coupures simultanées de ≥3 voies en ≤3 s et signale les dégradations/erreurs NIC hôte, dérives NTP, lenteurs SMB Cargo UFF et coupures de tunnel Zero-Trust.",
+        "el": "Ομαδοποιεί ταυτόχρονες αποσυνδέσεις ≥3 λωρίδων εντός ≤3 δευτ. και επισημαίνει υποβάθμιση/σφάλματα NIC, ολίσθηση NTP, καθυστερήσεις SMB Cargo UFF και αποσυνδέσεις σήραγγας Zero-Trust."
+      }
+    },
+    "DIAG-HOST-STORAGE-THERMAL": {
+      "ruleId": "oscar.builtin.host.storage-thermal-and-tls",
+      "domain": "HOST",
+      "subsystemType": "STORAGE",
+      "defaultSeverity": "MAINTENANCE",
+      "title": {
+        "en": "Host Server Storage, Cooling, Backup or TLS Alert",
+        "es": "Alerta de almacenamiento, refrigeración, copias o TLS del servidor",
+        "fr": "Alerte stockage, refroidissement, sauvegarde ou TLS du serveur",
+        "el": "Ειδοποίηση αποθήκευσης, ψύξης, αντιγράφων ή TLS διακομιστή"
+      },
+      "summary": {
+        "en": "Evaluates NVMe/USB SSD SMART wear & media errors, CPU thermal throttling, projected days to 85% disk utilization, stale verified backups, and gateway TLS certificate expiration.",
+        "es": "Evalúa desgaste SMART y errores de medios NVMe/USB, estrangulamiento térmico de CPU, días proyectados al 85% de disco, copias verificadas desactualizadas y caducidad del certificado TLS.",
+        "fr": "Évalue l'usure SMART et erreurs média NVMe/USB, le bridage thermique CPU, les jours projetés avant 85 % de disque, les sauvegardes vérifiées anciennes et l'expiration du certificat TLS.",
+        "el": "Αξιολογεί φθορά SMART και σφάλματα μέσου NVMe/USB, θερμικό περιορισμό CPU, προβλεπόμενες ημέρες έως 85% δίσκου, παλαιά επαληθευμένα αντίγραφα και λήξη πιστοποιητικού TLS."
+      }
+    },
+    "DIAG-UPS-POWER-QUALITY": {
+      "ruleId": "oscar.builtin.ups.power-quality-and-runtime",
+      "domain": "HOST",
+      "subsystemType": "UPS",
+      "defaultSeverity": "MAINTENANCE",
+      "title": {
+        "en": "UPS Power Quality or Battery Health Alert",
+        "es": "Alerta de calidad eléctrica o batería del SAI (UPS)",
+        "fr": "Alerte qualité électrique ou batterie de l'onduleur (UPS)",
+        "el": "Ειδοποίηση ποιότητας ισχύος ή μπαταρίας UPS"
+      },
+      "summary": {
+        "en": "Evaluates UPS replace-battery flags, input voltage brownout bursts, repeated on-battery transfers, and 30-day full-charge runtime degradation.",
+        "es": "Evalúa avisos de reemplazo de batería del SAI, ráfagas de caídas de tensión, transferencias repetidas a batería y pérdida de autonomía en carga completa a 30 días.",
+        "fr": "Évalue les alertes de remplacement batterie onduleur, les chutes de tension répétées, les bascules sur batterie et la perte d'autonomie à pleine charge sur 30 jours.",
+        "el": "Αξιολογεί ενδείξεις αντικατάστασης μπαταρίας UPS, ριπές πτώσεων τάσης, επαναλαμβανόμενες μεταβάσεις σε μπαταρία και 30ήμερη μείωση αυτονομίας πλήρους φόρτισης."
+      }
+    },
+    "DIAG-CONFIG-OR-REBOOT": {
+      "ruleId": "oscar.builtin.controller.config-and-reboot",
+      "domain": "SENSORS",
+      "subsystemType": "GAMMA",
+      "defaultSeverity": "ADVISORY",
+      "title": {
+        "en": "Controller Configuration Change, Reboot or Clock Skew",
+        "es": "Cambio de configuración, reinicio o desfase horario del controlador",
+        "fr": "Changement de configuration, redémarrage ou dérive horloge contrôleur",
+        "el": "Αλλαγή ρυθμίσεων, επανεκκίνηση ή απόκλιση ρολογιού ελεγκτή"
+      },
+      "summary": {
+        "en": "Detects SG2 detector channel mask reductions, controller setup parameter edits, clock skew, and isolated mid-day power cycles while filtering simultaneous ≥3-lane site rollovers.",
+        "es": "Detecta reducciones en la máscara de canales SG2, cambios de parámetros del controlador, desfase horario y reinicios aislados durante el día filtrando cambios de jornada simultáneos en ≥3 carriles.",
+        "fr": "Détecte les réductions du masque de canaux SG2, les modifications de paramètres contrôleur, les décalages d'horloge et les redémarrages isolés en filtrant les bascules simultanées ≥3 voies.",
+        "el": "Εντοπίζει μειώσεις μάσκας καναλιών SG2, αλλαγές παραμέτρων ελεγκτή, απόκλιση ρολογιού και μεμονωμένες επανεκκινήσεις, φιλτράροντας ταυτόχρονες αλλαγές ημέρας σε ≥3 λωρίδες."
+      }
+    }
+  },
+  "severities": {
+    "OK": {
+      "en": "Nominal",
+      "es": "Normal",
+      "fr": "Nominal",
+      "el": "Φυσιολογικό"
+    },
+    "ADVISORY": {
+      "en": "Advisory",
+      "es": "Aviso",
+      "fr": "Avis",
+      "el": "Σύσταση"
+    },
+    "MAINTENANCE": {
+      "en": "Maintenance",
+      "es": "Mantenimiento",
+      "fr": "Maintenance",
+      "el": "Συντήρηση"
+    },
+    "CRITICAL": {
+      "en": "Critical",
+      "es": "Crítico",
+      "fr": "Critique",
+      "el": "Κρίσιμο"
+    }
+  },
+  "indicatorStates": {
+    "ACTIVE": {
+      "en": "Active",
+      "es": "Activo",
+      "fr": "Actif",
+      "el": "Ενεργό"
+    },
+    "DEFERRED_MAINTENANCE": {
+      "en": "Pending Maintenance (Hidden on Dashboard)",
+      "es": "Pendiente de mantenimiento (oculto en el Panel)",
+      "fr": "En attente de maintenance (masqué du Tableau de bord)",
+      "el": "Σε αναμονή συντήρησης (κρυφό στον Πίνακα ελέγχου)"
+    },
+    "SNOOZED": {
+      "en": "Snoozed",
+      "es": "Pospuesto",
+      "fr": "Reporté",
+      "el": "Σε αναβολή"
+    },
+    "DISMISSED_AT_BASELINE": {
+      "en": "Dismissed",
+      "es": "Descartado",
+      "fr": "Ignoré",
+      "el": "Απορρίφθηκε"
+    },
+    "RESOLVED": {
+      "en": "Resolved",
+      "es": "Resuelto",
+      "fr": "Résolu",
+      "el": "Επιλύθηκε"
+    }
+  },
+  "serviceCategories": {
+    "HARDWARE_REPLACE": {
+      "en": "Hardware Replacement",
+      "es": "Reemplazo de hardware",
+      "fr": "Remplacement matériel",
+      "el": "Αντικατάσταση υλικού"
+    },
+    "CALIBRATION": {
+      "en": "Calibration / Alignment",
+      "es": "Calibración / Alineación",
+      "fr": "Étalonnage / Alignement",
+      "el": "Βαθμονόμηση / Ευθυγράμμιση"
+    },
+    "CLEANING_ALIGNMENT": {
+      "en": "Cleaning / Sensor Alignment",
+      "es": "Limpieza / Alineación de sensores",
+      "fr": "Nettoyage / Alignement capteur",
+      "el": "Καθαρισμός / Ευθυγράμμιση αισθητήρα"
+    },
+    "NETWORK_FIX": {
+      "en": "Network / Switch Repair",
+      "es": "Reparación de red / conmutador",
+      "fr": "Intervention réseau / commutateur",
+      "el": "Επισκευή δικτύου / μεταγωγέα"
+    },
+    "FIRMWARE_UPDATE": {
+      "en": "Firmware / Software Update",
+      "es": "Actualización de firmware / software",
+      "fr": "Mise à jour firmware / logiciel",
+      "el": "Ενημέρωση υλικολογισμικού / λογισμικού"
+    },
+    "OTHER": {
+      "en": "Other Maintenance",
+      "es": "Otro mantenimiento",
+      "fr": "Autre maintenance",
+      "el": "Άλλη συντήρηση"
+    }
+  },
+  "resolutionActions": {
+    "RESOLVE": {
+      "en": "Resolved",
+      "es": "Resuelto",
+      "fr": "Résolu",
+      "el": "Επίλυση"
+    },
+    "DEFER_FOR_MAINTENANCE": {
+      "en": "Deferred to Maintenance",
+      "es": "Diferido a mantenimiento",
+      "fr": "Différé en maintenance",
+      "el": "Αναβολή για συντήρηση"
+    },
+    "SNOOZE_24H": {
+      "en": "Snoozed 24h",
+      "es": "Pospuesto 24 h",
+      "fr": "Reporté 24 h",
+      "el": "Αναβολή 24 ωρών"
+    },
+    "SNOOZE_7D": {
+      "en": "Snoozed 7d",
+      "es": "Pospuesto 7 d",
+      "fr": "Reporté 7 j",
+      "el": "Αναβολή 7 ημερών"
+    },
+    "SNOOZE_30D": {
+      "en": "Snoozed 30d",
+      "es": "Pospuesto 30 d",
+      "fr": "Reporté 30 j",
+      "el": "Αναβολή 30 ημερών"
+    },
+    "DISMISS_AT_BASELINE": {
+      "en": "Dismissed at Baseline",
+      "es": "Descartado en línea base",
+      "fr": "Ignoré au niveau actuel",
+      "el": "Απόρριψη στο επίπεδο βάσης"
+    },
+    "ANNOTATION_ONLY": {
+      "en": "Note Only",
+      "es": "Solo nota",
+      "fr": "Note seule",
+      "el": "Μόνο σημείωση"
+    }
+  }
+}
