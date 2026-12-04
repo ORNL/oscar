@@ -183,7 +183,7 @@ assert.equal(csvLines.length, 51, `Expected header + 50 lanes in oscar-50-lane-c
 
 // 7. Headless Chromium E2E navigation across OSCAR Viewer routes & SensorHub Admin
 const viewerRoutes = [
-    ['/', 'Lane Status'],
+    ['/', 'Unadjudicated Alarms'],
     ['/event-log', 'Events'],
     ['/health', 'Status of Health'],
     ['/report', 'Report Generator'],
@@ -237,9 +237,18 @@ try {
         const response = await page.goto(`https://oscar.local${route}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
         assert.ok(response && response.status() >= 200 && response.status() < 400, `Viewer route ${route} returned HTTP ${response?.status()}`);
         await page.getByRole('heading', { name: marker, exact: true }).first().waitFor({ timeout: 15000 });
+        if (route === '/') {
+            await page.getByTestId('collapsed-lane-exception-strip').first().waitFor({ state: 'visible', timeout: 15000 });
+        } else if (route === '/health') {
+            await page.getByTestId('health-posture-strip').first().waitFor({ state: 'visible', timeout: 15000 });
+        }
         const bodyText = await page.locator('body').innerText();
         assert.ok(!/application error|internal server error/i.test(bodyText), `Viewer route ${route} rendered an application error`);
     }
+    const diagRes = await context.request.get('https://oscar.local/sensorhub/oscar/diagnostics/subsystems');
+    assert.equal(diagRes.status(), 200, `Expected 200 from /sensorhub/oscar/diagnostics/subsystems, got ${diagRes.status()}`);
+    const diagJson = await diagRes.json();
+    assert.ok(Array.isArray(diagJson.indicators), 'Expected indicators array from /sensorhub/oscar/diagnostics/subsystems');
     const scopedRes = await page.goto('https://oscar.local/view/east-gate', { waitUntil: 'domcontentloaded', timeout: 30000 });
     assert.ok(scopedRes && scopedRes.status() >= 200 && scopedRes.status() < 400, `Workstation view redirect failed with HTTP ${scopedRes?.status()}`);
     assert.ok(page.url().includes('?view=east-gate'), `Expected workstation URL to canonicalize to ?view=east-gate, got ${page.url()}`);
