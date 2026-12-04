@@ -646,6 +646,89 @@ function Assert-ReleaseSignature {
     } finally { $ErrorActionPreference = $prev }
 }
 
+function Get-ValidatedReleaseZipVersion {
+    param(
+        [Parameter(Mandatory = $true)][string]$ZipPath
+    )
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $maxEntries = 100000
+    $maxEnvBytes = 65536
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        if ($zip.Entries.Count -eq 0 -or $zip.Entries.Count -gt $maxEntries) {
+            throw "Rejected release archive with invalid entry count ($($zip.Entries.Count))."
+        }
+
+        # Pass 1: strictly pre-validate EVERY archive entry before reading any payload.
+        $envCandidate = $null
+        foreach ($entry in $zip.Entries) {
+            $rawName = [string]$entry.FullName
+            if ([string]::IsNullOrEmpty($rawName) -or $rawName.IndexOf([char]0) -ge 0) {
+                throw 'Rejected archive entry with empty or NUL name.'
+            }
+            if ($rawName.StartsWith('/') -or $rawName.StartsWith('\') -or $rawName -match '^[A-Za-z]:') {
+                throw "Rejected absolute or drive-qualified path in release zip: $rawName"
+            }
+            $norm = $rawName -replace '\\', '/'
+            $segments = @($norm.Split('/', [StringSplitOptions]::RemoveEmptyEntries))
+            if ($segments.Count -eq 0) {
+                throw "Rejected empty path entry in release zip: $rawName"
+            }
+            foreach ($seg in $segments) {
+                if ($seg -eq '.' -or $seg -eq '..' -or $seg -match '^[A-Za-z]:') {
+                    throw "Rejected Zip-Slip path traversal entry in release zip: $rawName"
+                }
+            }
+            $unixMode = (([int]$entry.ExternalAttributes) -shr 16) -band 0xFFFF
+            $unixType = $unixMode -band 0xF000
+            if ($unixType -ne 0 -and $unixType -ne 0x8000 -and $unixType -ne 0x4000) {
+                throw "Rejected symbolic link or special file entry in release zip: $rawName"
+            }
+            if ($null -eq $envCandidate -and (-not $norm.EndsWith('/')) -and ([int64]$entry.Length -lt $maxEnvBytes)) {
+                if (($segments.Count -eq 1 -and $segments[0] -ceq '.env.example') -or
+                    ($segments.Count -eq 2 -and $segments[1] -ceq '.env.example')) {
+                    $envCandidate = $entry
+                }
+            }
+        }
+
+        if ($null -eq $envCandidate) {
+            throw "Release archive is missing a valid .env.example entry: $ZipPath"
+        }
+
+        $bufSize = $maxEnvBytes + 1
+        $inStream = $envCandidate.Open()
+        try {
+            $buf = New-Object byte[] $bufSize
+            $total = 0
+            while ($total -lt $buf.Length) {
+                $read = $inStream.Read($buf, $total, $buf.Length - $total)
+                if ($read -le 0) { break }
+                $total += $read
+            }
+            if ($total -ge $maxEnvBytes) {
+                throw "Rejected oversized .env.example entry in release archive: $ZipPath"
+            }
+            $content = ([System.Text.Encoding]::UTF8.GetString($buf, 0, $total)).TrimStart([char]0xFEFF)
+        } finally {
+            $inStream.Dispose()
+        }
+
+        foreach ($line in ($content -split "`r?`n")) {
+            if ($line -match '^\s*OSCAR_VERSION=(.*)$') {
+                $ver = $Matches[1].Trim()
+                if ($ver.Length -gt 0) {
+                    Assert-SemVer40 $ver
+                    return $ver
+                }
+            }
+        }
+        throw "Release archive .env.example is missing a valid OSCAR_VERSION entry: $ZipPath"
+    } finally {
+        $zip.Dispose()
+    }
+}
+
 function Expand-ValidatedReleaseZip {
     param(
         [Parameter(Mandatory = $true)][string]$ZipPath,
@@ -795,20 +878,22 @@ function Invoke-SystemUpgrade {
         [string]$TargetChannel = ''
     )
     Assert-Administrator
-    if (-not (Test-Path -LiteralPath (Join-Path $ScriptRoot '.env'))) {
-        throw 'Current OSCAR directory is not initialized (.env not found).'
-    }
-    if ((Get-AvailableDiskGib) -lt $MinFreeDiskGib) {
-        throw "Insufficient free disk space ($(Get-AvailableDiskGib) GiB available; >= $MinFreeDiskGib GiB required)."
-    }
-
-    $workTmp = Join-Path $env:TEMP "oscar-update-$([Guid]::NewGuid().ToString('N'))"
-    New-Item -ItemType Directory -Path $workTmp -Force | Out-Null
-    Protect-OscarSecretPath -Path $workTmp -DockerUsersAccess 'None'
+    $workTmp = $null
     $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $dlUrl = ''
 
     try {
+        if (-not (Test-Path -LiteralPath (Join-Path $ScriptRoot '.env'))) {
+            throw 'Current OSCAR directory is not initialized (.env not found).'
+        }
+        if ((Get-AvailableDiskGib) -lt $MinFreeDiskGib) {
+            throw "Insufficient free disk space ($(Get-AvailableDiskGib) GiB available; >= $MinFreeDiskGib GiB required)."
+        }
+
+        $workTmp = Join-Path $env:TEMP "oscar-update-$([Guid]::NewGuid().ToString('N'))"
+        New-Item -ItemType Directory -Path $workTmp -Force | Out-Null
+        Protect-OscarSecretPath -Path $workTmp -DockerUsersAccess 'None'
+
         if (-not $ZipSource) {
             Write-BridgeStatusJson -State 'RUNNING' -Stage 'CHECKING' -Pct 10 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message 'Checking GitHub Releases (no login required)...'
             Assert-AllowedGitHubOrigin
@@ -847,9 +932,7 @@ function Invoke-SystemUpgrade {
                 }
             }
             if (-not $TargetVer) {
-                if ([System.IO.Path]::GetFileName($ZipSource) -match '^oscar-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)') {
-                    $TargetVer = $Matches[1]
-                }
+                $TargetVer = Get-ValidatedReleaseZipVersion -ZipPath $ZipSource
             }
             Assert-SemVer40 $TargetVer
         }
@@ -968,7 +1051,9 @@ function Invoke-SystemUpgrade {
         }
         throw
     } finally {
-        Remove-Item -LiteralPath $workTmp -Recurse -Force -ErrorAction SilentlyContinue
+        if ($workTmp) {
+            Remove-Item -LiteralPath $workTmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -1018,23 +1103,47 @@ function Invoke-PollBridge {
         }
         return
     }
-    $req = $raw | ConvertFrom-Json
-    $reqId = [string]$req.requestId
-    $reqAction = [string]$req.action
-    $targetVer = [string]$req.targetVersion
-    $expectedSha = [string]$req.expectedSha256
-    $backupFirst = [bool]$req.createBackupFirst
+    $reqId = ''
+    $reqAction = 'poll-bridge'
+    $targetVer = ''
+    $jsonValidated = $false
+    $statusWritten = $false
 
     try {
+        $trimmedRaw = $raw.TrimStart([char]0xFEFF).TrimStart()
+        $req = $trimmedRaw | ConvertFrom-Json
+        if (-not $trimmedRaw.StartsWith('{') -or $null -eq $req -or -not ($req -is [System.Management.Automation.PSCustomObject])) {
+            $statusWritten = $true
+            Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer '' -ReqId '' -JobAction 'poll-bridge' -Message 'Rejected malformed JSON update request.'
+            throw 'Rejected malformed JSON update request.'
+        }
+
+        $reqIdProp = $req.PSObject.Properties['requestId']
+        $reqActionProp = $req.PSObject.Properties['action']
+        $targetVerProp = $req.PSObject.Properties['targetVersion']
+        $expectedShaProp = $req.PSObject.Properties['expectedSha256']
+        $backupFirstProp = $req.PSObject.Properties['createBackupFirst']
+
+        $reqId = if ($null -ne $reqIdProp -and $null -ne $reqIdProp.Value -and ($reqIdProp.Value -is [string] -or $reqIdProp.Value -is [ValueType])) { ([string]$reqIdProp.Value) -replace '[\r\n]', '' } else { '' }
+        $reqAction = if ($null -ne $reqActionProp -and $null -ne $reqActionProp.Value -and ($reqActionProp.Value -is [string] -or $reqActionProp.Value -is [ValueType])) { ([string]$reqActionProp.Value) -replace '[\r\n]', '' } else { '' }
+        $targetVer = if ($null -ne $targetVerProp -and $null -ne $targetVerProp.Value -and ($targetVerProp.Value -is [string] -or $targetVerProp.Value -is [ValueType])) { ([string]$targetVerProp.Value) -replace '[\r\n]', '' } else { '' }
+        $expectedSha = if ($null -ne $expectedShaProp -and $null -ne $expectedShaProp.Value -and ($expectedShaProp.Value -is [string] -or $expectedShaProp.Value -is [ValueType])) { ([string]$expectedShaProp.Value) -replace '[\r\n]', '' } else { '' }
+        $backupFirst = ($null -ne $backupFirstProp -and ($backupFirstProp.Value -is [bool]) -and $backupFirstProp.Value)
+        $jsonValidated = $true
+
         if ($reqAction -eq 'upgrade-github') {
+            $statusWritten = $true
             Invoke-SystemUpgrade -TargetVer $targetVer -ExpectedSha $expectedSha -CreateBackupFirst $backupFirst -ReqId $reqId -JobAction $reqAction
         } elseif ($reqAction -eq 'upgrade-staged') {
-            $rawBundleName = if ($null -ne $req.PSObject.Properties['bundleFileName']) { [string]$req.bundleFileName } else { '' }
+            $bundleProp = $req.PSObject.Properties['bundleFileName']
+            $rawBundleName = if ($null -ne $bundleProp -and $null -ne $bundleProp.Value -and ($bundleProp.Value -is [string] -or $bundleProp.Value -is [ValueType])) { ([string]$bundleProp.Value) -replace '[\r\n]', '' } else { '' }
             if ([string]::IsNullOrWhiteSpace($rawBundleName) -or ($rawBundleName -cnotmatch '^oscar-[0-9A-Za-z._-]+\.zip$') -or $rawBundleName.Contains('..')) {
+                $statusWritten = $true
                 Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $reqAction -Message 'Rejected invalid staged bundle filename.'
                 throw "Rejected invalid staged bundle filename: $rawBundleName"
             }
             if (-not (Test-ValidSha256Hex $expectedSha)) {
+                $statusWritten = $true
                 Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $reqAction -Message 'Staged update rejected: a valid 64-character SHA-256 expectedSha256 is required.'
                 throw 'Staged update rejected: a valid 64-character hexadecimal expectedSha256 is required.'
             }
@@ -1061,16 +1170,28 @@ done
                     -v oscar_oscar_state:/var/lib/oscar:ro -v "${stagedTmpDir}:/hosttmp" `
                     --entrypoint sh "oscar:$ver" -c $copyScript -- $bundleLeaf
                 if ($LASTEXITCODE -ne 0 -or (-not (Test-Path -LiteralPath $tmpStaged))) {
+                    $statusWritten = $true
                     Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $reqAction -Message "Staged bundle not found: $bundleLeaf"
                     throw "Staged bundle not found: $bundleLeaf"
                 }
                 Protect-OscarSecretPath -Path $stagedTmpDir -DockerUsersAccess 'RX'
+                $statusWritten = $true
                 Invoke-SystemUpgrade -TargetVer $targetVer -ZipSource $tmpStaged -ExpectedSha $expectedSha -CreateBackupFirst $backupFirst -ReqId $reqId -JobAction $reqAction
             } finally {
                 Remove-Item -LiteralPath $stagedTmpDir -Recurse -Force -ErrorAction SilentlyContinue
             }
+        } else {
+            $statusWritten = $true
+            $effectiveAction = if ([string]::IsNullOrWhiteSpace($reqAction)) { 'poll-bridge' } else { $reqAction }
+            Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $effectiveAction -Message 'Rejected malformed or unsupported JSON update request.'
+            throw "Rejected malformed or unsupported JSON update request (action='$reqAction')."
         }
     } catch {
+        if (-not $statusWritten) {
+            $effectiveAction = if ([string]::IsNullOrWhiteSpace($reqAction)) { 'poll-bridge' } else { $reqAction }
+            $failMsg = if (-not $jsonValidated) { 'Rejected malformed JSON update request.' } else { $_.Exception.Message }
+            Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $effectiveAction -Message $failMsg
+        }
         Write-Warning "Poll-bridge job $reqId ended with failure: $($_.Exception.Message)"
     }
 }

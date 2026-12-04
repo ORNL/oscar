@@ -523,6 +523,102 @@ class OscarRpmProxyTestSuite(unittest.IsolatedAsyncioTestCase):
                 srv.close()
                 await srv.wait_closed()
 
+    async def test_tcp_proxy_shared_idle_timeout(self) -> None:
+        upstream_port = _free_port()
+        proxy_port = _free_port()
+        stop_sending = asyncio.Event()
+        upstream_writers: list[asyncio.StreamWriter] = []
+
+        async def upstream_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            upstream_writers.append(writer)
+            try:
+                seq = 0
+                while not stop_sending.is_set():
+                    seq += 1
+                    writer.write(f"GB,0200,0200,0200,{seq:04d}\r\n".encode("ascii"))
+                    await writer.drain()
+                    try:
+                        await asyncio.wait_for(stop_sending.wait(), timeout=0.12)
+                    except TimeoutError:
+                        pass
+                # Remain open and silent so the shared idle timeout must fire.
+                while await reader.read(1024):
+                    pass
+            except Exception:
+                pass
+            finally:
+                writer.close()
+
+        upstream_server = await asyncio.start_server(upstream_handler, "127.0.0.1", upstream_port)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = pathlib.Path(tmp) / "tcp-idle.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "services": [
+                            {
+                                "name": "tcp-idle-lane",
+                                "kind": "tcp",
+                                "listen": [f"127.0.0.1:{proxy_port}"],
+                                "upstream": {"address": f"127.0.0.1:{upstream_port}"},
+                                "idle_timeout_seconds": 0.4,
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            app_cfg = load_config(cfg_path)
+
+        registry = Registry()
+        stats = registry.register(app_cfg.services[0])
+        svc = create_service(app_cfg.services[0], stats)
+        await svc.start()
+        try:
+            client_r, client_w = await asyncio.open_connection("127.0.0.1", proxy_port)
+            try:
+                # (a) Listen-only client (never writes) must remain connected well past
+                # idle_timeout_seconds (0.4 s) while upstream continues sending every 0.12 s.
+                t_start = time.monotonic()
+                received: list[bytes] = []
+                while time.monotonic() - t_start < 0.85:
+                    line = await asyncio.wait_for(client_r.readline(), timeout=0.6)
+                    self.assertTrue(
+                        line.startswith(b"GB,0200,0200,0200,"),
+                        f"Listen-only client disconnected prematurely after {time.monotonic() - t_start:.2f}s (line={line!r})",
+                    )
+                    received.append(line)
+                self.assertGreaterEqual(len(received), 6)
+                self.assertEqual(stats.idle_timeouts, 0)
+                self.assertEqual(stats.active_clients, 1)
+
+                # (b) Once both upstream and downstream go silent, the proxy must close the
+                # connection cleanly after idle_timeout_seconds (~0.4 s).
+                stop_sending.set()
+                t_silent = time.monotonic()
+                while True:
+                    chunk = await asyncio.wait_for(client_r.read(1024), timeout=2.0)
+                    if chunk == b"":
+                        break
+                silent_elapsed = time.monotonic() - t_silent
+                self.assertGreaterEqual(silent_elapsed, 0.3)
+                self.assertLess(silent_elapsed, 1.5)
+                deadline = time.monotonic() + 1.0
+                while stats.active_clients != 0 and time.monotonic() < deadline:
+                    await asyncio.sleep(0.02)
+                self.assertGreaterEqual(stats.idle_timeouts, 1)
+                self.assertEqual(stats.active_clients, 0)
+            finally:
+                client_w.close()
+        finally:
+            stop_sending.set()
+            await svc.stop()
+            for w in upstream_writers:
+                w.close()
+            upstream_server.close()
+            await upstream_server.wait_closed()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

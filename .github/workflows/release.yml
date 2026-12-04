@@ -191,6 +191,10 @@ jobs:
         shell: powershell
         run: .\tools\test-storage-powershell.ps1
 
+      - name: Gate USB backup and restore scripts on Windows PowerShell 5.1
+        shell: powershell
+        run: .\tools\test-usb-backup-powershell.ps1
+
   postgres-restore-timeline:
     name: PostgreSQL restore timeline and WAL proof
     needs: validate

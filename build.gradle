@@ -76,12 +76,6 @@ distributions{
                 from 'dist/config/standard'
                 exclude 'osh-keystore.p12'
             }
-            into("osh-node-oscar/trusted_certificates") {
-                from 'scripts/trusted_certificates'
-            }
-            into("osh-node-oscar/rules") {
-                from 'dist/rules'
-            }
             into("osh-node-oscar/models/ocr") {
                 from 'dist/models/ocr'
             }

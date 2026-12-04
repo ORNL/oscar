@@ -268,8 +268,11 @@ try {
     Assert-True ($oscarService.Contains('- /tmp:rw,noexec,nosuid,nodev')) 'Compose does not keep OSCAR /tmp noexec.'
     Assert-True ($oscarService.Contains("- $nativeTmpfs")) 'Compose is missing the bounded owner-only executable native tmpfs.'
     Assert-True (([Text.RegularExpressions.Regex]::Matches($compose, [Text.RegularExpressions.Regex]::Escape($nativeTmpfs))).Count -eq 1) 'The executable native tmpfs must be scoped to OSCAR only.'
-    Assert-True ($oscarService.Contains('test -f /tmp/oscar-ready && curl --silent --show-error')) `
-        'Compose health does not require application readiness before HTTP availability.'
+    Assert-True ($oscarService.Contains('test -f /tmp/oscar-ready && curl --silent --show-error --fail --output /dev/null http://127.0.0.1:8282/login')) `
+        'Compose health must require application readiness and fail on HTTP errors against /login.'
+    $sandboxCompose = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\compose.sandbox.yaml'))
+    Assert-True ($sandboxCompose.Contains('test -f /tmp/oscar-ready && curl --silent --show-error --fail --output /dev/null http://127.0.0.1:8282/login')) `
+        'Sandbox compose health must require application readiness and fail on HTTP errors against /login.'
     foreach ($g1Flag in @(
         '-XX:+UseCompactObjectHeaders',
         '-XX:G1PeriodicGCInterval=300000',
@@ -2065,6 +2068,146 @@ public static class OscarLongPathTestHelper {
             $symRejected = $false
             try { Expand-ValidatedReleaseZip -ZipPath $symZip -DestinationDir $symOut | Out-Null } catch { $symRejected = $_.Exception.Message.Contains('symbolic link') }
             Assert-True $symRejected 'Expand-ValidatedReleaseZip must reject POSIX symlink entries (0xA000).'
+
+            # ORNL/oscar#139: Verify Get-ValidatedReleaseZipVersion derives version from
+            # .env.example inside validated ZIPs (not filename regex scraping).
+            $prereleaseZip = Join-Path $zipTestRoot 'oscar-4.1.0-rc.1.zip'
+            $za = [System.IO.Compression.ZipFile]::Open($prereleaseZip, [System.IO.Compression.ZipArchiveMode]::Create)
+            try {
+                $e = $za.CreateEntry('oscar-4.1.0-rc.1/.env.example')
+                $e.ExternalAttributes = [int](-2119958528)
+                $sw = New-Object System.IO.StreamWriter($e.Open())
+                try { $sw.Write("OSCAR_VERSION=4.1.0-rc.1`nOSCAR_HTTPS_PORT=443`n") } finally { $sw.Dispose() }
+            } finally { $za.Dispose() }
+            Assert-True ((Get-ValidatedReleaseZipVersion -ZipPath $prereleaseZip) -ceq '4.1.0-rc.1') `
+                'Get-ValidatedReleaseZipVersion failed to extract 4.1.0-rc.1 from oscar-4.1.0-rc.1.zip.'
+
+            $offlineZip = Join-Path $zipTestRoot 'oscar-4.0.2-windows-x86_64-offline-full.zip'
+            $za = [System.IO.Compression.ZipFile]::Open($offlineZip, [System.IO.Compression.ZipArchiveMode]::Create)
+            try {
+                $e = $za.CreateEntry('oscar-4.0.2/.env.example')
+                $e.ExternalAttributes = [int](-2119958528)
+                $sw = New-Object System.IO.StreamWriter($e.Open())
+                try { $sw.Write("OSCAR_VERSION=4.0.2`r`n") } finally { $sw.Dispose() }
+            } finally { $za.Dispose() }
+            Assert-True ((Get-ValidatedReleaseZipVersion -ZipPath $offlineZip) -ceq '4.0.2') `
+                'Get-ValidatedReleaseZipVersion failed to extract 4.0.2 from offline-full zip filename.'
+
+            $rootEnvZip = Join-Path $zipTestRoot 'root-env-bundle.zip'
+            $za = [System.IO.Compression.ZipFile]::Open($rootEnvZip, [System.IO.Compression.ZipArchiveMode]::Create)
+            try {
+                $e = $za.CreateEntry('.env.example')
+                $sw = New-Object System.IO.StreamWriter($e.Open())
+                try { $sw.Write("OSCAR_VERSION=4.2.0`n") } finally { $sw.Dispose() }
+            } finally { $za.Dispose() }
+            Assert-True ((Get-ValidatedReleaseZipVersion -ZipPath $rootEnvZip) -ceq '4.2.0') `
+                'Get-ValidatedReleaseZipVersion failed on root-level .env.example.'
+
+            $missingEnvRejected = $false
+            try { Get-ValidatedReleaseZipVersion -ZipPath $validZip | Out-Null } catch { $missingEnvRejected = $_.Exception.Message.Contains('.env.example') }
+            Assert-True $missingEnvRejected 'Get-ValidatedReleaseZipVersion must reject zips missing .env.example.'
+
+            $pre40Zip = Join-Path $zipTestRoot 'oscar-3.12.2.zip'
+            $za = [System.IO.Compression.ZipFile]::Open($pre40Zip, [System.IO.Compression.ZipArchiveMode]::Create)
+            try {
+                $e = $za.CreateEntry('oscar-3.12.2/.env.example')
+                $sw = New-Object System.IO.StreamWriter($e.Open())
+                try { $sw.Write("OSCAR_VERSION=3.12.2`n") } finally { $sw.Dispose() }
+            } finally { $za.Dispose() }
+            $pre40ZipRejected = $false
+            try { Get-ValidatedReleaseZipVersion -ZipPath $pre40Zip | Out-Null } catch { $pre40ZipRejected = $_.Exception.Message.Contains('requires OSCAR 4.0.0 or newer') }
+            Assert-True $pre40ZipRejected 'Get-ValidatedReleaseZipVersion must reject pre-4.0 OSCAR_VERSION.'
+
+            $zipSlipVerZip = Join-Path $zipTestRoot 'zipslip-ver.zip'
+            $za = [System.IO.Compression.ZipFile]::Open($zipSlipVerZip, [System.IO.Compression.ZipArchiveMode]::Create)
+            try {
+                $e1 = $za.CreateEntry('oscar-4.1.0/.env.example')
+                $sw1 = New-Object System.IO.StreamWriter($e1.Open())
+                try { $sw1.Write("OSCAR_VERSION=4.1.0`n") } finally { $sw1.Dispose() }
+                $e2 = $za.CreateEntry('../evil.txt')
+                $sw2 = New-Object System.IO.StreamWriter($e2.Open())
+                try { $sw2.Write('x') } finally { $sw2.Dispose() }
+            } finally { $za.Dispose() }
+            $slipVerRejected = $false
+            try { Get-ValidatedReleaseZipVersion -ZipPath $zipSlipVerZip | Out-Null } catch { $slipVerRejected = $_.Exception.Message.Contains('Zip-Slip') }
+            Assert-True $slipVerRejected 'Get-ValidatedReleaseZipVersion must reject Zip-Slip entries before reading .env.example.'
+
+            # ORNL/oscar#139: Verify Invoke-PollBridge handles malformed JSON and missing
+            # properties under Set-StrictMode -Version 2.0 by always writing FAILED status.
+            $script:mockBridgeRaw = ''
+            $script:mockBridgeStatuses = New-Object System.Collections.ArrayList
+            $script:mockUpgradeCalls = New-Object System.Collections.ArrayList
+            function Assert-Administrator { }
+            function Invoke-UpdateControlSh {
+                param([string]$ShCmd, [string]$StdinText = '')
+                if ($ShCmd -like '*request.json*') { return $script:mockBridgeRaw }
+                return 'yes'
+            }
+            function Write-BridgeStatusJson {
+                param(
+                    [string]$State,
+                    [string]$Stage = '',
+                    [int]$Pct = 0,
+                    [string]$TargetVer = '',
+                    [string]$ReqId = '',
+                    [string]$JobAction = '',
+                    [string]$Message = ''
+                )
+                [void]$script:mockBridgeStatuses.Add([pscustomobject]@{
+                    State = $State; Stage = $Stage; TargetVer = $TargetVer; ReqId = $ReqId; JobAction = $JobAction; Message = $Message
+                })
+            }
+            function Invoke-SystemUpgrade {
+                param(
+                    [string]$TargetVer = '',
+                    [string]$ZipSource = '',
+                    [string]$ExpectedSha = '',
+                    [bool]$CreateBackupFirst = $false,
+                    [string]$ReqId = 'cli',
+                    [string]$JobAction = 'upgrade',
+                    [string]$TargetChannel = ''
+                )
+                [void]$script:mockUpgradeCalls.Add([pscustomobject]@{
+                    TargetVer = $TargetVer; ExpectedSha = $ExpectedSha; CreateBackupFirst = $CreateBackupFirst; ReqId = $ReqId; JobAction = $JobAction
+                })
+            }
+
+            $prevWarnPref = $WarningPreference
+            $WarningPreference = 'SilentlyContinue'
+            try {
+                $script:mockBridgeStatuses.Clear()
+                $script:mockBridgeRaw = '{broken json'
+                Invoke-PollBridge
+                Assert-True ($script:mockBridgeStatuses.Count -eq 1 -and $script:mockBridgeStatuses[0].State -ceq 'FAILED' -and $script:mockBridgeStatuses[0].Message.Contains('malformed JSON')) `
+                    'Invoke-PollBridge must write FAILED status on invalid JSON.'
+
+                $script:mockBridgeStatuses.Clear()
+                $script:mockBridgeRaw = '["not-an-object"]'
+                Invoke-PollBridge
+                Assert-True ($script:mockBridgeStatuses.Count -eq 1 -and $script:mockBridgeStatuses[0].State -ceq 'FAILED') `
+                    'Invoke-PollBridge must write FAILED status on non-object JSON.'
+
+                $script:mockBridgeStatuses.Clear()
+                $script:mockBridgeRaw = '{"requestId":"req-no-action"}'
+                Invoke-PollBridge
+                Assert-True ($script:mockBridgeStatuses.Count -eq 1 -and $script:mockBridgeStatuses[0].State -ceq 'FAILED') `
+                    'Invoke-PollBridge must write FAILED status when action is missing.'
+
+                $script:mockBridgeStatuses.Clear()
+                $script:mockUpgradeCalls.Clear()
+                $script:mockBridgeRaw = '{"requestId":"req-omit-backup","action":"upgrade-github","targetVersion":"4.1.0"}'
+                Invoke-PollBridge
+                Assert-True ($script:mockUpgradeCalls.Count -eq 1 -and $script:mockUpgradeCalls[0].CreateBackupFirst -eq $false -and $script:mockUpgradeCalls[0].ExpectedSha -ceq '') `
+                    'Invoke-PollBridge must handle omitted optional fields (createBackupFirst/expectedSha256) cleanly under StrictMode.'
+
+                $script:mockBridgeStatuses.Clear()
+                $script:mockBridgeRaw = '{"requestId":"req-staged-missing","action":"upgrade-staged","targetVersion":"4.1.0"}'
+                Invoke-PollBridge
+                Assert-True ($script:mockBridgeStatuses.Count -eq 1 -and $script:mockBridgeStatuses[0].State -ceq 'FAILED' -and $script:mockBridgeStatuses[0].Message.Contains('staged bundle filename')) `
+                    'Invoke-PollBridge must write FAILED status when staged bundleFileName is omitted.'
+            } finally {
+                $WarningPreference = $prevWarnPref
+            }
         } finally {
             Remove-Item Env:OSCAR_UPDATE_TEST_MODE -ErrorAction SilentlyContinue
         }
@@ -2812,6 +2955,39 @@ exit 0
             $env:OSCAR_HOST_HEALTH_SKIP_TASK = $prevSkip
             $env:OSCAR_HOST_HEALTH_USB_BACKUP_CONFIG = $prevUsb
             $env:OSCAR_HOST_HEALTH_DISK_PATH = $prevDisk
+        }
+    }
+
+    # Regression checks for ORNL/oscar#135 (separated EXIT/signal traps in oscar-storage.ps1)
+    # and ORNL/oscar#140 (oscar-sandbox.ps1 PS 5.1 CRLF sentinel & stdin SandboxAuthConfigSeeder)
+    Assert-True (-not $storageSource.Contains("trap 'rm -f -- `"`$secret_archive`"' EXIT HUP INT TERM")) `
+        'oscar-storage.ps1 Confirm-BackupArchiveMembers still combines EXIT HUP INT TERM in one trap.'
+    Assert-True ($storageSource.Contains("trap 'rm -f -- `"`$secret_archive`"' EXIT") -and
+        $storageSource.Contains("trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM")) `
+        'oscar-storage.ps1 Confirm-BackupArchiveMembers must separate EXIT from HUP/INT/TERM traps.'
+
+    $sandboxSource = [IO.File]::ReadAllText($sandboxScript)
+    Assert-True ($sandboxSource.Contains('function ConvertTo-ShellStdin') -and
+        $sandboxSource.Contains('$OutputEncoding = $Utf8NoBom') -and
+        $sandboxSource.Contains('(ConvertTo-ShellStdin $StdinScript)')) `
+        'oscar-sandbox.ps1 Invoke-DockerSafe must normalize stdin with UTF-8 no-BOM and ConvertTo-ShellStdin.'
+    Assert-True ((-not $sandboxSource.Contains('java -classpath "/opt/oscar/lib/*"')) -and
+        $sandboxSource.Contains("java -classpath '/opt/oscar/lib/*' com.botts.impl.service.oscar.sandbox.SandboxAuthConfigSeeder extract") -and
+        $sandboxSource.Contains('-StdinScript $seedStdin')) `
+        'oscar-sandbox.ps1 must invoke SandboxAuthConfigSeeder extract via -StdinScript rather than -c argv.'
+    & {
+        $env:OSCAR_SANDBOX_TEST_MODE = '1'
+        try {
+            . $sandboxScript -Action help
+            $normalized = ConvertTo-ShellStdin "if [ -f /prod/config.json ]; then`r`n  echo ok`r`nfi`r`n"
+            Assert-True (-not $normalized.Contains("`r")) 'oscar-sandbox.ps1 ConvertTo-ShellStdin left CR in output.'
+            Assert-True ($normalized.EndsWith("`n# oscar-powershell-stdin-terminator")) `
+                'oscar-sandbox.ps1 ConvertTo-ShellStdin must append the trailing shell-comment terminator.'
+            $nulRejected = $false
+            try { ConvertTo-ShellStdin ("echo a" + [char]0 + "b") | Out-Null } catch { $nulRejected = $true }
+            Assert-True $nulRejected 'oscar-sandbox.ps1 ConvertTo-ShellStdin must reject NUL bytes.'
+        } finally {
+            Remove-Item Env:OSCAR_SANDBOX_TEST_MODE -ErrorAction SilentlyContinue
         }
     }
 
