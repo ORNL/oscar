@@ -2,7 +2,7 @@
 
 The OSCAR 4.1.0 Status of Health page gives operators one current-status row for every lane visible in the current Viewer scope. Open it with the **Status of Health** navigation item — identified by the **heart-pulse monitor icon** in the left navigation rail (or click **Highlight Status of Health Icon** inside **Guided Walkthrough** / **Help (`?`)** to spotlight it on screen).
 
-> **Companion Video Guide:** Watch [Module 15 — Monitor Status of Health & Georeferenced Site Map (`15-status-of-health-and-site-map.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/15-status-of-health-and-site-map.mp4) ([WebVTT captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/15-status-of-health-and-site-map.vtt)) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md#15-status-of-health-and-site-map).
+> **Companion Video Guides:** Watch [Module 15 — Monitor Status of Health & Georeferenced Site Map (`15-status-of-health-and-site-map.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/15-status-of-health-and-site-map.mp4) and [Module 37 — Triage Predictive Subsystem Health, Fleet Matrix & Host Telemetry (`37-predictive-subsystem-health.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/37-predictive-subsystem-health.mp4) ([WebVTT captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/37-predictive-subsystem-health.vtt)) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md#37-predictive-subsystem-health).
 
 ## Lane scope
 

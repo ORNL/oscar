@@ -16,7 +16,7 @@ federation hub VMs), review *Recommended hardware and capacity sizing* in
 | **2. Supported Alternative** | **Existing Ubuntu Server or Ubuntu Desktop 24.04 / 26.04 LTS Host** (`oscar.sh`) | Deploying onto an already-provisioned Ubuntu Server or Desktop host (`prepare-host` + `init`). |
 | **3. Supported Alternative** | **Windows 11 x86-64 + Docker Desktop / WSL 2** (`oscar.bat`) | Windows-standardized sites, single all-in-one Windows workstations, or evaluation laptops (`1–8` lanes with OCR; bare-metal Ubuntu strongly recommended for `9–50` lanes). |
 
-> **Companion Video Guides:** Watch [Module 31 — Build an Air-Gapped Ubuntu Bare-Metal Autoinstall USB (`31-bare-metal-autoinstall-usb-creator.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/31-bare-metal-autoinstall-usb-creator.mp4) and [Module 01 — Initialize OSCAR Deployment, Admin Credentials & TLS (`01-deployment-init-and-credentials.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/01-deployment-init-and-credentials.mp4), or browse all 36 captioned workflow guides (`en`, `es`, `fr`, `el`) in [`docs/VIDEO_GUIDES.md`](https://github.com/ORNL/oscar/blob/main/docs/VIDEO_GUIDES.md).
+> **Companion Video Guides:** Watch [Module 31 — Build an Air-Gapped Ubuntu Bare-Metal Autoinstall USB (`31-bare-metal-autoinstall-usb-creator.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/31-bare-metal-autoinstall-usb-creator.mp4) and [Module 01 — Initialize OSCAR Deployment, Admin Credentials & TLS (`01-deployment-init-and-credentials.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/01-deployment-init-and-credentials.mp4), or browse all 37 captioned workflow guides (`en`, `es`, `fr`, `el`) in [`docs/VIDEO_GUIDES.md`](https://github.com/ORNL/oscar/blob/main/docs/VIDEO_GUIDES.md).
 >
 > **Try Everything Safely First (`oscar-sandbox`):** After initialization, click **Guided Walkthrough** (*graduation-cap icon*) or **Help (`?`)** to highlight console icons or launch the isolated **Hands-On Training Sandbox** on `:8444` (`sudo bash oscar.sh sandbox start` / `.\oscar.bat sandbox start`) with zero writes to production PostgreSQL or Parquet archives, then wipe all practice data with `sandbox stop`. See [`TRAINING_SANDBOX_GUIDE.md`](../../docs/TRAINING_SANDBOX_GUIDE.md).
 >
@@ -118,7 +118,7 @@ Every page and global tool in OSCAR Viewer pairs its text title with a consisten
 | **Runtime Extensions** | `/extensions` | **Puzzle-piece icon** | Hot-swappable OCR rules/models, `.pmtiles` maps, isotope libraries, CAs, policy packs, EML & Cargo UFF |
 | **Servers & Nodes** | `/servers` | **Cloud icon** | Local and federated remote OSCAR nodes (`oscar_fed_...` bearer or same-origin session) |
 | **Guided Walkthrough** | Top bar | **Graduation-cap icon** | Anytime read-only live refresher (`:443`) and 1-click `:8444` Practice Sandbox launcher |
-| **Help (`?`)** | Top bar | **Circled question-mark icon** | 4-language operator quick guide, What's New, glossary, 36 captioned videos, icon spotlights & Support Bundle export |
+| **Help (`?`)** | Top bar | **Circled question-mark icon** | 4-language operator quick guide, What's New, glossary, 37 captioned videos, icon spotlights & Support Bundle export |
 | **Settings** | Top bar | **Gear icon** | Language selector (`en`, `es`, `fr`, `el`), Light/Dark theme, and alarm audio preferences |
 
 ## Routine administration

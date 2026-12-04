@@ -177,17 +177,32 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar', kind: 'pr', number: 123, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 124, targetColumn: 'Done' },
 
-    // In Progress (v4.1.0 — Predictive Subsystem Health, Two-Layer Pluggable SPIs, Bounded Backfill & Host Health Agent)
-    { repo: 'ORNL/oscar', kind: 'issue', number: 146, targetColumn: 'In Progress' },
-    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 87, targetColumn: 'In Progress' },
-    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 76, targetColumn: 'In Progress' },
-    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 53, targetColumn: 'In Progress' },
-    { repo: 'ORNL/oscar', kind: 'pr', number: 154, targetColumn: 'In Progress' },
+    // Incorporated (v4.1.0 — Predictive Subsystem Health, 4-Tab /health, Operator UX Polish, Two-Layer SPIs, Bounded Backfill, Host Health Agent & 37 Video Guides)
+    { repo: 'ORNL/oscar', kind: 'issue', number: 146, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 87, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 90, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 91, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 92, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 93, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 94, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 95, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 76, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 78, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 80, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 81, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 82, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 53, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 59, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 60, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 61, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-video-guides', kind: 'pr', number: 18, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 154, targetColumn: 'Done' },
 
     // Planned / Todo (v4.2.0 — Rollup-Index Multi-Year Analytics, Automated Post-Maintenance Verification & Fleet Benchmarking)
     { repo: 'ORNL/oscar', kind: 'issue', number: 159, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'issue', number: 160, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'issue', number: 161, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 162, targetColumn: 'Todo' },
 ];
 
 function ghGraphql(query, variables = {}) {
