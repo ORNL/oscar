@@ -721,6 +721,7 @@ jobs:
                 oscar.bat \
                 oscar.sh \
                 postgis \
+                tools \
                 ubuntu \
                 validate-storage-archive.sh \
                 verify-bundle.ps1 \
@@ -738,7 +739,7 @@ jobs:
             for expected in "${required_files[@]}"; do
               [ -s "$package_root/$expected" ] || fail "Offline $profile bundle has a missing or empty core file: $expected"
             done
-            for expected_directory in docker documentation postgis ubuntu; do
+            for expected_directory in docker documentation postgis tools ubuntu; do
               [ -d "$package_root/$expected_directory" ] || fail "Offline $profile bundle is missing directory: $expected_directory"
             done
             [ ! -e "$package_root/osh-node-oscar" ] || fail "Offline $profile bundle unexpectedly retained osh-node-oscar"
