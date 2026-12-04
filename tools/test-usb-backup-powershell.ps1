@@ -335,8 +335,10 @@ try {
         $failedClosed = $false
         try { Invoke-Compose @('stop', 'postgres') } catch { $failedClosed = $_.Exception.Message.Contains('failed with exit code 1') }
         Assert-True $failedClosed 'Invoke-Compose without -AllowFailure did not fail closed on non-zero docker exit code.'
+        $global:LASTEXITCODE = 0
     }
 
+    $global:LASTEXITCODE = 0
     Write-Host 'ALL WINDOWS POWERSHELL 5.1 USB BACKUP HARDENING CHECKS (#131, #132, #133, #134) PASSED!' -ForegroundColor Green
 } finally {
     if (Test-Path -LiteralPath $temporaryRoot) {
