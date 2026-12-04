@@ -1,6 +1,6 @@
 # OSCAR 4.1.2 National Maintenance Tracker (NMT) Integration Guide
 
-**OSCAR 4.1.1+** introduces a cryptographically authenticated, air-gap-safe **Maintenance Handoff & Closed-Loop Service Receipt** protocol connecting OSCAR's Predictive Subsystem Health engine on the Central Alarm Station (CAS) with external **National Maintenance Tracker (NMT)** / CMMS ticketing systems and **Local Maintenance Providers (LMPs)**—and **OSCAR 4.1.2** adds browser-uploadable **Predictive Maintenance** tuning packs and Java SPI rule/advisor plugins under **`OSCAR Viewer -> Extensions` (`/extensions?tab=diagnostics`)**.
+**OSCAR 4.1.2** introduces a cryptographically authenticated, air-gap-safe **Maintenance Handoff & Closed-Loop Service Receipt** protocol connecting OSCAR's Predictive Subsystem Health engine on the Central Alarm Station (CAS) with external **National Maintenance Tracker (NMT)** / CMMS ticketing systems and **Local Maintenance Providers (LMPs)**—and **OSCAR 4.1.2** adds browser-uploadable **Predictive Maintenance** tuning packs and Java SPI rule/advisor plugins under **`OSCAR Viewer -> Extensions` (`/extensions?tab=diagnostics`)**.
 
 This guide provides NMT backend engineers, mobile/scanner application developers, and field integration teams with the complete wire specification, Ed25519 verification contract, REST API reference, all **19 built-in `DIAG-*` work-order mappings**, security/sandbox rules, and drop-in multi-language receiver SDKs ([`tools/nmt-handoff-sdk/`](../tools/nmt-handoff-sdk/README.md)).
 
@@ -10,7 +10,7 @@ This guide provides NMT backend engineers, mobile/scanner application developers
 
 Radiation portal monitoring (RPM) sites often operate on air-gapped or strictly segmented local networks where CAS operators monitor portal health inside OSCAR, while LMP technicians track spare parts, work orders, and SLA closures in an external NMT system. Historically, transferring diagnostic details required re-typing lane faults by hand and manually closing maintenance banners after service visits.
 
-**OSCAR 4.1.1** closes that loop with three interoperable transport modes sharing one signed data model (`org.oscar.maintenance-handoff` v1 outbound; `org.oscar.service-receipt` v1 inbound):
+**OSCAR 4.1.2** closes that loop with three interoperable transport modes sharing one signed data model (`org.oscar.maintenance-handoff` v1 outbound; `org.oscar.service-receipt` v1 inbound):
 
 | Transport Mode | Network Requirement | Outbound (OSCAR -> NMT) | Inbound (NMT -> OSCAR) | Primary Use Case |
 | :--- | :--- | :--- | :--- | :--- |
@@ -23,7 +23,7 @@ Radiation portal monitoring (RPM) sites often operate on air-gapped or strictly 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant OSCAR as "OSCAR 4.1.1 CAS (/health)"
+    participant OSCAR as "OSCAR 4.1.2 CAS (/health)"
     participant CAS as "CAS Operator / Supervisor"
     participant LMP as "LMP Field Technician"
     participant NMT as "External NMT / CMMS"
@@ -89,8 +89,8 @@ curl -sS -u "operator:<password>" \
   "keyFingerprintSha256": "9f4b2c10e7d8a341b6c5e4d3a2f10987654321fedcba0987654321abcdef1234",
   "publicKeyB64": "MCowBQYDK2VwAyEAexample32ByteRawEd25519Key0",
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA...\n-----END PUBLIC KEY-----\n",
-  "deploymentName": "OSCAR 4.1.1",
-  "oscarVersion": "4.1.1"
+  "deploymentName": "OSCAR 4.1.2",
+  "oscarVersion": "4.1.2"
 }
 ```
 
@@ -147,8 +147,8 @@ curl -sS -u "operator:<password>" \
     "handoffId": "mh-20261204-8b2f1c0e",
     "generatedAt": "2026-12-04T16:10:00Z",
     "site": {
-      "deploymentName": "OSCAR 4.1.1",
-      "oscarVersion": "4.1.1",
+      "deploymentName": "OSCAR 4.1.2",
+      "oscarVersion": "4.1.2",
       "nodeId": "portal-node-01",
       "totalLanes": 8,
       "onlineLanes": 7,
