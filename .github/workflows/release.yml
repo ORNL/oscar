@@ -99,10 +99,11 @@ jobs:
       - name: Verify real-time 50-lane Rapiscan RPM Edge Proxy fan-out and disconnect gating
         run: python3 ./tools/test-rpm-proxy.py
 
-      - name: Verify zero-login GitHub System Update agent and fail-safe rollback
+      - name: Verify zero-login GitHub System Update agent, fail-safe rollback, and Detached Host-Agent Admin Bridge
         run: |
           ./tools/test-system-update.sh
           ./tools/test-autoinstall-usb-creator.sh
+          ./tools/test-host-admin-bridge.sh
 
   tiered-storage-postgres:
     name: Tiered Storage / PostgreSQL
@@ -460,6 +461,8 @@ jobs:
             oscar-ups.ps1 \
             oscar-host-health.sh \
             oscar-host-health.ps1 \
+            oscar-host-admin.sh \
+            oscar-host-admin.ps1 \
             oscar-storage.sh \
             oscar-storage.ps1 \
             oscar-usb-backup.sh \
@@ -600,6 +603,8 @@ jobs:
               oscar-ups.sh
               oscar-host-health.ps1
               oscar-host-health.sh
+              oscar-host-admin.ps1
+              oscar-host-admin.sh
               oscar-setup.ps1
               oscar-setup.sh
               oscar-storage.ps1
@@ -711,6 +716,8 @@ jobs:
                 oscar-ups.sh \
                 oscar-host-health.ps1 \
                 oscar-host-health.sh \
+                oscar-host-admin.ps1 \
+                oscar-host-admin.sh \
                 oscar-setup.ps1 \
                 oscar-setup.sh \
                 oscar-storage.ps1 \

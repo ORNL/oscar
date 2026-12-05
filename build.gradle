@@ -338,6 +338,8 @@ distributions{
                 include 'oscar-ups.sh'
                 include 'oscar-host-health.ps1'
                 include 'oscar-host-health.sh'
+                include 'oscar-host-admin.ps1'
+                include 'oscar-host-admin.sh'
                 include 'oscar-setup.ps1'
                 include 'oscar-setup.sh'
                 include 'oscar-storage.ps1'

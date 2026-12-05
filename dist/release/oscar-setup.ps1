@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('init', 'check', 'host-check', 'prepare-host', 'verify', 'start', 'stop', 'restart', 'status', 'logs', 'support-bundle', 'refresh-tls', 'reset-admin-password', 'upgrade', 'backup', 'backup-verify', 'restore', 'archive', 'ups', 'host-health', 'help')]
+    [ValidateSet('init', 'check', 'host-check', 'prepare-host', 'verify', 'start', 'stop', 'restart', 'status', 'logs', 'support-bundle', 'refresh-tls', 'reset-admin-password', 'upgrade', 'backup', 'backup-verify', 'restore', 'archive', 'ups', 'host-health', 'host-admin', 'help')]
     [string]$Command = 'help',
     [string]$StorageAction,
     [string]$HoldAction,
@@ -842,7 +842,7 @@ function Initialize-FreshDeploymentVolumes {
         # Stop any lingering host bridge tasks from a prior installation before
         # creating fresh oscar_oscar_state so background pollers cannot touch the
         # brand-new volume before Docker's first-mount UID 10001 copy-up.
-        foreach ($taskName in @('OSCAR-SandboxAgent', 'OSCAR-UpdateAgent', 'OSCAR-ContinualBackup', 'OSCAR-UsbBackupAgent')) {
+        foreach ($taskName in @('OSCAR-SandboxAgent', 'OSCAR-UpdateAgent', 'OSCAR-HostAdminAgent', 'OSCAR-ContinualBackup', 'OSCAR-UsbBackupAgent')) {
             try { Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue } catch {}
         }
     }
@@ -2467,6 +2467,7 @@ OSCAR deployment administration
   .\oscar.bat ups configure [-Driver auto|win32|nut|apcupsd] [-Target TARGET] [-MinBatteryPct 20] [-MinRuntimeSeconds 300]
   .\oscar.bat ups status|poll|shutdown|install-agent|remove-agent|simulate
   .\oscar.bat host-health snapshot|status|install|uninstall|remove
+  .\oscar.bat host-admin install-agent|uninstall-agent|process-once|status|help
   .\oscar.bat archive status|verify
   .\oscar.bat archive hold list
   .\oscar.bat archive hold create -StoreKey KEY -IdScope INT (-Generation UUID | -Observation ID) -Reason TEXT
@@ -2605,6 +2606,8 @@ try {
                 if (Test-Path -LiteralPath $sandboxScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $sandboxScript install-agent | Out-Null } catch {} }
                 $updateScript = Join-Path $ScriptRoot 'oscar-update.ps1'
                 if (Test-Path -LiteralPath $updateScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript install-agent | Out-Null } catch {} }
+                $hostAdminScript = Join-Path $ScriptRoot 'oscar-host-admin.ps1'
+                if (Test-Path -LiteralPath $hostAdminScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hostAdminScript install-agent | Out-Null } catch {} }
                 Invoke-UpsSubcommand @('install-agent') $true
             Invoke-HostHealthSubcommand @('install', '-Quiet') $true
             }
@@ -2627,6 +2630,8 @@ try {
             if (Test-Path -LiteralPath $sandboxScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $sandboxScript install-agent | Out-Null } catch {} }
             $updateScript = Join-Path $ScriptRoot 'oscar-update.ps1'
             if (Test-Path -LiteralPath $updateScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript install-agent | Out-Null } catch {} }
+            $hostAdminScript = Join-Path $ScriptRoot 'oscar-host-admin.ps1'
+            if (Test-Path -LiteralPath $hostAdminScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hostAdminScript install-agent | Out-Null } catch {} }
             Invoke-UpsSubcommand @('install-agent') $true
             Invoke-HostHealthSubcommand @('install', '-Quiet') $true
             Invoke-RemoteAccessSubcommand @('sync')
@@ -2652,6 +2657,8 @@ try {
             if (Test-Path -LiteralPath $sandboxScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $sandboxScript install-agent | Out-Null } catch {} }
             $updateScript = Join-Path $ScriptRoot 'oscar-update.ps1'
             if (Test-Path -LiteralPath $updateScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript install-agent | Out-Null } catch {} }
+            $hostAdminScript = Join-Path $ScriptRoot 'oscar-host-admin.ps1'
+            if (Test-Path -LiteralPath $hostAdminScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hostAdminScript install-agent | Out-Null } catch {} }
             Invoke-UpsSubcommand @('install-agent') $true
             Invoke-HostHealthSubcommand @('install', '-Quiet') $true
             Invoke-RemoteAccessSubcommand @('sync')
@@ -2841,6 +2848,8 @@ try {
             if (Test-Path -LiteralPath $sandboxScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $sandboxScript install-agent | Out-Null } catch {} }
             $updateScript = Join-Path $ScriptRoot 'oscar-update.ps1'
             if (Test-Path -LiteralPath $updateScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript install-agent | Out-Null } catch {} }
+            $hostAdminScript = Join-Path $ScriptRoot 'oscar-host-admin.ps1'
+            if (Test-Path -LiteralPath $hostAdminScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hostAdminScript install-agent | Out-Null } catch {} }
             Invoke-UpsSubcommand @('install-agent') $true
             Invoke-HostHealthSubcommand @('install', '-Quiet') $true
             if (Test-Path -LiteralPath (Join-Path $ScriptRoot 'offline-images.tar')) {
@@ -2881,6 +2890,19 @@ try {
             if (-not (Test-Path -LiteralPath $hhScript -PathType Leaf)) { throw 'The OSCAR host health telemetry script is missing.' }
             $hhCliArgs = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $hhScript) + @($hhForward.ToArray())
             Invoke-External 'powershell.exe' $hhCliArgs
+        }
+        'host-admin' {
+            $haForward = New-Object System.Collections.Generic.List[string]
+            if (-not [string]::IsNullOrWhiteSpace($StorageAction)) { $haForward.Add($StorageAction) }
+            if (-not [string]::IsNullOrWhiteSpace($HoldAction)) { $haForward.Add($HoldAction) }
+            if ($Json) { $haForward.Add('-Json') }
+            foreach ($extra in @($RemainingArgs)) {
+                if ($null -ne $extra) { $haForward.Add([string]$extra) }
+            }
+            $haScript = Join-Path $ScriptRoot 'oscar-host-admin.ps1'
+            if (-not (Test-Path -LiteralPath $haScript -PathType Leaf)) { throw 'The OSCAR detached host-admin bridge script is missing.' }
+            $haCliArgs = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $haScript) + @($haForward.ToArray())
+            Invoke-External 'powershell.exe' $haCliArgs
         }
     }
 } catch {

@@ -85,6 +85,7 @@ const expected = [
     'oscar-update.sh', 'oscar-update.ps1',
     'oscar-ups.sh', 'oscar-ups.ps1',
     'oscar-host-health.sh', 'oscar-host-health.ps1',
+    'oscar-host-admin.sh', 'oscar-host-admin.ps1',
     'compose.rpm-proxy.yaml', 'oscar-rpm-proxy.sh', 'oscar-rpm-proxy.ps1',
     'docker/rpm-proxy/Dockerfile', 'docker/rpm-proxy/oscar_rpm_proxy/main.py',
     'oscar-storage.sh', 'oscar-storage.ps1', 'oscar-usb-backup.sh', 'oscar-usb-backup.ps1', 'oscar-usb-backup-engine.sh',
