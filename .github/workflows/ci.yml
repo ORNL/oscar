@@ -89,11 +89,12 @@ jobs:
           node tools/nmt-handoff-sdk/typescript/test_oscar_handoff_sdk.mjs
           python3 -m unittest discover -s tools/nmt-handoff-sdk/python -v
 
-      - name: Verify zero-login GitHub System Update agent, standalone Autoinstall USB Creator, and Read-Only Host Health agent
+      - name: Verify zero-login GitHub System Update agent, standalone Autoinstall USB Creator, Read-Only Host Health agent, and Detached Host-Agent Admin Bridge
         run: |
           ./tools/test-system-update.sh
           ./tools/test-autoinstall-usb-creator.sh
           ./tools/test-host-health.sh
+          ./tools/test-host-admin-bridge.sh
 
       - name: Build and test the connected release
         run: ./build-all.sh

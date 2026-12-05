@@ -40,6 +40,7 @@ if /I "%~1"=="update" goto system_update
 if /I "%~1"=="self-update" goto system_update
 if /I "%~1"=="ups" goto ups_monitor
 if /I "%~1"=="host-health" goto host_health
+if /I "%~1"=="host-admin" goto host_admin
 if /I "%~1"=="create-autoinstall-usb" goto autoinstall_usb
 powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%OSCAR_SETUP%" %*
 exit /b %errorlevel%
@@ -132,6 +133,17 @@ for /f "tokens=1* delims= " %%A in ("%OSCAR_SUBARGS%") do (
 )
 exit /b %errorlevel%
 
+:host_admin
+if "%~2"=="" (
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-host-admin.ps1"
+    exit /b %errorlevel%
+)
+set "OSCAR_SUBARGS=%*"
+for /f "tokens=1* delims= " %%A in ("%OSCAR_SUBARGS%") do (
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-host-admin.ps1" %%B
+)
+exit /b %errorlevel%
+
 :menu
 title OSCAR Administration
 cd /d "%~dp0"
@@ -187,6 +199,8 @@ echo   ups shutdown -DryRun
 echo   host-health snapshot
 echo   host-health status
 echo   host-health install
+echo   host-admin status
+echo   host-admin install-agent
 echo   archive status
 echo   archive verify
 echo   archive hold list

@@ -32,6 +32,9 @@ case "$command_name" in
     host-health)
         exec bash "$script_dir/oscar-host-health.sh" "$@"
         ;;
+    host-admin)
+        exec bash "$script_dir/oscar-host-admin.sh" "$@"
+        ;;
     wizard|firstboot-wizard)
         exec bash "$script_dir/ubuntu/oscar-firstboot-wizard.sh" "$@"
         ;;
@@ -107,6 +110,7 @@ OSCAR deployment administration
   sudo ./oscar.sh ups configure [--driver auto|nut|apcupsd|sysfs] [--target TARGET] [--min-battery-pct 20] [--min-runtime-seconds 300]
   sudo ./oscar.sh ups status|poll|shutdown|install-agent|remove-agent|simulate
   sudo ./oscar.sh host-health snapshot|status|install|uninstall|remove
+  sudo ./oscar.sh host-admin install-agent|uninstall-agent|process-once|status|help
   sudo ./oscar.sh archive status|verify
   sudo ./oscar.sh archive hold list
   sudo ./oscar.sh archive hold create --store-key KEY --id-scope INT (--generation UUID | --observation ID) --reason TEXT
@@ -692,6 +696,7 @@ ensure_fresh_init_volumes() {
         systemctl --no-ask-password stop \
             oscar-sandbox-agent.timer oscar-sandbox-agent.service \
             oscar-update-agent.timer oscar-update-agent.service \
+            oscar-host-admin-agent.timer oscar-host-admin-agent.service \
             oscar-usb-backup-status.timer oscar-usb-backup-status.service \
             oscar-usb-backup-agent.service \
             oscar-continual-backup.timer oscar-continual-backup.service >/dev/null 2>&1 || true
@@ -2052,6 +2057,7 @@ case "$command_name" in
             [[ -f "$script_dir/oscar-usb-backup.sh" ]] && bash "$script_dir/oscar-usb-backup.sh" install-agent >/dev/null 2>&1 || true
             [[ -f "$script_dir/oscar-sandbox.sh" ]] && bash "$script_dir/oscar-sandbox.sh" install-agent >/dev/null 2>&1 || true
             [[ -f "$script_dir/oscar-update.sh" ]] && bash "$script_dir/oscar-update.sh" install-agent >/dev/null 2>&1 || true
+            [[ -f "$script_dir/oscar-host-admin.sh" ]] && bash "$script_dir/oscar-host-admin.sh" install-agent >/dev/null 2>&1 || true
             invoke_ups_subcommand install-agent >/dev/null 2>&1 || true
         invoke_host_health_subcommand install --quiet >/dev/null 2>&1 || true
         fi
@@ -2072,6 +2078,7 @@ case "$command_name" in
         [[ -f "$script_dir/oscar-usb-backup.sh" ]] && bash "$script_dir/oscar-usb-backup.sh" install-agent >/dev/null 2>&1 || true
         [[ -f "$script_dir/oscar-sandbox.sh" ]] && bash "$script_dir/oscar-sandbox.sh" install-agent >/dev/null 2>&1 || true
         [[ -f "$script_dir/oscar-update.sh" ]] && bash "$script_dir/oscar-update.sh" install-agent >/dev/null 2>&1 || true
+        [[ -f "$script_dir/oscar-host-admin.sh" ]] && bash "$script_dir/oscar-host-admin.sh" install-agent >/dev/null 2>&1 || true
         invoke_ups_subcommand install-agent >/dev/null 2>&1 || true
         invoke_host_health_subcommand install --quiet >/dev/null 2>&1 || true
         invoke_remote_access_subcommand sync
@@ -2096,6 +2103,7 @@ case "$command_name" in
         [[ -f "$script_dir/oscar-usb-backup.sh" ]] && bash "$script_dir/oscar-usb-backup.sh" install-agent >/dev/null 2>&1 || true
         [[ -f "$script_dir/oscar-sandbox.sh" ]] && bash "$script_dir/oscar-sandbox.sh" install-agent >/dev/null 2>&1 || true
         [[ -f "$script_dir/oscar-update.sh" ]] && bash "$script_dir/oscar-update.sh" install-agent >/dev/null 2>&1 || true
+        [[ -f "$script_dir/oscar-host-admin.sh" ]] && bash "$script_dir/oscar-host-admin.sh" install-agent >/dev/null 2>&1 || true
         invoke_ups_subcommand install-agent >/dev/null 2>&1 || true
         invoke_host_health_subcommand install --quiet >/dev/null 2>&1 || true
         invoke_remote_access_subcommand sync
@@ -2311,6 +2319,7 @@ case "$command_name" in
         [[ -f "$script_dir/oscar-usb-backup.sh" ]] && bash "$script_dir/oscar-usb-backup.sh" install-agent >/dev/null 2>&1 || true
         [[ -f "$script_dir/oscar-sandbox.sh" ]] && bash "$script_dir/oscar-sandbox.sh" install-agent >/dev/null 2>&1 || true
         [[ -f "$script_dir/oscar-update.sh" ]] && bash "$script_dir/oscar-update.sh" install-agent >/dev/null 2>&1 || true
+        [[ -f "$script_dir/oscar-host-admin.sh" ]] && bash "$script_dir/oscar-host-admin.sh" install-agent >/dev/null 2>&1 || true
         invoke_ups_subcommand install-agent >/dev/null 2>&1 || true
         invoke_host_health_subcommand install --quiet >/dev/null 2>&1 || true
         if [[ -f $script_dir/offline-images.tar ]]; then
