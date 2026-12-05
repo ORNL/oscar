@@ -1,6 +1,6 @@
-# OSCAR 4.1.3 Pluggable Runtime Extensions & Regional Packs Guide
+# OSCAR 4.2.0 Pluggable Runtime Extensions & Regional Packs Guide
 
-OSCAR 4.1.3 ships out of the box with complete, unrestricted default implementations for **Vehicle Container & License Plate OCR**, **Basemap Layers**, **Secondary-Inspection Gamma Spectroscopy**, **TLS Certificate Trust**, **Adjudication Disposition Codes**, and **Predictive Maintenance Diagnostic Rules & Equipment Advisors**—so every fresh installation and upgrade works immediately with zero extra downloads.
+OSCAR 4.2.0 ships out of the box with complete, unrestricted default implementations for **Vehicle Container & License Plate OCR**, **Basemap Layers**, **Secondary-Inspection Gamma Spectroscopy**, **TLS Certificate Trust**, **Adjudication Disposition Codes**, and **Predictive Maintenance Diagnostic Rules & Equipment Advisors**—so every fresh installation and upgrade works immediately with zero extra downloads.
 
 At the same time, sites operating in non-Latin license-plate regions, air-gapped border facilities without internet map tiles, specialized radiological laboratories, private-PKI enterprise networks, agencies with standardized national disposition taxonomies, or radiation-maintenance engineering teams tuning detector rules and hardware advisors can hot-swap or extend any of these subsystems from the browser at **`OSCAR Viewer -> Extensions` (`/extensions`)** (or via the authenticated `/sensorhub/oscar/extensions/*` REST API) **without recompiling OSCAR and without losing customizations across `oscar upgrade`**. *(Developers or hardware vendors adding a new physical Radiation Portal Monitor or radiation detector protocol should see the companion [Radiation Portal Monitor & Detector Driver Integration Guide](RADIATION_DETECTOR_DRIVER_GUIDE.md).)*
 
@@ -216,7 +216,7 @@ org.example.oscar.ocr.CustomRegionalOcrEngine
 
 On fresh installations, OSCAR's Dashboard, Map, and Operational View maps use online OpenStreetMap Streets and Esri World Imagery tiles (plus any site diagram images uploaded in SensorHub Admin). For **air-gapped deployments**, **restricted border LANs**, or **high-resolution regional/drone orthomosaics**, administrators can upload single-file **PMTiles v3 (`.pmtiles`)** archives in **`/extensions -> Offline Maps`**.
 
-### How `.pmtiles` Basemaps Work in OSCAR 4.1.3
+### How `.pmtiles` Basemaps Work in OSCAR 4.2.0
 
 - **Zero External Network Calls (100% Air-Gapped Safe):**
   - **Vector `.pmtiles` (`MVT`)** render directly onto HTML5 `<canvas>` in the browser using `protomaps-leaflet` with local system UI fonts (`sans-serif`)—making **zero** outbound requests to `protomaps.github.io`, `openstreetmap.org`, or external glyph/sprite CDNs.
@@ -398,9 +398,11 @@ In addition to editing individual custom disposition codes in SensorHub Admin, a
 
 OSCAR's Predictive Subsystem Health engine (`/health`) ships with **20 calibrated built-in statistical/physics assessment rules** (`SubsystemAssessmentRule` Layer 1) and **6 modular hardware diagnostic advisors** (`EquipmentDiagnosticAdvisor` Layer 2). Administrators and partner engineering teams can tune thresholds, suppress site-inapplicable rules, or hot-load custom diagnostic algorithm/advisor JAR plugins directly from **`/extensions -> Predictive Maintenance`** (`/extensions?tab=diagnostics`) without rebuilding container images or editing classpath directories.
 
-### Option A — No-Code Tuning & Rule Toggle Pack (`diagnostics-rules.json`) *(Zero Java Code)*
+### Option A — Visual 20-Rule Threshold Editor or No-Code Tuning Pack (`diagnostics-rules.json`) *(Zero Java Code)*
 
-Download a starter pack from **`/extensions -> Predictive Maintenance -> Download Starter Rule Pack`** (`GET /sensorhub/oscar/extensions/templates/diagnostics-pack.json`) or export the site's current effective configuration (`GET /sensorhub/oscar/extensions/diagnostics/export`). Both downloads keep `ruleParameterOverrides` and `disabledRuleIds` strictly delta-only (so future OSCAR upgrades inherit newly calibrated defaults automatically) while embedding a read-only `activeRuleCatalog` covering all 20 built-in rules (plus any custom SPI rules) with each parameter's effective value, default, `[minValue, maxValue]` bounds, unit, and description:
+Administrators can tune rules directly in the browser using the **Visual 20-Rule Threshold Editor** on **`/extensions -> Predictive Maintenance`** (`/extensions?tab=diagnostics`). The editor reads `activeRuleCatalog` dynamically to render per-rule toggle switches and `[minValue, maxValue]`-bounded numeric controls for all 20 built-in and custom diagnostic rules, saving upgrade-safe delta-only packs without hand-editing JSON.
+
+For offline transfer or Git-tracked site templates, download a starter pack from **`/extensions -> Predictive Maintenance -> Download Starter Rule Pack`** (`GET /sensorhub/oscar/extensions/templates/diagnostics-pack.json`) or export the site's current effective configuration (`GET /sensorhub/oscar/extensions/diagnostics/export`). Both downloads keep `ruleParameterOverrides` and `disabledRuleIds` strictly delta-only (so future OSCAR upgrades inherit newly calibrated defaults automatically) while embedding a read-only `activeRuleCatalog` covering all 20 built-in rules (plus any custom SPI rules) with each parameter's effective value, default, `[minValue, maxValue]` bounds, unit, and description:
 
 ```json
 {
@@ -430,7 +432,7 @@ To deploy a custom Layer 1 **`SubsystemAssessmentRule`** (for example, a harmoni
 1. Package your compiled classes with `META-INF/services/com.botts.impl.service.oscar.diagnostics.health.rule.SubsystemAssessmentRule` and/or `META-INF/services/com.botts.impl.service.oscar.diagnostics.health.advisor.EquipmentDiagnosticAdvisor` (see complete Java templates in [`SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md`](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md)).
 2. Upload the `.jar` directly (or bundle a `.jar` alongside a `diagnostics-rules.json` inside a `.zip`) in **`/extensions -> Predictive Maintenance`**.
 3. OSCAR stages the JAR privately inside `/var/lib/oscar/extensions/diagnostics/`, discovers all valid SPI providers in an isolated `URLClassLoader`, atomically hot-reloads `SubsystemAssessmentRegistry` and `EquipmentDiagnosticAdvisorRegistry`, and closes the prior `URLClassLoader` cleanly on subsequent swaps, resets, or shutdown.
-4. Click **Reset to Shipped Default** at any time to close the custom classloader, clear uploaded overrides, and immediately restore all `19` built-in rules and `6` built-in advisors with zero portal downtime.
+4. Click **Reset to Shipped Default** at any time to close the custom classloader, clear uploaded overrides, and immediately restore all `20` built-in rules and `6` built-in advisors with zero portal downtime.
 
 ---
 

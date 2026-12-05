@@ -1,6 +1,37 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.2.0 (Ramen) — 2026-12-05
+
+**OSCAR 4.2.0 (Ramen)** completes **Milestone `#12`** on top of the `4.0.0+` continual-upgrade foundation with **zero PostgreSQL DDL/index migrations, zero DuckDB sessions on interactive analytics/oversight endpoints, and zero container `docker.sock` exposure**. It delivers **Operator Assessment & Multi-Port Oversight (`#178`)**, **Instant Sub-50 ms Multi-Year Operational Analytics (`#159`)**, **Automated Post-Maintenance Before/After Verification (`#160`)**, **Cross-Site Equipment & Firmware Reliability Benchmarking (`#161`)**, **Monte Carlo Poisson Ground-Truth CI Verification (`#162`)**, and **Zero-SSH Admin GUI Parity + Visual 20-Rule Threshold Editor (`#177`)**. Existing `4.0.0`–`4.1.3` deployments upgrade cleanly in place with zero schema migrations via 1-Click Browser GUI System Update (`Users & Access -> System Update`), `sudo bash oscar.sh update apply`, or clean-directory `oscar upgrade`.
+
+### Added
+
+- **Operator Assessment & Multi-Port Oversight (`ORNL/oscar#178`, `ORNL/osh-oakridge-modules#106`, `ORNL/oscar-viewer#101`):**
+  - Added compact monthly operator assessment rollups and REST APIs paired with the Admin **Operator Oversight** panel (`OperatorOversightPanel.tsx`, `/national-view?tab=oversight` and `/users?tab=oversight`).
+  - Added the streaming **`OPERATOR_ASSESSMENT`** report across `PDF`, `CSV`, `JSON`, and `XLSX` (`9` total OSCAR report types).
+  - Added adjudication provenance badges (`AdjudicationMetadata.ts`) and bulk-adjudication safety guardrails enforcing mandatory written justification at `>= 5` alarms and explicit confirmation for Neutron alarms (`BulkAdjudicationDialog.tsx`).
+- **Instant Multi-Year Operational Analytics (`ORNL/oscar#159`, `ORNL/osh-oakridge-modules#107`, `ORNL/oscar-viewer#102`):**
+  - Extended `LaneHourRollup` backward-compatibly with `speedAbove8KphCount` and persisted an immutable closed-month cache (`operational-analytics-cache.v1.json.gz`) inside `SubsystemHealthStore`.
+  - Added `OperationalAnalyticsEngine` and `GET /sensorhub/oscar/diagnostics/operational-analytics` serving sub-50 ms 1-year, 5-year, and 10-year throughput, exclusive alarm decomposition, 24×7 shift-staffing heatmaps, 3-decimal RPM/camera uptime SLAs, and `> 8 kph` transit speed compliance (excluding `> 100 kph` artifacts) directly from hourly rollups with zero DuckDB scans.
+  - Added `OperationalAnalyticsPanel.tsx` (`/national-view?tab=analytics`), `OperationalAnalyticsWidget.tsx` (`/dashboards`), and the streaming **`OPERATIONAL_ANALYTICS`** report across `PDF`, `CSV`, `JSON`, and `XLSX`.
+- **Automated Post-Maintenance Before/After Verification (`ORNL/oscar#160`, `ORNL/osh-oakridge-modules#107`, `ORNL/oscar-viewer#102`):**
+  - Added `PostMaintenanceVerificationEngine` and `GET /sensorhub/oscar/diagnostics/service-annotations/verifications`, pairing every `ServiceAnnotation` with trailing 7-day pre-service and post-service rollups across `LANE`, `MOBILE`, `HOST`, and `NETWORK` scopes (`VERIFIED_IMPROVED`, `UNCHANGED_ESCALATE`, `WORSENED_ESCALATE`, `PENDING_POST_WINDOW`, `INSUFFICIENT_DATA`).
+  - Surfaced verified outcome chips (`PostMaintenanceVerificationBadge.tsx`) across `/health?tab=issues`, `/lane-view` service annotations, and `SUBSYSTEM_HEALTH` reports (`PDF`/`CSV`/`JSON`/`XLSX`).
+- **Cross-Site Equipment Model & Firmware Reliability Benchmarking (`ORNL/oscar#161`, `ORNL/osh-oakridge-modules#107`, `ORNL/oscar-viewer#102`):**
+  - Enriched `FleetReliabilityExporter` portal and mobile reliability breakdowns while enforcing zero-leakage `verifyPrivacyGate()` validation (including IPv4-safe firmware normalization).
+  - Added air-gap-safe `FleetBenchmarkAggregator` and CSRF-protected Admin `POST /sensorhub/oscar/diagnostics/fleet-benchmark/aggregate` (up to `50` exports, `5 MiB` cap, fail-closed `HTTP 422` on privacy violations) alongside additive reliability roll-ups on `GET /national-summary` and `FleetBenchmarkPanel.tsx` (`/national-view?tab=benchmark` and `/health?tab=fleet`).
+- **Monte Carlo Poisson Ground-Truth Precision/Recall Verifier (`ORNL/oscar#162`, `ORNL/osh-oakridge-modules#107`):**
+  - Added `MonteCarloSubsystemHealthVerifierTest` in CI simulating 8 deterministic seeds × 24 lanes × 90 days (plus 180-day slow PMT aging drift) across 9 injected fault archetypes plus diurnal, rainfall washout, and synchronized-restart confounders to guard sensitivity and prevent false-positive creep.
+- **Zero-SSH Admin GUI Parity & Visual 20-Rule Threshold Editor (`ORNL/oscar#177`, `ORNL/oscar#179`, `ORNL/osh-oakridge-modules#108`, `ORNL/oscar-viewer#103`):**
+  - Added the detached host-agent bridge (`dist/release/oscar-host-admin.sh` via 5-second `systemd` timer on Ubuntu 24.04/26.04 LTS; `dist/release/oscar-host-admin.ps1` via `OSCAR-HostAdminAgent` `SYSTEM` Scheduled Task on Windows 11), `oscar host-admin status|install-agent|process-once|uninstall-agent` CLI integration, `HostAdminBridge`/`HostAdminServlet`, and `HostAdminConsole.tsx` (`/health?tab=infrastructure`). Executes strictly allowlisted, schema-validated tasks over `/var/lib/oscar/.moduledata/host-admin-control` with zero `docker.sock` inside containers (UPS policy/dry-run, TLS Root CA `.crt` download & SAN refresh, archive verify & legal holds, `host-check`, host health refresh, redacted last-200-line container logs, read-only Sensor-LAN discovery, Federation Hub enrollment/status, and CAS RPM Proxy controls) while destructive/bootstrap actions stay host-CLI-only.
+  - Added `DiagnosticsVisualRuleEditor.tsx` in `/extensions?tab=diagnostics` rendering per-rule toggles and `[min, max]`-bounded numeric controls dynamically from `activeRuleCatalog` for all 20 built-in and custom diagnostic rules, saving upgrade-safe delta-only packs without hand-editing JSON.
+
+### Changed
+
+- **OSCAR 4.2.0 (Ramen) Documentation, Manuals & Metadata Synchronization (`ORNL/osh-oakridge-modules#109`, `ORNL/oscar-viewer#104`):**
+  - Synchronized `4.2.0 (Ramen)` version metadata, 4-language (`en`/`es`/`fr`/`el`) Operator & Administrator Manuals, Viewer What's New and Help/Glossary catalogs, `SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md`, and root release documentation.
+
 ## 4.1.3 (Beignet) 2026-12-05
 
 **OSCAR 4.1.3 (Beignet)** adds **Seasonal & Year-over-Year (YoY) Detector Stability** as built-in Layer 1 Predictive Maintenance **Rule #20** (`oscar.builtin.gamma.seasonal-and-yoy` / `DIAG-GAMMA-SEASONAL`) with an `O(1)`-per-closed-month 10-year summary cache and an interactive **Seasonal & Year-over-Year Analysis** panel across all 4 UI languages (`en`/`es`/`fr`/`el`), upgrades the global **Active Alarm Banner** to a **two-phase workflow** (`Watch Live: <Lane>` while completing -> automatic switch to `Inspect Alarm: <Lane>` -> `/event-details` once available), and delivers multi-core **`pigz` backup compression/decompression**, single-pass archive validation, scoped daily-journal extraction, and parallel sharded `archive_verify` SHA-256 hashing. Existing `4.0.0`–`4.1.2` deployments upgrade cleanly in place via 1-Click Browser GUI System Update (`Users & Access -> System Update`), `sudo bash oscar.sh update apply`, or clean-directory `oscar upgrade`.

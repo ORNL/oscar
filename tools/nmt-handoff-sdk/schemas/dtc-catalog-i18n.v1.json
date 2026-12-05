@@ -1,7 +1,7 @@
 {
   "schema": "org.oscar.dtc-catalog-i18n",
   "version": 1,
-  "oscarVersion": "4.1.3",
+  "oscarVersion": "4.2.0",
   "languages": [
     "en",
     "es",
