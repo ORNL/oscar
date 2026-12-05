@@ -124,7 +124,7 @@ Every connected and offline release archive (`.zip.sig`) and checksum manifest (
 
 ---
 
-## 2.6 End-to-End Data Lifecycle Summary (`OSCAR 4.1.2`)
+## 2.6 End-to-End Data Lifecycle Summary (`OSCAR 4.1.3`)
 
 | Data Category | Hot Tier Landing | Transition / Aging | Long-Term Retention & Cleanup | Operator / Query Access |
 | :--- | :--- | :--- | :--- | :--- |
@@ -141,7 +141,7 @@ Every connected and offline release archive (`.zip.sig`) and checksum manifest (
 
 ## 3. Multi-Year System Resources & Performance Projections (5-Lane & 50-Lane Reference Deployments)
 
-The projections below are anchored directly to empirical measurements from **OSCAR 4.1.2 (Beignet)** and the `4.0.4` / `4.1.0` 10-year 50-lane torture baseline across live 50-lane Ubuntu 24.04 LTS, 10-year 50-lane OpenZFS/Btrfs torture staging, 34-day `236.1M`-row bare-metal staging, and 6-lane Windows 11 WSL 2 systems.
+The projections below are anchored directly to empirical measurements from **OSCAR 4.1.3 (Beignet)** and the `4.0.4` / `4.1.0` 10-year 50-lane torture baseline across live 50-lane Ubuntu 24.04 LTS, 10-year 50-lane OpenZFS/Btrfs torture staging, 34-day `236.1M`-row bare-metal staging, and 6-lane Windows 11 WSL 2 systems.
 
 ### 3.1 Reference Hardware, OCR Camera Profile & Workload Assumptions
 
@@ -154,9 +154,9 @@ The projections below are anchored directly to empirical measurements from **OSC
   - **Mobile detectors (`RS-350` / `Kromek D5`):** Add `~1.5–4.4 GiB/yr` (`8 h/d` patrol) or `~4.4–13 GiB/yr` (`24/7`) in write-once `RAW_TELEMETRY`, `< 20 MiB` JVM heap.
   - **Hybrid OCR:** `< 0.02–0.12 GiB/yr` Parquet (`alarmsOnly=true`) + `~0.05–0.5 GiB` steady OCR crops (`365 d` retention).
 
-### 3.2 Subsystem Comparison (`Legacy v3.8 / v3.9` vs. `OSCAR 4.1.2 (Beignet)`)
+### 3.2 Subsystem Comparison (`Legacy v3.8 / v3.9` vs. `OSCAR 4.1.3 (Beignet)`)
 
-| Dimension | Legacy `v3.8` / `v3.9` | Current `v4.1.2 (Beignet)` | Operational Impact |
+| Dimension | Legacy `v3.8` / `v3.9` | Current `v4.1.3 (Beignet)` | Operational Impact |
 | :--- | :--- | :--- | :--- |
 | **Observation Storage** | Unpartitioned PostgreSQL `obs` table forever | 30-min `LOGGED` PG 19 staging -> zero-spill (`0.00 MiB`) write-once `RAW_TELEMETRY` + Bloom-indexed `MONTHLY_EVENTS`, live-only `dailyFile` | Eliminates B-tree/GIN bloat, `~22.4 TB` 10-yr temp-spill wear, and `~560–680 GiB` telemetry rewrites |
 | **PostgreSQL Working Set & Catalog (Year 10, 50L)** | `~51 TiB` hot B-tree (`73B` tuples) | `< 180 MiB` hot stage + `~13–25 MiB` sparse `oscar_archive_schema` (`-99.9%`) -> **`~1.5–4.0 GiB` total PG** (`~0.4–0.9 GiB` on 5L) | Entire hot working set and schema catalog stay memory-resident in `shared_buffers` through Year 10 |
