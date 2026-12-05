@@ -3088,6 +3088,223 @@ exit 0
         }
     }
 
+    # Verify cross-release single-backup CURRENT handover (e.g. 4.1.3 -> 4.2.0)
+    # under Windows PowerShell 5.1 with real SHA-256 and HMAC-SHA-256 verification.
+    & {
+        $crossRoot = Join-Path $temporaryRoot 'cross-release-handover'
+        $crossBackups = Join-Path $crossRoot 'backups'
+        New-Item -ItemType Directory -Path $crossBackups -Force | Out-Null
+        $crossKey = Join-Path $crossRoot 'backup-key.txt'
+        $utf8NoBomCross = New-Object Text.UTF8Encoding($false)
+        [IO.File]::WriteAllText($crossKey, "cross-release-ps5-backup-key-0123456789abcdef`n", $utf8NoBomCross)
+
+        $curVer = $RequiredReleaseVersion
+        $priorVer = if ($curVer -ceq '4.1.3') { '4.0.9' } else { '4.1.3' }
+        $priorId = '20261101T120000Z-1111aaaa'
+        $staleCurrentId = '20261201T120000Z-2222bbbb'
+        $newCurrentId = '20261205T120000Z-3333cccc'
+
+        function Get-TestHmacBase64([byte[]]$DataBytes, [string]$KeyPath) {
+            $keyBytes = [IO.File]::ReadAllBytes($KeyPath)
+            $hmac = [System.Security.Cryptography.HMACSHA256]::new($keyBytes)
+            try {
+                return [Convert]::ToBase64String($hmac.ComputeHash($DataBytes))
+            } finally {
+                $hmac.Dispose()
+            }
+        }
+
+        function New-SignedV2Snapshot(
+            [string]$RootBackupDir,
+            [string]$BackupIdValue,
+            [string]$EpochVersion,
+            [string]$InventoryVersion = '',
+            [int]$SchemaVersion = 2
+        ) {
+            if ([string]::IsNullOrEmpty($InventoryVersion)) { $InventoryVersion = $EpochVersion }
+            $snap = Join-Path $RootBackupDir $BackupIdValue
+            if (Test-Path -LiteralPath $snap) { Remove-Item -LiteralPath $snap -Recurse -Force }
+            New-Item -ItemType Directory -Path (Join-Path $snap 'postgres') -Force | Out-Null
+            [IO.File]::WriteAllText((Join-Path $snap 'oscar-state.tar.gz'), "state-$BackupIdValue`n", $utf8NoBomCross)
+            [IO.File]::WriteAllText((Join-Path $snap 'archive.tar.gz'), "archive-$BackupIdValue`n", $utf8NoBomCross)
+            [IO.File]::WriteAllText((Join-Path $snap 'archive-generation-ids.txt'), "11111111-1111-4111-8111-111111111111`n", $utf8NoBomCross)
+            [IO.File]::WriteAllText((Join-Path $snap 'deployment-secrets.tar.gz.enc'), "secrets-$BackupIdValue`n", $utf8NoBomCross)
+            [IO.File]::WriteAllText((Join-Path $snap 'release-config.tar.gz'), "release-config-$BackupIdValue`n", $utf8NoBomCross)
+            [IO.File]::WriteAllText((Join-Path $snap 'postgres\PG_VERSION'), "19`n", $utf8NoBomCross)
+            $epochLines = @(
+                '{',
+                '  "format": "oscar-backup-epoch",',
+                "  `"version`": $SchemaVersion,",
+                '  "backupEpochId": "11111111-2222-4333-8444-555555555555",',
+                "  `"backupId`": `"$BackupIdValue`",",
+                '  "createdAt": "2026-11-01T12:00:00Z",',
+                "  `"oscarVersion`": `"$EpochVersion`",",
+                '  "postgresLsn": "0/1A000000",',
+                '  "archiveRoot": "/var/lib/oscar/archive",',
+                '  "secrets": "AES-256-CBC/PBKDF2 with HMAC-SHA-256 manifest authentication; key stored separately",',
+                '  "state": "CREATED"',
+                '}'
+            )
+            [IO.File]::WriteAllText((Join-Path $snap 'epoch.json'), ($epochLines -join "`n") + "`n", $utf8NoBomCross)
+            $invLines = @(
+                'format=oscar-image-inventory',
+                'version=1',
+                "application_name=oscar:$InventoryVersion",
+                'application_id=sha256:1111111111111111111111111111111111111111111111111111111111111111',
+                'application_repo_digests=null',
+                "application_version_label=$InventoryVersion",
+                "postgres_name=oscar-postgis:$InventoryVersion",
+                'postgres_id=sha256:2222222222222222222222222222222222222222222222222222222222222222',
+                'postgres_repo_digests=null',
+                "postgres_version_label=$InventoryVersion",
+                "postgres_storage_profile_label=$InventoryVersion",
+                'gateway_name=nginxinc/nginx-unprivileged:1.27-alpine',
+                'gateway_id=sha256:3333333333333333333333333333333333333333333333333333333333333333',
+                'gateway_repo_digests=null',
+                'created_at=2026-11-01T12:00:00Z'
+            )
+            [IO.File]::WriteAllText((Join-Path $snap 'image-inventory.txt'), ($invLines -join "`n") + "`n", $utf8NoBomCross)
+            $sumLines = New-Object System.Collections.Generic.List[string]
+            $stateSha = ''
+            foreach ($f in @(Get-ChildItem -LiteralPath $snap -File -Recurse | Sort-Object FullName)) {
+                $rel = $f.FullName.Substring($snap.Length).TrimStart('\', '/').Replace('\', '/')
+                $h = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($rel -ceq 'oscar-state.tar.gz') { $stateSha = $h }
+                $sumLines.Add("$h  ./$rel")
+            }
+            [IO.File]::WriteAllText((Join-Path $snap 'SHA256SUMS'), ($sumLines -join "`n") + "`n", $utf8NoBomCross)
+            $sumTag = Get-TestHmacBase64 ([IO.File]::ReadAllBytes((Join-Path $snap 'SHA256SUMS'))) $crossKey
+            [IO.File]::WriteAllText((Join-Path $snap 'SHA256SUMS.hmac'), "$sumTag`n", $utf8NoBomCross)
+            [IO.File]::WriteAllText((Join-Path $snap 'VERIFIED'), "2026-11-01T12:05:00Z`n", $utf8NoBomCross)
+            $jPrefix = "format=oscar-journal-backup-confirmation`nversion=2`nbackup_id=$BackupIdValue`noscar_state_sha256=$stateSha`n"
+            $jTag = Get-TestHmacBase64 ($utf8NoBomCross.GetBytes($jPrefix)) $crossKey
+            [IO.File]::WriteAllText((Join-Path $snap 'JOURNAL_CONFIRMED'), "${jPrefix}hmac_sha256=$jTag`n", $utf8NoBomCross)
+        }
+
+        function Write-SignedCurrentPointer([string]$RootBackupDir, [string]$BackupIdValue) {
+            $cPrefix = "format=oscar-current-backup`nversion=1`nbackup_id=$BackupIdValue`n"
+            $cTag = Get-TestHmacBase64 ($utf8NoBomCross.GetBytes($cPrefix)) $crossKey
+            [IO.File]::WriteAllText((Join-Path $RootBackupDir 'CURRENT'), "${cPrefix}hmac_sha256=$cTag`n", $utf8NoBomCross)
+        }
+
+        $BackupDirectory = $crossBackups
+        $BackupKeyFile = $crossKey
+        function Assert-Administrator {}
+        function Assert-Configured {}
+        function Assert-BackupKey {}
+        function Assert-BackupModeEnabled {}
+        function Assert-StorageRootIdentity([string]$Root, [string]$Kind) {}
+        function Assert-LocalImage([string]$Image) {}
+        function Assert-BackupCleanupAcl([string]$Path, [string]$Description) {}
+        function Assert-ProtectedAdministratorAcl([string]$Path, [string]$Description, [string[]]$AllowedAdditionalWriteSids = @()) {}
+        function Sync-DurableMetadata([string]$Path) {}
+        function Get-OscarImage { return "oscar:$curVer" }
+        function Get-PostgresImage { return "oscar-postgis:$curVer" }
+        function Confirm-PostgresBaseBackup([string]$Root, [string]$PostgresImage) {}
+        function Confirm-ReleaseConfigArchive([string]$Root, [string]$Image) {}
+        function Confirm-BackupArchiveMembers([string]$Root, [string]$Image, [int]$SchemaVersion) {}
+        function Get-EnvValue([string]$Name, [string]$Fallback) { if ($Name -ceq 'OSCAR_VERSION') { return $curVer }; return $Fallback }
+        function Get-ReleaseConfigVersion([string]$Root, [string]$Image) { return $priorVer }
+        function Get-ChecksumHmac([string]$Root, [string]$Image, [switch]$ReadOnly) {
+            return Get-TestHmacBase64 ([IO.File]::ReadAllBytes((Join-Path $Root 'SHA256SUMS'))) $BackupKeyFile
+        }
+        function Get-CurrentPointerHmac([string]$PointerPath, [string]$Image) {
+            $lines = @([IO.File]::ReadAllLines($PointerPath))
+            $prefix = ($lines[0..2] -join "`n") + "`n"
+            return Get-TestHmacBase64 ($utf8NoBomCross.GetBytes($prefix)) $BackupKeyFile
+        }
+        function Get-JournalConfirmationHmac([string]$ReceiptPath, [string]$Image) {
+            $lines = @([IO.File]::ReadAllLines($ReceiptPath))
+            $prefix = ($lines[0..3] -join "`n") + "`n"
+            return Get-TestHmacBase64 ($utf8NoBomCross.GetBytes($prefix)) $BackupKeyFile
+        }
+
+        New-SignedV2Snapshot $crossBackups $priorId $priorVer
+        New-SignedV2Snapshot $crossBackups $staleCurrentId $curVer
+        Write-SignedCurrentPointer $crossBackups $priorId
+        $abandonedPointerTemp = Join-Path $crossBackups '.CURRENT.tmp.0123456789abcdef0123456789abcdef'
+        [IO.File]::WriteAllText($abandonedPointerTemp, "abandoned`n", $utf8NoBomCross)
+
+        $priorDisposition = Get-BackupCleanupDisposition $priorId (Join-Path $crossBackups $priorId)
+        Assert-True ($priorDisposition.State -ceq 'PriorRelease' -and $priorDisposition.Version -ceq $priorVer) `
+            "Expected PriorRelease ($priorVer) disposition, got $($priorDisposition.State) / $($priorDisposition.Reason)."
+
+        $handoverWarnings = @(Invoke-SingleBackupRecoveryCleanup -AllowPriorReleaseCurrent 3>&1 | ForEach-Object { [string]$_ })
+        Assert-True ((($handoverWarnings -join "`n").Contains("Existing CURRENT snapshot $priorId belongs to prior OSCAR release $priorVer; preserving it untouched until the new $curVer recovery point commits."))) `
+            "Windows pre-backup prior-release handover did not emit expected warning: $($handoverWarnings -join ' | ')"
+        Assert-True ((Test-Path -LiteralPath (Join-Path $crossBackups $priorId) -PathType Container) -and
+            (Test-Path -LiteralPath (Join-Path $crossBackups $staleCurrentId) -PathType Container) -and
+            (-not (Test-Path -LiteralPath $abandonedPointerTemp))) `
+            'Windows pre-backup prior-release handover mutated snapshots or skipped abandoned CURRENT temp cleanup.'
+
+        $restoreCleanupRejected = $false
+        try { Invoke-SingleBackupRecoveryCleanup 3>$null } catch { $restoreCleanupRejected = $true }
+        Assert-True $restoreCleanupRejected 'Invoke-SingleBackupRecoveryCleanup without -AllowPriorReleaseCurrent accepted a prior-release CURRENT.'
+
+        $confirmPriorRejected = $false
+        try { Confirm-Backup $priorId -ReadOnly } catch { $confirmPriorRejected = $true }
+        Assert-True $confirmPriorRejected 'Confirm-Backup unexpectedly accepted a prior-release snapshot.'
+
+        $restoreCompatRejected = $false
+        try { Assert-RestoreCompatibility (Join-Path $crossBackups $priorId) } catch { $restoreCompatRejected = $true }
+        Assert-True $restoreCompatRejected 'Assert-RestoreCompatibility unexpectedly accepted a prior-release snapshot.'
+
+        New-SignedV2Snapshot $crossBackups $newCurrentId $curVer
+        Write-SignedCurrentPointer $crossBackups $newCurrentId
+        $postCommitWarnings = @(Invoke-SingleBackupRecoveryCleanup 3>&1 | ForEach-Object { [string]$_ })
+        Assert-True ((Test-Path -LiteralPath (Join-Path $crossBackups $newCurrentId) -PathType Container) -and
+            (Test-Path -LiteralPath (Join-Path $crossBackups $priorId) -PathType Container) -and
+            (-not (Test-Path -LiteralPath (Join-Path $crossBackups $staleCurrentId)))) `
+            'Windows post-commit cleanup failed to preserve prior-release snapshot while deleting stale same-release snapshot.'
+        Assert-True ((($postCommitWarnings -join "`n").Contains("Preserving authenticated prior-release ($priorVer) schema-version-2 recovery point for operator review/archival:"))) `
+            "Windows post-commit cleanup did not emit expected prior-release preservation warning: $($postCommitWarnings -join ' | ')"
+
+        foreach ($tamperCase in @('tampered_epoch', 'tampered_img_inv', 'mismatched_img_labels', 'missing_verified', 'missing_journal', 'forged_journal', 'forged_hmac', 'schema_v1', 'extra_file')) {
+            $tdir = Join-Path $crossRoot "tamper-$tamperCase"
+            New-Item -ItemType Directory -Path $tdir -Force | Out-Null
+            $tid = '20261102T120000Z-dead1234'
+            if ($tamperCase -ceq 'mismatched_img_labels') {
+                New-SignedV2Snapshot $tdir $tid $priorVer '4.0.1' 2
+            } elseif ($tamperCase -ceq 'schema_v1') {
+                New-SignedV2Snapshot $tdir $tid $priorVer $priorVer 1
+            } else {
+                New-SignedV2Snapshot $tdir $tid $priorVer
+            }
+            $tsnap = Join-Path $tdir $tid
+            switch -CaseSensitive ($tamperCase) {
+                'tampered_epoch' {
+                    $raw = [IO.File]::ReadAllText((Join-Path $tsnap 'epoch.json')).Replace("`"oscarVersion`": `"$priorVer`"", '"oscarVersion": "4.0.2"')
+                    [IO.File]::WriteAllText((Join-Path $tsnap 'epoch.json'), $raw, $utf8NoBomCross)
+                }
+                'tampered_img_inv' {
+                    $raw = [IO.File]::ReadAllText((Join-Path $tsnap 'image-inventory.txt')).Replace("application_version_label=$priorVer", 'application_version_label=4.0.2')
+                    [IO.File]::WriteAllText((Join-Path $tsnap 'image-inventory.txt'), $raw, $utf8NoBomCross)
+                }
+                'missing_verified' { Remove-Item -LiteralPath (Join-Path $tsnap 'VERIFIED') -Force }
+                'missing_journal' { Remove-Item -LiteralPath (Join-Path $tsnap 'JOURNAL_CONFIRMED') -Force }
+                'forged_journal' {
+                    $jLines = @([IO.File]::ReadAllLines((Join-Path $tsnap 'JOURNAL_CONFIRMED')))
+                    $jLines[4] = 'hmac_sha256=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+                    [IO.File]::WriteAllText((Join-Path $tsnap 'JOURNAL_CONFIRMED'), ($jLines -join "`n") + "`n", $utf8NoBomCross)
+                }
+                'forged_hmac' {
+                    [IO.File]::WriteAllText((Join-Path $tsnap 'SHA256SUMS.hmac'), "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=`n", $utf8NoBomCross)
+                }
+                'extra_file' {
+                    [IO.File]::WriteAllText((Join-Path $tsnap 'untracked.txt'), "injected`n", $utf8NoBomCross)
+                }
+            }
+            Write-SignedCurrentPointer $tdir $tid
+            $BackupDirectory = $tdir
+            $tamperDisp = Get-BackupCleanupDisposition $tid $tsnap
+            Assert-True ($tamperDisp.State -cne 'PriorRelease' -and $tamperDisp.State -cne 'Accepted') `
+                "Windows tamper case '$tamperCase' was erroneously classified as $($tamperDisp.State)."
+            $tamperRejected = $false
+            try { Invoke-SingleBackupRecoveryCleanup -AllowPriorReleaseCurrent 3>$null } catch { $tamperRejected = $true }
+            Assert-True $tamperRejected "Windows Invoke-SingleBackupRecoveryCleanup -AllowPriorReleaseCurrent failed to reject tampered case '$tamperCase'."
+        }
+    }
+
     Write-Host 'OSCAR Windows PowerShell 5.1 storage safety tests passed.' -ForegroundColor Green
 } finally {
     Remove-Item Env:OSCAR_STORAGE_TEST_MODE -ErrorAction SilentlyContinue

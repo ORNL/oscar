@@ -1143,7 +1143,8 @@ function Write-ImageInventory([string]$Root) {
     [IO.File]::WriteAllLines((Join-Path $Root 'image-inventory.txt'), $lines, $Utf8NoBom)
 }
 
-function Read-ImageInventory([string]$Root) {
+function Read-ImageInventory([string]$Root, [string]$ExpectedReleaseVersion = '') {
+    if ([string]::IsNullOrEmpty($ExpectedReleaseVersion)) { $ExpectedReleaseVersion = $RequiredReleaseVersion }
     $path = Join-Path $Root 'image-inventory.txt'
     if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
         Fail 'Authenticated image inventory is missing or is a reparse point.'
@@ -1164,7 +1165,12 @@ function Read-ImageInventory([string]$Root) {
     foreach ($key in @('application_name','postgres_name','gateway_name')) { if ($inventory[$key] -notmatch '^[A-Za-z0-9][A-Za-z0-9._/@:-]*$') { Fail "Image inventory has an invalid $key." } }
     foreach ($key in @('application_id','postgres_id','gateway_id')) { if ($inventory[$key] -notmatch '^sha256:[0-9a-f]{64}$') { Fail "Image inventory has an invalid $key." } }
     foreach ($key in @('application_repo_digests','postgres_repo_digests','gateway_repo_digests')) { if ($inventory[$key] -notmatch '^(?:null|\[(?:"[A-Za-z0-9._/@:+-]+"(?:,"[A-Za-z0-9._/@:+-]+")*)?\])$') { Fail "Image inventory has an invalid $key." } }
-    if ($inventory.application_version_label -cne $RequiredReleaseVersion -or $inventory.postgres_version_label -cne $RequiredReleaseVersion -or $inventory.postgres_storage_profile_label -cne $RequiredReleaseVersion) { Fail 'Image inventory release labels do not match this OSCAR release.' }
+    if ($inventory.application_version_label -cne $ExpectedReleaseVersion -or $inventory.postgres_version_label -cne $ExpectedReleaseVersion -or $inventory.postgres_storage_profile_label -cne $ExpectedReleaseVersion) {
+        if ($ExpectedReleaseVersion -ceq $RequiredReleaseVersion) {
+            Fail 'Image inventory release labels do not match this OSCAR release.'
+        }
+        Fail "Image inventory release labels do not match expected OSCAR release $ExpectedReleaseVersion."
+    }
     if ($inventory.created_at -notmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$') { Fail 'Image inventory creation time is invalid.' }
     return $inventory
 }
@@ -2679,7 +2685,7 @@ function New-Backup {
     $postgresImage = Get-PostgresImage
     Assert-LocalImage $image
     Assert-LocalImage $postgresImage
-    Invoke-SingleBackupRecoveryCleanup
+    Invoke-SingleBackupRecoveryCleanup -AllowPriorReleaseCurrent
     $timestamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
     $randomBytes = New-Object byte[] 4
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -2885,7 +2891,7 @@ function Confirm-PostgresBaseBackup([string]$Root, [string]$PostgresImage) {
     Invoke-External 'docker' @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--cap-add', 'DAC_READ_SEARCH', '--security-opt', 'no-new-privileges', '--workdir', '/', '--user', '0:0', '--entrypoint', 'pg_verifybackup', '--volume', "$(Join-Path $Root 'postgres'):/backup:ro", $PostgresImage, '/backup')
 }
 
-function Read-ValidatedBackupEpoch([string]$Root, [string]$Id) {
+function Read-ValidatedBackupEpoch([string]$Root, [string]$Id, [switch]$AllowPriorRelease) {
     $epochPath = Resolve-ConfinedStorageFile $Root 'epoch.json'
     $epochRaw = [IO.File]::ReadAllText($epochPath)
     if (@([IO.File]::ReadAllLines($epochPath)).Count -ne 12) {
@@ -2908,7 +2914,20 @@ function Read-ValidatedBackupEpoch([string]$Root, [string]$Id) {
         [string]$epoch.backupId -cne $Id -or [string]$epoch.state -cne 'CREATED') {
         Fail 'Backup epoch identity, schema version, or creation state does not match this recovery-point directory.'
     }
-    if ([string]$epoch.oscarVersion -cne $RequiredReleaseVersion) { Fail "Backup epoch must identify OSCAR $RequiredReleaseVersion." }
+    $epochVersion = [string]$epoch.oscarVersion
+    if ($AllowPriorRelease) {
+        if ($epochVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:[.-][0-9A-Za-z.-]+)?$') {
+            Fail 'Backup epoch OSCAR version is invalid.'
+        }
+        if ($epochVersion -ceq $RequiredReleaseVersion) {
+            Fail "Backup epoch identifies the current OSCAR release ($RequiredReleaseVersion) rather than a prior release."
+        }
+        if ($epochRaw -cnotmatch '(?m)^\s*"createdAt"\s*:\s*"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z",?\r?$') {
+            Fail 'Backup epoch creation time is invalid.'
+        }
+    } else {
+        if ($epochVersion -cne $RequiredReleaseVersion) { Fail "Backup epoch must identify OSCAR $RequiredReleaseVersion." }
+    }
     if ([string]$epoch.postgresLsn -notmatch '^[0-9A-F]+/[0-9A-F]+$') { Fail 'Backup epoch PostgreSQL LSN is invalid.' }
     return [pscustomobject]@{ Epoch = $epoch; Raw = $epochRaw; SchemaVersion = $schemaVersion }
 }
@@ -3027,7 +3046,102 @@ function Confirm-Backup(
     }
 }
 
+function Confirm-PriorReleaseSchemaV2Backup([string]$Id, [string]$Root) {
+    Assert-Administrator; Assert-Configured; Assert-BackupKey
+    if (-not (Test-BackupId $Id)) { Fail 'A valid backup ID is required.' }
+    $expectedFinal = [IO.Path]::GetFullPath((Join-Path $BackupDirectory $Id))
+    $expectedDeleting = [IO.Path]::GetFullPath((Join-Path $BackupDirectory ".deleting-$Id"))
+    $resolvedRoot = [IO.Path]::GetFullPath($Root)
+    if ($resolvedRoot -cne $expectedFinal -and $resolvedRoot -cne $expectedDeleting) {
+        Fail 'Prior-release verification root is not a confined final or read-only deletion snapshot path.'
+    }
+    $expectedName = [IO.Path]::GetFileName($resolvedRoot)
+    Assert-SafeBackupCleanupDirectory $resolvedRoot $expectedName 'prior-release backup snapshot'
+    Assert-NoReparseComponents $resolvedRoot
+    $checksumFile = Resolve-ConfinedStorageFile $resolvedRoot 'SHA256SUMS'
+    if ((Get-Item -LiteralPath $checksumFile -Force).Length -le 0) { Fail "Backup is incomplete: $resolvedRoot" }
+    $image = Get-OscarImage
+    Assert-LocalImage $image
+    Confirm-ChecksumHmac $resolvedRoot $image
+
+    $manifestPaths = New-Object System.Collections.Generic.List[string]
+    $oscarStateSha256 = $null
+    $epochExpectedSha256 = $null
+    $imageInventoryExpectedSha256 = $null
+    $requiredPayloadCounts = @{
+        'archive.tar.gz' = 0; 'archive-generation-ids.txt' = 0; 'deployment-secrets.tar.gz.enc' = 0; 'epoch.json' = 0
+        'image-inventory.txt' = 0; 'oscar-state.tar.gz' = 0; 'release-config.tar.gz' = 0
+    }
+    foreach ($line in [IO.File]::ReadAllLines($checksumFile)) {
+        if ($line -cnotmatch '^([0-9a-f]{64})  \./(.+)$') { Fail "Invalid checksum entry: $line" }
+        $entryHash = $Matches[1]
+        $entryPath = $Matches[2]
+        if (-not (Test-RelativeObjectPath $entryPath)) { Fail "Unsafe backup checksum path: $entryPath" }
+        $manifestPaths.Add($entryPath)
+        if ($entryPath -ceq 'oscar-state.tar.gz') { $oscarStateSha256 = $entryHash }
+        elseif ($entryPath -ceq 'epoch.json') { $epochExpectedSha256 = $entryHash }
+        elseif ($entryPath -ceq 'image-inventory.txt') { $imageInventoryExpectedSha256 = $entryHash }
+        if ($requiredPayloadCounts.ContainsKey($entryPath)) { $requiredPayloadCounts[$entryPath]++ }
+    }
+    foreach ($payload in $requiredPayloadCounts.Keys) {
+        if ($requiredPayloadCounts[$payload] -ne 1) {
+            Fail "Authenticated prior-release checksum manifest must contain $payload exactly once."
+        }
+    }
+    if (($manifestPaths -ccontains 'wal-archive.tar.gz') -or (Test-Path -LiteralPath (Join-Path $resolvedRoot 'wal-archive.tar.gz'))) {
+        Fail 'Prior-release schema-version-2 backups must not contain wal-archive.tar.gz.'
+    }
+    Confirm-BackupManifestInventory $resolvedRoot $manifestPaths.ToArray()
+
+    $epochPath = Resolve-ConfinedStorageFile $resolvedRoot 'epoch.json'
+    $actualEpochSha256 = (Get-FileHash -LiteralPath $epochPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualEpochSha256 -cne $epochExpectedSha256) { Fail 'Prior-release backup epoch checksum mismatch.' }
+
+    $inventoryPath = Resolve-ConfinedStorageFile $resolvedRoot 'image-inventory.txt'
+    $actualInventorySha256 = (Get-FileHash -LiteralPath $inventoryPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualInventorySha256 -cne $imageInventoryExpectedSha256) { Fail 'Prior-release backup image-inventory checksum mismatch.' }
+
+    $epochInfo = Read-ValidatedBackupEpoch $resolvedRoot $Id -AllowPriorRelease
+    if ([int]$epochInfo.SchemaVersion -ne 2) {
+        Fail 'Prior-release handover requires an authenticated schema-version-2 recovery point.'
+    }
+    $priorVersion = [string]$epochInfo.Epoch.oscarVersion
+    [void](Read-ImageInventory $resolvedRoot $priorVersion)
+    Confirm-BackupAcceptanceSidecars $resolvedRoot $Id $oscarStateSha256 $image
+    return $priorVersion
+}
+
 function Get-BackupCleanupDisposition([string]$Id, [string]$Root) {
+    $epochCandidatePath = Join-Path $Root 'epoch.json'
+    if ((Test-Path -LiteralPath $epochCandidatePath -PathType Leaf) -and
+        (((Get-Item -LiteralPath $epochCandidatePath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+        $candidateVersion = $null
+        try {
+            $candidateEpoch = [IO.File]::ReadAllText($epochCandidatePath) | ConvertFrom-Json
+            if ($null -ne $candidateEpoch -and $null -ne $candidateEpoch.PSObject.Properties['oscarVersion']) {
+                $candidateVersion = [string]$candidateEpoch.oscarVersion
+            }
+        } catch {
+            $candidateVersion = $null
+        }
+        if (-not [string]::IsNullOrEmpty($candidateVersion) -and
+            $candidateVersion -cmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:[.-][0-9A-Za-z.-]+)?$' -and
+            $candidateVersion -cne $RequiredReleaseVersion) {
+            try {
+                $priorVersion = Confirm-PriorReleaseSchemaV2Backup $Id $Root
+                return [pscustomobject]@{
+                    State = 'PriorRelease'
+                    Version = $priorVersion
+                    Reason = "authenticated prior-release ($priorVersion) schema-version-2 recovery point"
+                }
+            } catch {
+                return [pscustomobject]@{
+                    State = 'Preserve'
+                    Reason = "incomplete or unauthenticated prior-release core: $($_.Exception.Message)"
+                }
+            }
+        }
+    }
     try {
         $null = Confirm-Backup $Id -ReadOnly -RootOverride $Root -WarningAction SilentlyContinue
     } catch {
@@ -3122,13 +3236,37 @@ function Remove-BackupAcceptanceTemporaries([string]$Root, [string]$ExpectedName
 }
 
 function Invoke-SingleBackupRecoveryCleanup {
+    param(
+        [switch]$AllowPriorReleaseCurrent
+    )
     Assert-BackupModeEnabled
     Assert-StorageRootIdentity $BackupDirectory 'backup'
     $currentId = Read-CurrentBackupId -AllowMissing
+    $currentIsPriorRelease = $false
+    $currentPriorReleaseVersion = $null
     if ($currentId) {
         $currentRoot = Join-Path $BackupDirectory $currentId
-        Confirm-Backup $currentId -ReadOnly -RequireAcceptance
-        Remove-BackupAcceptanceTemporaries $currentRoot $currentId
+        try {
+            Confirm-Backup $currentId -ReadOnly -RequireAcceptance
+        } catch {
+            $currentConfirmError = $_
+            if ($AllowPriorReleaseCurrent) {
+                $currentDisposition = Get-BackupCleanupDisposition $currentId $currentRoot
+                if ($currentDisposition.State -ceq 'PriorRelease') {
+                    $currentIsPriorRelease = $true
+                    $versionProp = $currentDisposition.PSObject.Properties['Version']
+                    $currentPriorReleaseVersion = if ($null -ne $versionProp -and -not [string]::IsNullOrWhiteSpace([string]$versionProp.Value)) { [string]$versionProp.Value } else { 'unknown' }
+                }
+            }
+            if (-not $currentIsPriorRelease) {
+                throw $currentConfirmError
+            }
+        }
+        if ($currentIsPriorRelease) {
+            Write-Warning "Existing CURRENT snapshot $currentId belongs to prior OSCAR release $currentPriorReleaseVersion; preserving it untouched until the new $RequiredReleaseVersion recovery point commits."
+        } else {
+            Remove-BackupAcceptanceTemporaries $currentRoot $currentId
+        }
     }
 
     $pointerTemps = New-Object System.Collections.Generic.List[object]
@@ -3212,61 +3350,70 @@ function Invoke-SingleBackupRecoveryCleanup {
     foreach ($scratch in $scratchDirectories) {
         Assert-SafeBackupCleanupDirectory $scratch.FullName $scratch.Name 'backup recovery scratch directory'
     }
-    foreach ($candidate in $snapshotCandidates) {
-        if ($deletingSnapshotIds.Contains([string]$candidate.Name) -or
-            $deletingUncommittedV2Ids.Contains([string]$candidate.Name)) {
-            Fail "Both live and deleting snapshots exist for backup $($candidate.Name)."
+    if ($currentId -and ($deletingSnapshotIds.Contains($currentId) -or $deletingUncommittedV2Ids.Contains($currentId))) {
+        Fail 'Refusing cleanup while a deletion tombstone matches CURRENT.'
+    }
+    if (-not $currentIsPriorRelease) {
+        foreach ($candidate in $snapshotCandidates) {
+            if ($deletingSnapshotIds.Contains([string]$candidate.Name) -or
+                $deletingUncommittedV2Ids.Contains([string]$candidate.Name)) {
+                Fail "Both live and deleting snapshots exist for backup $($candidate.Name)."
+            }
         }
-    }
-    foreach ($deleting in $deletingSnapshots) {
-        if ($deletingUncommittedV2Ids.Contains([string]$deleting.Id)) {
-            Fail "Both legacy and uncommitted schema-version-2 deletion tombstones exist for backup $($deleting.Id)."
+        foreach ($deleting in $deletingSnapshots) {
+            if ($deletingUncommittedV2Ids.Contains([string]$deleting.Id)) {
+                Fail "Both legacy and uncommitted schema-version-2 deletion tombstones exist for backup $($deleting.Id)."
+            }
         }
-    }
-    foreach ($deleting in $deletingUncommittedV2Snapshots) {
-        if ($deleting.Id -ceq $currentId) { Fail 'Refusing to delete an uncommitted tombstone whose ID matches CURRENT.' }
-        Assert-SafeBackupCleanupDirectory $deleting.Item.FullName $deleting.Item.Name 'deleting uncommitted schema-version-2 snapshot'
-        Write-Warning "Preserving legacy uncommitted schema-version-2 deletion tombstone for operator review: $($deleting.Item.FullName)"
-    }
-    foreach ($deleting in $deletingSnapshots) {
-        Assert-SafeBackupCleanupDirectory $deleting.Item.FullName $deleting.Item.Name 'deleting backup snapshot'
-        $disposition = Get-BackupCleanupDisposition $deleting.Id $deleting.Item.FullName
-        if ($currentId) {
-            if ($deleting.Id -ceq $currentId) { Fail 'Refusing to delete the authenticated CURRENT backup tombstone.' }
-            if ($disposition.State -ceq 'Accepted') {
-                $deletingSnapshotsToRemove.Add($deleting)
+        foreach ($deleting in $deletingUncommittedV2Snapshots) {
+            if ($deleting.Id -ceq $currentId) { Fail 'Refusing to delete an uncommitted tombstone whose ID matches CURRENT.' }
+            Assert-SafeBackupCleanupDirectory $deleting.Item.FullName $deleting.Item.Name 'deleting uncommitted schema-version-2 snapshot'
+            Write-Warning "Preserving legacy uncommitted schema-version-2 deletion tombstone for operator review: $($deleting.Item.FullName)"
+        }
+        foreach ($deleting in $deletingSnapshots) {
+            Assert-SafeBackupCleanupDirectory $deleting.Item.FullName $deleting.Item.Name 'deleting backup snapshot'
+            $disposition = Get-BackupCleanupDisposition $deleting.Id $deleting.Item.FullName
+            if ($currentId) {
+                if ($deleting.Id -ceq $currentId) { Fail 'Refusing to delete the authenticated CURRENT backup tombstone.' }
+                if ($disposition.State -ceq 'Accepted') {
+                    $deletingSnapshotsToRemove.Add($deleting)
+                } else {
+                    Write-Warning "Preserving backup deletion tombstone for operator review ($($disposition.Reason)): $($deleting.Item.FullName)"
+                }
+                continue
+            }
+            if ($disposition.State -ceq 'Legacy') {
+                $deletingSnapshotsToRestore.Add($deleting)
+            } elseif ($disposition.State -ceq 'Accepted') {
+                $acceptedWithoutCurrent.Add([pscustomobject]@{ Item = $deleting.Item; Id = $deleting.Id; IsTombstone = $true })
             } else {
                 Write-Warning "Preserving backup deletion tombstone for operator review ($($disposition.Reason)): $($deleting.Item.FullName)"
             }
-            continue
         }
-        if ($disposition.State -ceq 'Legacy') {
-            $deletingSnapshotsToRestore.Add($deleting)
-        } elseif ($disposition.State -ceq 'Accepted') {
-            $acceptedWithoutCurrent.Add([pscustomobject]@{ Item = $deleting.Item; Id = $deleting.Id; IsTombstone = $true })
-        } else {
-            Write-Warning "Preserving backup deletion tombstone for operator review ($($disposition.Reason)): $($deleting.Item.FullName)"
-        }
-    }
-    foreach ($candidate in $snapshotCandidates) {
-        Assert-SafeBackupCleanupDirectory $candidate.FullName $candidate.Name 'non-current backup snapshot'
-        $disposition = Get-BackupCleanupDisposition $candidate.Name $candidate.FullName
-        if ($disposition.State -ceq 'Accepted') {
-            if ($currentId) {
-                $snapshotCandidatesToRemove.Add($candidate)
+        foreach ($candidate in $snapshotCandidates) {
+            Assert-SafeBackupCleanupDirectory $candidate.FullName $candidate.Name 'non-current backup snapshot'
+            $disposition = Get-BackupCleanupDisposition $candidate.Name $candidate.FullName
+            if ($disposition.State -ceq 'Accepted') {
+                if ($currentId) {
+                    $snapshotCandidatesToRemove.Add($candidate)
+                } else {
+                    $acceptedWithoutCurrent.Add([pscustomobject]@{ Item = $candidate; Id = $candidate.Name; IsTombstone = $false })
+                }
+            } elseif ($disposition.State -ceq 'Legacy') {
+                Write-Warning "Preserving legacy schema-version-1 recovery point: $($candidate.FullName)"
+            } elseif ($disposition.State -ceq 'PriorRelease') {
+                $priorVerProp = $disposition.PSObject.Properties['Version']
+                $priorVerText = if ($null -ne $priorVerProp -and -not [string]::IsNullOrWhiteSpace([string]$priorVerProp.Value)) { " ($($priorVerProp.Value))" } else { '' }
+                Write-Warning "Preserving authenticated prior-release$priorVerText schema-version-2 recovery point for operator review/archival: $($candidate.FullName)"
             } else {
-                $acceptedWithoutCurrent.Add([pscustomobject]@{ Item = $candidate; Id = $candidate.Name; IsTombstone = $false })
+                Write-Warning "Preserving backup candidate for operator review ($($disposition.Reason)): $($candidate.FullName)"
             }
-        } elseif ($disposition.State -ceq 'Legacy') {
-            Write-Warning "Preserving legacy schema-version-1 recovery point: $($candidate.FullName)"
-        } else {
-            Write-Warning "Preserving backup candidate for operator review ($($disposition.Reason)): $($candidate.FullName)"
         }
-    }
 
-    if (-not $currentId -and $acceptedWithoutCurrent.Count -gt 1) {
-        Write-Warning 'Preserving multiple authenticated accepted schema-version-2 recovery points because CURRENT is missing.'
-        Fail 'Cannot reconstruct CURRENT unambiguously; operator review is required.'
+        if (-not $currentId -and $acceptedWithoutCurrent.Count -gt 1) {
+            Write-Warning 'Preserving multiple authenticated accepted schema-version-2 recovery points because CURRENT is missing.'
+            Fail 'Cannot reconstruct CURRENT unambiguously; operator review is required.'
+        }
     }
 
     foreach ($pointerTemp in $pointerTemps) {
@@ -3276,48 +3423,50 @@ function Invoke-SingleBackupRecoveryCleanup {
     foreach ($scratch in $scratchDirectories) {
         Remove-SafeBackupCleanupDirectory $scratch.FullName $scratch.Name 'backup recovery scratch directory'
     }
-    foreach ($deleting in $deletingSnapshotsToRestore) {
-        if ($null -ne (Read-CurrentBackupId -AllowMissing)) { Fail 'CURRENT appeared during serialized snapshot cleanup.' }
-        $destination = Join-Path $BackupDirectory $deleting.Id
-        if (Test-Path -LiteralPath $destination) { Fail "Refusing to overwrite a restored legacy backup: $destination" }
-        Move-DurableNoReplace $deleting.Item.FullName $destination
-        Sync-DurableMetadata $BackupDirectory
-        Write-Host "Restored authenticated legacy schema-version-1 backup: $($deleting.Id)"
-    }
-    if (-not $currentId) {
-        if ($acceptedWithoutCurrent.Count -eq 1) {
-            $accepted = $acceptedWithoutCurrent[0]
-            Remove-BackupAcceptanceTemporaries $accepted.Item.FullName $accepted.Item.Name
-            if ($accepted.IsTombstone) {
-                $destination = Join-Path $BackupDirectory $accepted.Id
-                if (Test-Path -LiteralPath $destination) { Fail "Refusing to overwrite a live backup while restoring accepted recovery point: $destination" }
-                Move-DurableNoReplace $accepted.Item.FullName $destination
-                Sync-DurableMetadata $BackupDirectory
+    if (-not $currentIsPriorRelease) {
+        foreach ($deleting in $deletingSnapshotsToRestore) {
+            if ($null -ne (Read-CurrentBackupId -AllowMissing)) { Fail 'CURRENT appeared during serialized snapshot cleanup.' }
+            $destination = Join-Path $BackupDirectory $deleting.Id
+            if (Test-Path -LiteralPath $destination) { Fail "Refusing to overwrite a restored legacy backup: $destination" }
+            Move-DurableNoReplace $deleting.Item.FullName $destination
+            Sync-DurableMetadata $BackupDirectory
+            Write-Host "Restored authenticated legacy schema-version-1 backup: $($deleting.Id)"
+        }
+        if (-not $currentId) {
+            if ($acceptedWithoutCurrent.Count -eq 1) {
+                $accepted = $acceptedWithoutCurrent[0]
+                Remove-BackupAcceptanceTemporaries $accepted.Item.FullName $accepted.Item.Name
+                if ($accepted.IsTombstone) {
+                    $destination = Join-Path $BackupDirectory $accepted.Id
+                    if (Test-Path -LiteralPath $destination) { Fail "Refusing to overwrite a live backup while restoring accepted recovery point: $destination" }
+                    Move-DurableNoReplace $accepted.Item.FullName $destination
+                    Sync-DurableMetadata $BackupDirectory
+                }
+                Write-CurrentBackupPointer $accepted.Id (Get-OscarImage)
+                Write-Host "Recovered authenticated CURRENT pointer for accepted schema-version-2 backup: $($accepted.Id)"
             }
-            Write-CurrentBackupPointer $accepted.Id (Get-OscarImage)
-            Write-Host "Recovered authenticated CURRENT pointer for accepted schema-version-2 backup: $($accepted.Id)"
         }
-    }
-    foreach ($deleting in $deletingSnapshotsToRemove) {
-        $observedCurrentId = Read-CurrentBackupId -AllowMissing
-        if (($currentId -and $observedCurrentId -cne $currentId) -or
-            (-not $currentId -and $null -ne $observedCurrentId)) {
-            Fail 'CURRENT changed during serialized snapshot cleanup.'
+        foreach ($deleting in $deletingSnapshotsToRemove) {
+            $observedCurrentId = Read-CurrentBackupId -AllowMissing
+            if (($currentId -and $observedCurrentId -cne $currentId) -or
+                (-not $currentId -and $null -ne $observedCurrentId)) {
+                Fail 'CURRENT changed during serialized snapshot cleanup.'
+            }
+            Remove-SafeBackupCleanupDirectory $deleting.Item.FullName $deleting.Item.Name 'deleting backup snapshot'
         }
-        Remove-SafeBackupCleanupDirectory $deleting.Item.FullName $deleting.Item.Name 'deleting backup snapshot'
-    }
-    foreach ($candidate in $snapshotCandidatesToRemove) {
-        $observedCurrentId = Read-CurrentBackupId -AllowMissing
-        if (($currentId -and $observedCurrentId -cne $currentId) -or
-            (-not $currentId -and $null -ne $observedCurrentId)) {
-            Fail 'CURRENT changed during serialized snapshot cleanup.'
+        foreach ($candidate in $snapshotCandidatesToRemove) {
+            $observedCurrentId = Read-CurrentBackupId -AllowMissing
+            if (($currentId -and $observedCurrentId -cne $currentId) -or
+                (-not $currentId -and $null -ne $observedCurrentId)) {
+                Fail 'CURRENT changed during serialized snapshot cleanup.'
+            }
+            $tombstoneName = ".deleting-$($candidate.Name)"
+            $tombstone = Join-Path $BackupDirectory $tombstoneName
+            Move-DurableNoReplace $candidate.FullName $tombstone
+            Sync-DurableMetadata $BackupDirectory
+            Remove-SafeBackupCleanupDirectory $tombstone $tombstoneName 'deleting backup snapshot'
+            Write-Host "Removed authenticated accepted schema-version-2 non-current backup: $($candidate.Name)"
         }
-        $tombstoneName = ".deleting-$($candidate.Name)"
-        $tombstone = Join-Path $BackupDirectory $tombstoneName
-        Move-DurableNoReplace $candidate.FullName $tombstone
-        Sync-DurableMetadata $BackupDirectory
-        Remove-SafeBackupCleanupDirectory $tombstone $tombstoneName 'deleting backup snapshot'
-        Write-Host "Removed authenticated accepted schema-version-2 non-current backup: $($candidate.Name)"
     }
 }
 

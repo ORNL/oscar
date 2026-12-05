@@ -5868,4 +5868,303 @@ assert_contains 'function Get-ValidatedReleaseZipVersion' "$repo_root/dist/relea
 assert_contains 'function ConvertTo-ShellStdin' "$repo_root/dist/release/oscar-sandbox.ps1"
 assert_not_contains 'java -classpath "/opt/oscar/lib/\*"' "$repo_root/dist/release/oscar-sandbox.ps1"
 
+# 10) Cross-release single-backup CURRENT handover (e.g. 4.1.3 -> 4.2.0)
+# An authenticated, accepted schema-v2 CURRENT snapshot from a prior OSCAR
+# release must return status 13, allow pre-backup recovery to proceed while
+# preserving the prior-release snapshot untouched, and remain preserved with a
+# warning after the new release's CURRENT commits (while stale same-release
+# snapshots are cleaned up). Tampered, unaccepted, or forged "prior-release"
+# snapshots and prior-release restores must still fail closed.
+(
+    cross_dir="$test_root/cross-release-handover"
+    mkdir -p "$cross_dir/backups"
+    chmod 0700 "$cross_dir/backups"
+    cross_key="$cross_dir/backup-key.txt"
+    printf 'cross-release-test-backup-key-0123456789abcdef\n' >"$cross_key"
+    chmod 0600 "$cross_key"
+
+    prior_ver='4.1.3'
+    current_ver="$release_version"
+    if [[ $prior_ver == "$current_ver" ]]; then
+        prior_ver='4.0.9'
+    fi
+    prior_id='20261101T120000Z-1111aaaa'
+    stale_current_id='20261201T120000Z-2222bbbb'
+    new_current_id='20261205T120000Z-3333cccc'
+
+    build_signed_v2_snapshot() {
+        local bdir=$1 bid=$2 bver=$3 inv_ver=${4:-$3} schema_ver=${5:-2}
+        local snap="$bdir/$bid"
+        local key_val state_sha j_tag c_tag
+        key_val=$(cat "$cross_key")
+        rm -rf -- "$snap"
+        mkdir -p "$snap/postgres"
+        chmod 0700 "$snap" "$snap/postgres"
+        printf 'state-%s\n' "$bid" >"$snap/oscar-state.tar.gz"
+        printf 'archive-%s\n' "$bid" >"$snap/archive.tar.gz"
+        printf '11111111-1111-4111-8111-111111111111\n' >"$snap/archive-generation-ids.txt"
+        printf 'secrets-%s\n' "$bid" >"$snap/deployment-secrets.tar.gz.enc"
+        printf 'release-config-%s\n' "$bid" >"$snap/release-config.tar.gz"
+        printf 'pgdata-%s\n' "$bid" >"$snap/postgres/PG_VERSION"
+        cat >"$snap/epoch.json" <<EOF
+{
+  "format": "oscar-backup-epoch",
+  "version": $schema_ver,
+  "backupEpochId": "11111111-2222-4333-8444-555555555555",
+  "backupId": "$bid",
+  "createdAt": "2026-11-01T12:00:00Z",
+  "oscarVersion": "$bver",
+  "postgresLsn": "0/1A000000",
+  "archiveRoot": "/var/lib/oscar/archive",
+  "secrets": "AES-256-CBC/PBKDF2 with HMAC-SHA-256 manifest authentication; key stored separately",
+  "state": "CREATED"
+}
+EOF
+        cat >"$snap/image-inventory.txt" <<EOF
+format=oscar-image-inventory
+version=1
+application_name=oscar:$inv_ver
+application_id=sha256:1111111111111111111111111111111111111111111111111111111111111111
+application_repo_digests=null
+application_version_label=$inv_ver
+postgres_name=oscar-postgis:$inv_ver
+postgres_id=sha256:2222222222222222222222222222222222222222222222222222222222222222
+postgres_repo_digests=null
+postgres_version_label=$inv_ver
+postgres_storage_profile_label=$inv_ver
+gateway_name=nginxinc/nginx-unprivileged:1.27-alpine
+gateway_id=sha256:3333333333333333333333333333333333333333333333333333333333333333
+gateway_repo_digests=null
+created_at=2026-11-01T12:00:00Z
+EOF
+        (
+            cd "$snap"
+            find . -type f ! -name SHA256SUMS ! -name SHA256SUMS.hmac ! -name VERIFIED ! -name JOURNAL_CONFIRMED -print0 | sort -z |
+                while IFS= read -r -d '' f; do
+                    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f"; else shasum --algorithm 256 "$f"; fi
+                done >SHA256SUMS
+        )
+        openssl dgst -sha256 -hmac "$key_val" -binary "$snap/SHA256SUMS" | openssl base64 -A >"$snap/SHA256SUMS.hmac"
+        printf '\n' >>"$snap/SHA256SUMS.hmac"
+        printf '2026-11-01T12:05:00Z\n' >"$snap/VERIFIED"
+        state_sha=$(awk '$2 == "./oscar-state.tar.gz" { print $1; exit }' "$snap/SHA256SUMS")
+        {
+            printf 'format=oscar-journal-backup-confirmation\n'
+            printf 'version=2\n'
+            printf 'backup_id=%s\n' "$bid"
+            printf 'oscar_state_sha256=%s\n' "$state_sha"
+        } >"$snap/JOURNAL_CONFIRMED"
+        j_tag=$(head -n 4 "$snap/JOURNAL_CONFIRMED" | openssl dgst -sha256 -hmac "$key_val" -binary | openssl base64 -A)
+        printf 'hmac_sha256=%s\n' "$j_tag" >>"$snap/JOURNAL_CONFIRMED"
+        find "$snap" -type f -exec chmod 0600 {} +
+    }
+
+    write_signed_current() {
+        local bdir=$1 bid=$2 key_val tag
+        key_val=$(cat "$cross_key")
+        {
+            printf 'format=oscar-current-backup\n'
+            printf 'version=1\n'
+            printf 'backup_id=%s\n' "$bid"
+        } >"$bdir/CURRENT"
+        tag=$(head -n 3 "$bdir/CURRENT" | openssl dgst -sha256 -hmac "$key_val" -binary | openssl base64 -A)
+        printf 'hmac_sha256=%s\n' "$tag" >>"$bdir/CURRENT"
+        chmod 0600 "$bdir/CURRENT"
+    }
+
+    build_signed_v2_snapshot "$cross_dir/backups" "$prior_id" "$prior_ver"
+    build_signed_v2_snapshot "$cross_dir/backups" "$stale_current_id" "$current_ver"
+    write_signed_current "$cross_dir/backups" "$prior_id"
+    printf 'abandoned current temp\n' >"$cross_dir/backups/.CURRENT.tmp.Ab12Cd"
+    chmod 0600 "$cross_dir/backups/.CURRENT.tmp.Ab12Cd"
+
+    # 10a. Authenticated prior-release CURRENT returns status 13, allows pre-backup
+    # recovery with a notice while preserving snapshots untouched, cleans abandoned
+    # staging temps, and after a new current-release CURRENT commits, cleanup
+    # deletes stale same-release snapshots while preserving the prior-release snapshot.
+    handover_output=$(bash -c '
+        storage_script=$1; bdir=$2; key_file=$3; prior_id=$4; stale_id=$5; new_id=$6; cur_ver=$7
+        set -- help; source "$storage_script" >/dev/null
+        backup_dir=$bdir; backup_key_file=$key_file
+        require_admin() { :; }; require_configured() { :; }; require_backup_key() { :; }
+        oscar_image() { printf "oscar:%s" "$cur_ver"; }
+        postgres_image() { printf "oscar-postgis:%s" "$cur_ver"; }
+        require_local_image() { :; }; fsync_path() { :; }
+        docker() { :; }
+        validate_release_config_archive() { :; }; validate_backup_archive_members() { :; }
+        verify_checksum_hmac() {
+            local root=$1 key expected actual
+            [[ -f $root/SHA256SUMS && ! -L $root/SHA256SUMS && -s $root/SHA256SUMS.hmac && ! -L $root/SHA256SUMS.hmac ]] || fail "missing checksum/hmac"
+            key=$(cat "$backup_key_file")
+            expected=$(tr -d "\r\n" <"$root/SHA256SUMS.hmac")
+            actual=$(openssl dgst -sha256 -hmac "$key" -binary "$root/SHA256SUMS" | openssl base64 -A)
+            [[ $actual == "$expected" ]] || fail "checksum hmac mismatch"
+        }
+        calculate_current_pointer_hmac() {
+            local key; key=$(cat "$backup_key_file")
+            head -n 3 "$1" | openssl dgst -sha256 -hmac "$key" -binary | openssl base64 -A
+        }
+        calculate_journal_confirmation_hmac() {
+            local key; key=$(cat "$backup_key_file")
+            head -n 4 "$1" | openssl dgst -sha256 -hmac "$key" -binary | openssl base64 -A
+        }
+
+        rc=0
+        accepted_schema_v2_backup_for_cleanup "$prior_id" || rc=$?
+        [[ $rc -eq 13 ]] || fail "expected status 13 for authenticated prior-release snapshot, got $rc"
+
+        # Pre-backup recovery must succeed, emit NOTE, clean abandoned .CURRENT.tmp.*,
+        # and leave both the prior-release CURRENT and any other snapshots untouched.
+        recover_single_backup_state "oscar:$cur_ver"
+        [[ -d $bdir/$prior_id && -d $bdir/$stale_id && ! -e $bdir/.CURRENT.tmp.Ab12Cd ]] ||
+            fail "pre-backup prior-release handover mutated snapshots or skipped staging cleanup"
+
+        # Restore path (allow_prior_release_current=false) and verify_backup MUST still fail closed!
+        if (recover_single_backup_state "oscar:$cur_ver" false) >/dev/null 2>&1; then
+            fail "restore-mode recovery unexpectedly allowed a prior-release CURRENT"
+        fi
+        if (verify_backup "$prior_id" read-only) >/dev/null 2>&1; then
+            fail "verify_backup unexpectedly accepted a prior-release snapshot"
+        fi
+        env_value() { [[ $1 == OSCAR_VERSION ]] && printf "%s" "$cur_ver" || printf "%s" "${2:-}"; }
+        release_config_version() { printf "%s" "4.1.3"; }
+        if (require_restore_compatibility "$bdir/$prior_id") >/dev/null 2>&1; then
+            fail "require_restore_compatibility unexpectedly accepted a prior-release snapshot"
+        fi
+    ' _ "$shell_script" "$cross_dir/backups" "$cross_key" "$prior_id" "$stale_current_id" "$new_current_id" "$current_ver" 2>&1)
+    grep -Fq "NOTE: existing CURRENT snapshot $prior_id belongs to prior OSCAR release $prior_ver; preserving it untouched until the new $current_ver recovery point commits." <<<"$handover_output" || {
+        printf 'Bash pre-backup prior-release handover did not emit expected NOTE: %s\n' "$handover_output" >&2
+        exit 1
+    }
+
+    # Commit a new current-release snapshot and run post-commit cleanup
+    build_signed_v2_snapshot "$cross_dir/backups" "$new_current_id" "$current_ver"
+    write_signed_current "$cross_dir/backups" "$new_current_id"
+    post_commit_output=$(bash -c '
+        storage_script=$1; bdir=$2; key_file=$3; new_id=$4; cur_ver=$5
+        set -- help; source "$storage_script" >/dev/null
+        backup_dir=$bdir; backup_key_file=$key_file
+        require_admin() { :; }; require_configured() { :; }; require_backup_key() { :; }
+        oscar_image() { printf "oscar:%s" "$cur_ver"; }
+        postgres_image() { printf "oscar-postgis:%s" "$cur_ver"; }
+        require_local_image() { :; }; fsync_path() { :; }
+        docker() { :; }
+        validate_release_config_archive() { :; }; validate_backup_archive_members() { :; }
+        verify_checksum_hmac() {
+            local root=$1 key expected actual
+            [[ -f $root/SHA256SUMS && ! -L $root/SHA256SUMS && -s $root/SHA256SUMS.hmac && ! -L $root/SHA256SUMS.hmac ]] || fail "missing checksum/hmac"
+            key=$(cat "$backup_key_file")
+            expected=$(tr -d "\r\n" <"$root/SHA256SUMS.hmac")
+            actual=$(openssl dgst -sha256 -hmac "$key" -binary "$root/SHA256SUMS" | openssl base64 -A)
+            [[ $actual == "$expected" ]] || fail "checksum hmac mismatch"
+        }
+        calculate_current_pointer_hmac() {
+            local key; key=$(cat "$backup_key_file")
+            head -n 3 "$1" | openssl dgst -sha256 -hmac "$key" -binary | openssl base64 -A
+        }
+        calculate_journal_confirmation_hmac() {
+            local key; key=$(cat "$backup_key_file")
+            head -n 4 "$1" | openssl dgst -sha256 -hmac "$key" -binary | openssl base64 -A
+        }
+        cleanup_noncurrent_backup_snapshots "$new_id" "oscar:$cur_ver"
+    ' _ "$shell_script" "$cross_dir/backups" "$cross_key" "$new_current_id" "$current_ver" 2>&1)
+    [[ -d $cross_dir/backups/$new_current_id &&
+       -d $cross_dir/backups/$prior_id &&
+       ! -e $cross_dir/backups/$stale_current_id ]] || {
+        printf 'Post-commit cleanup failed to preserve prior-release snapshot while deleting stale same-release snapshot.\n' >&2
+        exit 1
+    }
+    grep -Fq "WARNING: preserving authenticated prior-release ($prior_ver) schema-version-2 recovery point for operator review/archival: $cross_dir/backups/$prior_id" <<<"$post_commit_output" || {
+        printf 'Post-commit cleanup did not emit expected prior-release preservation warning: %s\n' "$post_commit_output" >&2
+        exit 1
+    }
+
+    # 10b. Adversarial tamper matrix: tampered epoch.json, mismatched image-inventory
+    # labels, missing VERIFIED, forged/missing JOURNAL_CONFIRMED, forged SHA256SUMS.hmac,
+    # legacy schema-v1, and untracked extra file MUST ALL return 10 (never 13) and
+    # MUST abort recover_single_backup_state when pointed to by CURRENT!
+    for tamper_case in tampered_epoch tampered_img_inv mismatched_img_labels missing_verified missing_journal forged_journal forged_hmac schema_v1 extra_file; do
+        tdir="$cross_dir/tamper-$tamper_case"
+        mkdir -p "$tdir"
+        chmod 0700 "$tdir"
+        tid='20261102T120000Z-dead1234'
+        case $tamper_case in
+            mismatched_img_labels)
+                build_signed_v2_snapshot "$tdir" "$tid" "$prior_ver" '4.0.1' 2
+                ;;
+            schema_v1)
+                build_signed_v2_snapshot "$tdir" "$tid" "$prior_ver" "$prior_ver" 1
+                ;;
+            *)
+                build_signed_v2_snapshot "$tdir" "$tid" "$prior_ver"
+                ;;
+        esac
+        case $tamper_case in
+            tampered_epoch)
+                sed -i.bak "s/\"oscarVersion\": \"$prior_ver\"/\"oscarVersion\": \"4.0.2\"/" "$tdir/$tid/epoch.json"
+                rm -f -- "$tdir/$tid/epoch.json.bak"
+                chmod 0600 "$tdir/$tid/epoch.json"
+                ;;
+            tampered_img_inv)
+                sed -i.bak "s/application_version_label=$prior_ver/application_version_label=4.0.2/" "$tdir/$tid/image-inventory.txt"
+                rm -f -- "$tdir/$tid/image-inventory.txt.bak"
+                chmod 0600 "$tdir/$tid/image-inventory.txt"
+                ;;
+            missing_verified)
+                rm -f -- "$tdir/$tid/VERIFIED"
+                ;;
+            missing_journal)
+                rm -f -- "$tdir/$tid/JOURNAL_CONFIRMED"
+                ;;
+            forged_journal)
+                sed -i.bak 's/^hmac_sha256=.*/hmac_sha256=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=/' "$tdir/$tid/JOURNAL_CONFIRMED"
+                rm -f -- "$tdir/$tid/JOURNAL_CONFIRMED.bak"
+                chmod 0600 "$tdir/$tid/JOURNAL_CONFIRMED"
+                ;;
+            forged_hmac)
+                printf 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n' >"$tdir/$tid/SHA256SUMS.hmac"
+                chmod 0600 "$tdir/$tid/SHA256SUMS.hmac"
+                ;;
+            extra_file)
+                printf 'injected\n' >"$tdir/$tid/untracked.txt"
+                chmod 0600 "$tdir/$tid/untracked.txt"
+                ;;
+        esac
+        write_signed_current "$tdir" "$tid"
+        bash -c '
+            storage_script=$1; bdir=$2; key_file=$3; tid=$4; cur_ver=$5; tcase=$6
+            set -- help; source "$storage_script" >/dev/null
+            backup_dir=$bdir; backup_key_file=$key_file
+            require_admin() { :; }; require_configured() { :; }; require_backup_key() { :; }
+            oscar_image() { printf "oscar:%s" "$cur_ver"; }
+            postgres_image() { printf "oscar-postgis:%s" "$cur_ver"; }
+            require_local_image() { :; }; fsync_path() { :; }
+            docker() { :; }
+            validate_release_config_archive() { :; }; validate_backup_archive_members() { :; }
+            verify_checksum_hmac() {
+                local root=$1 key expected actual
+                [[ -f $root/SHA256SUMS && ! -L $root/SHA256SUMS && -s $root/SHA256SUMS.hmac && ! -L $root/SHA256SUMS.hmac ]] || fail "missing checksum/hmac"
+                key=$(cat "$backup_key_file")
+                expected=$(tr -d "\r\n" <"$root/SHA256SUMS.hmac")
+                actual=$(openssl dgst -sha256 -hmac "$key" -binary "$root/SHA256SUMS" | openssl base64 -A)
+                [[ $actual == "$expected" ]] || fail "checksum hmac mismatch"
+            }
+            calculate_current_pointer_hmac() {
+                local key; key=$(cat "$backup_key_file")
+                head -n 3 "$1" | openssl dgst -sha256 -hmac "$key" -binary | openssl base64 -A
+            }
+            calculate_journal_confirmation_hmac() {
+                local key; key=$(cat "$backup_key_file")
+                head -n 4 "$1" | openssl dgst -sha256 -hmac "$key" -binary | openssl base64 -A
+            }
+            rc=0
+            accepted_schema_v2_backup_for_cleanup "$tid" || rc=$?
+            [[ $rc -eq 10 ]] || fail "tamper case $tcase returned $rc instead of 10"
+            if (recover_single_backup_state "oscar:$cur_ver") >/dev/null 2>&1; then
+                fail "recover_single_backup_state failed to reject tampered prior-release case: $tcase"
+            fi
+        ' _ "$shell_script" "$tdir" "$cross_key" "$tid" "$current_ver" "$tamper_case"
+    done
+)
+
 printf 'OSCAR storage script safety tests passed.\n'

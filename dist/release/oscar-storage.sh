@@ -491,6 +491,7 @@ psql_admin() {
 }
 
 valid_backup_id() { [[ $1 =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ ]]; }
+valid_release_version() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; }
 valid_uuid() { [[ $1 =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$ ]]; }
 valid_observation_id() {
     local LC_ALL=C maximum=9223372036854775807
@@ -581,7 +582,7 @@ image_inventory_value() {
 }
 
 validate_image_inventory() {
-    local root=$1 compare_current=${2:-false} file="$1/image-inventory.txt" key value images app postgres gateway role current_name current_id current_digests current_version current_profile
+    local root=$1 compare_current=${2:-false} expected_release_version=${3:-$required_release_version} file="$1/image-inventory.txt" key value images app postgres gateway role current_name current_id current_digests current_version current_profile
     local repo_digests_pattern='^(null|\[("[A-Za-z0-9._/@:+-]+"(,"[A-Za-z0-9._/@:+-]+")*)?\])$'
     local keys=(format version application_name application_id application_repo_digests application_version_label postgres_name postgres_id postgres_repo_digests postgres_version_label postgres_storage_profile_label gateway_name gateway_id gateway_repo_digests created_at)
     [[ -f $file && ! -L $file && $(wc -l <"$file" | tr -d '[:space:]') == 15 ]] || fail 'Authenticated image inventory is missing or malformed.'
@@ -596,9 +597,14 @@ validate_image_inventory() {
     for key in application_repo_digests postgres_repo_digests gateway_repo_digests; do
         value=$(image_inventory_value "$root" "$key"); [[ $value =~ $repo_digests_pattern ]] || fail "Image inventory has an invalid $key."
     done
-    [[ $(image_inventory_value "$root" application_version_label) == "$required_release_version" &&
-       $(image_inventory_value "$root" postgres_version_label) == "$required_release_version" &&
-       $(image_inventory_value "$root" postgres_storage_profile_label) == "$required_release_version" ]] || fail 'Image inventory release labels do not match this OSCAR release.'
+    if [[ $(image_inventory_value "$root" application_version_label) != "$expected_release_version" ||
+          $(image_inventory_value "$root" postgres_version_label) != "$expected_release_version" ||
+          $(image_inventory_value "$root" postgres_storage_profile_label) != "$expected_release_version" ]]; then
+        if [[ $expected_release_version == "$required_release_version" ]]; then
+            fail 'Image inventory release labels do not match this OSCAR release.'
+        fi
+        fail "Image inventory release labels do not match expected OSCAR release $expected_release_version."
+    fi
     [[ $(image_inventory_value "$root" created_at) =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || fail 'Image inventory creation time is invalid.'
     [[ $compare_current == true ]] || return 0
     images=$(resolve_release_images); app=$(sed -n '1p' <<<"$images"); postgres=$(sed -n '2p' <<<"$images"); gateway=$(sed -n '3p' <<<"$images")
@@ -949,20 +955,150 @@ write_current_backup_pointer() {
         fail 'The committed CURRENT pointer did not identify the new recovery point.'
 }
 
-# Return 0 only for a fully authenticated, accepted schema-v2 recovery point.
+# Authenticate a schema-v2 recovery point created by a strictly distinct prior
+# OSCAR release without invoking the current release's pg_verifybackup or
+# release-config allowlist (both of which are bound to the current release /
+# PostgreSQL major). Every cryptographic and structural boundary must pass
+# under the deployment's backup key before callers may classify the snapshot
+# as an authenticated prior-release recovery point (status 13).
+verify_prior_release_schema_v2_backup() {
+    local backup_id=$1 root=$2 image
+    local line expected_hash relative actual_hash object
+    local epoch_expected_sha='' image_inv_expected_sha='' oscar_state_sha=''
+    local oscar_state_entries=0 archive_entries=0 generation_entries=0 secret_entries=0
+    local epoch_entries=0 image_entries=0 release_entries=0 wal_entries=0
+    local epoch_id epoch_version epoch_backup_id epoch_format epoch_schema_version epoch_state epoch_lsn epoch_created_at epoch_key
+    local marker marker_value owner mode
+
+    valid_backup_id "$backup_id" || fail 'Invalid backup ID.'
+    [[ $root == "$backup_dir/$backup_id" || $root == "$backup_dir/.deleting-$backup_id" ]] ||
+        fail 'Prior-release verification may inspect only its matching final or .deleting snapshot directory.'
+    require_admin || fail 'Administrator privileges are required.'
+    require_configured || fail 'OSCAR deployment is not configured.'
+    require_backup_key || fail 'Backup key is unavailable.'
+    assert_private_backup_snapshot_directory "$root" || fail "Backup directory failed safety checks: $root"
+    [[ -d $root && -s $root/SHA256SUMS ]] || fail "Backup is incomplete: $root"
+
+    image=$(oscar_image) || fail 'Could not resolve local OSCAR image.'
+    require_local_image "$image" || fail "Required local OSCAR image is unavailable: $image"
+    verify_checksum_hmac "$root" "$image" || fail 'Backup HMAC verification failed.'
+    validate_backup_manifest_inventory "$root" || fail 'Backup manifest inventory validation failed.'
+
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ ${line:64:4} == '  ./' ]] || fail "Invalid checksum entry: $line"
+        expected_hash=${line:0:64}
+        relative=${line:68}
+        [[ $expected_hash =~ ^[0-9a-f]{64}$ && -n $relative ]] || fail "Invalid checksum entry: $line"
+        case $relative in
+            oscar-state.tar.gz)
+                oscar_state_sha=$expected_hash
+                oscar_state_entries=$((oscar_state_entries + 1))
+                ;;
+            archive.tar.gz) archive_entries=$((archive_entries + 1)) ;;
+            archive-generation-ids.txt) generation_entries=$((generation_entries + 1)) ;;
+            deployment-secrets.tar.gz.enc) secret_entries=$((secret_entries + 1)) ;;
+            epoch.json)
+                epoch_expected_sha=$expected_hash
+                epoch_entries=$((epoch_entries + 1))
+                ;;
+            image-inventory.txt)
+                image_inv_expected_sha=$expected_hash
+                image_entries=$((image_entries + 1))
+                ;;
+            release-config.tar.gz) release_entries=$((release_entries + 1)) ;;
+            wal-archive.tar.gz) wal_entries=$((wal_entries + 1)) ;;
+        esac
+    done <"$root/SHA256SUMS"
+
+    ((oscar_state_entries == 1 && archive_entries == 1 && generation_entries == 1 &&
+      secret_entries == 1 && epoch_entries == 1 && image_entries == 1 &&
+      release_entries == 1 && wal_entries == 0)) ||
+        fail 'Authenticated prior-release checksum manifest must contain each required schema-v2 payload exactly once.'
+    [[ $oscar_state_sha =~ ^[0-9a-f]{64}$ && $epoch_expected_sha =~ ^[0-9a-f]{64}$ && $image_inv_expected_sha =~ ^[0-9a-f]{64}$ ]] ||
+        fail 'Authenticated prior-release checksum entries are malformed.'
+
+    # Bind epoch.json and image-inventory.txt cryptographically to the
+    # HMAC-authenticated SHA256SUMS manifest before trusting any metadata field.
+    object=$(backup_object_path "$root" epoch.json) || fail 'Backup epoch path validation failed.'
+    actual_hash=$(sha256_file "$object") || fail 'Could not hash backup epoch.'
+    [[ $actual_hash == "$epoch_expected_sha" ]] || fail 'Backup epoch checksum mismatch.'
+
+    object=$(backup_object_path "$root" image-inventory.txt) || fail 'Backup image-inventory path validation failed.'
+    actual_hash=$(sha256_file "$object") || fail 'Could not hash backup image inventory.'
+    [[ $actual_hash == "$image_inv_expected_sha" ]] || fail 'Backup image-inventory checksum mismatch.'
+
+    [[ $(wc -l <"$root/epoch.json" | tr -d '[:space:]') == 12 ]] ||
+        fail 'Backup epoch must contain exactly the supported field set.'
+    for epoch_key in format version backupEpochId backupId createdAt oscarVersion postgresLsn archiveRoot secrets state; do
+        [[ $(grep -Ec "^[[:space:]]*\"${epoch_key}\"[[:space:]]*:" "$root/epoch.json") == 1 ]] ||
+            fail "Backup epoch must contain exactly one $epoch_key field."
+    done
+    epoch_id=$(awk -F'"' '/"backupEpochId"/ {print $4; exit}' "$root/epoch.json")
+    epoch_version=$(backup_epoch_version "$root")
+    epoch_schema_version=$(backup_schema_version "$root")
+    epoch_backup_id=$(awk -F'"' '/"backupId"/ {print $4; exit}' "$root/epoch.json")
+    epoch_format=$(awk -F'"' '/"format"/ {print $4; exit}' "$root/epoch.json")
+    epoch_state=$(awk -F'"' '/"state"/ {print $4; exit}' "$root/epoch.json")
+    epoch_lsn=$(awk -F'"' '/"postgresLsn"/ {print $4; exit}' "$root/epoch.json")
+    epoch_created_at=$(awk -F'"' '/"createdAt"/ {print $4; exit}' "$root/epoch.json")
+    valid_uuid "$epoch_id" || fail 'Backup epoch manifest UUID is invalid.'
+    [[ $epoch_format == oscar-backup-epoch && $epoch_schema_version == 2 &&
+       $epoch_backup_id == "$backup_id" && $epoch_state == CREATED ]] ||
+        fail 'Prior-release backup epoch identity, schema version, or creation state is invalid.'
+    valid_release_version "$epoch_version" || fail 'Prior-release backup epoch OSCAR version is invalid.'
+    [[ $epoch_version != "$required_release_version" ]] ||
+        fail 'Backup epoch identifies the current OSCAR release rather than a prior release.'
+    [[ $epoch_lsn =~ ^[0-9A-F]+/[0-9A-F]+$ ]] || fail 'Prior-release backup epoch PostgreSQL LSN is invalid.'
+    [[ $epoch_created_at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+        fail 'Prior-release backup epoch creation time is invalid.'
+
+    validate_image_inventory "$root" false "$epoch_version" ||
+        fail 'Prior-release backup image inventory validation failed.'
+
+    marker="$root/VERIFIED"
+    [[ -f $marker && ! -L $marker ]] || fail 'Prior-release VERIFIED marker is missing or unsafe.'
+    owner=$(file_owner_id "$marker") || fail 'Cannot inspect prior-release VERIFIED marker owner.'
+    mode=$(file_mode "$marker") || fail 'Cannot inspect prior-release VERIFIED marker permissions.'
+    marker_value=$(sed -n '1p' "$marker") || fail 'Cannot read prior-release VERIFIED marker.'
+    [[ $owner == ${EUID:-$(id -u)} && $mode == 600 &&
+       $marker_value =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+        fail 'Prior-release VERIFIED marker is malformed or has unsafe ownership/permissions.'
+    cmp -s -- "$marker" <(printf '%s\n' "$marker_value") ||
+        fail 'Prior-release VERIFIED marker is not in canonical LF-terminated form.'
+    validate_journal_confirmation_receipt "$root" "$backup_id" "$oscar_state_sha" "$image" ||
+        fail 'Prior-release journal-confirmation receipt validation failed.'
+}
+
+# Return 0 only for a fully authenticated, accepted schema-v2 recovery point
+# belonging to the current OSCAR release.
 # Callers use the nonzero status to preserve and explain candidates rather than
 # treating an authenticated immutable core as retention authorization:
 #   10 = incomplete or unauthenticated core
 #   11 = authenticated legacy schema-v1 recovery point
 #   12 = authenticated schema-v2 core without valid acceptance sidecars
+#   13 = authenticated, accepted schema-v2 recovery point from a prior OSCAR release
 accepted_schema_v2_backup_for_cleanup() (
-    local backup_id=$1 supplied_root=${2:-} root schema_version marker marker_value owner mode oscar_state_sha oscar_state_count
+    local backup_id=$1 supplied_root=${2:-} root schema_version epoch_version marker marker_value owner mode oscar_state_sha oscar_state_count
     valid_backup_id "$backup_id" || return 10
     if [[ -n $supplied_root ]]; then
         root=$supplied_root
-        (verify_backup "$backup_id" read-only "$root") >/dev/null 2>&1 || return 10
     else
         root="$backup_dir/$backup_id"
+    fi
+
+    if [[ -f $root/epoch.json && ! -L $root/epoch.json ]]; then
+        epoch_version=$(backup_epoch_version "$root" 2>/dev/null || true)
+        if valid_release_version "$epoch_version" && [[ $epoch_version != "$required_release_version" ]]; then
+            if (verify_prior_release_schema_v2_backup "$backup_id" "$root") >/dev/null 2>&1; then
+                return 13
+            fi
+            return 10
+        fi
+    fi
+
+    if [[ -n $supplied_root ]]; then
+        (verify_backup "$backup_id" read-only "$root") >/dev/null 2>&1 || return 10
+    else
         (verify_backup "$backup_id" read-only) >/dev/null 2>&1 || return 10
     fi
     schema_version=$(backup_schema_version "$root")
@@ -985,11 +1121,19 @@ accepted_schema_v2_backup_for_cleanup() (
 )
 
 warn_preserved_backup_cleanup_candidate() {
-    local path=$1 status=$2
+    local path=$1 status=$2 prior_version
     case $status in
         10) printf 'WARNING: preserving incomplete or unauthenticated backup candidate for operator review: %s\n' "$path" >&2 ;;
         11) printf 'WARNING: preserving legacy schema-version-1 recovery point: %s\n' "$path" >&2 ;;
         12) printf 'WARNING: preserving authenticated but unaccepted schema-version-2 backup candidate for operator review: %s\n' "$path" >&2 ;;
+        13)
+            prior_version=$(backup_epoch_version "$path" 2>/dev/null || true)
+            if valid_release_version "$prior_version"; then
+                printf 'WARNING: preserving authenticated prior-release (%s) schema-version-2 recovery point for operator review/archival: %s\n' "$prior_version" "$path" >&2
+            else
+                printf 'WARNING: preserving authenticated prior-release schema-version-2 recovery point for operator review/archival: %s\n' "$path" >&2
+            fi
+            ;;
         *) printf 'WARNING: preserving backup candidate with unknown cleanup eligibility for operator review: %s\n' "$path" >&2 ;;
     esac
 }
@@ -1047,11 +1191,28 @@ cleanup_snapshot_sidecar_temps() (
 )
 
 cleanup_noncurrent_backup_snapshots() (
-    local current_id=$1 image=$2 path name deleting owner mode backup_id cleanup_status scratch entries
+    local current_id=$1 image=$2 allow_prior_release_current=${3:-false}
+    local path name deleting owner mode backup_id cleanup_status current_status=0 prior_version scratch entries
     [[ $(validate_current_backup_pointer "$image") == "$current_id" ]] ||
         fail 'Refusing snapshot cleanup without an authenticated CURRENT pointer.'
-    accepted_schema_v2_backup_for_cleanup "$current_id" ||
+    if accepted_schema_v2_backup_for_cleanup "$current_id"; then
+        :
+    else
+        current_status=$?
+        if ((current_status == 13)); then
+            prior_version=$(backup_epoch_version "$backup_dir/$current_id" 2>/dev/null || true)
+            if ! valid_release_version "$prior_version"; then
+                prior_version='unknown'
+            fi
+            if [[ $allow_prior_release_current == true ]]; then
+                printf 'NOTE: existing CURRENT snapshot %s belongs to prior OSCAR release %s; preserving it untouched until the new %s recovery point commits.\n' \
+                    "$current_id" "$prior_version" "$required_release_version" >&2
+                return 0
+            fi
+            fail "CURRENT snapshot $current_id belongs to prior OSCAR release $prior_version; destructive restore and same-release cleanup require an authenticated $required_release_version recovery point."
+        fi
         fail 'Refusing snapshot cleanup because CURRENT is not a fully authenticated, accepted schema-version-2 recovery point.'
+    fi
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/oscar-backup-cleanup.XXXXXX")
     cleanup_backup_cleanup_scratch() { local rc=$?; set +e; trap '' HUP INT TERM; case $scratch in "${TMPDIR:-/tmp}"/oscar-backup-cleanup.*) rm -rf -- "$scratch" ;; esac; return "$rc"; }
     trap cleanup_backup_cleanup_scratch EXIT
@@ -1300,14 +1461,14 @@ cleanup_abandoned_single_backup_staging() (
 )
 
 recover_single_backup_state() {
-    local pointer="$backup_dir/CURRENT" image=$1 current_id
+    local pointer="$backup_dir/CURRENT" image=$1 allow_prior_release_current=${2:-true} current_id
     if [[ -e $pointer || -L $pointer ]]; then
-        current_id=$(validate_current_backup_pointer "$image")
-        cleanup_noncurrent_backup_snapshots "$current_id" "$image"
+        current_id=$(validate_current_backup_pointer "$image") || return 1
+        cleanup_noncurrent_backup_snapshots "$current_id" "$image" "$allow_prior_release_current" || return 1
     else
-        cleanup_uncommitted_schema_v2_snapshots "$image"
+        cleanup_uncommitted_schema_v2_snapshots "$image" || return 1
     fi
-    cleanup_abandoned_single_backup_staging
+    cleanup_abandoned_single_backup_staging || return 1
 }
 
 assert_private_backup_snapshot_directory() {
@@ -2959,7 +3120,7 @@ restore_backup() (
         [[ $current_id == "$backup_id" ]] ||
             fail 'Restore may use only the authenticated recovery point named by CURRENT.'
     fi
-    recover_single_backup_state "$image"
+    recover_single_backup_state "$image" false
     if [[ -e $backup_dir/CURRENT || -L $backup_dir/CURRENT ]]; then
         current_id=$(validate_current_backup_pointer "$image")
         [[ $current_id == "$backup_id" ]] ||
