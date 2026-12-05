@@ -270,7 +270,8 @@ independent off-host copies under site policy; they are not managed by local `CU
 Key capacity and crash-reconciliation rules:
 
 - **Peak space during replacement:** "One current snapshot" describes steady state, not peak disk use. Size `${OSCAR_BACKUP_DIR}` for both the existing snapshot and the complete new candidate until `CURRENT` commits.
-- **Fail-closed crash reconciliation:** If a crash leaves a published non-current snapshot or staging debris, the next locked storage command requires a valid authenticated `CURRENT` plus full schema-v2 acceptance receipts before removing any stale candidate. Every candidate is independently verified before removal; schema-v1, failed, `.partial`, unauthenticated, unaccepted, or incomplete deletion directories are preserved with warnings.
+- **Fail-closed crash reconciliation:** If a crash leaves a published non-current snapshot or staging debris, the next locked storage command requires a valid authenticated `CURRENT` plus full schema-v2 acceptance receipts before removing any stale candidate. Every candidate is independently verified before removal; schema-v1, prior-release, failed, `.partial`, unauthenticated, unaccepted, or incomplete deletion directories are preserved with warnings.
+- **Cross-release `CURRENT` handover:** After upgrading OSCAR to a new release, the first `backup` recognizes an authenticated, accepted schema-v2 `CURRENT` snapshot from a prior OSCAR release (requiring valid `CURRENT`, `SHA256SUMS.hmac`, matching `epoch.json`/`image-inventory.txt` hashes and release labels, `VERIFIED`, and `JOURNAL_CONFIRMED` under `backup-key.txt`), preserves it untouched with a notice until the new release's snapshot commits, and preserves the prior-release snapshot with a warning afterward so the administrator can archive or remove it intentionally. Destructive `restore` still requires exact release identity.
 - **Bootstrap `CURRENT` adoption:** If no `CURRENT` exists yet and exactly one fully accepted schema-v2 candidate is present, the launcher reconstructs authenticated `CURRENT` for it; multiple accepted candidates stop for operator review. A malformed, non-regular, reparse-point, dangling, or acceptance-invalid `CURRENT` fails closed before mutating anything.
 - **Cleanup trap & confirmation-bridge failures:** A cleanup trap attempts to resume services if a stage fails; always check `status` and logs afterward. If structural verification passes but daily-file journal confirmation fails, the candidate stays unaccepted, the prior `CURRENT` remains authoritative, and no unconfirmed lane/day becomes deletion-eligible.
 - **Hardened confirmation bridge & Windows WSL 2 wall time:** The confirmation bridge revalidates `oscar-state.tar.gz` in a networkless, read-only, capability-free container before extracting to a private temporary snapshot (read-only as UID/GID `10001:10001` for Java confirmation) and removing it afterward. On Windows Docker Desktop (WSL 2), extracting a multi-hundred-thousand-file `oscar-state.tar.gz` across the NTFS `9p` bind mount is small-file metadata bound (~2–3 hours for ~300k files / ~18–20 GiB), whereas `restore` extracts directly into the Linux `oscar_oscar_state` named volume and finishes much faster. (For zero-downtime multi-year backups, use [Continual & USB NVMe Backup](CONTINUAL_AND_USB_BACKUP_GUIDE.md).)
@@ -592,8 +593,10 @@ version. Do not present the Parquet cold tier as a PITR chain.
 The local backup root has one authenticated logical current snapshot. `CURRENT`, not modification
 time or directory sort order, selects it. A new backup is built and verified without disturbing the
 old pointer; after the new snapshot is accepted and journal-confirmed, an atomic `CURRENT`
-replacement commits it. Cleanup may then remove the prior non-current fully accepted schema-v2
-snapshot. This order prevents a failed backup or crash from leaving zero authenticated recovery points.
+replacement commits it. Cleanup may then remove stale same-release non-current fully accepted
+schema-v2 snapshots while preserving any authenticated prior-release snapshot with a warning for
+operator review or off-host archival. This order prevents a failed backup or crash from leaving zero
+authenticated recovery points.
 
 Manual snapshot pruning is unnecessary under this one-snapshot `CURRENT` model; legacy multi-snapshot retention
 settings are not part of OSCAR 4.2.0.
