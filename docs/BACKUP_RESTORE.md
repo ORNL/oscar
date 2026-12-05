@@ -130,12 +130,13 @@ bypass a busy lock.
 
 The outage duration depends mostly on application-state and archive size. Measure it at production
 scale. To minimize backup and verification windows on multi-year deployments without weakening
-fail-closed checks, OSCAR 4.1.3 bundles `pigz` inside `oscar:4.1.3` (bounded `1..8` threads,
-`pigz -1` on `oscar-state.tar.gz` and RFC 1952 store-mode `pigz -0` on already-compressed
-`archive.tar.gz`, with `gzip -1` fallback), runs single-pass `pigz -dc` -> FIFO -> `tee` archive
-validation, excludes heavy non-journal trees (`files/videos`, `subsystem-health`, `extensions`,
-`files/cargo-uff`) during offline daily-journal receipt confirmation, and parallelizes `archive
-verify` SHA-256 hashing across up to `8` isolated per-worker shards. The automated restore returns
+fail-closed checks, OSCAR 4.1.3 bundles `pigz` inside `oscar:4.1.3` with bounded `1..8` threads
+(`pigz -1` on text-heavy `oscar-state.tar.gz`, media-aware RFC 1952 store-mode `pigz -0` when
+`>= 64` retained `.jpg` files exist and on already-compressed `archive.tar.gz`, with `gzip -1`
+fallback). Verification runs single-pass `pigz -dc` -> FIFO -> `tee` archive validation, excludes
+heavy non-journal trees (`files/videos`, `subsystem-health`, `extensions`, `files/cargo-uff`)
+during offline daily-journal receipt confirmation, and parallelizes `archive verify` SHA-256
+hashing across up to `8` isolated per-worker shards. The automated restore returns
 PostgreSQL to the consistent endpoint included by `pg_basebackup` and restores the matching
 captured files/configuration.
 
@@ -153,7 +154,7 @@ sorted without duplicates, have exactly 37 bytes per UUID record, and remain wit
 entry/byte bounds. Both launchers stream this file while calculating its receipt; they do not read
 the complete list into memory or construct an SQL UUID-array literal. A backup with no active or
 sealed generations uses a valid empty file (count and bytes zero, with the standard SHA-256 of empty
-content). The epoch must identify the exact running OSCAR `4.0.4` release, not merely any semantic version. Before destructive restore, OSCAR also compares the current
+content). The epoch must identify the exact running OSCAR `4.1.3` release, not merely any semantic version. Before destructive restore, OSCAR also compares the current
 application, PostgreSQL, and gateway image names, immutable IDs, and required release labels with
 the authenticated inventory. Exact names, content-addressed IDs, and required labels are hard
 gates. Repository digests are recorded as registry provenance, but a difference is only warned
