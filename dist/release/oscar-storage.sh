@@ -2259,18 +2259,21 @@ confirm_daily_journal_backup() (
         --volume "$root/oscar-state.tar.gz:/oscar-state.tar.gz:ro" \
         --volume "$script_dir/validate-storage-archive.sh:/validate-storage-archive.sh:ro" \
         "$image" -eu -c 'exec sh /validate-storage-archive.sh oscar-state /oscar-state.tar.gz'
-    # Extract only that validated snapshot into a private disposable directory
-    # for the offline journal receipt bridge. The authenticated backup tree and
-    # payload are deliberately administrator-only (0700/0600), so this narrowly
-    # confined extractor must run as root to read the exact file bind. It has no
-    # capabilities, network, or writable path beyond the private snapshot. Its
-    # explicit root workdir avoids inheriting the mode-0700 OSCAR state workdir,
-    # which capless root cannot traverse or restore after find(1) runs.
+    # Extract only the daily-journal and publication subset of that validated
+    # snapshot into a private disposable directory for the offline journal
+    # receipt bridge (DailyFileBackupConfirmationCli never reads retained-media
+    # videos/JPEGs, 10-year health shards, Cargo UFF, or runtime extensions).
+    # The authenticated backup tree and payload are deliberately
+    # administrator-only (0700/0600), so this narrowly confined extractor must
+    # run as root to read the exact file bind. It has no capabilities, network,
+    # or writable path beyond the private snapshot. Its explicit root workdir
+    # avoids inheriting the mode-0700 OSCAR state workdir, which capless root
+    # cannot traverse or restore after find(1) runs.
     docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
         --workdir / --user 0:0 --entrypoint sh \
         --volume "$root/oscar-state.tar.gz:/oscar-state.tar.gz:ro" --volume "$snapshot:/snapshot" "$image" -eu -c '
         umask 077
-        tar --no-same-owner -C /snapshot -xzf /oscar-state.tar.gz
+        tar --no-same-owner -C /snapshot -xzf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff
         find /snapshot -type d -exec chmod 0700 {} +
         find /snapshot -type f -exec chmod 0600 {} +
     '

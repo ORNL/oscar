@@ -1865,6 +1865,76 @@ if sh "$archive_validator" malicious-traversal "$test_root/traversal.tar.gz" >/d
     exit 1
 fi
 
+# Single-pass validation must decompress the .tar.gz payload exactly once via
+# gzip -dc + private FIFO + tee, and reject corrupt/truncated/forbidden archives
+# promptly without deadlocking or leaking private scratch directories.
+assert_contains 'gzip -dc "\$archive"' "$archive_validator"
+assert_contains 'mkfifo "\$tar_fifo"' "$archive_validator"
+assert_contains 'tee "\$tar_fifo"' "$archive_validator"
+assert_not_contains 'tar -t(v)?zf' "$archive_validator"
+
+single_pass_scratch="$test_root/validator-single-pass-scratch"
+single_pass_bin="$test_root/validator-gzip-counter-bin"
+single_pass_log="$test_root/validator-gzip-calls.log"
+mkdir -p "$single_pass_scratch" "$single_pass_bin"
+real_gzip=$(command -v gzip)
+cat >"$single_pass_bin/gzip" <<EOF
+#!/bin/sh
+printf '1\n' >>"$single_pass_log"
+exec "$real_gzip" "\$@"
+EOF
+chmod +x "$single_pass_bin/gzip"
+: >"$single_pass_log"
+PATH="$single_pass_bin:$PATH" TMPDIR="$single_pass_scratch" sh "$archive_validator" good "$test_root/good.tar.gz"
+[[ $(wc -l <"$single_pass_log" | tr -d '[:space:]') == 1 ]] || {
+    printf 'Archive validator invoked gzip %s times instead of a single pass.\n' "$(wc -l <"$single_pass_log" | tr -d '[:space:]')" >&2
+    exit 1
+}
+
+run_validator_expect_reject() {
+    local label=$1 archive_path=$2 desc=$3 rc=0
+    if command -v timeout >/dev/null 2>&1; then
+        TMPDIR="$single_pass_scratch" timeout 15 sh "$archive_validator" "$label" "$archive_path" >/dev/null 2>&1 || rc=$?
+    else
+        TMPDIR="$single_pass_scratch" sh "$archive_validator" "$label" "$archive_path" >/dev/null 2>&1 || rc=$?
+    fi
+    if [[ $rc -eq 0 ]]; then
+        printf 'Single-pass archive validator unexpectedly accepted %s.\n' "$desc" >&2
+        exit 1
+    fi
+    if [[ $rc -eq 124 ]]; then
+        printf 'Single-pass archive validator hung/timed out on %s.\n' "$desc" >&2
+        exit 1
+    fi
+}
+
+# Corrupt gzip bytes, truncated gzip stream, multi-MiB valid gzip wrapping
+# corrupt non-tar bytes (draining proof), and truncated tar stream.
+head -c 131072 /dev/urandom >"$test_root/corrupt-gzip.tar.gz"
+run_validator_expect_reject corrupt-gzip "$test_root/corrupt-gzip.tar.gz" 'corrupt gzip data'
+
+mkdir -p "$test_root/tar-trunc-src"
+head -c 262144 /dev/urandom >"$test_root/tar-trunc-src/blob.bin"
+tar -czf "$test_root/trunc-full.tar.gz" -C "$test_root/tar-trunc-src" .
+head -c 65536 "$test_root/trunc-full.tar.gz" >"$test_root/truncated-gzip.tar.gz"
+run_validator_expect_reject truncated-gzip "$test_root/truncated-gzip.tar.gz" 'truncated gzip stream'
+
+head -c 2097152 /dev/urandom | gzip -1 >"$test_root/corrupt-tar-stream.tar.gz"
+run_validator_expect_reject corrupt-tar "$test_root/corrupt-tar-stream.tar.gz" '2 MiB corrupt tar stream'
+
+tar -cf "$test_root/trunc-raw.tar" -C "$test_root/tar-trunc-src" ./blob.bin
+head -c 10240 "$test_root/trunc-raw.tar" | gzip -1 >"$test_root/truncated-tar-stream.tar.gz"
+run_validator_expect_reject truncated-tar "$test_root/truncated-tar-stream.tar.gz" 'truncated tar stream'
+
+run_validator_expect_reject malicious-link "$test_root/link.tar.gz" 'forbidden symlink member'
+run_validator_expect_reject malicious-fifo "$test_root/fifo.tar.gz" 'forbidden FIFO member'
+run_validator_expect_reject malicious-traversal "$test_root/traversal.tar.gz" 'path-traversal member'
+
+if find "$single_pass_scratch" -mindepth 1 -maxdepth 1 -name 'oscar-tar-validation.*' -print -quit | grep -q .; then
+    printf 'Single-pass archive validator leaked private scratch directories after rejections.\n' >&2
+    exit 1
+fi
+
 # Duplicate and aliased names are rejected for every payload label, and state
 # backups can never address the external archive or legacy backup mount paths.
 mkdir -p "$test_root/tar-state-good/data" "$test_root/tar-state-reserved/backups"
@@ -2443,6 +2513,7 @@ grep -Eq -- "--volume $journal_isolation_root/\\.journal-confirm-$acceptance_id\
 ! grep -Fq -- "--volume $journal_isolation_root/$acceptance_id:/" "$journal_extractor_capture" &&
 ! grep -Fq -- '--cap-add' "$journal_extractor_capture" &&
 grep -Fq -- 'tar --no-same-owner -C /snapshot -xzf /oscar-state.tar.gz' "$journal_extractor_capture" &&
+grep -Fq -- 'tar --no-same-owner -C /snapshot -xzf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff' "$journal_extractor_capture" &&
 grep -Fq -- 'find /snapshot -type d -exec chmod 0700' "$journal_extractor_capture" &&
 grep -Fq -- 'find /snapshot -type f -exec chmod 0600' "$journal_extractor_capture" &&
 grep -Fq -- "0:10001 $snapshot_path" "$journal_chown_capture" &&
@@ -2454,6 +2525,51 @@ grep -Fq -- "--volume $snapshot_path:/verified-snapshot:ro" "$journal_isolation_
     printf 'Bash journal confirmation is not confined to the state volume and offline hardened container.\n' >&2
     exit 1
 }
+
+# Verify PowerShell parity for scoped daily-journal extraction and functionally
+# prove that tar excludes heavy non-journal trees (both ./-prefixed and bare)
+# while preserving files/.dailyfile-journal and files/dailyfiles.
+grep -Fq -- 'tar --no-same-owner -C /snapshot -xzf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff' "$powershell_script" || {
+    printf 'PowerShell Confirm-DailyJournalBackup is missing scoped journal extraction exclusions.\n' >&2
+    exit 1
+}
+journal_scope_root="$test_root/journal-scoped-extract"
+mkdir -p \
+    "$journal_scope_root/src/files/.dailyfile-journal/ledger/lane1" \
+    "$journal_scope_root/src/files/.dailyfile-journal/segments/lane1" \
+    "$journal_scope_root/src/files/dailyfiles" \
+    "$journal_scope_root/src/files/videos/retained-media/v1/events/ev0001" \
+    "$journal_scope_root/src/subsystem-health/2026-10" \
+    "$journal_scope_root/src/extensions/maps-storage" \
+    "$journal_scope_root/src/files/cargo-uff/2026-10"
+printf '{"state":"PUBLISHED"}\n' >"$journal_scope_root/src/files/.dailyfile-journal/ledger/lane1/2026-10-18.json"
+printf 'urn:osh:lane:1' >"$journal_scope_root/src/files/.dailyfile-journal/segments/lane1/lane.id"
+printf 'row1\n' >"$journal_scope_root/src/files/dailyfiles/lane1_2026-10-18.csv"
+printf 'jpeg\n' >"$journal_scope_root/src/files/videos/retained-media/v1/events/ev0001/frame-01.jpg"
+printf 'health\n' >"$journal_scope_root/src/subsystem-health/2026-10/shard.ndjson"
+printf 'ext\n' >"$journal_scope_root/src/extensions/maps-storage/tile.png"
+printf 'uff\n' >"$journal_scope_root/src/files/cargo-uff/2026-10/shard.ndjson.gz"
+tar -C "$journal_scope_root/src" -czf "$journal_scope_root/dot.tar.gz" .
+tar -C "$journal_scope_root/src" -czf "$journal_scope_root/nodot.tar.gz" files subsystem-health extensions
+for scope_variant in dot nodot; do
+    sh "$archive_validator" oscar-state "$journal_scope_root/$scope_variant.tar.gz"
+    mkdir -p "$journal_scope_root/out-$scope_variant"
+    tar --no-same-owner -C "$journal_scope_root/out-$scope_variant" -xzf "$journal_scope_root/$scope_variant.tar.gz" \
+        --exclude=./files/videos --exclude=files/videos \
+        --exclude=./subsystem-health --exclude=subsystem-health \
+        --exclude=./extensions --exclude=extensions \
+        --exclude=./files/cargo-uff --exclude=files/cargo-uff
+    [[ -f $journal_scope_root/out-$scope_variant/files/.dailyfile-journal/ledger/lane1/2026-10-18.json &&
+       -f $journal_scope_root/out-$scope_variant/files/.dailyfile-journal/segments/lane1/lane.id &&
+       -f $journal_scope_root/out-$scope_variant/files/dailyfiles/lane1_2026-10-18.csv &&
+       ! -e $journal_scope_root/out-$scope_variant/files/videos &&
+       ! -e $journal_scope_root/out-$scope_variant/subsystem-health &&
+       ! -e $journal_scope_root/out-$scope_variant/extensions &&
+       ! -e $journal_scope_root/out-$scope_variant/files/cargo-uff ]] || {
+        printf 'Scoped daily-journal extraction (%s) failed to exclude heavy non-journal paths or dropped journal files.\n' "$scope_variant" >&2
+        exit 1
+    }
+done
 
 # The extracted journal tree may be application-owned, but its scratch root
 # remains administrator-owned with a narrowly recognizable 0710/10001 shape so
@@ -3734,13 +3850,18 @@ if command -v pwsh >/dev/null 2>&1; then
             if (Test-Path -LiteralPath $journalExtraction) { throw "PowerShell journal bridge extracted before archive validation" }
 
             $journalIsolationCapture = Join-Path $env:STORAGE_SCRIPT_TEST_ROOT "journal-confirmation-java.args"
+            $journalExtractorCapturePs = Join-Path $env:STORAGE_SCRIPT_TEST_ROOT "journal-confirmation-extract.sh"
             function Get-ComposeOutput([string[]]$Arguments) { return @("postgres") }
             function Invoke-Compose([string[]]$Arguments) {
                 if ($Arguments.Count -gt 0 -and $Arguments[0] -ceq "run") {
                     throw "PowerShell journal confirmation used the Compose service container"
                 }
             }
-            function Invoke-DockerShellInput([string]$InputText, [string[]]$Arguments) {}
+            function Invoke-DockerShellInput([string]$InputText, [string[]]$Arguments) {
+                if ($InputText -notmatch "/validate-storage-archive\.sh oscar-state") {
+                    [IO.File]::WriteAllText($journalExtractorCapturePs, $InputText)
+                }
+            }
             function Invoke-External([string]$File, [string[]]$Arguments) {
                 $joined = $Arguments -join " "
                 if ($joined -match "--entrypoint java") {
@@ -3750,6 +3871,14 @@ if command -v pwsh >/dev/null 2>&1; then
             Confirm-DailyJournalBackup $acceptanceId (Join-Path $BackupDirectory $acceptanceId) "oscar:test" $journalStateHash
             if (-not (Test-Path -LiteralPath $journalIsolationCapture -PathType Leaf)) {
                 throw "PowerShell journal confirmation did not launch its isolated Java container"
+            }
+            if (-not (Test-Path -LiteralPath $journalExtractorCapturePs -PathType Leaf)) {
+                throw "PowerShell journal confirmation did not launch its isolated extraction container"
+            }
+            $journalExtractTextPs = [IO.File]::ReadAllText($journalExtractorCapturePs)
+            $expectedScopedExtract = "tar --no-same-owner -C /snapshot -xzf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff"
+            if (-not $journalExtractTextPs.Contains($expectedScopedExtract)) {
+                throw "PowerShell journal confirmation extractor is missing scoped exclusions: $journalExtractTextPs"
             }
             $journalIsolationArguments = [IO.File]::ReadAllText($journalIsolationCapture)
             foreach ($required in @(
