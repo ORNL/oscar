@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.1.3'
-  RELEASE_CODENAME: 'Beignet'
+  RELEASE_VERSION: '4.2.0'
+  RELEASE_CODENAME: 'Ramen'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
   OSCAR_DIR: 'web/oscar-viewer'
