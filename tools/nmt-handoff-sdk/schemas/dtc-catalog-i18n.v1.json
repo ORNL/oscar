@@ -1,7 +1,7 @@
 {
   "schema": "org.oscar.dtc-catalog-i18n",
   "version": 1,
-  "oscarVersion": "4.1.1",
+  "oscarVersion": "4.1.3",
   "languages": [
     "en",
     "es",
@@ -26,6 +26,24 @@
         "es": "Marca oscilaciones diarias repetidas de 24 h por temperatura/PMT que superan el umbral y se desvían del comportamiento de los portales pares del sitio.",
         "fr": "Signale les oscillations diurnes thermiques/PMT répétées sur 24 h dépassant le seuil et divergeant du comportement des portiques pairs du site.",
         "el": "Επισημαίνει επαναλαμβανόμενες 24ωρες θερμικές/PMT διακυμάνσεις υποβάθρου γάμμα πάνω από το όριο που αποκλίνουν από τις ομότιμες πύλες του σταθμού."
+      }
+    },
+    "DIAG-GAMMA-SEASONAL": {
+      "ruleId": "oscar.builtin.gamma.seasonal-and-yoy",
+      "domain": "SENSORS",
+      "subsystemType": "GAMMA",
+      "defaultSeverity": "ADVISORY",
+      "title": {
+        "en": "Seasonal & Year-over-Year Gamma Stability",
+        "es": "Estabilidad estacional e interanual del fondo gamma",
+        "fr": "Stabilité saisonnière et interannuelle du bruit de fond gamma",
+        "el": "Εποχική και ετήσια σταθερότητα υποβάθρου γάμμα"
+      },
+      "summary": {
+        "en": "Tracks multi-year quiet pre-dawn vs. afternoon solar-peak monthly baselines to detect same-month year-over-year PMT aging drift, excess or widening seasonal thermal swings, and rising within-hour 1 Hz Fano noise.",
+        "es": "Analiza líneas base mensuales de madrugada tranquila frente al pico solar de tarde durante varios años para detectar deriva interanual de envejecimiento PMT, oscilaciones térmicas estacionales crecientes y aumento del ruido Fano intrahorario de 1 Hz.",
+        "fr": "Suit les lignes de base mensuelles nocturnes calmes par rapport au pic solaire d'après-midi sur plusieurs années afin de détecter la dérive interannuelle de vieillissement PMT, l'amplification des oscillations thermiques saisonnières et la hausse du bruit de Fano intrahoraire à 1 Hz.",
+        "el": "Παρακολουθεί πολυετείς μηνιαίες γραμμές βάσης ήσυχης προ-αυγινής περιόδου έναντι απογευματινής ηλιακής αιχμής για εντοπισμό ετήσιας ολίσθησης γήρανσης PMT, αυξανόμενων εποχικών θερμικών διακυμάνσεων και ανόδου του ωριαίου θορύβου Fano 1 Hz."
       }
     },
     "DIAG-GAMMA-DRIFT": {
