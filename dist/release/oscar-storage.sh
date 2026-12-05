@@ -2417,7 +2417,7 @@ create_backup() (
              # retained JPEGs under /state/files/videos/retained-media; use RFC 1952
              # store-mode pigz -0 so backup writes avoid futile JPEG re-deflation
              # and subsequent pigz -dc verification/extract/restore runs at disk speed.
-             if [ -d /state/files/videos/retained-media ] && [ "$((find /state/files/videos/retained-media -type f -name '*.jpg' 2>/dev/null || true) | head -n 64 | wc -l | tr -d '[:space:]')" -ge 64 ]; then
+             if [ -d /state/files/videos/retained-media ] && [ "$(find /state/files/videos/retained-media -type f -name '*.jpg' 2>/dev/null | head -n 64 | wc -l | tr -d '[:space:]')" -ge 64 ]; then
                  gz_comp="pigz -0 -p $procs"
              else
                  gz_comp="pigz -1 -p $procs"

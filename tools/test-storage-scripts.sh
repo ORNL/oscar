@@ -1781,12 +1781,14 @@ for i in $(seq 1 70); do
     : >"$media_selector_root/heavy/files/videos/retained-media/f-$i.jpg"
 done
 select_state_pigz_level() {
-    local state_root=$1
-    if [ -d "$state_root/files/videos/retained-media" ] && [ "$((find "$state_root/files/videos/retained-media" -type f -name '*.jpg' 2>/dev/null || true) | head -n 64 | wc -l | tr -d '[:space:]')" -ge 64 ]; then
-        printf '0\n'
-    else
-        printf '1\n'
-    fi
+    sh -eu -c '
+        state_root=$1
+        if [ -d "$state_root/files/videos/retained-media" ] && [ "$(find "$state_root/files/videos/retained-media" -type f -name '\''*.jpg'\'' 2>/dev/null | head -n 64 | wc -l | tr -d '\''[:space:]'\'')" -ge 64 ]; then
+            printf '\''0\n'\''
+        else
+            printf '\''1\n'\''
+        fi
+    ' selector "$1"
 }
 [[ $(select_state_pigz_level "$media_selector_root/small") == 1 &&
    $(select_state_pigz_level "$media_selector_root/heavy") == 0 ]] || {
