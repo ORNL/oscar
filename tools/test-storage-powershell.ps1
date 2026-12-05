@@ -289,6 +289,10 @@ try {
 
     $dockerfile = [IO.File]::ReadAllText($oscarDockerfile)
     Assert-True ($dockerfile.Contains('/var/lib/oscar /run/oscar-native')) 'The OSCAR image is missing its private native-tmpfs mount point.'
+    Assert-True ($dockerfile -match 'apt-get install --yes --no-install-recommends [^\r\n]*\bpigz\b') `
+        'The OSCAR image Dockerfile must install pigz for parallel backup compression and decompression.'
+    Assert-True ($dockerfile -notmatch 'apt-get purge [^\r\n]*\bpigz\b') `
+        'The OSCAR image Dockerfile must retain pigz after purging compiler packages.'
     $entrypoint = [IO.File]::ReadAllText($oscarEntrypoint)
     Assert-True ($entrypoint.Contains('READY_FILE=/tmp/oscar-ready')) 'The OSCAR entrypoint is missing the application-readiness path.'
     Assert-True ($entrypoint.Contains('rm -f -- "${READY_FILE}" "${READY_FILE}.tmp"')) `
@@ -361,11 +365,21 @@ try {
     $storageSource = [IO.File]::ReadAllText($storageScript)
     $setupSource = [IO.File]::ReadAllText($setupScript)
     foreach ($restoreCommand in @(
-        'tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /state -xzf /restore-state.tar.gz',
-        'tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /archive -xzf /restore-archive.tar.gz')) {
+        'tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /state -I "$gz_dec" -xf /restore-state.tar.gz',
+        'tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /archive -I "$gz_dec" -xf /restore-archive.tar.gz')) {
         Assert-True (([Text.RegularExpressions.Regex]::Matches(
             $storageSource, [Text.RegularExpressions.Regex]::Escape($restoreCommand))).Count -eq 1) `
-            "Restore extraction can overwrite mounted-root metadata: $restoreCommand"
+            "Restore extraction can overwrite mounted-root metadata or lacks pigz/gzip decompression parity: $restoreCommand"
+    }
+    foreach ($compressionToken in @(
+        'gz_comp="pigz -1 -p $procs"',
+        'gz_comp="pigz -0 -p $procs"',
+        "gz_comp='gzip -1'",
+        'tar --hard-dereference --exclude=''./archive''',
+        'tar --hard-dereference --exclude=''./.oscar-storage-root''',
+        '-I "$gz_comp" -cf /output.tar.gz .')) {
+        Assert-True ($storageSource.Contains($compressionToken)) `
+            "Windows backup creation is missing parallel pigz/gzip compression token: $compressionToken"
     }
     Assert-True ($storageSource.Contains('for entry in lib web rules models documentation trusted_certificates config logback.xml; do') -and
         $storageSource.Contains("--exclude='./rules' --exclude='./models' --exclude='./documentation'")) `
@@ -1068,7 +1082,9 @@ SELECT 'single quote '' and $dollar';
             Assert-True ($extractorArgs.Contains($required)) "Daily journal extraction is missing its constrained root ownership bridge or Docker volume mount: $required"
         }
         $extractCommand = [string]$calls[2].InputText
-        $expectedScopedExtract = 'tar --no-same-owner -C /snapshot -xzf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff'
+        Assert-True ($extractCommand.Contains('gz_dec="gzip -dc"') -and $extractCommand.Contains('gz_dec="pigz -dc"')) `
+            "Daily journal extraction does not select pigz -dc with gzip -dc fallback: $extractCommand"
+        $expectedScopedExtract = 'tar --no-same-owner -C /snapshot -I "$gz_dec" -xf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff'
         Assert-True ($extractCommand.Contains($expectedScopedExtract)) `
             "Daily journal extraction does not preserve the exact tar prefix and scoped exclusions: $extractCommand"
         foreach ($excludedPath in @('./files/videos', 'files/videos', './subsystem-health', 'subsystem-health', './extensions', 'extensions', './files/cargo-uff', 'files/cargo-uff')) {
@@ -1140,11 +1156,13 @@ SELECT 'single quote '' and $dollar';
             }
         }
 
-        # Verify validate-storage-archive.sh preserves single-pass gzip + FIFO + tee
+        # Verify validate-storage-archive.sh preserves single-pass pigz/gzip + FIFO + tee
         # fan-out with fail-closed status checks and reader draining (no double pass).
         $validatorSource = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\validate-storage-archive.sh'))
         foreach ($requiredValidatorToken in @(
             'mkfifo "$tar_fifo"',
+            'command -v pigz',
+            'pigz -dc "$archive"',
             'gzip -dc "$archive"',
             'tee "$tar_fifo"',
             'tar -tf - >"$names"',

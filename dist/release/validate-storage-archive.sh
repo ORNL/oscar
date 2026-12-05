@@ -49,13 +49,14 @@ validate_storage_archive() (
         echo "$label archive is missing or is not a regular file: $archive" >&2
         return 1
     }
-    # Decompress the archive once and fan the uncompressed tar stream out
-    # concurrently to tar -tf (member names) and tar -tvf | cut -c1 (member
-    # types) via a private FIFO inside $work. Streaming only the leading
-    # member-type column keeps multi-million-member state backups well within
-    # the bounded validator scratch tmpfs without materializing full verbose
-    # rows, and draining stdin on both readers prevents tee from ever
-    # deadlocking or hitting SIGPIPE on corrupt, truncated, or padded archives.
+    # Decompress the archive once (preferring pigz when installed, with gzip
+    # fallback) and fan the uncompressed tar stream out concurrently to
+    # tar -tf (member names) and tar -tvf | cut -c1 (member types) via a
+    # private FIFO inside $work. Streaming only the leading member-type column
+    # keeps multi-million-member state backups well within the bounded
+    # validator scratch tmpfs without materializing full verbose rows, and
+    # draining stdin on both readers prevents tee from ever deadlocking or
+    # hitting SIGPIPE on corrupt, truncated, or padded archives.
     mkfifo "$tar_fifo" || return 1
     (
         if tar -tvf -; then
@@ -68,7 +69,13 @@ validate_storage_archive() (
     tv_pid=$!
 
     (
-        if gzip -dc "$archive"; then
+        if command -v pigz >/dev/null 2>&1; then
+            if pigz -dc "$archive"; then
+                echo 0 >"$gz_status"
+            else
+                echo "$?" >"$gz_status"
+            fi
+        elif gzip -dc "$archive"; then
             echo 0 >"$gz_status"
         else
             echo "$?" >"$gz_status"

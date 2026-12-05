@@ -2273,7 +2273,9 @@ confirm_daily_journal_backup() (
         --workdir / --user 0:0 --entrypoint sh \
         --volume "$root/oscar-state.tar.gz:/oscar-state.tar.gz:ro" --volume "$snapshot:/snapshot" "$image" -eu -c '
         umask 077
-        tar --no-same-owner -C /snapshot -xzf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff
+        gz_dec="gzip -dc"
+        if command -v pigz >/dev/null 2>&1; then gz_dec="pigz -dc"; fi
+        tar --no-same-owner -C /snapshot -I "$gz_dec" -xf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff
         find /snapshot -type d -exec chmod 0700 {} +
         find /snapshot -type f -exec chmod 0600 {} +
     '
@@ -2406,13 +2408,27 @@ create_backup() (
                  echo "Reserved OSCAR image-owned state path is not the expected symlink: $entry" >&2; exit 1
              fi
          done
+         gz_comp="gzip -1"
+         if command -v pigz >/dev/null 2>&1; then
+             procs=$(nproc 2>/dev/null || echo 1)
+             case "$procs" in ""|*[!0-9]*) procs=1 ;; esac
+             if [ "$procs" -lt 1 ]; then procs=1; elif [ "$procs" -gt 8 ]; then procs=8; fi
+             gz_comp="pigz -1 -p $procs"
+         fi
          tar --hard-dereference --exclude="./archive" --exclude="./backups" --exclude="./duckdb-tmp" --exclude="./lib" --exclude="./web" \
              --exclude="./rules" --exclude="./models" --exclude="./documentation" --exclude="./trusted_certificates" \
-             --exclude="./config" --exclude="./logback.xml" --exclude="./.cache" --exclude="./.javacpp" -C /state -I "gzip -1" -cf /output.tar.gz .'
+             --exclude="./config" --exclude="./logback.xml" --exclude="./.cache" --exclude="./.javacpp" -C /state -I "$gz_comp" -cf /output.tar.gz .'
     docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
         --user 10001:10001 --entrypoint sh --volume "$archive_dir:/archive:ro" \
         --volume "$work/archive.tar.gz:/output.tar.gz" "$image" -eu -c \
-        "tar --hard-dereference --exclude='./.oscar-storage-root' -C /archive -I 'gzip -1' -cf /output.tar.gz ."
+        'gz_comp="gzip -1"
+         if command -v pigz >/dev/null 2>&1; then
+             procs=$(nproc 2>/dev/null || echo 1)
+             case "$procs" in ""|*[!0-9]*) procs=1 ;; esac
+             if [ "$procs" -lt 1 ]; then procs=1; elif [ "$procs" -gt 8 ]; then procs=8; fi
+             gz_comp="pigz -0 -p $procs"
+         fi
+         '"tar --hard-dereference --exclude='./.oscar-storage-root'"' -C /archive -I "$gz_comp" -cf /output.tar.gz .'
     : >"$work/deployment-secrets.tar.gz.enc"
     chmod 0600 "$work/deployment-secrets.tar.gz.enc"
     local remote_access_src
@@ -3016,11 +3032,11 @@ restore_backup() (
     docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
         --user 10001:10001 --entrypoint sh --volume oscar_oscar_state:/state \
         --volume "$restore_stage/oscar-state.tar.gz:/restore-state.tar.gz:ro" "oscar:$required_release_version" -eu -c \
-        "find /state -mindepth 1 -maxdepth 1 ! -name archive -exec rm -rf -- {} +; tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /state -xzf /restore-state.tar.gz"
+        'find /state -mindepth 1 -maxdepth 1 ! -name archive -exec rm -rf -- {} +; gz_dec="gzip -dc"; if command -v pigz >/dev/null 2>&1; then gz_dec="pigz -dc"; fi; tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /state -I "$gz_dec" -xf /restore-state.tar.gz'
     docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
         --user 10001:10001 --entrypoint sh --volume "$archive_dir:/archive" \
         --volume "$restore_stage/archive.tar.gz:/restore-archive.tar.gz:ro" "oscar:$required_release_version" -eu -c \
-        "find /archive -mindepth 1 -maxdepth 1 ! -name .oscar-storage-root -exec rm -rf -- {} +; tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /archive -xzf /restore-archive.tar.gz"
+        'find /archive -mindepth 1 -maxdepth 1 ! -name .oscar-storage-root -exec rm -rf -- {} +; gz_dec="gzip -dc"; if command -v pigz >/dev/null 2>&1; then gz_dec="pigz -dc"; fi; tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /archive -I "$gz_dec" -xf /restore-archive.tar.gz'
     assert_storage_root_identities
     install_prepared_credentials_exact "$restore_temp" "$script_dir"
     assert_deployment_volume_ownership
@@ -3182,7 +3198,8 @@ archive_verify() (
     local actual path root_real catalog_sql catalog_snapshot catalog_after scratch has_stream_set schema_count_sql
     local expected_objects expected_sorted expected_paths_sorted fs_files_nul fs_files_lines anomalous_paths verified_paths verified_paths_nul
     local actual_hashes actual_formatted actual_sorted failed_paths
-    local -a hash_cmd
+    local verified_count hash_procs shard_idx shard_in shard_out shard_rc pid
+    local -a hash_cmd hash_pids=()
     [[ $partial_mode == allow-recent-partials || $partial_mode == reject-partials ]] ||
         fail "Unknown archive verification partial mode: $partial_mode"
     has_stream_set=$(psql_admin --tuples-only --no-align --command \
@@ -3253,6 +3270,13 @@ archive_verify() (
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/oscar-archive-verify.XXXXXX")
     cleanup_verify_scratch() {
         trap '' HUP INT TERM
+        local bg_pid
+        for bg_pid in ${hash_pids[@]+"${hash_pids[@]}"}; do
+            [[ -n $bg_pid ]] || continue
+            kill "$bg_pid" >/dev/null 2>&1 || true
+            wait "$bg_pid" >/dev/null 2>&1 || true
+        done
+        hash_pids=()
         case $scratch in "${TMPDIR:-/tmp}"/oscar-archive-verify.*) rm -rf -- "$scratch" ;; esac
     }
     trap cleanup_verify_scratch EXIT
@@ -3389,14 +3413,63 @@ archive_verify() (
             done <"$anomalous_paths"
 
             if [[ -s $verified_paths ]]; then
-                LC_ALL=C tr '\012' '\000' <"$verified_paths" >"$verified_paths_nul"
                 if command -v sha256sum >/dev/null 2>&1; then
                     hash_cmd=(sha256sum --)
                 else
                     hash_cmd=(shasum --algorithm 256 --)
                 fi
                 hash_rc=0
-                (cd "$root_real" && xargs -0 "${hash_cmd[@]}" <"$verified_paths_nul") >>"$actual_hashes" || hash_rc=$?
+                verified_count=$(wc -l <"$verified_paths" | tr -d '[:space:]')
+                hash_procs=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+                [[ $hash_procs =~ ^[0-9]+$ ]] || hash_procs=1
+                if ((hash_procs < 1)); then
+                    hash_procs=1
+                elif ((hash_procs > 8)); then
+                    hash_procs=8
+                fi
+                if ((verified_count >= 64 && hash_procs > 1)); then
+                    LC_ALL=C awk -v n="$hash_procs" -v prefix="$scratch/hash-shard-" '
+                        {
+                            idx = (NR - 1) % n
+                            out = prefix idx ".in"
+                            opened[idx] = 1
+                            print > out
+                        }
+                        END {
+                            for (i = 0; i < n; i++) {
+                                if (opened[i]) close(prefix i ".in")
+                            }
+                        }
+                    ' "$verified_paths"
+                    hash_pids=()
+                    for ((shard_idx = 0; shard_idx < hash_procs; shard_idx++)); do
+                        shard_in="$scratch/hash-shard-$shard_idx.in"
+                        shard_out="$scratch/hash-shard-$shard_idx.out"
+                        : >"$shard_out"
+                        [[ -s $shard_in ]] || continue
+                        (cd "$root_real" && LC_ALL=C tr '\012' '\000' <"$shard_in" | xargs -0 "${hash_cmd[@]}" >"$shard_out") &
+                        hash_pids+=("$!")
+                    done
+                    for pid in ${hash_pids[@]+"${hash_pids[@]}"}; do
+                        shard_rc=0
+                        wait "$pid" || shard_rc=$?
+                        if ((shard_rc != 0 && hash_rc == 0)); then
+                            hash_rc=$shard_rc
+                        fi
+                    done
+                    hash_pids=()
+                    for ((shard_idx = 0; shard_idx < hash_procs; shard_idx++)); do
+                        shard_in="$scratch/hash-shard-$shard_idx.in"
+                        shard_out="$scratch/hash-shard-$shard_idx.out"
+                        if [[ -s $shard_out ]]; then
+                            cat "$shard_out" >>"$actual_hashes"
+                        fi
+                        rm -f -- "$shard_in" "$shard_out"
+                    done
+                else
+                    LC_ALL=C tr '\012' '\000' <"$verified_paths" >"$verified_paths_nul"
+                    (cd "$root_real" && xargs -0 "${hash_cmd[@]}" <"$verified_paths_nul") >>"$actual_hashes" || hash_rc=$?
+                fi
                 if ((hash_rc != 0)); then
                     printf 'Batched archive SHA-256 verification exited with status %d.\n' "$hash_rc" >&2
                     failures=$((failures + 1))
