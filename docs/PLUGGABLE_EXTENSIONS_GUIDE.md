@@ -396,11 +396,11 @@ In addition to editing individual custom disposition codes in SensorHub Admin, a
 
 ## 9. Predictive Maintenance Rules & Equipment Advisors (`diagnostics`)
 
-OSCAR's Predictive Subsystem Health engine (`/health`) ships with **19 calibrated built-in statistical/physics assessment rules** (`SubsystemAssessmentRule` Layer 1) and **6 modular hardware diagnostic advisors** (`EquipmentDiagnosticAdvisor` Layer 2). Administrators and partner engineering teams can tune thresholds, suppress site-inapplicable rules, or hot-load custom diagnostic algorithm/advisor JAR plugins directly from **`/extensions -> Predictive Maintenance`** (`/extensions?tab=diagnostics`) without rebuilding container images or editing classpath directories.
+OSCAR's Predictive Subsystem Health engine (`/health`) ships with **20 calibrated built-in statistical/physics assessment rules** (`SubsystemAssessmentRule` Layer 1) and **6 modular hardware diagnostic advisors** (`EquipmentDiagnosticAdvisor` Layer 2). Administrators and partner engineering teams can tune thresholds, suppress site-inapplicable rules, or hot-load custom diagnostic algorithm/advisor JAR plugins directly from **`/extensions -> Predictive Maintenance`** (`/extensions?tab=diagnostics`) without rebuilding container images or editing classpath directories.
 
 ### Option A — No-Code Tuning & Rule Toggle Pack (`diagnostics-rules.json`) *(Zero Java Code)*
 
-Download a starter pack from **`/extensions -> Predictive Maintenance -> Download Starter Rule Pack`** (`GET /sensorhub/oscar/extensions/templates/diagnostics-pack.json`) or export the site's current effective configuration (`GET /sensorhub/oscar/extensions/diagnostics/export`):
+Download a starter pack from **`/extensions -> Predictive Maintenance -> Download Starter Rule Pack`** (`GET /sensorhub/oscar/extensions/templates/diagnostics-pack.json`) or export the site's current effective configuration (`GET /sensorhub/oscar/extensions/diagnostics/export`). Both downloads keep `ruleParameterOverrides` and `disabledRuleIds` strictly delta-only (so future OSCAR upgrades inherit newly calibrated defaults automatically) while embedding a read-only `activeRuleCatalog` covering all 20 built-in rules (plus any custom SPI rules) with each parameter's effective value, default, `[minValue, maxValue]` bounds, unit, and description:
 
 ```json
 {
@@ -460,8 +460,8 @@ All mutating endpoints (`POST`) and administrative status/template endpoints req
 | `GET /sensorhub/oscar/extensions/policy-packs/export` | `Administrator` | Downloads the currently active disposition policy pack as JSON. |
 | `POST /sensorhub/oscar/extensions/policy-packs/action` | `Administrator` | JSON `{"action":"reset"}` — restores shipped disposition codes + `config.customAdjudicationCodes`. |
 | `POST /sensorhub/oscar/extensions/eml/upload?filename=<name>.jar` | `Administrator` | Uploads and hot-loads an EML or custom `EmlAlarmAssessmentAlgorithm` archive (`POST .../eml/action` with `{"action":"reset"}` unloads it). |
-| `GET /sensorhub/oscar/extensions/diagnostics/export` | `Administrator` | Downloads the active predictive maintenance tuning/toggle configuration as an `org.oscar.diagnostics-pack` v1 JSON file. |
+| `GET /sensorhub/oscar/extensions/diagnostics/export` | `Administrator` | Downloads the active predictive maintenance delta overrides and disabled rules alongside a read-only 20-rule `activeRuleCatalog` as an `org.oscar.diagnostics-pack` v1 JSON file. |
 | `POST /sensorhub/oscar/extensions/diagnostics/upload?filename=<name>` | `Administrator` | Uploads and hot-loads a bounds-validated `diagnostics-rules.json` pack, a Java `SubsystemAssessmentRule` / `EquipmentDiagnosticAdvisor` `.jar`, or a combined `.zip` bundle. |
-| `POST /sensorhub/oscar/extensions/diagnostics/action` | `Administrator` | JSON `{"action":"reset"}` — closes any custom classloader, clears custom overrides, and restores all `19` shipped built-in rules and `6` built-in advisors immediately. |
+| `POST /sensorhub/oscar/extensions/diagnostics/action` | `Administrator` | JSON `{"action":"reset"}` — closes any custom classloader, clears custom overrides, and restores all `20` shipped built-in rules and `6` built-in advisors immediately. |
 
 See also the [Administrator Guide](../dist/release/DEPLOYMENT.md), [EML Integration Guide](EML_INTEGRATION.md), [Status of Health Guide](STATUS_OF_HEALTH.md), [NMT Integration Guide](NMT_INTEGRATION_GUIDE.md), and [Continual & Occasional USB NVMe Incremental Backup Guide](CONTINUAL_AND_USB_BACKUP_GUIDE.md).
