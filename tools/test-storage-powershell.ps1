@@ -374,6 +374,7 @@ try {
     foreach ($compressionToken in @(
         'gz_comp="pigz -1 -p $procs"',
         'gz_comp="pigz -0 -p $procs"',
+        '/state/files/videos/retained-media',
         "gz_comp='gzip -1'",
         'tar --hard-dereference --exclude=''./archive''',
         'tar --hard-dereference --exclude=''./.oscar-storage-root''',

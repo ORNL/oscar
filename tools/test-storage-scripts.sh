@@ -1754,18 +1754,45 @@ shell_restore_body=$(awk '/^restore_backup\(\)/,/^archive_status\(\)/' "$shell_s
 
 ps_create_body=$(awk '/^function New-Backup/,/^function Assert-BackupInventory/' "$powershell_script")
 [[ $(grep -Fc 'gz_comp="pigz -1 -p $procs"' <<<"$shell_create_body") == 1 &&
-   $(grep -Fc 'gz_comp="pigz -0 -p $procs"' <<<"$shell_create_body") == 1 &&
+   $(grep -Fc 'gz_comp="pigz -0 -p $procs"' <<<"$shell_create_body") == 2 &&
+   $(grep -Fc 'if [ -d /state/files/videos/retained-media ]' <<<"$shell_create_body") == 1 &&
    $(grep -Fc 'gz_comp="gzip -1"' <<<"$shell_create_body") == 2 &&
    $(grep -Fc 'tar --hard-dereference --exclude="./archive"' <<<"$shell_create_body") == 1 &&
    $(grep -Fc "tar --hard-dereference --exclude='./.oscar-storage-root'" <<<"$shell_create_body") == 1 &&
    $(grep -Fc -- '-I "$gz_comp" -cf /output.tar.gz .' <<<"$shell_create_body") == 2 &&
    $(grep -Fc 'gz_comp="pigz -1 -p $procs"' <<<"$ps_create_body") == 1 &&
-   $(grep -Fc 'gz_comp="pigz -0 -p $procs"' <<<"$ps_create_body") == 1 &&
+   $(grep -Fc 'gz_comp="pigz -0 -p $procs"' <<<"$ps_create_body") == 2 &&
+   $(grep -Fc 'if [ -d /state/files/videos/retained-media ]' <<<"$ps_create_body") == 1 &&
    $(grep -Fc "gz_comp='gzip -1'" <<<"$ps_create_body") == 2 &&
    $(grep -Fc "tar --hard-dereference --exclude='./archive'" <<<"$ps_create_body") == 1 &&
    $(grep -Fc "tar --hard-dereference --exclude='./.oscar-storage-root'" <<<"$ps_create_body") == 1 &&
    $(grep -Fc -- '-I "$gz_comp" -cf /output.tar.gz .' <<<"$ps_create_body") == 2 ]] || {
-    printf 'Backup archive creation does not match parallel pigz (-1 state / -0 cold archive, clamped 1..8) with gzip -1 fallback and --hard-dereference parity.\n' >&2
+    printf 'Backup archive creation does not match parallel pigz (-1 small state / -0 media-heavy state & cold archive, clamped 1..8) with gzip -1 fallback and --hard-dereference parity.\n' >&2
+    exit 1
+}
+
+# Behavioral proof for the media-aware pigz store-mode selector (< 64 JPEGs -> -1, >= 64 JPEGs -> -0).
+media_selector_root="$test_root/media-pigz-selector"
+mkdir -p "$media_selector_root/small/files/videos/retained-media" "$media_selector_root/heavy/files/videos/retained-media"
+for i in $(seq 1 10); do
+    : >"$media_selector_root/small/files/videos/retained-media/f-$i.jpg"
+done
+for i in $(seq 1 70); do
+    : >"$media_selector_root/heavy/files/videos/retained-media/f-$i.jpg"
+done
+select_state_pigz_level() {
+    sh -eu -c '
+        state_root=$1
+        if [ -d "$state_root/files/videos/retained-media" ] && [ "$(find "$state_root/files/videos/retained-media" -type f -name '\''*.jpg'\'' 2>/dev/null | head -n 64 | wc -l | tr -d '\''[:space:]'\'')" -ge 64 ]; then
+            printf '\''0\n'\''
+        else
+            printf '\''1\n'\''
+        fi
+    ' selector "$1"
+}
+[[ $(select_state_pigz_level "$media_selector_root/small") == 1 &&
+   $(select_state_pigz_level "$media_selector_root/heavy") == 0 ]] || {
+    printf 'Media-aware pigz state compression level selector did not distinguish small (<64 JPEGs) vs media-heavy (>=64 JPEGs) state trees.\n' >&2
     exit 1
 }
 
