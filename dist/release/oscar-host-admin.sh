@@ -1559,15 +1559,19 @@ do_status() {
         printf '%s' "$status_raw" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-print(f"Agent Active:    {d.get(\"agentActive\")}")
-print(f"OSCAR Version:   {d.get(\"oscarVersion\")}")
-print(f"Last Heartbeat:  {d.get(\"lastHeartbeatUtc\")}")
-print(f"Busy:            {d.get(\"busy\")} (activeAction={d.get(\"activeAction\")})")
-print(f"Allowlisted Ops: {len(d.get(\"supportedActions\") or [])}")
+print("Agent Active:   ", d.get("agentActive"))
+print("OSCAR Version:  ", d.get("oscarVersion"))
+print("Last Heartbeat: ", d.get("lastHeartbeatUtc"))
+print("Busy:           ", d.get("busy"), "(activeAction=" + str(d.get("activeAction")) + ")")
+print("Allowlisted Ops:", len(d.get("supportedActions") or []))
 recent = d.get("recentTasks") or []
-print(f"Recent Tasks:    {len(recent)}")
+print("Recent Tasks:   ", len(recent))
 for t in recent[:5]:
-    print(f"  - [{t.get(\"state\")}] {t.get(\"action\")} ({t.get(\"requestId\")}) rc={t.get(\"exitCode\")}: {t.get(\"summary\")}")
+    print(
+        "  - [" + str(t.get("state")) + "] "
+        + str(t.get("action")) + " (" + str(t.get("requestId")) + ") rc="
+        + str(t.get("exitCode")) + ": " + str(t.get("summary"))
+    )
 '
     else
         printf 'Status Snapshot: not yet published (run `sudo ./oscar.sh host-admin install-agent`)\n'

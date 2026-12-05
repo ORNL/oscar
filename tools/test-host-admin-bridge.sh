@@ -597,6 +597,14 @@ assert st["latestByAction"]["ups-status"]["requestId"] == "req-prune-35"
 PY
 pass "results/ pruning (50 newest) and status.json recentTasks (20 newest) + latestByAction verified"
 
+# 7b. Verify CLI `status` renders status.json cleanly without Python syntax errors
+status_cli_out=$(run_ha status)
+grep -Fq "Agent Active:    True" <<<"$status_cli_out" || fail "CLI status missing Agent Active line: $status_cli_out"
+grep -Fq "Allowlisted Ops: 19" <<<"$status_cli_out" || fail "CLI status missing Allowlisted Ops line: $status_cli_out"
+grep -Fq "Recent Tasks:    20" <<<"$status_cli_out" || fail "CLI status missing Recent Tasks line: $status_cli_out"
+grep -Fq "req-prune-35" <<<"$status_cli_out" || fail "CLI status missing latest recent task entry: $status_cli_out"
+pass "CLI status formatted status.json and recent tasks cleanly"
+
 # 8. uninstall-agent cleanup
 run_ha uninstall-agent >/dev/null
 [[ ! -e "$systemd_dir/oscar-host-admin-agent.service" ]] || fail "uninstall-agent left service unit behind"
