@@ -1,6 +1,26 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.1.3 (Beignet) 2026-12-05
+
+**OSCAR 4.1.3 (Beignet)** adds **Seasonal & Year-over-Year (YoY) Detector Stability** as built-in Layer 1 Predictive Maintenance **Rule #20** (`oscar.builtin.gamma.seasonal-and-yoy` / `DIAG-GAMMA-SEASONAL`) with an `O(1)`-per-closed-month 10-year summary cache and an interactive **Seasonal & Year-over-Year Analysis** panel across all 4 UI languages (`en`/`es`/`fr`/`el`), upgrades the global **Active Alarm Banner** to a **two-phase workflow** (`Watch Live: <Lane>` while completing -> automatic switch to `Inspect Alarm: <Lane>` -> `/event-details` once available), and delivers multi-core **`pigz` backup compression/decompression**, single-pass archive validation, scoped daily-journal extraction, and parallel sharded `archive_verify` SHA-256 hashing. Existing `4.0.0`–`4.1.2` deployments upgrade cleanly in place via 1-Click Browser GUI System Update (`Users & Access -> System Update`), `sudo bash oscar.sh update apply`, or clean-directory `oscar upgrade`.
+
+### Added
+
+- **Seasonal & Year-over-Year Detector Stability — Built-in Rule #20 (`DIAG-GAMMA-SEASONAL`) & `/lane-view` Analysis Panel (`ORNL/osh-oakridge-modules#101`, `ORNL/oscar-viewer#99`, `ORNL/oscar-regression#74`):**
+  - Added `SeasonalAnalysisEngine`, `LaneMonthSeasonalSummary` (~`200` bytes/lane-month; `~1.2 MiB` RAM for 50 lanes × 120 months), and closed-month shard summary caching in `SubsystemHealthStore.queryLaneMonthlySeasonalSummaries(...)` so 10-year multi-season analysis never re-hydrates raw hourly rollups or opens DuckDB sessions.
+  - Evaluates clean (non-rainfall) local **quiet pre-dawn (`02:00–05:00`)** and **midday/afternoon solar-peak (`12:00–16:00`)** monthly windows across 3 peer-gated pathways: same-calendar-month YoY quiet-baseline aging drift (`YOY_BASELINE_DRIFT`), annual seasonal peak-to-trough amplitude & YoY thermal widening (`SEASONAL_AMPLITUDE` / `SEASONAL_AMPLITUDE_GROWTH`), and Year-over-Year **stationary within-hour 1 Hz Fano** degradation (`YOY_FANO_DEGRADATION`, avoiding raw cross-year `Var/Mean` overdispersion distortion), with 6 clamped tunable parameters and automatic suppression on `< 9`-month deployments.
+  - Embedded `seasonalAnalysis` directly on `GET /sensorhub/oscar/diagnostics/lanes/{laneUid}/trends`, added advisor field checks (`Rapiscan`, `Aspect/Yantar`, `Generic`), updated `tools/nmt-handoff-sdk/schemas/dtc-catalog-i18n.v1.json` and `docs/NMT_INTEGRATION_GUIDE.md` (`20` built-in `DIAG-*` codes), and added `SeasonalYoyAnalysisCard` (4 KPI tiles, 2-tab multi-year Baseline & YoY Within-Hour Fano SVG charts, Same-Month YoY comparison table, and 4-language `en`/`es`/`fr`/`el` localization) inside `LaneLongTermHealthSection`.
+- **Two-Phase Global Active Alarm Banner (`ORNL/oscar-viewer#98`):**
+  - Removed the redundant `Alarm Queue` button from `GlobalActiveAlarmBanner`; displays **`Watch Live: <Lane>`** (`/lane-view?name=...`) while the alarming occupancy is still completing, then automatically switches to **`Inspect Alarm: <Lane>`** (`/event-details?eventId=...&nodeId=...`, seeding preview/selected event state with a 15 s ready latch) via the shared MQTT alarm monitor as soon as the completed occupancy arrives.
+
+### Performance & Storage Hardening
+
+- **Single-Pass Archive Validation, Scoped Daily-Journal Extraction, Parallel `pigz` Backups & Sharded `archive_verify` (`ORNL/oscar#170`, `ORNL/oscar#171`, `ORNL/oscar-regression#74`):**
+  - Replaced double-pass `tar -tzf` + `tar -tvzf` decompression in `validate-storage-archive.sh` with a single-pass `pigz -dc` (with `gzip -dc` fallback) -> private FIFO -> `tee` concurrent pipeline with unconditional reader draining and 4-way exit-status checking.
+  - Scoped `confirm_daily_journal_backup` / `Confirm-DailyJournalBackup` tar extraction to exclude heavy non-journal trees (`files/videos`, `subsystem-health`, `extensions`, `files/cargo-uff`), avoiding multi-million-file extraction and `chmod`/`chown` while OSCAR is stopped.
+  - Bundled `pigz` into the `oscar:VERSION` container image (air-gap compatible), upgraded `create_backup` / `New-Backup` to bounded parallel `pigz -1 -p 1..8` on `oscar-state.tar.gz` and RFC 1952 store-mode `pigz -0 -p 1..8` on already-compressed `archive.tar.gz` (with `gzip -1` fallback), accelerated daily-journal extraction and restore with `pigz -dc`, and parallelized `archive_verify` SHA-256 hashing across up to `8` isolated per-worker shards for `>= 64` files.
+
 ## 4.1.2 (Beignet) 2026-12-04
 
 **OSCAR 4.1.2 (Beignet)** adds **Predictive Maintenance (`diagnostics`)** as the **8th browser-uploadable, upgrade-safe Runtime Extension domain** inside **`OSCAR Viewer -> Extensions` (`/extensions?tab=diagnostics`)** and refines operator alarm-handling ergonomics using **ISA-101 High-Performance HMI** ("Check Engine Light" / management-by-exception) design across `/lane-view`, the 24-hour local-time diurnal curve, and the global Active Alarm banner. Existing `4.0.0`–`4.1.1` deployments upgrade cleanly in place via 1-Click Browser GUI System Update (`Users & Access -> System Update`), `sudo bash oscar.sh update apply`, or clean-directory `oscar upgrade`.

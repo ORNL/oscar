@@ -1,8 +1,8 @@
-# OSCAR 4.1.1 NMT Maintenance Handoff & Closed-Loop Service Receipt SDK
+# OSCAR 4.1.3 NMT Maintenance Handoff & Closed-Loop Service Receipt SDK
 
-Drop-in, zero-bloat reference receivers, QR reassemblers, Ed25519 verifiers, Service Receipt builders, and Draft 2020-12 JSON Schemas for integrating external **National Maintenance Tracker (NMT)**, CMMS, or Local Maintenance Provider (LMP) tools with **OSCAR 4.1.1**.
+Drop-in, zero-bloat reference receivers, QR reassemblers, Ed25519 verifiers, Service Receipt builders, and Draft 2020-12 JSON Schemas for integrating external **National Maintenance Tracker (NMT)**, CMMS, or Local Maintenance Provider (LMP) tools with **OSCAR 4.1.3**.
 
-See the complete architecture, REST API, wire grammar, and 19-code `DIAG-*` work-order mapping in [`docs/NMT_INTEGRATION_GUIDE.md`](../../docs/NMT_INTEGRATION_GUIDE.md).
+See the complete architecture, REST API, wire grammar, and 20-code `DIAG-*` work-order mapping in [`docs/NMT_INTEGRATION_GUIDE.md`](../../docs/NMT_INTEGRATION_GUIDE.md).
 
 ## Contents
 

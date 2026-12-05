@@ -1,8 +1,8 @@
-# OSCAR 4.1.2 National Maintenance Tracker (NMT) Integration Guide
+# OSCAR 4.1.3 National Maintenance Tracker (NMT) Integration Guide
 
-**OSCAR 4.1.2** introduces a cryptographically authenticated, air-gap-safe **Maintenance Handoff & Closed-Loop Service Receipt** protocol connecting OSCAR's Predictive Subsystem Health engine on the Central Alarm Station (CAS) with external **National Maintenance Tracker (NMT)** / CMMS ticketing systems and **Local Maintenance Providers (LMPs)**—and **OSCAR 4.1.2** adds browser-uploadable **Predictive Maintenance** tuning packs and Java SPI rule/advisor plugins under **`OSCAR Viewer -> Extensions` (`/extensions?tab=diagnostics`)**.
+**OSCAR 4.1.3** introduces a cryptographically authenticated, air-gap-safe **Maintenance Handoff & Closed-Loop Service Receipt** protocol connecting OSCAR's Predictive Subsystem Health engine on the Central Alarm Station (CAS) with external **National Maintenance Tracker (NMT)** / CMMS ticketing systems and **Local Maintenance Providers (LMPs)**—and **OSCAR 4.1.3** adds browser-uploadable **Predictive Maintenance** tuning packs and Java SPI rule/advisor plugins under **`OSCAR Viewer -> Extensions` (`/extensions?tab=diagnostics`)**.
 
-This guide provides NMT backend engineers, mobile/scanner application developers, and field integration teams with the complete wire specification, Ed25519 verification contract, REST API reference, all **19 built-in `DIAG-*` work-order mappings**, security/sandbox rules, and drop-in multi-language receiver SDKs ([`tools/nmt-handoff-sdk/`](../tools/nmt-handoff-sdk/README.md)).
+This guide provides NMT backend engineers, mobile/scanner application developers, and field integration teams with the complete wire specification, Ed25519 verification contract, REST API reference, all **20 built-in `DIAG-*` work-order mappings**, security/sandbox rules, and drop-in multi-language receiver SDKs ([`tools/nmt-handoff-sdk/`](../tools/nmt-handoff-sdk/README.md)).
 
 ---
 
@@ -10,7 +10,7 @@ This guide provides NMT backend engineers, mobile/scanner application developers
 
 Radiation portal monitoring (RPM) sites often operate on air-gapped or strictly segmented local networks where CAS operators monitor portal health inside OSCAR, while LMP technicians track spare parts, work orders, and SLA closures in an external NMT system. Historically, transferring diagnostic details required re-typing lane faults by hand and manually closing maintenance banners after service visits.
 
-**OSCAR 4.1.2** closes that loop with three interoperable transport modes sharing one signed data model (`org.oscar.maintenance-handoff` v1 outbound; `org.oscar.service-receipt` v1 inbound):
+**OSCAR 4.1.3** closes that loop with three interoperable transport modes sharing one signed data model (`org.oscar.maintenance-handoff` v1 outbound; `org.oscar.service-receipt` v1 inbound):
 
 | Transport Mode | Network Requirement | Outbound (OSCAR -> NMT) | Inbound (NMT -> OSCAR) | Primary Use Case |
 | :--- | :--- | :--- | :--- | :--- |
@@ -23,7 +23,7 @@ Radiation portal monitoring (RPM) sites often operate on air-gapped or strictly 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant OSCAR as "OSCAR 4.1.2 CAS (/health)"
+    participant OSCAR as "OSCAR 4.1.3 CAS (/health)"
     participant CAS as "CAS Operator / Supervisor"
     participant LMP as "LMP Field Technician"
     participant NMT as "External NMT / CMMS"
@@ -89,8 +89,8 @@ curl -sS -u "operator:<password>" \
   "keyFingerprintSha256": "9f4b2c10e7d8a341b6c5e4d3a2f10987654321fedcba0987654321abcdef1234",
   "publicKeyB64": "MCowBQYDK2VwAyEAexample32ByteRawEd25519Key0",
   "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA...\n-----END PUBLIC KEY-----\n",
-  "deploymentName": "OSCAR 4.1.2",
-  "oscarVersion": "4.1.2"
+  "deploymentName": "OSCAR 4.1.3",
+  "oscarVersion": "4.1.3"
 }
 ```
 
@@ -147,8 +147,8 @@ curl -sS -u "operator:<password>" \
     "handoffId": "mh-20261204-8b2f1c0e",
     "generatedAt": "2026-12-04T16:10:00Z",
     "site": {
-      "deploymentName": "OSCAR 4.1.2",
-      "oscarVersion": "4.1.2",
+      "deploymentName": "OSCAR 4.1.3",
+      "oscarVersion": "4.1.3",
       "nodeId": "portal-node-01",
       "totalLanes": 8,
       "onlineLanes": 7,
@@ -499,31 +499,32 @@ For each item in `entries[]`, OSCAR resolves the target indicator using:
 
 ---
 
-## 6. Complete 19-Code `DIAG-*` -> NMT Work-Order Mapping Table
+## 6. Complete 20-Code `DIAG-*` -> NMT Work-Order Mapping Table
 
-All 19 built-in OSCAR Predictive Subsystem Health Diagnostic Trouble Codes (`oscar.builtin.*`), their default/escalated severities, recommended NMT `serviceCategory`, and safety-first LMP field checks:
+All 20 built-in OSCAR Predictive Subsystem Health Diagnostic Trouble Codes (`oscar.builtin.*`), their default/escalated severities, recommended NMT `serviceCategory`, and safety-first LMP field checks:
 
 | # | `dtcCode` | Domain / Subsystem | Default / Escalated Severity | Recommended `serviceCategory` | Typical LMP Field Check |
 | ---: | :--- | :--- | :--- | :--- | :--- |
 | 1 | `DIAG-GAMMA-DIURNAL` | `SENSORS` / `GAMMA` | `MAINTENANCE` | `CALIBRATION` | Inspect cabinet sun-shielding, ventilation louvers, and door seals; evaluate PMT HV thermal gain tracking and alignment with qualified maintenance. |
-| 2 | `DIAG-GAMMA-DRIFT` | `SENSORS` / `GAMMA` | `ADVISORY` / `MAINTENANCE` | `CALIBRATION` | Review whether drift followed cabinet access (`postTamper`); verify nearby shielded cargo/relocations and schedule detector gain/baseline calibration check. |
-| 3 | `DIAG-GAMMA-ALIGNMENT` | `SENSORS` / `GAMMA` | `MAINTENANCE` | `CALIBRATION` | Compare diverging single gamma channel (`g1..g4`) or Master vs. Slave pillar against peers; check for external shielding obstruction and schedule channel alignment. |
-| 4 | `DIAG-GAMMA-HV-SHORT` | `SENSORS` / `GAMMA` | `MAINTENANCE` / `CRITICAL` | `HARDWARE_REPLACE` | Inspect exterior enclosure seals for moisture ingress; escalate immediately to qualified technician for HV supply, cabling, or PMT/preamp replacement. |
-| 5 | `DIAG-GAMMA-SUPPRESSION` | `SENSORS` / `GAMMA` | `ADVISORY` | `OTHER` | Check lane traffic flow for vehicles queueing near the portal during background updates (`Hold-In` suppression); verify occupancy sensor clearance zone. |
-| 6 | `DIAG-GAMMA-HIGH-REPEAT` | `SENSORS` / `GAMMA` | `ADVISORY` | `OTHER` | Correlate clustered 8-hour UTC fault windows with adjacent cargo X-ray/NII operating schedules or nearby moving medical/industrial sources. |
-| 7 | `DIAG-NEUTRON-CORONA` | `SENSORS` / `NEUTRON` | `MAINTENANCE` | `HARDWARE_REPLACE` | Inspect enclosure gaskets, desiccant packs, and heater strips for early-morning condensation; schedule He-3 HV connector/insulator and preamp inspection. |
-| 8 | `DIAG-NEUTRON-DRIFT` | `SENSORS` / `NEUTRON` | `ADVISORY` / `MAINTENANCE` | `CALIBRATION` | Verify ambient neutron background stability and moderator/channel health; schedule neutron discriminator/HV verification if sustained or Fano abnormal. |
-| 9 | `DIAG-RF-GAMMA-NEUTRON` | `SENSORS` / `NEUTRON` | `MAINTENANCE` | `HARDWARE_REPLACE` | Inspect Master-pillar alarm strobe/relay wiring, RF shielding, and protective ground bonding causing simultaneous gamma-to-neutron crosstalk. |
-| 10 | `DIAG-WEATHER-RAINFALL` | `SENSORS` / `GAMMA` | `ADVISORY` | `OTHER` | Benign meteorological radon-washout notice (auto-suppresses false gamma hardware alerts); no hardware dispatch required unless elevation fails to decay. |
-| 11 | `DIAG-TAMPER-FLAP` | `SENSORS` / `TAMPER` | `ADVISORY` | `CLEANING_ALIGNMENT` | Inspect cabinet door latch alignment, plunger micro-switch tension, and tamper wiring for vibration-induced intermittent chatter. |
-| 12 | `DIAG-POWER-LOSS-TAMPER` | `HOST` / `UPS` | `CRITICAL` | `HARDWARE_REPLACE` | Verify facility AC distribution breaker feeding portals and load-test internal 12V portal backup batteries (replace batteries surviving `< 120 min`). |
-| 13 | `DIAG-OCC-SPEED-ANOMALY` | `SENSORS` / `OCCUPANCY` | `ADVISORY` / `MAINTENANCE` | `CLEANING_ALIGNMENT` | Clean and realign optical photo-beams / reflectors, verify inductive loop/speed sensor wiring, and review lane speed-control signage (`> 16 kph` modal speed). |
-| 14 | `DIAG-CAM-OPTICS-OCR` | `SENSORS` / `CAMERA` | `MAINTENANCE` | `CLEANING_ALIGNMENT` | Clean camera dome/lens, verify nighttime IR illuminator power and camera aim/focus, and inspect PoE switch port, cabling, or WebRelay connectivity. |
-| 15 | `DIAG-MOBILE-STAB-BATT` | `SENSORS` / `MOBILE` | `ADVISORY` / `MAINTENANCE` | `CALIBRATION` | Load-test/replace aging handheld/backpack battery pack, verify `K-40` gain stabilization & FWHM calibration, sync device RTC, and check GPS sky view. |
-| 16 | `DIAG-NET-CORRELATED-DROP` | `NETWORK` / `NETWORK` | `MAINTENANCE` / `CRITICAL` | `NETWORK_FIX` | Inspect shared lane Ethernet switch, fiber uplink, host NIC link speed (`1000 Mbps` vs. `100 Mbps` downgrade), NTP server sync, Cargo SMB share, or tunnel link. |
-| 17 | `DIAG-HOST-STORAGE-THERMAL` | `HOST` / `STORAGE` | `MAINTENANCE` / `CRITICAL` | `HARDWARE_REPLACE` | Inspect server fan/dust filters on thermal throttling, plan SSD/USB replacement on high SMART wear or media errors, verify USB backup, or run `oscar refresh-tls`. |
-| 18 | `DIAG-UPS-POWER-QUALITY` | `HOST` / `UPS` | `MAINTENANCE` / `CRITICAL` | `HARDWARE_REPLACE` | Replace host UPS battery cartridge when `replaceBattery=true` or runtime decays `>= 30%`, and investigate recurring site utility brownouts/outages. |
-| 19 | `DIAG-CONFIG-OR-REBOOT` | `SENSORS` / `CONTROLLER` | `ADVISORY` / `MAINTENANCE` | `FIRMWARE_UPDATE` | Audit controller `SG2` detector channel masks and setup parameters against site baseline, sync controller clock (`> 15 min` skew), and inspect power supply on isolated reboots. |
+| 2 | `DIAG-GAMMA-SEASONAL` | `SENSORS` / `GAMMA` | `ADVISORY` / `MAINTENANCE` | `CALIBRATION` | Review multi-year quiet pre-dawn vs. afternoon peak seasonal chart and YoY within-hour Fano trend; inspect enclosure thermal insulation/HVAC, optical coupling, and schedule PMT/HV aging calibration check. |
+| 3 | `DIAG-GAMMA-DRIFT` | `SENSORS` / `GAMMA` | `ADVISORY` / `MAINTENANCE` | `CALIBRATION` | Review whether drift followed cabinet access (`postTamper`); verify nearby shielded cargo/relocations and schedule detector gain/baseline calibration check. |
+| 4 | `DIAG-GAMMA-ALIGNMENT` | `SENSORS` / `GAMMA` | `MAINTENANCE` | `CALIBRATION` | Compare diverging single gamma channel (`g1..g4`) or Master vs. Slave pillar against peers; check for external shielding obstruction and schedule channel alignment. |
+| 5 | `DIAG-GAMMA-HV-SHORT` | `SENSORS` / `GAMMA` | `MAINTENANCE` / `CRITICAL` | `HARDWARE_REPLACE` | Inspect exterior enclosure seals for moisture ingress; escalate immediately to qualified technician for HV supply, cabling, or PMT/preamp replacement. |
+| 6 | `DIAG-GAMMA-SUPPRESSION` | `SENSORS` / `GAMMA` | `ADVISORY` | `OTHER` | Check lane traffic flow for vehicles queueing near the portal during background updates (`Hold-In` suppression); verify occupancy sensor clearance zone. |
+| 7 | `DIAG-GAMMA-HIGH-REPEAT` | `SENSORS` / `GAMMA` | `ADVISORY` | `OTHER` | Correlate clustered 8-hour UTC fault windows with adjacent cargo X-ray/NII operating schedules or nearby moving medical/industrial sources. |
+| 8 | `DIAG-NEUTRON-CORONA` | `SENSORS` / `NEUTRON` | `MAINTENANCE` | `HARDWARE_REPLACE` | Inspect enclosure gaskets, desiccant packs, and heater strips for early-morning condensation; schedule He-3 HV connector/insulator and preamp inspection. |
+| 9 | `DIAG-NEUTRON-DRIFT` | `SENSORS` / `NEUTRON` | `ADVISORY` / `MAINTENANCE` | `CALIBRATION` | Verify ambient neutron background stability and moderator/channel health; schedule neutron discriminator/HV verification if sustained or Fano abnormal. |
+| 10 | `DIAG-RF-GAMMA-NEUTRON` | `SENSORS` / `NEUTRON` | `MAINTENANCE` | `HARDWARE_REPLACE` | Inspect Master-pillar alarm strobe/relay wiring, RF shielding, and protective ground bonding causing simultaneous gamma-to-neutron crosstalk. |
+| 11 | `DIAG-WEATHER-RAINFALL` | `SENSORS` / `GAMMA` | `ADVISORY` | `OTHER` | Benign meteorological radon-washout notice (auto-suppresses false gamma hardware alerts); no hardware dispatch required unless elevation fails to decay. |
+| 12 | `DIAG-TAMPER-FLAP` | `SENSORS` / `TAMPER` | `ADVISORY` | `CLEANING_ALIGNMENT` | Inspect cabinet door latch alignment, plunger micro-switch tension, and tamper wiring for vibration-induced intermittent chatter. |
+| 13 | `DIAG-POWER-LOSS-TAMPER` | `HOST` / `UPS` | `CRITICAL` | `HARDWARE_REPLACE` | Verify facility AC distribution breaker feeding portals and load-test internal 12V portal backup batteries (replace batteries surviving `< 120 min`). |
+| 14 | `DIAG-OCC-SPEED-ANOMALY` | `SENSORS` / `OCCUPANCY` | `ADVISORY` / `MAINTENANCE` | `CLEANING_ALIGNMENT` | Clean and realign optical photo-beams / reflectors, verify inductive loop/speed sensor wiring, and review lane speed-control signage (`> 16 kph` modal speed). |
+| 15 | `DIAG-CAM-OPTICS-OCR` | `SENSORS` / `CAMERA` | `MAINTENANCE` | `CLEANING_ALIGNMENT` | Clean camera dome/lens, verify nighttime IR illuminator power and camera aim/focus, and inspect PoE switch port, cabling, or WebRelay connectivity. |
+| 16 | `DIAG-MOBILE-STAB-BATT` | `SENSORS` / `MOBILE` | `ADVISORY` / `MAINTENANCE` | `CALIBRATION` | Load-test/replace aging handheld/backpack battery pack, verify `K-40` gain stabilization & FWHM calibration, sync device RTC, and check GPS sky view. |
+| 17 | `DIAG-NET-CORRELATED-DROP` | `NETWORK` / `NETWORK` | `MAINTENANCE` / `CRITICAL` | `NETWORK_FIX` | Inspect shared lane Ethernet switch, fiber uplink, host NIC link speed (`1000 Mbps` vs. `100 Mbps` downgrade), NTP server sync, Cargo SMB share, or tunnel link. |
+| 18 | `DIAG-HOST-STORAGE-THERMAL` | `HOST` / `STORAGE` | `MAINTENANCE` / `CRITICAL` | `HARDWARE_REPLACE` | Inspect server fan/dust filters on thermal throttling, plan SSD/USB replacement on high SMART wear or media errors, verify USB backup, or run `oscar refresh-tls`. |
+| 19 | `DIAG-UPS-POWER-QUALITY` | `HOST` / `UPS` | `MAINTENANCE` / `CRITICAL` | `HARDWARE_REPLACE` | Replace host UPS battery cartridge when `replaceBattery=true` or runtime decays `>= 30%`, and investigate recurring site utility brownouts/outages. |
+| 20 | `DIAG-CONFIG-OR-REBOOT` | `SENSORS` / `CONTROLLER` | `ADVISORY` / `MAINTENANCE` | `FIRMWARE_UPDATE` | Audit controller `SG2` detector channel masks and setup parameters against site baseline, sync controller clock (`> 15 min` skew), and inspect power supply on isolated reboots. |
 
 ---
 
@@ -544,12 +545,12 @@ All 19 built-in OSCAR Predictive Subsystem Health Diagnostic Trouble Codes (`osc
 Every Maintenance Handoff package and Service Receipt is engineered so a **CAS operator working in one language** (for example Greek, Spanish, or French) and a **field technician / LMP using NMT in a completely different language** (for example English, French, Spanish, or Greek) can collaborate without ever parsing or translating free-form English error prose:
 
 - **Universal Language-Invariant Identifiers on Every Issue (`OSCAR -> NMT`):**
-  - `dtcCode` (all 19 built-in `DIAG-*` codes, e.g., `DIAG-GAMMA-DIURNAL`, `DIAG-NEUTRON-CORONA`, `DIAG-HOST-STORAGE-THERMAL`),
+  - `dtcCode` (all 20 built-in `DIAG-*` codes, e.g., `DIAG-GAMMA-DIURNAL`, `DIAG-GAMMA-SEASONAL`, `DIAG-NEUTRON-CORONA`, `DIAG-HOST-STORAGE-THERMAL`),
   - `ruleId` + `ruleVersion` (e.g., `oscar.builtin.gamma.diurnal-oscillation` @ `4.1.0`, stable even for custom `ServiceLoader` rules),
   - Canonical enum fields: `domain`, `subsystemType`, `equipmentFamily`, `severity`, `state`, and `ack.action`,
   - Language-neutral **structured `metrics`** (raw typed numeric measurements and explicit boolean trigger flags such as `thermalThrottle: true`, `thermalThrottleHours24h: 10`, `maxSwingPct: 24.3`).
 - **Bundled 4-Language NMT Localization Catalog (`schemas/dtc-catalog-i18n.v1.json`):**
-  - [`tools/nmt-handoff-sdk/schemas/dtc-catalog-i18n.v1.json`](../tools/nmt-handoff-sdk/schemas/dtc-catalog-i18n.v1.json) ships ready-to-use `en`, `es`, `fr`, and `el` translations for all **19 `DIAG-*` titles & rule summaries** plus all `severities`, `indicatorStates`, `serviceCategories`, and `resolutionActions`. NMT receivers should key their UI display on `dtcCode` + `metrics` (using `observedText` / `recommendedChecks` strictly as an English fallback for unknown third-party custom rules).
+  - [`tools/nmt-handoff-sdk/schemas/dtc-catalog-i18n.v1.json`](../tools/nmt-handoff-sdk/schemas/dtc-catalog-i18n.v1.json) ships ready-to-use `en`, `es`, `fr`, and `el` translations for all **20 `DIAG-*` titles & rule summaries** plus all `severities`, `indicatorStates`, `serviceCategories`, and `resolutionActions`. NMT receivers should key their UI display on `dtcCode` + `metrics` (using `observedText` / `recommendedChecks` strictly as an English fallback for unknown third-party custom rules).
 - **Universal Codes on Closed-Loop Receipts (`NMT -> OSCAR`):**
   - Returning receipts carry language-invariant `dtcCode`, `indicatorId` / `targetUid`, canonical `serviceCategory` (`HARDWARE_REPLACE`, `CALIBRATION`, `CLEANING_ALIGNMENT`, `NETWORK_FIX`, `FIRMWARE_UPDATE`, `OTHER`), and `resolutionAction` (`RESOLVE`, `DEFER_FOR_MAINTENANCE`, `SNOOZE_*`, `ANNOTATION_ONLY`), so OSCAR renders every status transition and service category automatically in the CAS operator's active browser language (`en`, `es`, `fr`, or `el`) while preserving the technician's exact `workPerformed` note verbatim.
 
@@ -646,4 +647,4 @@ Copy [`tools/nmt-handoff-sdk/csharp/OscarHandoffReceiver.cs`](../tools/nmt-hando
 - [Predictive Subsystem Health Architecture Specification](PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md)
 - [Subsystem Health Developer Guide (`ORNL/osh-oakridge-modules`)](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md)
 - [Guided Walkthrough & Hands-On Training Sandbox Guide](TRAINING_SANDBOX_GUIDE.md)
-- [OSCAR 4.1.2 Release Notes & Upgrade Guide](RELEASE_NOTES_AND_UPGRADE_GUIDE.md)
+- [OSCAR 4.1.3 Release Notes & Upgrade Guide](RELEASE_NOTES_AND_UPGRADE_GUIDE.md)
