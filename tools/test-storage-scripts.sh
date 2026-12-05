@@ -1017,6 +1017,8 @@ oscar_service_block=$(sed -n '/^  oscar:$/,/^  postgres:$/p' "$compose_file")
     printf 'Compose must keep /tmp noexec and grant only OSCAR a bounded owner-only native tmpfs.\n' >&2
     exit 1
 }
+assert_contains 'apt-get install --yes --no-install-recommends .*pigz' "$oscar_dockerfile"
+assert_not_contains 'apt-get purge .*pigz' "$oscar_dockerfile"
 assert_contains 'install --directory --owner=oscar --group=oscar --mode=0700' "$oscar_dockerfile"
 assert_contains '/var/lib/oscar /run/oscar-native' "$oscar_dockerfile"
 assert_contains '^NATIVE_TMP_DIR=/run/oscar-native$' "$oscar_entrypoint"
@@ -1750,12 +1752,33 @@ shell_restore_body=$(awk '/^restore_backup\(\)/,/^archive_status\(\)/' "$shell_s
     exit 1
 }
 
+ps_create_body=$(awk '/^function New-Backup/,/^function Assert-BackupInventory/' "$powershell_script")
+[[ $(grep -Fc 'gz_comp="pigz -1 -p $procs"' <<<"$shell_create_body") == 1 &&
+   $(grep -Fc 'gz_comp="pigz -0 -p $procs"' <<<"$shell_create_body") == 1 &&
+   $(grep -Fc 'gz_comp="gzip -1"' <<<"$shell_create_body") == 2 &&
+   $(grep -Fc 'tar --hard-dereference --exclude="./archive"' <<<"$shell_create_body") == 1 &&
+   $(grep -Fc "tar --hard-dereference --exclude='./.oscar-storage-root'" <<<"$shell_create_body") == 1 &&
+   $(grep -Fc -- '-I "$gz_comp" -cf /output.tar.gz .' <<<"$shell_create_body") == 2 &&
+   $(grep -Fc 'gz_comp="pigz -1 -p $procs"' <<<"$ps_create_body") == 1 &&
+   $(grep -Fc 'gz_comp="pigz -0 -p $procs"' <<<"$ps_create_body") == 1 &&
+   $(grep -Fc "gz_comp='gzip -1'" <<<"$ps_create_body") == 2 &&
+   $(grep -Fc "tar --hard-dereference --exclude='./archive'" <<<"$ps_create_body") == 1 &&
+   $(grep -Fc "tar --hard-dereference --exclude='./.oscar-storage-root'" <<<"$ps_create_body") == 1 &&
+   $(grep -Fc -- '-I "$gz_comp" -cf /output.tar.gz .' <<<"$ps_create_body") == 2 ]] || {
+    printf 'Backup archive creation does not match parallel pigz (-1 state / -0 cold archive, clamped 1..8) with gzip -1 fallback and --hard-dereference parity.\n' >&2
+    exit 1
+}
+
 ps_restore_body=$(awk '/^function Restore-Backup\(/,/^function Show-ArchiveStatus/' "$powershell_script")
-[[ $(grep -Fc 'tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /state -xzf /restore-state.tar.gz' <<<"$shell_restore_body") == 1 &&
-   $(grep -Fc 'tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /archive -xzf /restore-archive.tar.gz' <<<"$shell_restore_body") == 1 &&
-   $(grep -Fc 'tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /state -xzf /restore-state.tar.gz' <<<"$ps_restore_body") == 1 &&
-   $(grep -Fc 'tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /archive -xzf /restore-archive.tar.gz' <<<"$ps_restore_body") == 1 ]] || {
-    printf 'Restore extraction can overwrite metadata on an existing Docker volume or bind-mount root.\n' >&2
+[[ $(grep -Fc 'tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /state -I "$gz_dec" -xf /restore-state.tar.gz' <<<"$shell_restore_body") == 1 &&
+   $(grep -Fc 'tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /archive -I "$gz_dec" -xf /restore-archive.tar.gz' <<<"$shell_restore_body") == 1 &&
+   $(grep -Fc 'tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /state -I "$gz_dec" -xf /restore-state.tar.gz' <<<"$ps_restore_body") == 1 &&
+   $(grep -Fc 'tar --no-same-owner --no-overwrite-dir --strip-components=1 -C /archive -I "$gz_dec" -xf /restore-archive.tar.gz' <<<"$ps_restore_body") == 1 &&
+   $(grep -Fc 'gz_dec="pigz -dc"' <<<"$shell_restore_body") == 2 &&
+   $(grep -Fc 'gz_dec="gzip -dc"' <<<"$shell_restore_body") == 2 &&
+   $(grep -Fc 'gz_dec="pigz -dc"' <<<"$ps_restore_body") == 2 &&
+   $(grep -Fc 'gz_dec="gzip -dc"' <<<"$ps_restore_body") == 2 ]] || {
+    printf 'Restore extraction can overwrite metadata on an existing Docker volume/bind-mount root or lacks pigz/gzip decompression parity.\n' >&2
     exit 1
 }
 
@@ -1866,28 +1889,68 @@ if sh "$archive_validator" malicious-traversal "$test_root/traversal.tar.gz" >/d
 fi
 
 # Single-pass validation must decompress the .tar.gz payload exactly once via
-# gzip -dc + private FIFO + tee, and reject corrupt/truncated/forbidden archives
-# promptly without deadlocking or leaking private scratch directories.
+# pigz -dc (preferred) or gzip -dc (fallback) + private FIFO + tee, and reject
+# corrupt/truncated/forbidden archives promptly without deadlocking or leaking
+# private scratch directories.
+assert_contains 'pigz -dc "\$archive"' "$archive_validator"
 assert_contains 'gzip -dc "\$archive"' "$archive_validator"
 assert_contains 'mkfifo "\$tar_fifo"' "$archive_validator"
 assert_contains 'tee "\$tar_fifo"' "$archive_validator"
 assert_not_contains 'tar -t(v)?zf' "$archive_validator"
 
 single_pass_scratch="$test_root/validator-single-pass-scratch"
-single_pass_bin="$test_root/validator-gzip-counter-bin"
-single_pass_log="$test_root/validator-gzip-calls.log"
-mkdir -p "$single_pass_scratch" "$single_pass_bin"
+single_pass_pigz_bin="$test_root/validator-pigz-counter-bin"
+single_pass_pigz_log="$test_root/validator-pigz-calls.log"
+single_pass_gzip_log="$test_root/validator-gzip-calls.log"
+mkdir -p "$single_pass_scratch" "$single_pass_pigz_bin"
 real_gzip=$(command -v gzip)
-cat >"$single_pass_bin/gzip" <<EOF
+real_pigz=$(command -v pigz 2>/dev/null || true)
+pigz_backing=${real_pigz:-$real_gzip}
+cat >"$single_pass_pigz_bin/pigz" <<EOF
 #!/bin/sh
-printf '1\n' >>"$single_pass_log"
+printf '1\n' >>"$single_pass_pigz_log"
+exec "$pigz_backing" "\$@"
+EOF
+cat >"$single_pass_pigz_bin/gzip" <<EOF
+#!/bin/sh
+printf '1\n' >>"$single_pass_gzip_log"
 exec "$real_gzip" "\$@"
 EOF
-chmod +x "$single_pass_bin/gzip"
-: >"$single_pass_log"
-PATH="$single_pass_bin:$PATH" TMPDIR="$single_pass_scratch" sh "$archive_validator" good "$test_root/good.tar.gz"
-[[ $(wc -l <"$single_pass_log" | tr -d '[:space:]') == 1 ]] || {
-    printf 'Archive validator invoked gzip %s times instead of a single pass.\n' "$(wc -l <"$single_pass_log" | tr -d '[:space:]')" >&2
+chmod +x "$single_pass_pigz_bin/pigz" "$single_pass_pigz_bin/gzip"
+: >"$single_pass_pigz_log"
+: >"$single_pass_gzip_log"
+PATH="$single_pass_pigz_bin:$PATH" TMPDIR="$single_pass_scratch" sh "$archive_validator" good "$test_root/good.tar.gz"
+[[ $(wc -l <"$single_pass_pigz_log" | tr -d '[:space:]') == 1 &&
+   $(wc -l <"$single_pass_gzip_log" | tr -d '[:space:]') == 0 ]] || {
+    printf 'Archive validator invoked pigz=%s gzip=%s times instead of single-pass pigz (1/0).\n' \
+        "$(wc -l <"$single_pass_pigz_log" | tr -d '[:space:]')" \
+        "$(wc -l <"$single_pass_gzip_log" | tr -d '[:space:]')" >&2
+    exit 1
+}
+
+# Prove single-pass gzip -dc fallback when pigz is absent from PATH.
+single_pass_fallback_bin="$test_root/validator-gzip-fallback-bin"
+single_pass_fallback_log="$test_root/validator-gzip-fallback-calls.log"
+mkdir -p "$single_pass_fallback_bin"
+for fallback_tool in sh mktemp mkfifo tar tee cut cat rm grep head wc tr paste awk sort cmp; do
+    tool_path=$(command -v "$fallback_tool")
+    ln -sf "$tool_path" "$single_pass_fallback_bin/$fallback_tool"
+done
+cat >"$single_pass_fallback_bin/gzip" <<EOF
+#!/bin/sh
+printf '1\n' >>"$single_pass_fallback_log"
+exec "$real_gzip" "\$@"
+EOF
+chmod +x "$single_pass_fallback_bin/gzip"
+: >"$single_pass_fallback_log"
+if PATH="$single_pass_fallback_bin" command -v pigz >/dev/null 2>&1; then
+    printf 'Minimal fallback PATH unexpectedly exposed pigz.\n' >&2
+    exit 1
+fi
+PATH="$single_pass_fallback_bin" TMPDIR="$single_pass_scratch" "$single_pass_fallback_bin/sh" "$archive_validator" good "$test_root/good.tar.gz"
+[[ $(wc -l <"$single_pass_fallback_log" | tr -d '[:space:]') == 1 ]] || {
+    printf 'Archive validator fallback invoked gzip %s times instead of a single pass.\n' \
+        "$(wc -l <"$single_pass_fallback_log" | tr -d '[:space:]')" >&2
     exit 1
 }
 
@@ -1912,12 +1975,20 @@ run_validator_expect_reject() {
 # corrupt non-tar bytes (draining proof), and truncated tar stream.
 head -c 131072 /dev/urandom >"$test_root/corrupt-gzip.tar.gz"
 run_validator_expect_reject corrupt-gzip "$test_root/corrupt-gzip.tar.gz" 'corrupt gzip data'
+if PATH="$single_pass_fallback_bin" TMPDIR="$single_pass_scratch" "$single_pass_fallback_bin/sh" "$archive_validator" corrupt-gzip "$test_root/corrupt-gzip.tar.gz" >/dev/null 2>&1; then
+    printf 'Fallback gzip single-pass validator unexpectedly accepted corrupt gzip data.\n' >&2
+    exit 1
+fi
 
 mkdir -p "$test_root/tar-trunc-src"
 head -c 262144 /dev/urandom >"$test_root/tar-trunc-src/blob.bin"
 tar -czf "$test_root/trunc-full.tar.gz" -C "$test_root/tar-trunc-src" .
 head -c 65536 "$test_root/trunc-full.tar.gz" >"$test_root/truncated-gzip.tar.gz"
 run_validator_expect_reject truncated-gzip "$test_root/truncated-gzip.tar.gz" 'truncated gzip stream'
+if PATH="$single_pass_fallback_bin" TMPDIR="$single_pass_scratch" "$single_pass_fallback_bin/sh" "$archive_validator" truncated-gzip "$test_root/truncated-gzip.tar.gz" >/dev/null 2>&1; then
+    printf 'Fallback gzip single-pass validator unexpectedly accepted truncated gzip stream.\n' >&2
+    exit 1
+fi
 
 head -c 2097152 /dev/urandom | gzip -1 >"$test_root/corrupt-tar-stream.tar.gz"
 run_validator_expect_reject corrupt-tar "$test_root/corrupt-tar-stream.tar.gz" '2 MiB corrupt tar stream'
@@ -1933,6 +2004,47 @@ run_validator_expect_reject malicious-traversal "$test_root/traversal.tar.gz" 'p
 if find "$single_pass_scratch" -mindepth 1 -maxdepth 1 -name 'oscar-tar-validation.*' -print -quit | grep -q .; then
     printf 'Single-pass archive validator leaked private scratch directories after rejections.\n' >&2
     exit 1
+fi
+
+# Functional round-trip proof for pigz -1 -p 4 (oscar-state.tar.gz) and
+# pigz -0 -p 4 (RFC 1952 store-mode archive.tar.gz): verify gzip -t, tar -tzf,
+# validate-storage-archive.sh (both pigz and gzip fallback), and
+# tar -I "pigz -dc" -xf extraction fidelity.
+if command -v pigz >/dev/null 2>&1; then
+    pigz_rt="$test_root/pigz-roundtrip"
+    cold_rel="datasets/observations/date=2026-10-18/profile=RAW_EVENTS"
+    cold_gen="generation-12345678-1234-4234-8234-123456789abc"
+    mkdir -p "$pigz_rt/state/files/dailyfiles" "$pigz_rt/archive/$cold_rel" "$pigz_rt/out-state" "$pigz_rt/out-archive"
+    printf '{"site":"pigz-rt"}\n' >"$pigz_rt/state/config.json"
+    head -c 65536 /dev/urandom >"$pigz_rt/state/files/dailyfiles/sample.bin"
+    printf 'host-local-marker\n' >"$pigz_rt/archive/.oscar-storage-root"
+    head -c 65536 /dev/urandom >"$pigz_rt/archive/$cold_rel/$cold_gen.parquet"
+    printf '{"schema":"v1"}\n' | gzip -1 >"$pigz_rt/archive/$cold_rel/$cold_gen.schemas.json.gz"
+    printf '{"generation":"%s"}\n' "$cold_gen" >"$pigz_rt/archive/$cold_rel/$cold_gen.manifest.json"
+
+    tar --hard-dereference -C "$pigz_rt/state" -I "pigz -1 -p 4" -cf "$pigz_rt/oscar-state.tar.gz" .
+    tar --hard-dereference --exclude='./.oscar-storage-root' -C "$pigz_rt/archive" -I "pigz -0 -p 4" -cf "$pigz_rt/archive.tar.gz" .
+
+    gzip -t "$pigz_rt/oscar-state.tar.gz"
+    gzip -t "$pigz_rt/archive.tar.gz"
+    tar -tzf "$pigz_rt/oscar-state.tar.gz" >/dev/null
+    tar -tzf "$pigz_rt/archive.tar.gz" >/dev/null
+    sh "$archive_validator" oscar-state "$pigz_rt/oscar-state.tar.gz"
+    sh "$archive_validator" cold-archive "$pigz_rt/archive.tar.gz"
+    PATH="$single_pass_fallback_bin" TMPDIR="$single_pass_scratch" "$single_pass_fallback_bin/sh" "$archive_validator" oscar-state "$pigz_rt/oscar-state.tar.gz"
+    PATH="$single_pass_fallback_bin" TMPDIR="$single_pass_scratch" "$single_pass_fallback_bin/sh" "$archive_validator" cold-archive "$pigz_rt/archive.tar.gz"
+
+    tar --no-same-owner --no-overwrite-dir --strip-components=1 -C "$pigz_rt/out-state" -I "pigz -dc" -xf "$pigz_rt/oscar-state.tar.gz"
+    tar --no-same-owner --no-overwrite-dir --strip-components=1 -C "$pigz_rt/out-archive" -I "pigz -dc" -xf "$pigz_rt/archive.tar.gz"
+    cmp -s "$pigz_rt/state/config.json" "$pigz_rt/out-state/config.json"
+    cmp -s "$pigz_rt/state/files/dailyfiles/sample.bin" "$pigz_rt/out-state/files/dailyfiles/sample.bin"
+    cmp -s "$pigz_rt/archive/$cold_rel/$cold_gen.parquet" "$pigz_rt/out-archive/$cold_rel/$cold_gen.parquet"
+    cmp -s "$pigz_rt/archive/$cold_rel/$cold_gen.schemas.json.gz" "$pigz_rt/out-archive/$cold_rel/$cold_gen.schemas.json.gz"
+    cmp -s "$pigz_rt/archive/$cold_rel/$cold_gen.manifest.json" "$pigz_rt/out-archive/$cold_rel/$cold_gen.manifest.json"
+    [[ ! -e $pigz_rt/out-archive/.oscar-storage-root ]] || {
+        printf 'pigz -0 archive.tar.gz unexpectedly included .oscar-storage-root.\n' >&2
+        exit 1
+    }
 fi
 
 # Duplicate and aliased names are rejected for every payload label, and state
@@ -2512,8 +2624,9 @@ grep -Fq -- "--volume $journal_isolation_root/$acceptance_id/oscar-state.tar.gz:
 grep -Eq -- "--volume $journal_isolation_root/\\.journal-confirm-$acceptance_id\\.[^ ]+:/snapshot" "$journal_extractor_capture" &&
 ! grep -Fq -- "--volume $journal_isolation_root/$acceptance_id:/" "$journal_extractor_capture" &&
 ! grep -Fq -- '--cap-add' "$journal_extractor_capture" &&
-grep -Fq -- 'tar --no-same-owner -C /snapshot -xzf /oscar-state.tar.gz' "$journal_extractor_capture" &&
-grep -Fq -- 'tar --no-same-owner -C /snapshot -xzf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff' "$journal_extractor_capture" &&
+grep -Fq -- 'gz_dec="gzip -dc"' "$journal_extractor_capture" &&
+grep -Fq -- 'gz_dec="pigz -dc"' "$journal_extractor_capture" &&
+grep -Fq -- 'tar --no-same-owner -C /snapshot -I "$gz_dec" -xf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff' "$journal_extractor_capture" &&
 grep -Fq -- 'find /snapshot -type d -exec chmod 0700' "$journal_extractor_capture" &&
 grep -Fq -- 'find /snapshot -type f -exec chmod 0600' "$journal_extractor_capture" &&
 grep -Fq -- "0:10001 $snapshot_path" "$journal_chown_capture" &&
@@ -2529,8 +2642,10 @@ grep -Fq -- "--volume $snapshot_path:/verified-snapshot:ro" "$journal_isolation_
 # Verify PowerShell parity for scoped daily-journal extraction and functionally
 # prove that tar excludes heavy non-journal trees (both ./-prefixed and bare)
 # while preserving files/.dailyfile-journal and files/dailyfiles.
-grep -Fq -- 'tar --no-same-owner -C /snapshot -xzf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff' "$powershell_script" || {
-    printf 'PowerShell Confirm-DailyJournalBackup is missing scoped journal extraction exclusions.\n' >&2
+grep -Fq -- 'gz_dec="gzip -dc"' "$powershell_script" &&
+grep -Fq -- 'gz_dec="pigz -dc"' "$powershell_script" &&
+grep -Fq -- 'tar --no-same-owner -C /snapshot -I "$gz_dec" -xf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff' "$powershell_script" || {
+    printf 'PowerShell Confirm-DailyJournalBackup is missing scoped journal extraction exclusions or pigz/gzip decompression parity.\n' >&2
     exit 1
 }
 journal_scope_root="$test_root/journal-scoped-extract"
@@ -2551,10 +2666,12 @@ printf 'ext\n' >"$journal_scope_root/src/extensions/maps-storage/tile.png"
 printf 'uff\n' >"$journal_scope_root/src/files/cargo-uff/2026-10/shard.ndjson.gz"
 tar -C "$journal_scope_root/src" -czf "$journal_scope_root/dot.tar.gz" .
 tar -C "$journal_scope_root/src" -czf "$journal_scope_root/nodot.tar.gz" files subsystem-health extensions
+journal_gz_dec='gzip -dc'
+if command -v pigz >/dev/null 2>&1; then journal_gz_dec='pigz -dc'; fi
 for scope_variant in dot nodot; do
     sh "$archive_validator" oscar-state "$journal_scope_root/$scope_variant.tar.gz"
     mkdir -p "$journal_scope_root/out-$scope_variant"
-    tar --no-same-owner -C "$journal_scope_root/out-$scope_variant" -xzf "$journal_scope_root/$scope_variant.tar.gz" \
+    tar --no-same-owner -C "$journal_scope_root/out-$scope_variant" -I "$journal_gz_dec" -xf "$journal_scope_root/$scope_variant.tar.gz" \
         --exclude=./files/videos --exclude=files/videos \
         --exclude=./subsystem-health --exclude=subsystem-health \
         --exclude=./extensions --exclude=extensions \
@@ -2805,6 +2922,142 @@ for change_mode in activation purge; do
         exit 1
     fi
 done
+
+# Parallel sharded archive_verify hashing (>= 64 files with hash_procs > 1) must
+# shard round-robin into private scratch files (zero stdout interleaving), pass
+# exact verification across >= 100 files, catch a single tampered byte, and keep
+# the single-process path for < 64 files.
+if find "$test_root" -maxdepth 0 -printf '' >/dev/null 2>&1; then
+    sharded_root="$test_root/archive-verify-sharded"
+    sharded_arch="$sharded_root/archive"
+    sharded_bin="$sharded_root/bin"
+    sharded_calls="$sharded_root/hash-calls.log"
+    sharded_catalog="$sharded_root/catalog-108.tsv"
+    sharded_paths="$sharded_root/paths-108.txt"
+    small_arch="$sharded_root/archive-small"
+    small_catalog="$sharded_root/catalog-12.tsv"
+    small_paths="$sharded_root/paths-12.txt"
+    mkdir -p "$sharded_arch/datasets/observations/date=2026-10-18/profile=RAW_EVENTS" \
+        "$small_arch/datasets/observations/date=2026-10-18/profile=RAW_EVENTS" \
+        "$sharded_bin"
+    cat >"$sharded_bin/nproc" <<'EOF'
+#!/bin/sh
+printf '4\n'
+EOF
+    chmod +x "$sharded_bin/nproc"
+    if command -v sha256sum >/dev/null 2>&1; then
+        real_hash_bin=$(command -v sha256sum)
+        cat >"$sharded_bin/sha256sum" <<EOF
+#!/bin/sh
+printf '1\n' >>"$sharded_calls"
+exec "$real_hash_bin" "\$@"
+EOF
+        chmod +x "$sharded_bin/sha256sum"
+    else
+        real_hash_bin=$(command -v shasum)
+        cat >"$sharded_bin/shasum" <<EOF
+#!/bin/sh
+printf '1\n' >>"$sharded_calls"
+exec "$real_hash_bin" "\$@"
+EOF
+        chmod +x "$sharded_bin/shasum"
+    fi
+
+    : >"$sharded_catalog"
+    : >"$sharded_paths"
+    : >"$small_catalog"
+    : >"$small_paths"
+    for gen_i in $(seq 1 36); do
+        gen_uuid=$(printf '%08x-1111-4111-8111-%012x' "$gen_i" "$gen_i")
+        rel_base="datasets/observations/date=2026-10-18/profile=RAW_EVENTS/generation-$gen_uuid"
+        pq_rel="$rel_base.parquet"
+        mf_rel="$rel_base.manifest.json"
+        sc_rel="$rel_base.schemas.json.gz"
+        printf 'parquet-payload-%03d\n' "$gen_i" >"$sharded_arch/$pq_rel"
+        printf '{"gen":%d}\n' "$gen_i" >"$sharded_arch/$mf_rel"
+        printf 'schema-payload-%03d\n' "$gen_i" >"$sharded_arch/$sc_rel"
+        pq_sha=$(sha256_path "$sharded_arch/$pq_rel")
+        mf_sha=$(sha256_path "$sharded_arch/$mf_rel")
+        sc_sha=$(sha256_path "$sharded_arch/$sc_rel")
+        {
+            printf 'REQUIRED\037%s\037OBSERVATIONS_PARQUET\0371\037ACTIVE\037%s\037%s\037%s\037%s\037%s\n' \
+                "$gen_uuid" "$pq_rel" "$pq_sha" "$pq_rel" "$pq_sha" "$mf_rel"
+            printf 'REQUIRED\037%s\037GENERATION_MANIFEST\0371\037ACTIVE\037%s\037%s\037%s\037%s\037%s\n' \
+                "$gen_uuid" "$mf_rel" "$mf_sha" "$pq_rel" "$pq_sha" "$mf_rel"
+            printf 'REQUIRED\037%s\037DATASTREAM_SCHEMAS\0371\037ACTIVE\037%s\037%s\037%s\037%s\037%s\n' \
+                "$gen_uuid" "$sc_rel" "$sc_sha" "$pq_rel" "$pq_sha" "$mf_rel"
+            printf 'RELATIONAL\037%s\037ID_BLOCK_AND_SCHEMAS\0371\037MATCH\0371\037\037%s\037%s\037%s\n' \
+                "$gen_uuid" "$pq_rel" "$pq_sha" "$mf_rel"
+        } >>"$sharded_catalog"
+        printf '%s\n%s\n%s\n' "$pq_rel" "$mf_rel" "$sc_rel" >>"$sharded_paths"
+        if ((gen_i <= 4)); then
+            cp -f "$sharded_arch/$pq_rel" "$small_arch/$pq_rel"
+            cp -f "$sharded_arch/$mf_rel" "$small_arch/$mf_rel"
+            cp -f "$sharded_arch/$sc_rel" "$small_arch/$sc_rel"
+            {
+                printf 'REQUIRED\037%s\037OBSERVATIONS_PARQUET\0371\037ACTIVE\037%s\037%s\037%s\037%s\037%s\n' \
+                    "$gen_uuid" "$pq_rel" "$pq_sha" "$pq_rel" "$pq_sha" "$mf_rel"
+                printf 'REQUIRED\037%s\037GENERATION_MANIFEST\0371\037ACTIVE\037%s\037%s\037%s\037%s\037%s\n' \
+                    "$gen_uuid" "$mf_rel" "$mf_sha" "$pq_rel" "$pq_sha" "$mf_rel"
+                printf 'REQUIRED\037%s\037DATASTREAM_SCHEMAS\0371\037ACTIVE\037%s\037%s\037%s\037%s\037%s\n' \
+                    "$gen_uuid" "$sc_rel" "$sc_sha" "$pq_rel" "$pq_sha" "$mf_rel"
+                printf 'RELATIONAL\037%s\037ID_BLOCK_AND_SCHEMAS\0371\037MATCH\0371\037\037%s\037%s\037%s\n' \
+                    "$gen_uuid" "$pq_rel" "$pq_sha" "$mf_rel"
+            } >>"$small_catalog"
+            printf '%s\n%s\n%s\n' "$pq_rel" "$mf_rel" "$sc_rel" >>"$small_paths"
+        fi
+    done
+
+    run_sharded_archive_verify() {
+        local target_arch=$1 catalog_file=$2 paths_file=$3
+        PATH="$sharded_bin:$PATH" bash -euo pipefail -c '
+            storage_script=$1; target_arch=$2; catalog_file=$3; paths_file=$4
+            set -- help; source "$storage_script" >/dev/null
+            require_configured() { :; }
+            archive_dir=$target_arch
+            psql_admin() {
+                local query=${!#}
+                case $query in
+                    *"oscar_archive_stream_set"*) printf "0\n" ;;
+                    *"CROSS JOIN required"*) cat "$catalog_file" ;;
+                    *"SELECT relative_path FROM oscar_archive_object"*) cat "$paths_file" ;;
+                    *) return 0 ;;
+                esac
+            }
+            archive_verify reject-partials
+        ' _ "$shell_script" "$target_arch" "$catalog_file" "$paths_file"
+    }
+
+    # 108 files with nproc=4 must execute 4 parallel shard workers and pass cleanly.
+    : >"$sharded_calls"
+    run_sharded_archive_verify "$sharded_arch" "$sharded_catalog" "$sharded_paths" >/dev/null
+    sharded_invocations=$(wc -l <"$sharded_calls" | tr -d '[:space:]')
+    [[ $sharded_invocations -ge 4 ]] || {
+        printf 'Parallel archive_verify did not fan out across 4 shards for 108 files (invocations=%s).\n' "$sharded_invocations" >&2
+        exit 1
+    }
+
+    # Tampering 1 byte in 1 of the 108 files must fail closed with Checksum mismatch.
+    tamper_target="$sharded_arch/datasets/observations/date=2026-10-18/profile=RAW_EVENTS/generation-00000017-1111-4111-8111-000000000017.parquet"
+    printf 'tampered-payload-023\n' >"$tamper_target"
+    if tamper_out=$(run_sharded_archive_verify "$sharded_arch" "$sharded_catalog" "$sharded_paths" 2>&1); then
+        printf 'Parallel sharded archive_verify accepted a tampered file in a 108-file archive.\n' >&2
+        exit 1
+    fi
+    [[ $tamper_out == *"Checksum mismatch:"* ]] || {
+        printf 'Parallel sharded archive_verify tampered-file diagnostic mismatch: %s\n' "$tamper_out" >&2
+        exit 1
+    }
+
+    # 12 files (< 64) with nproc=4 must keep the single-process hashing path.
+    : >"$sharded_calls"
+    run_sharded_archive_verify "$small_arch" "$small_catalog" "$small_paths" >/dev/null
+    small_invocations=$(wc -l <"$sharded_calls" | tr -d '[:space:]')
+    [[ $small_invocations == 1 ]] || {
+        printf 'archive_verify did not keep single-process hashing for 12 (< 64) files (invocations=%s).\n' "$small_invocations" >&2
+        exit 1
+    }
+fi
 
 # Observation IDs are persisted and indexed as signed BIGINT. Reject decimal
 # values outside that exact domain before interpolating a typed SQL literal.
@@ -3876,7 +4129,10 @@ if command -v pwsh >/dev/null 2>&1; then
                 throw "PowerShell journal confirmation did not launch its isolated extraction container"
             }
             $journalExtractTextPs = [IO.File]::ReadAllText($journalExtractorCapturePs)
-            $expectedScopedExtract = "tar --no-same-owner -C /snapshot -xzf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff"
+            if (-not ($journalExtractTextPs.Contains("gz_dec=`"gzip -dc`"") -and $journalExtractTextPs.Contains("gz_dec=`"pigz -dc`""))) {
+                throw "PowerShell journal confirmation extractor does not select pigz -dc with gzip -dc fallback: $journalExtractTextPs"
+            }
+            $expectedScopedExtract = "tar --no-same-owner -C /snapshot -I `"`$gz_dec`" -xf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff"
             if (-not $journalExtractTextPs.Contains($expectedScopedExtract)) {
                 throw "PowerShell journal confirmation extractor is missing scoped exclusions: $journalExtractTextPs"
             }
