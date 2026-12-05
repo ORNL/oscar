@@ -1068,6 +1068,15 @@ SELECT 'single quote '' and $dollar';
             Assert-True ($extractorArgs.Contains($required)) "Daily journal extraction is missing its constrained root ownership bridge or Docker volume mount: $required"
         }
         $extractCommand = [string]$calls[2].InputText
+        $expectedScopedExtract = 'tar --no-same-owner -C /snapshot -xzf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff'
+        Assert-True ($extractCommand.Contains($expectedScopedExtract)) `
+            "Daily journal extraction does not preserve the exact tar prefix and scoped exclusions: $extractCommand"
+        foreach ($excludedPath in @('./files/videos', 'files/videos', './subsystem-health', 'subsystem-health', './extensions', 'extensions', './files/cargo-uff', 'files/cargo-uff')) {
+            Assert-True ($extractCommand.Contains("--exclude=$excludedPath")) `
+                "Daily journal extraction is missing required exclusion --exclude=$excludedPath"
+        }
+        Assert-True ((-not $extractCommand.Contains('.dailyfile-journal')) -and (-not $extractCommand.Contains('dailyfiles'))) `
+            'Daily journal extraction must never exclude files/.dailyfile-journal or files/dailyfiles.'
         $extractIndex = $extractCommand.IndexOf('tar --no-same-owner', [StringComparison]::Ordinal)
         $directoryModeIndex = $extractCommand.IndexOf('find /snapshot -type d -exec chmod 0700', [StringComparison]::Ordinal)
         $fileModeIndex = $extractCommand.IndexOf('find /snapshot -type f -exec chmod 0600', [StringComparison]::Ordinal)
@@ -1080,6 +1089,75 @@ SELECT 'single quote '' and $dollar';
             'Daily journal Java confirmation does not remain an unprivileged read-only consumer over the isolated snapshot volume.'
         Assert-True ($volumeRemoveArgs -ceq "volume|rm|--force|${snapshotVolumeName}") `
             'Daily journal confirmation did not remove the temporary Docker snapshot volume in finally.'
+
+        # Exercise real tar.exe extraction on both ./-prefixed and bare state archives
+        # to prove the exact exclusion set skips heavy trees while preserving journal/dailyfiles.
+        $scopedTarExe = Join-Path $env:SystemRoot 'System32\tar.exe'
+        Assert-True (Test-Path -LiteralPath $scopedTarExe -PathType Leaf) 'Windows System32\tar.exe is required for scoped journal extraction verification.'
+        $scopedFixtureRoot = Join-Path $temporaryRoot 'journal-scoped-extract'
+        $scopedSrc = Join-Path $scopedFixtureRoot 'src'
+        foreach ($relDir in @(
+            'files\.dailyfile-journal\ledger\lane1',
+            'files\.dailyfile-journal\segments\lane1',
+            'files\dailyfiles',
+            'files\videos\retained-media\v1\events\ev0001',
+            'subsystem-health\2026-10',
+            'extensions\maps-storage',
+            'files\cargo-uff\2026-10')) {
+            New-Item -ItemType Directory -Path (Join-Path $scopedSrc $relDir) -Force | Out-Null
+        }
+        [IO.File]::WriteAllText((Join-Path $scopedSrc 'files\.dailyfile-journal\ledger\lane1\2026-10-18.json'), '{"state":"PUBLISHED"}' + "`n", (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText((Join-Path $scopedSrc 'files\.dailyfile-journal\segments\lane1\lane.id'), 'urn:osh:lane:1', (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText((Join-Path $scopedSrc 'files\dailyfiles\lane1_2026-10-18.csv'), "row1`n", (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText((Join-Path $scopedSrc 'files\videos\retained-media\v1\events\ev0001\frame-01.jpg'), "jpeg`n", (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText((Join-Path $scopedSrc 'subsystem-health\2026-10\shard.ndjson'), "health`n", (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText((Join-Path $scopedSrc 'extensions\maps-storage\tile.png'), "ext`n", (New-Object Text.UTF8Encoding($false)))
+        [IO.File]::WriteAllText((Join-Path $scopedSrc 'files\cargo-uff\2026-10\shard.ndjson.gz'), "uff`n", (New-Object Text.UTF8Encoding($false)))
+        $dotArchive = Join-Path $scopedFixtureRoot 'dot.tar.gz'
+        $nodotArchive = Join-Path $scopedFixtureRoot 'nodot.tar.gz'
+        & $scopedTarExe -C $scopedSrc -czf $dotArchive '.'
+        Assert-True ($LASTEXITCODE -eq 0) 'Failed creating ./-prefixed daily-journal tar.gz fixture.'
+        & $scopedTarExe -C $scopedSrc -czf $nodotArchive 'files' 'subsystem-health' 'extensions'
+        Assert-True ($LASTEXITCODE -eq 0) 'Failed creating bare daily-journal tar.gz fixture.'
+        foreach ($variant in @(@{ Name = 'dot'; Archive = $dotArchive }, @{ Name = 'nodot'; Archive = $nodotArchive })) {
+            $outDir = Join-Path $scopedFixtureRoot ("out-" + $variant.Name)
+            New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+            & $scopedTarExe --no-same-owner -C $outDir -xzf $variant.Archive `
+                '--exclude=./files/videos' '--exclude=files/videos' `
+                '--exclude=./subsystem-health' '--exclude=subsystem-health' `
+                '--exclude=./extensions' '--exclude=extensions' `
+                '--exclude=./files/cargo-uff' '--exclude=files/cargo-uff'
+            Assert-True ($LASTEXITCODE -eq 0) "Scoped daily-journal tar.exe extraction failed on $($variant.Name) fixture."
+            Assert-True (Test-Path -LiteralPath (Join-Path $outDir 'files\.dailyfile-journal\ledger\lane1\2026-10-18.json') -PathType Leaf) `
+                "Scoped daily-journal extraction ($($variant.Name)) dropped journal ledger."
+            Assert-True (Test-Path -LiteralPath (Join-Path $outDir 'files\.dailyfile-journal\segments\lane1\lane.id') -PathType Leaf) `
+                "Scoped daily-journal extraction ($($variant.Name)) dropped journal segment lane identity."
+            Assert-True (Test-Path -LiteralPath (Join-Path $outDir 'files\dailyfiles\lane1_2026-10-18.csv') -PathType Leaf) `
+                "Scoped daily-journal extraction ($($variant.Name)) dropped dailyfiles CSV."
+            foreach ($blocked in @('files\videos', 'subsystem-health', 'extensions', 'files\cargo-uff')) {
+                Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir $blocked))) `
+                    "Scoped daily-journal extraction ($($variant.Name)) unexpectedly extracted excluded path: $blocked"
+            }
+        }
+
+        # Verify validate-storage-archive.sh preserves single-pass gzip + FIFO + tee
+        # fan-out with fail-closed status checks and reader draining (no double pass).
+        $validatorSource = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\validate-storage-archive.sh'))
+        foreach ($requiredValidatorToken in @(
+            'mkfifo "$tar_fifo"',
+            'gzip -dc "$archive"',
+            'tee "$tar_fifo"',
+            'tar -tf - >"$names"',
+            'tar -tvf -',
+            'cat >/dev/null 2>&1 || true',
+            '"$(cat "$gz_status")" = 0',
+            '"$(cat "$tf_status")" = 0',
+            '"$(cat "$tv_status")" = 0')) {
+            Assert-True ($validatorSource.Contains($requiredValidatorToken)) `
+                "validate-storage-archive.sh is missing single-pass token: $requiredValidatorToken"
+        }
+        Assert-True ((-not $validatorSource.Contains('tar -tzf')) -and (-not $validatorSource.Contains('tar -tvzf'))) `
+            'validate-storage-archive.sh must not decompress archives twice with tar -tzf / tar -tvzf.'
     }
     $statusStart = $storageSource.IndexOf('function Show-ArchiveStatus', [StringComparison]::Ordinal)
     $statusEnd = $storageSource.IndexOf('function Invoke-RetentionHold', $statusStart, [StringComparison]::Ordinal)

@@ -10,7 +10,13 @@ validate_storage_archive() (
     scratch_root=${TMPDIR:-/tmp}
     work=
     work_created=false
+    tv_pid=
     cleanup_validation_scratch() {
+        if [ -n "$tv_pid" ]; then
+            kill "$tv_pid" >/dev/null 2>&1 || true
+            wait "$tv_pid" >/dev/null 2>&1 || true
+            tv_pid=
+        fi
         if [ "$work_created" = true ]; then
             case "$work" in
                 "$scratch_root"/oscar-tar-validation.*)
@@ -31,6 +37,11 @@ validate_storage_archive() (
     expected=$work/expected
     types=$work/types
     records=$work/records
+    tar_fifo=$work/tar.fifo
+    gz_status=$work/gz.status
+    tee_status=$work/tee.status
+    tf_status=$work/tf.status
+    tv_status=$work/tv.status
     trap cleanup_validation_scratch EXIT
     trap 'exit 1' HUP INT TERM
 
@@ -38,20 +49,54 @@ validate_storage_archive() (
         echo "$label archive is missing or is not a regular file: $archive" >&2
         return 1
     }
-    tar -tzf "$archive" >"$names"
-    tv_status=$work/tv.status
-    # Stream only the leading member-type column while preserving tar -tvzf's
-    # exact exit status so multi-million-member state backups stay well within
-    # the bounded validator scratch tmpfs without materializing full verbose rows.
+    # Decompress the archive once and fan the uncompressed tar stream out
+    # concurrently to tar -tf (member names) and tar -tvf | cut -c1 (member
+    # types) via a private FIFO inside $work. Streaming only the leading
+    # member-type column keeps multi-million-member state backups well within
+    # the bounded validator scratch tmpfs without materializing full verbose
+    # rows, and draining stdin on both readers prevents tee from ever
+    # deadlocking or hitting SIGPIPE on corrupt, truncated, or padded archives.
+    mkfifo "$tar_fifo" || return 1
     (
-        if tar -tvzf "$archive"; then
+        if tar -tvf -; then
             echo 0 >"$tv_status"
         else
             echo "$?" >"$tv_status"
         fi
-    ) | cut -c1 >"$types"
+        cat >/dev/null 2>&1 || true
+    ) <"$tar_fifo" | cut -c1 >"$types" &
+    tv_pid=$!
+
+    (
+        if gzip -dc "$archive"; then
+            echo 0 >"$gz_status"
+        else
+            echo "$?" >"$gz_status"
+        fi
+    ) | (
+        if tee "$tar_fifo"; then
+            echo 0 >"$tee_status"
+        else
+            echo "$?" >"$tee_status"
+        fi
+    ) | (
+        if tar -tf - >"$names"; then
+            echo 0 >"$tf_status"
+        else
+            echo "$?" >"$tf_status"
+        fi
+        cat >/dev/null 2>&1 || true
+    )
+
+    cut_status=0
+    wait "$tv_pid" || cut_status=$?
+    tv_pid=
+    [ "$cut_status" -eq 0 ] || return 1
+    [ -f "$gz_status" ] && [ "$(cat "$gz_status")" = 0 ] || return 1
+    [ -f "$tee_status" ] && [ "$(cat "$tee_status")" = 0 ] || return 1
+    [ -f "$tf_status" ] && [ "$(cat "$tf_status")" = 0 ] || return 1
     [ -f "$tv_status" ] && [ "$(cat "$tv_status")" = 0 ] || return 1
-    rm -f -- "$tv_status"
+    rm -f -- "$tar_fifo" "$gz_status" "$tee_status" "$tf_status" "$tv_status"
     [ -s "$names" ] && [ -s "$types" ] || {
         echo "$label archive has no members" >&2
         return 1
