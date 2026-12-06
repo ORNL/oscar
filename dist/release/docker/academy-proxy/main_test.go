@@ -958,6 +958,53 @@ func TestLoginFormTraineeIDPatternEscapesHyphenForUnicodeSetsMode(t *testing.T) 
 	}
 }
 
+func TestMaintenanceDrainHTMLAndJSON503(t *testing.T) {
+	agent := &fakeAgent{
+		handler: func(req AgentRequest) (AgentResponse, error) {
+			return AgentResponse{
+				OK:                false,
+				Status:            "maintenance",
+				Phase:             "draining",
+				Draining:          true,
+				DrainReason:       "Scheduled 50-lane staging certification",
+				RetryAfterSeconds: 30,
+			}, nil
+		},
+	}
+	proxy, err := NewAcademyProxy(Config{
+		AuthMode:  "hub",
+		HubSecret: []byte("super-secret-hub-key-2026"),
+	}, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Browser HTML navigation gets localized 503 maintenance page with Retry-After
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/?lang=es", nil)
+	req.Header.Set("Accept", "text/html")
+	req.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
+	req.Header.Set("X-Authentik-Username", "new-trainee")
+	proxy.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "30" {
+		t.Fatalf("expected 503 Retry-After:30 maintenance HTML, got %d Retry-After=%q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	if !strings.Contains(rec.Body.String(), "pausa por mantenimiento") || !strings.Contains(rec.Body.String(), "Scheduled 50-lane staging certification") {
+		t.Fatalf("expected localized maintenance page with reason, got %s", rec.Body.String())
+	}
+
+	// API request gets 503 JSON maintenance status
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/sensorhub/api/systems", nil)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
+	req.Header.Set("X-Authentik-Username", "new-trainee")
+	proxy.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"maintenance"`) {
+		t.Fatalf("expected 503 maintenance JSON, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func mustAtoi(t *testing.T, s string) int {
 	t.Helper()
 	var n int

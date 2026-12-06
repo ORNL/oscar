@@ -1,4 +1,4 @@
-# OSCAR 4.2.0 Multi-Tenant Academy Remote Onboarding Guide (`oscar.sh academy`)
+# OSCAR 4.3.0 Multi-Tenant Academy Remote Onboarding Guide (`oscar.sh academy`)
 
 OSCAR Academy is an opt-in multi-tenant training launcher for classroom cohorts and remote Federation Hub onboarding. Each authenticated trainee receives an isolated, short-lived OSCAR sandbox backed by private containers, a private zero-egress network, and disposable storage volumes.
 
@@ -180,10 +180,16 @@ sudo bash oscar.sh academy sessions [--json]
 sudo bash oscar.sh academy kick <12-hex-userHash>
 sudo bash oscar.sh academy kick --all
 
+# Pause new Academy sessions cleanly for staging/maintenance while letting active trainees finish
+sudo bash oscar.sh academy drain --reason "Scheduled 50-lane staging certification" --wait --timeout 2700 [--force]
+sudo bash oscar.sh academy resume
+
 # Enable or disable the optional Headscale WireGuard Hub tunnel (:18445)
 sudo bash oscar.sh academy enable-tunnel --domain <HUB_DOMAIN> --service <SLUG> --auth-key-file <PATH>
 sudo bash oscar.sh academy disable-tunnel [--purge-state]
 ```
+
+> **Time-sharing Academy with a staging/certification server:** When hosting Multi-Tenant Academy on an isolated staging or staging-support host, call `sudo bash oscar.sh academy drain --reason "Scheduled staging validation" --wait --timeout 2700` before starting a certification run and register `trap 'sudo bash oscar.sh academy resume' EXIT`. New logins immediately see a localized `503` maintenance notice, existing trainees keep working uninterrupted until they finish (or hit the drain timeout), and `SO_PEERCRED` ensures only root host administration can issue `drain`/`resume` over the host control socket.
 
 ---
 

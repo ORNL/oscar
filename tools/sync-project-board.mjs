@@ -240,9 +240,25 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar', kind: 'pr', number: 184, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 185, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 186, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 188, targetColumn: 'Done' },
 
-    // Planned / Todo (v4.3.0 — Multi-Tenant OSCAR Academy Remote Onboarding Sandbox & Built-In Session Awareness)
-    { repo: 'ORNL/oscar', kind: 'issue', number: 187, targetColumn: 'Todo' },
+    // In Progress / Release Candidate (v4.3.0 — Multi-Tenant OSCAR Academy, Shared :8444 Presence, OverflowTabs, 4-Locale Diagnostic Rules & Pagination-Scope Hardening)
+    { repo: 'ORNL/oscar', kind: 'issue', number: 187, targetColumn: 'In Progress' },
+    { repo: 'ORNL/osh-addons', kind: 'pr', number: 42, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 115, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 116, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 108, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 109, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-federation-hub', kind: 'pr', number: 18, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 88, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 89, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 90, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 189, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 190, targetColumn: 'Done' },
+
+    // Planned / Todo (v4.3.1 — Incremental Characterization-Tested Viewer Maintainability Refactor)
+    { repo: 'ORNL/oscar', kind: 'issue', number: 191, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 192, targetColumn: 'Todo' },
 ];
 
 function ghGraphql(query, variables = {}) {

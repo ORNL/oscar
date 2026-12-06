@@ -104,30 +104,36 @@ type AgentResponse struct {
 	MaxSessions       int    `json:"maxSessions"`
 	IdleTTLSeconds    int    `json:"idleTtlSeconds"`
 	MaxTTLSeconds     int    `json:"maxTtlSeconds"`
-	StartedAtEpoch    int64  `json:"startedAtEpoch"`
-	ExpiresAtEpoch    int64  `json:"expiresAtEpoch"`
-	IdleExpiresEpoch  int64  `json:"idleExpiresAtEpoch"`
-	RetryAfterSeconds int    `json:"retryAfterSeconds"`
-	Error             string `json:"error"`
+	StartedAtEpoch     int64  `json:"startedAtEpoch"`
+	ExpiresAtEpoch     int64  `json:"expiresAtEpoch"`
+	IdleExpiresEpoch   int64  `json:"idleExpiresAtEpoch"`
+	Draining           bool   `json:"draining"`
+	DrainReason        string `json:"drainReason"`
+	DrainDeadlineEpoch int64  `json:"drainDeadlineEpoch"`
+	RetryAfterSeconds  int    `json:"retryAfterSeconds"`
+	Error              string `json:"error"`
 }
 
 // PublicStatusResponse intentionally omits internal routing fields such as
 // upstreamHost and per-session tunnelSecret.
 type PublicStatusResponse struct {
-	AcademyMode       bool   `json:"academyMode"`
-	AuthMode          string `json:"authMode"`
-	Status            string `json:"status"`
-	Phase             string `json:"phase"`
-	Username          string `json:"username"`
-	ActiveSessions    int    `json:"activeSessions"`
-	MaxSessions       int    `json:"maxSessions"`
-	IdleTTLSeconds    int    `json:"idleTtlSeconds"`
-	MaxTTLSeconds     int    `json:"maxTtlSeconds"`
-	StartedAtEpoch    int64  `json:"startedAtEpoch"`
-	ExpiresAtEpoch    int64  `json:"expiresAtEpoch"`
-	IdleExpiresEpoch  int64  `json:"idleExpiresAtEpoch"`
-	RetryAfterSeconds int    `json:"retryAfterSeconds"`
-	Error             string `json:"error,omitempty"`
+	AcademyMode        bool   `json:"academyMode"`
+	AuthMode           string `json:"authMode"`
+	Status             string `json:"status"`
+	Phase              string `json:"phase"`
+	Username           string `json:"username"`
+	ActiveSessions     int    `json:"activeSessions"`
+	MaxSessions        int    `json:"maxSessions"`
+	IdleTTLSeconds     int    `json:"idleTtlSeconds"`
+	MaxTTLSeconds      int    `json:"maxTtlSeconds"`
+	StartedAtEpoch     int64  `json:"startedAtEpoch"`
+	ExpiresAtEpoch     int64  `json:"expiresAtEpoch"`
+	IdleExpiresEpoch   int64  `json:"idleExpiresAtEpoch"`
+	Draining           bool   `json:"draining,omitempty"`
+	DrainReason        string `json:"drainReason,omitempty"`
+	DrainDeadlineEpoch int64  `json:"drainDeadlineEpoch,omitempty"`
+	RetryAfterSeconds  int    `json:"retryAfterSeconds"`
+	Error              string `json:"error,omitempty"`
 }
 
 type AgentClient interface {
@@ -826,6 +832,15 @@ func (p *AcademyProxy) handleStartingPage(w http.ResponseWriter, r *http.Request
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
+	if err == nil && resp.Status == "maintenance" {
+		retryAfter := maxInt(resp.RetryAfterSeconds, 30)
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		renderHTML(w, http.StatusServiceUnavailable, maintenanceTmpl, struct {
+			Loc    localeStrings
+			Reason string
+		}{Loc: loc, Reason: resp.DrainReason})
+		return
+	}
 	phase := "starting_oscar"
 	active := 0
 	maxSess := 0
@@ -921,11 +936,14 @@ func (p *AcademyProxy) handleAPIStatus(w http.ResponseWriter, r *http.Request, i
 		MaxSessions:       resp.MaxSessions,
 		IdleTTLSeconds:    resp.IdleTTLSeconds,
 		MaxTTLSeconds:     resp.MaxTTLSeconds,
-		StartedAtEpoch:    resp.StartedAtEpoch,
-		ExpiresAtEpoch:    resp.ExpiresAtEpoch,
-		IdleExpiresEpoch:  resp.IdleExpiresEpoch,
-		RetryAfterSeconds: maxInt(resp.RetryAfterSeconds, 2),
-		Error:             resp.Error,
+		StartedAtEpoch:     resp.StartedAtEpoch,
+		ExpiresAtEpoch:     resp.ExpiresAtEpoch,
+		IdleExpiresEpoch:   resp.IdleExpiresEpoch,
+		Draining:           resp.Draining,
+		DrainReason:        resp.DrainReason,
+		DrainDeadlineEpoch: resp.DrainDeadlineEpoch,
+		RetryAfterSeconds:  maxInt(resp.RetryAfterSeconds, 2),
+		Error:              resp.Error,
 	}
 	writeJSON(w, http.StatusOK, pub)
 }
@@ -954,6 +972,17 @@ func (p *AcademyProxy) handleSessionReset(w http.ResponseWriter, r *http.Request
 	p.clearTouch(ident.UserHash)
 	p.evictCachedRoute(ident.UserHash)
 	expireCookie(w, oscarSessionCookieName, p.isHTTPS(r))
+	if resp.Status == "maintenance" {
+		retryAfter := maxInt(resp.RetryAfterSeconds, 30)
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"ok":                false,
+			"status":            "maintenance",
+			"reason":            resp.DrainReason,
+			"retryAfterSeconds": retryAfter,
+		})
+		return
+	}
 	if resp.Status == "capacity_full" {
 		w.Header().Set("Retry-After", strconv.Itoa(maxInt(resp.RetryAfterSeconds, 5)))
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -1069,6 +1098,24 @@ func (p *AcademyProxy) handleProxyRequest(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"status":            "starting",
 			"phase":             resp.Phase,
+			"retryAfterSeconds": retryAfter,
+		})
+
+	case "maintenance":
+		p.evictCachedRoute(ident.UserHash)
+		retryAfter := maxInt(resp.RetryAfterSeconds, 30)
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		if wantsHTML(r) {
+			loc := detectLocale(r)
+			renderHTML(w, http.StatusServiceUnavailable, maintenanceTmpl, struct {
+				Loc    localeStrings
+				Reason string
+			}{Loc: loc, Reason: resp.DrainReason})
+			return
+		}
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"status":            "maintenance",
+			"reason":            resp.DrainReason,
 			"retryAfterSeconds": retryAfter,
 		})
 

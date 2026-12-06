@@ -32,6 +32,8 @@ type localeStrings struct {
 	PhaseGeneric         string
 	CapacityHeading      string
 	CapacityDetail       string
+	MaintenanceHeading   string
+	MaintenanceDetail    string
 	ErrorHeading         string
 	RetryButton          string
 	EndedTitle           string
@@ -65,9 +67,11 @@ var academyLocales = map[string]localeStrings{
 		PhaseOscar:        "Starting OSCAR sandbox and loopback micro-emulator…",
 		PhaseReady:        "Ready — opening your OSCAR workspace…",
 		PhaseGeneric:      "Starting isolated practice containers…",
-		CapacityHeading:   "Academy capacity reached",
-		CapacityDetail:    "All training sandbox slots are currently in use. Wait for an active session to finish or contact your instructor.",
-		ErrorHeading:      "Unable to start sandbox session",
+		CapacityHeading:    "Academy capacity reached",
+		CapacityDetail:     "All training sandbox slots are currently in use. Wait for an active session to finish or contact your instructor.",
+		MaintenanceHeading: "OSCAR Academy is paused for maintenance",
+		MaintenanceDetail:  "New training sandbox sessions are temporarily paused while scheduled system validation or maintenance runs. Check back shortly.",
+		ErrorHeading:       "Unable to start sandbox session",
 		RetryButton:       "Try Again",
 		EndedTitle:        "OSCAR Academy Session Ended",
 		EndedHeading:      "Session ended and practice data wiped",
@@ -98,9 +102,11 @@ var academyLocales = map[string]localeStrings{
 		PhaseOscar:        "Iniciando entorno OSCAR y microemulador local…",
 		PhaseReady:        "Listo — abriendo su espacio de trabajo OSCAR…",
 		PhaseGeneric:      "Iniciando contenedores de práctica aislados…",
-		CapacityHeading:   "Capacidad máxima de Academy alcanzada",
-		CapacityDetail:    "Todos los espacios de práctica están en uso actualmente. Espere a que finalice una sesión activa o contacte a su instructor.",
-		ErrorHeading:      "No se pudo iniciar la sesión de práctica",
+		CapacityHeading:    "Capacidad máxima de Academy alcanzada",
+		CapacityDetail:     "Todos los espacios de práctica están en uso actualmente. Espere a que finalice una sesión activa o contacte a su instructor.",
+		MaintenanceHeading: "OSCAR Academy está en pausa por mantenimiento",
+		MaintenanceDetail:  "Las nuevas sesiones de práctica están pausadas temporalmente mientras se ejecuta la validación programada del sistema. Vuelva a intentarlo en breve.",
+		ErrorHeading:       "No se pudo iniciar la sesión de práctica",
 		RetryButton:       "Reintentar",
 		EndedTitle:        "Sesión de OSCAR Academy finalizada",
 		EndedHeading:      "Sesión finalizada y datos de práctica eliminados",
@@ -131,9 +137,11 @@ var academyLocales = map[string]localeStrings{
 		PhaseOscar:        "Démarrage du bac à sable OSCAR et du micro-émulateur…",
 		PhaseReady:        "Prêt — ouverture de votre espace OSCAR…",
 		PhaseGeneric:      "Démarrage des conteneurs de pratique isolés…",
-		CapacityHeading:   "Capacité maximale d'Academy atteinte",
-		CapacityDetail:    "Tous les emplacements de formation sont actuellement utilisés. Attendez qu'une session se termine ou contactez votre formateur.",
-		ErrorHeading:      "Impossible de démarrer la session",
+		CapacityHeading:    "Capacité maximale d'Academy atteinte",
+		CapacityDetail:     "Tous les emplacements de formation sont actuellement utilisés. Attendez qu'une session se termine ou contactez votre formateur.",
+		MaintenanceHeading: "OSCAR Academy est en pause pour maintenance",
+		MaintenanceDetail:  "Les nouvelles sessions de bac à sable sont temporairement suspendues pendant la validation programmée du système. Réessayez sous peu.",
+		ErrorHeading:       "Impossible de démarrer la session",
 		RetryButton:       "Réessayer",
 		EndedTitle:        "Session OSCAR Academy terminée",
 		EndedHeading:      "Session terminée et données de pratique effacées",
@@ -164,9 +172,11 @@ var academyLocales = map[string]localeStrings{
 		PhaseOscar:        "Εκκίνηση περιβάλλοντος OSCAR και τοπικού προσομοιωτή…",
 		PhaseReady:        "Έτοιμο — άνοιγμα του χώρου εργασίας OSCAR…",
 		PhaseGeneric:      "Εκκίνηση απομονωμένων κοντέινερ εξάσκησης…",
-		CapacityHeading:   "Εξαντλήθηκε η χωρητικότητα του Academy",
-		CapacityDetail:    "Όλες οι θέσεις εξάσκησης χρησιμοποιούνται αυτή τη στιγμή. Περιμένετε να ολοκληρωθεί μια συνεδρία ή επικοινωνήστε με τον εκπαιδευτή σας.",
-		ErrorHeading:      "Αδυναμία εκκίνησης συνεδρίας εξάσκησης",
+		CapacityHeading:    "Εξαντλήθηκε η χωρητικότητα του Academy",
+		CapacityDetail:     "Όλες οι θέσεις εξάσκησης χρησιμοποιούνται αυτή τη στιγμή. Περιμένετε να ολοκληρωθεί μια συνεδρία ή επικοινωνήστε με τον εκπαιδευτή σας.",
+		MaintenanceHeading: "Το OSCAR Academy βρίσκεται σε παύση συντήρησης",
+		MaintenanceDetail:  "Οι νέες συνεδρίες εξάσκησης έχουν ανασταλεί προσωρινά κατά τη διάρκεια προγραμματισμένου ελέγχου συστήματος. Δοκιμάστε ξανά σε λίγο.",
+		ErrorHeading:       "Αδυναμία εκκίνησης συνεδρίας εξάσκησης",
 		RetryButton:       "Δοκιμάστε ξανά",
 		EndedTitle:        "Λήξη συνεδρίας OSCAR Academy",
 		EndedHeading:      "Η συνεδρία έληξε και τα δεδομένα εξάσκησης διαγράφηκαν",
@@ -398,6 +408,29 @@ var capacityTmpl = template.Must(template.New("capacity").Parse(`<!doctype html>
     <h1>{{.Loc.CapacityHeading}}</h1>
     <p>{{.Loc.CapacityDetail}}</p>
     {{if gt .MaxSessions 0}}<p class="hint">{{.Loc.ActiveSlotsLabel}}: {{.ActiveSessions}} / {{.MaxSessions}}</p>{{end}}
+    <button type="button" class="btn" onclick="window.location.reload()">{{.Loc.RetryButton}}</button>
+    <div class="meta">{{.Loc.IsolationFooter}}</div>
+  </main>
+</body>
+</html>
+`))
+
+var maintenanceTmpl = template.Must(template.New("maintenance").Parse(`<!doctype html>
+<html lang="{{.Loc.LangCode}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Loc.MaintenanceHeading}}</title>
+  <style>` + commonCSS + `</style>
+</head>
+<body>
+  <main>
+    <div class="top-row">
+      <span class="badge">{{.Loc.Badge}}</span>
+    </div>
+    <h1>{{.Loc.MaintenanceHeading}}</h1>
+    <p>{{.Loc.MaintenanceDetail}}</p>
+    {{if .Reason}}<p class="hint">{{.Reason}}</p>{{end}}
     <button type="button" class="btn" onclick="window.location.reload()">{{.Loc.RetryButton}}</button>
     <div class="meta">{{.Loc.IsolationFooter}}</div>
   </main>
