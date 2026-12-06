@@ -247,6 +247,7 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/osh-addons', kind: 'pr', number: 42, targetColumn: 'Done' },
     { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 115, targetColumn: 'Done' },
     { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 116, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 117, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 108, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 109, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-federation-hub', kind: 'pr', number: 18, targetColumn: 'Done' },
@@ -256,9 +257,13 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar', kind: 'pr', number: 189, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 190, targetColumn: 'Done' },
 
-    // Planned / Todo (v4.3.1 — Incremental Characterization-Tested Viewer Maintainability Refactor)
+    // Planned / Todo (v4.3.1 — Long-Term Institutional Maintainability, Mechanical CI Guards & Safe Decomposition)
+    { repo: 'ORNL/oscar', kind: 'issue', number: 193, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 194, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'issue', number: 191, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 195, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'issue', number: 192, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 196, targetColumn: 'Todo' },
 ];
 
 function ghGraphql(query, variables = {}) {
