@@ -323,10 +323,10 @@ All five UI surfaces and three export formats consume the same authenticated dia
 
 ---
 
-### 8.2 Implemented / Release Candidate (`v4.2.0 Ramen`) Track — Rollup-Index Multi-Year Analytics, Operator Oversight, Post-Maintenance Verification, Fleet Benchmarking & Zero-SSH Admin GUI Parity
+### 8.2 Incorporated (`v4.2.0 Ramen`) Track — Rollup-Index Multi-Year Analytics, Operator Oversight, Post-Maintenance Verification, Fleet Benchmarking & Zero-SSH Admin GUI Parity
 
-- **Status:** **Implemented / Release Candidate (`v4.2.0 Ramen`)** — pending live multi-host certification and final release tag.
-- **Tracking Milestone & Issues:** [Milestone `#12`](https://github.com/ORNL/oscar/milestone/12) · [`ORNL/oscar#159`](https://github.com/ORNL/oscar/issues/159) · [`ORNL/oscar#160`](https://github.com/ORNL/oscar/issues/160) · [`ORNL/oscar#161`](https://github.com/ORNL/oscar/issues/161) · [`ORNL/oscar#162`](https://github.com/ORNL/oscar/issues/162) · [`ORNL/oscar#177`](https://github.com/ORNL/oscar/issues/177) · [`ORNL/oscar#178`](https://github.com/ORNL/oscar/issues/178) · **Integrated PRs:** [`ORNL/oscar#179`](https://github.com/ORNL/oscar/pull/179), [`ORNL/osh-oakridge-modules#106`](https://github.com/ORNL/osh-oakridge-modules/pull/106)–[`#109`](https://github.com/ORNL/osh-oakridge-modules/pull/109), [`ORNL/oscar-viewer#101`](https://github.com/ORNL/oscar-viewer/pull/101)–[`#104`](https://github.com/ORNL/oscar-viewer/pull/104)
+- **Status:** **Incorporated & Dual-Host 10-Year Certified (`v4.2.0 Ramen`)** across Ubuntu Server 24.04 LTS and Windows 11 + WSL 2 (`69` operator manual screenshots, `40` bundled 4-language NVENC video guides).
+- **Tracking Milestone & Issues:** [Milestone `#12`](https://github.com/ORNL/oscar/milestone/12) · [`ORNL/oscar#159`](https://github.com/ORNL/oscar/issues/159) · [`ORNL/oscar#160`](https://github.com/ORNL/oscar/issues/160) · [`ORNL/oscar#161`](https://github.com/ORNL/oscar/issues/161) · [`ORNL/oscar#162`](https://github.com/ORNL/oscar/issues/162) · [`ORNL/oscar#177`](https://github.com/ORNL/oscar/issues/177) · [`ORNL/oscar#178`](https://github.com/ORNL/oscar/issues/178) · **Integrated PRs:** [`ORNL/oscar#179`](https://github.com/ORNL/oscar/pull/179)–[`#186`](https://github.com/ORNL/oscar/pull/186), [`ORNL/osh-addons#41`](https://github.com/ORNL/osh-addons/pull/41), [`ORNL/osh-oakridge-modules#106`](https://github.com/ORNL/osh-oakridge-modules/pull/106)–[`#114`](https://github.com/ORNL/osh-oakridge-modules/pull/114), [`ORNL/oscar-viewer#101`](https://github.com/ORNL/oscar-viewer/pull/101)–[`#107`](https://github.com/ORNL/oscar-viewer/pull/107), [`ORNL/oscar-regression#79`](https://github.com/ORNL/oscar-regression/pull/79)–[`#87`](https://github.com/ORNL/oscar-regression/pull/87)
 - **Architectural Motivation:** OSCAR `v4.1.0` creates a compact, bounded, 10-year monthly rollup index under `<stateDir>/subsystem-health/rollups/` (`~260 MiB` empirically verified for 50 lanes over 10 years, zero PostgreSQL DDL changes, zero DuckDB sessions on interactive HTTP paths). `v4.2.0 (Ramen)` builds directly on those hourly shards and the detached host-agent boundary to deliver six capabilities with zero SQL index growth and zero container `docker.sock` exposure:
   1. **Instant Multi-Year Traffic, Alarm-Rate, Speed-Compliance & Uptime SLA Dashboards ([`ORNL/oscar#159`](https://github.com/ORNL/oscar/issues/159)):** Renders 1-year, 5-year, and 10-year occupancy throughput, exclusive gamma/neutron/combined alarm decomposition, 24×7 shift-staffing heatmaps, 3-decimal `99.x%` RPM/camera uptime SLAs, and `> 8 kph` transit speed compliance directly from `LaneHourRollup` (`speedAbove8KphCount`) and `operational-analytics-cache.v1.json.gz` across `/national-view?tab=analytics`, `/dashboards`, and streaming `OPERATIONAL_ANALYTICS` reports (`PDF`/`CSV`/`JSON`/`XLSX`) in sub-50 ms without DuckDB scans.
   2. **Automated Post-Maintenance Verification ([`ORNL/oscar#160`](https://github.com/ORNL/oscar/issues/160)):** Pairs `annotations.v1.json` technician service markers with trailing 7-day pre-repair and post-repair hourly rollups across `LANE`, `MOBILE`, `HOST`, and `NETWORK` scopes (`PostMaintenanceVerificationEngine`) to surface `VERIFIED_IMPROVED`, `UNCHANGED_ESCALATE`, `WORSENED_ESCALATE`, and `PENDING_POST_WINDOW` outcome badges in `/health?tab=issues`, `/lane-view`, and `SUBSYSTEM_HEALTH` reports.
@@ -337,7 +337,15 @@ All five UI surfaces and three export formats consume the same authenticated dia
 
 ---
 
-### 8.3 Tactical Mobility & TAK Interoperability Readiness (Beyond `v4.0.0`)
+### 8.3 Planned (`v4.3.0`) Track — Multi-Tenant OSCAR Academy Remote Onboarding Sandbox & Built-In Session Awareness
+
+- **Status:** **Planned (`v4.3.0`)** — tracked on **ORNL Project Board `#10`** (`Todo`).
+- **Tracking Milestone & Issue:** [Milestone `#13`](https://github.com/ORNL/oscar/milestone/13) · [`ORNL/oscar#187`](https://github.com/ORNL/oscar/issues/187)
+- **Architectural Split:** Keeps a single unified `oscar-sandbox` curriculum and micro-emulator stack across both built-in site sandboxes (adding lightweight active-session presence awareness while keeping operational servers single-instance by default to protect live radiation monitoring) and an opt-in **OSCAR Academy** standalone/Hub-published multi-session launcher mode spawning a hard-capped pool of short-lived, isolated per-user sandbox containers with automatic TTL reaping and zero `docker.sock` inside operational or trainee containers.
+
+---
+
+### 8.4 Tactical Mobility & TAK Interoperability Readiness (Beyond `v4.0.0`)
 
 OSCAR `4.0.0`'s storage catalog, spatial bounds, and gateway streaming layer are intentionally structured to support future field-event mobile deployments without breaking `4.0.0+` in-place upgrades:
 

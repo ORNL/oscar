@@ -15,8 +15,8 @@ Every module starts immediately at `00:00` with the workflow action, runs under 
 | Accessibility | Embedded MP4 `mov_text` soft captions + standalone `.vtt` and `.srt` files + 3-to-4-step Markdown blocks |
 
 > **Interactive HTML5 Player & In-App Contextual Video Assistance:**
-> - **Source checkouts:** With submodules initialized, open `docs/video-guides/index.html` in any browser to watch all 37 modules with synchronized closed captions enabled by default.
-> - **Running OSCAR 4.2.0 deployments (offline-ready):** All 37 MP4 recordings and 4-language (`en`, `es`, `fr`, `el`) WebVTT/SRT captions (`296` subtitle tracks) are bundled directly in the OSCAR web root (`osh-node-oscar/web/video-guides/`) and served over TLS with HTTP byte-range streaming, automatic locale subtitle track selection, and zero idle network load:
+> - **Source checkouts:** With submodules initialized, open `docs/video-guides/index.html` in any browser to watch all 40 modules with synchronized closed captions enabled by default.
+> - **Running OSCAR 4.2.0 deployments (offline-ready):** All 40 MP4 recordings and 4-language (`en`, `es`, `fr`, `el`) WebVTT/SRT captions (`320` subtitle tracks) are bundled directly in the OSCAR web root (`osh-node-oscar/web/video-guides/`) and served over TLS with HTTP byte-range streaming, automatic locale subtitle track selection, and zero idle network load:
 >   - **OSCAR Viewer (`Guided Walkthrough` & `?` Help Dialog):** Click `Guided Walkthrough` or `?` on any console page to watch route-matched workflow videos inline with closed captions, trigger per-card/per-glossary video walkthroughs, or open the full local catalog at `/video-guides/index.html`.
 >   - **SensorHub Admin (`/sensorhub/admin`):** Open any supported module's **README** tab (`OSCAR Service`, `Lane Sensor System`, `Rapiscan RPM`, `FFmpeg Video`, or `Durable Daily File Journal`) and expand the collapsed `Video guide (#XX)` disclosures on demand.
 
@@ -60,7 +60,10 @@ Every module starts immediately at `00:00` with the workflow action, runs under 
 | 34 | [Launch the Training Sandbox & Start Your First Guided Academy Lab](#34-start-training-sandbox-and-academy) ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/34-start-training-sandbox-and-academy.mp4)) | Track C | 46s | 3991.9 KiB | [VTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/34-start-training-sandbox-and-academy.vtt) · [SRT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/34-start-training-sandbox-and-academy.srt) |
 | 35 | [Deploy, Connect & Manage the Zero-Trust Federation Hub](#35-federation-hub-setup-site-connect-and-patching) ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/35-federation-hub-setup-site-connect-and-patching.mp4)) | Track A | 71s | 2628 KiB | [VTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/35-federation-hub-setup-site-connect-and-patching.vtt) · [SRT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/35-federation-hub-setup-site-connect-and-patching.srt) |
 | 36 | [Configure Native UPS Monitoring, Power-Loss Alerts & Graceful Controlled Shutdown](#36-ups-monitoring-and-controlled-shutdown) ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/36-ups-monitoring-and-controlled-shutdown.mp4)) | Track A | 57.5s | 2216.5 KiB | [VTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/36-ups-monitoring-and-controlled-shutdown.vtt) · [SRT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/36-ups-monitoring-and-controlled-shutdown.srt) |
-| 37 | [Triage Predictive Subsystem Health, Fleet Matrix & Host Telemetry](#37-predictive-subsystem-health) ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/37-predictive-subsystem-health.mp4)) | Track C | 65s | 6104.6 KiB | [VTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/37-predictive-subsystem-health.vtt) · [SRT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/37-predictive-subsystem-health.srt) |
+| 37 | [Triage Predictive Subsystem Health, Post-Maintenance Verification & Fleet Matrix](#37-predictive-subsystem-health) ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/37-predictive-subsystem-health.mp4)) | Track C | 71s | 5693.2 KiB | [VTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/37-predictive-subsystem-health.vtt) · [SRT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/37-predictive-subsystem-health.srt) |
+| 38 | [Audit Operator Assessment, Bulk Adjudication Guardrails & Oversight Reports](#38-operator-assessment-and-bulk-oversight) ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/38-operator-assessment-and-bulk-oversight.mp4)) | Track C | 44s | 2385.1 KiB | [VTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/38-operator-assessment-and-bulk-oversight.vtt) · [SRT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/38-operator-assessment-and-bulk-oversight.srt) |
+| 39 | [Analyze Multi-Year Operational Analytics, Uptime SLAs & Cross-Site Fleet Benchmarks](#39-multi-year-operational-analytics-and-fleet-benchmarking) ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/39-multi-year-operational-analytics-and-fleet-benchmarking.mp4)) | Track C | 51.5s | 2939 KiB | [VTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/39-multi-year-operational-analytics-and-fleet-benchmarking.vtt) · [SRT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/39-multi-year-operational-analytics-and-fleet-benchmarking.srt) |
+| 40 | [Tune Predictive Maintenance Rules Visually & Run Zero-SSH Host Administration](#40-visual-diagnostic-rule-editor-and-host-admin-console) ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/40-visual-diagnostic-rule-editor-and-host-admin-console.mp4)) | Track C | 57s | 3197.6 KiB | [VTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/40-visual-diagnostic-rule-editor-and-host-admin-console.vtt) · [SRT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/40-visual-diagnostic-rule-editor-and-host-admin-console.srt) |
 
 ## Track A — CLI Deployment, Upgrades & Storage Lifecycle
 
@@ -421,16 +424,52 @@ First-time operator quick start: open Help (?) on OSCAR, launch the isolated Han
 4. Select **Lab 1.2 (Health & Faults)** to jump to Status of Health with 1-click practice fault injectors, expand **Plain-Language Key Terms** and **Watch Out** tips, and practice safely without touching operational records.
 
 <a id="37-predictive-subsystem-health"></a>
-### 37. Triage Predictive Subsystem Health, Fleet Matrix & Host Telemetry
+### 37. Triage Predictive Subsystem Health, Post-Maintenance Verification & Fleet Matrix
 
-Use OSCAR's 4-tab Status of Health console (/health) to filter Live Lanes, triage plain-language localized Maintenance Issues individually or in bulk, export signed NMT Maintenance Handoff QR/JSON/CSV packages or import closed-loop service receipts, inspect the 14-day Fleet Health Matrix, verify Host Hardware telemetry and all 20 built-in Assessment Rules, and review per-lane 10-year Seasonal & Year-over-Year Stability trends on /lane-view.
+Use OSCAR's 4-tab Status of Health console (/health) to filter Live Lanes, review Post-Maintenance Verification before-and-after telemetry deltas and apply Bulk Triage actions, export signed NMT Maintenance Handoff QR/JSON/CSV packages or import closed-loop service receipts, inspect the 14-day Fleet Health Matrix, verify Host Hardware telemetry and all 20 built-in Assessment Rules, and inspect 10-year Seasonal & Year-over-Year Stability trends on /lane-view.
 
-- **Video:** [Watch `37-predictive-subsystem-health.mp4` (65s, 6104.6 KiB)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/37-predictive-subsystem-health.mp4) · [WebVTT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/37-predictive-subsystem-health.vtt) · [SRT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/37-predictive-subsystem-health.srt)
+- **Video:** [Watch `37-predictive-subsystem-health.mp4` (71s, 5693.2 KiB)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/37-predictive-subsystem-health.mp4) · [WebVTT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/37-predictive-subsystem-health.vtt) · [SRT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/37-predictive-subsystem-health.srt)
 
-1. Open **Status of Health (`/health`)** to inspect the summary posture strip, filter **Live Lanes** with clickable status pills, and jump from any lane's **Maintenance** badge straight to its active issues.
-2. In **Maintenance Issues (`?tab=issues`)**, switch **Group by** (`Flat`, `By Issue Type`, or `By Lane`), expand a plain-language issue row, check rows to bulk **Defer**, **Snooze**, or **Resolve**, or open **Maintenance Handoff (NMT)** to export a signed QR/JSON/CSV worklist or import a closed-loop service receipt.
-3. Open **Fleet Matrix (`?tab=fleet`)** to scan 14-day health across all 50 lanes, then switch to **Host & Power (`?tab=infrastructure`)** to inspect read-only NVMe/thermal/NIC telemetry, **Historical Rollup Backfill**, and all **20 built-in Assessment Rules**.
+1. Open **Status of Health (`/health`)** to inspect the summary posture strip, filter **Live Lanes** with clickable status pills, and jump straight to **Maintenance Issues**.
+2. In **Maintenance Issues (`?tab=issues`)**, expand a plain-language issue row to review **Post-Maintenance Verification** chips (`Verified Improved`, `Unchanged — Escalate`, `Worsened — Escalate`) and 7-day before-and-after telemetry deltas, apply **Bulk Triage** actions, or open **Maintenance Handoff (NMT)** to export a signed QR/JSON/CSV worklist or import closed-loop service receipts offline.
+3. Open **Fleet Matrix (`?tab=fleet`)** to scan 14-day health across all 50 lanes, then switch to **Host, Power & Rules (`?tab=infrastructure`)** to inspect read-only NVMe/thermal/NIC telemetry, **Historical Rollup Backfill**, and all **20 built-in Assessment Rules**.
 4. Open any lane's **Long-Term Health** panel on `/lane-view` to review **Seasonal & Year-over-Year Stability**—comparing quiet pre-dawn vs. midday solar-peak gamma baselines and Year-over-Year 1 Hz Fano noise stability across up to 10 years of closed monthly summaries.
+
+<a id="38-operator-assessment-and-bulk-oversight"></a>
+### 38. Audit Operator Assessment, Bulk Adjudication Guardrails & Oversight Reports
+
+Use OSCAR's administrator-only Operator Oversight console (/national-view?tab=oversight and /users?tab=oversight) to audit per-operator triage latency, dwell times, bulk-adjudication ratios, rapid-burst clusters, Neutron bulk-clearance guardrails, monthly rollup backfill status, and streaming OPERATOR_ASSESSMENT audit reports in PDF, CSV, JSON, and Excel.
+
+- **Video:** [Watch `38-operator-assessment-and-bulk-oversight.mp4` (44s, 2385.1 KiB)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/38-operator-assessment-and-bulk-oversight.mp4) · [WebVTT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/38-operator-assessment-and-bulk-oversight.vtt) · [SRT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/38-operator-assessment-and-bulk-oversight.srt)
+
+1. Open **National (`/national-view`)** and select the administrator **Operator Oversight** tab (`?tab=oversight`, also available under **Users & Access**), then choose an evaluation window (`7d`, `30d`, `90d`, `1y`, or `All Time`).
+2. Inspect the top KPI strip and **Per-Operator Scorecard** to audit active, historical, and automated (`EML`) accounts, P50/P90 triage latency, mean dwell time, bulk ratios, and attention flags (`Neutron Bulk Clearance`, `Rapid Burst`, `High Latency`).
+3. Scroll to **Recent Bulk & Rapid-Burst Batches** to verify multi-lane bulk justification trails, Neutron bulk confirmation badges, and overlapping fault or weather context tags.
+4. Click **Export Report (`/report`)** to launch the streaming **Operator Assessment & Oversight (`OPERATOR_ASSESSMENT`)** report generator and export audit packages in **PDF**, **CSV**, **JSON**, or **Excel (`.xlsx`)**.
+
+<a id="39-multi-year-operational-analytics-and-fleet-benchmarking"></a>
+### 39. Analyze Multi-Year Operational Analytics, Uptime SLAs & Cross-Site Fleet Benchmarks
+
+Use OSCAR's Operational Analytics (?tab=analytics) and Fleet Benchmark (?tab=benchmark) tabs in National View (/national-view) to inspect sub-50 ms 10-year traffic and alarm-rate trends, 24×7 shift-staffing heatmaps, per-lane RPM and camera uptime SLAs, privacy-gated offline multi-site reliability aggregation, and live federated site reliability roll-ups.
+
+- **Video:** [Watch `39-multi-year-operational-analytics-and-fleet-benchmarking.mp4` (51.5s, 2939 KiB)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/39-multi-year-operational-analytics-and-fleet-benchmarking.mp4) · [WebVTT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/39-multi-year-operational-analytics-and-fleet-benchmarking.vtt) · [SRT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/39-multi-year-operational-analytics-and-fleet-benchmarking.srt)
+
+1. Open **National (`/national-view`)** and select **Operational Analytics (`?tab=analytics`)**, then switch across `30d`, `90d`, `1y`, `5y`, and `10y` horizons built directly from persisted hourly rollups.
+2. Review the four KPI SLA scorecards (`Occupancies & Alarm Rate`, `RPM Uptime SLA`, `Camera Uptime SLA`, `Speed Compliance`), the 120-month **Occupancy & Alarm Rate Trend** chart, the **24×7 Shift-Staffing Heatmap**, and the sortable **Per-Lane Uptime SLA** table.
+3. Switch to **Fleet Benchmark (`?tab=benchmark`)** and click **Include This Site's Voluntary Export** or upload peer `oscar-fleet-reliability-*.json` packages to pass the zero-PII **Privacy Redaction Gate**.
+4. Compare normalized per-1,000-hour reliability across **Portal Equipment Models**, **Mobile Models & Firmware**, **Climate Bands**, **Pseudonymous Site Comparisons**, and the **Federated Live Site Reliability Roll-Up**.
+
+<a id="40-visual-diagnostic-rule-editor-and-host-admin-console"></a>
+### 40. Tune Predictive Maintenance Rules Visually & Run Zero-SSH Host Administration
+
+Use OSCAR's Visual Predictive Maintenance Rule & Threshold Editor (/extensions?tab=diagnostics) to search, toggle, and tune bounded numeric parameters across all 20 built-in diagnostic rules without hand-editing JSON, then open the detached Zero-SSH Host Administration Console (/health?tab=infrastructure) to confirm zero-docker.sock security, inspect allowlisted host operations, and audit recent task history.
+
+- **Video:** [Watch `40-visual-diagnostic-rule-editor-and-host-admin-console.mp4` (57s, 3197.6 KiB)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/40-visual-diagnostic-rule-editor-and-host-admin-console.mp4) · [WebVTT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/40-visual-diagnostic-rule-editor-and-host-admin-console.vtt) · [SRT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/40-visual-diagnostic-rule-editor-and-host-admin-console.srt)
+
+1. Open **Runtime Extensions (`/extensions`)** and select **Predictive Maintenance** to inspect all **20 built-in rules** inside the **Visual Predictive Maintenance Rule & Threshold Editor**.
+2. Search or filter rules (`All`, `Modified`, `Disabled`), adjust enable toggles or bounded `[min, max]` numeric thresholds with live validation, and click **Save Rules** (or **Reset All to Defaults**) to store an upgrade-safe delta-only pack.
+3. Open **Status of Health -> Host, Power & Rules (`/health?tab=infrastructure`)** and locate the **Zero-SSH Host Administration Console** to confirm the **Connected** bridge badge and zero-`docker.sock` architecture indicator.
+4. Expand allowlisted host operations (`UPS Power Policy`, `Cold-Tier Archive & Legal Holds`, `Host Readiness & Logs`, `Sensor-LAN Discovery`, `Zero-Trust Hub & CAS Proxy`) and open **Recent Host-Admin Tasks** to audit completed actions.
 
 ## Track D — End-to-End Regression & Multi-OS Capacity Scaling
 

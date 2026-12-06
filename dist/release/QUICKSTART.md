@@ -118,7 +118,7 @@ Every page and global tool in OSCAR Viewer pairs its text title with a consisten
 | **Runtime Extensions** | `/extensions` | **Puzzle-piece icon** | Hot-swappable OCR rules/models, `.pmtiles` maps, isotope libraries, CAs, policy packs, Enhanced Machine Learning (EML), Cargo UFF, and Visual 20-Rule Threshold Editor (`?tab=diagnostics`) |
 | **Servers & Nodes** | `/servers` | **Cloud icon** | Local and federated remote OSCAR nodes (`oscar_fed_...` bearer or same-origin session) |
 | **Guided Walkthrough** | Top bar | **Graduation-cap icon** | Anytime read-only live refresher (`:443`) and 1-click `:8444` Practice Sandbox launcher |
-| **Help (`?`)** | Top bar | **Circled question-mark icon** | 4-language operator quick guide, What's New, glossary, 37 captioned videos, icon spotlights & Support Bundle export |
+| **Help (`?`)** | Top bar | **Circled question-mark icon** | 4-language operator quick guide, What's New, glossary, 40 captioned videos, icon spotlights & Support Bundle export |
 | **Settings** | Top bar | **Gear icon** | Language selector (`en`, `es`, `fr`, `el`), Light/Dark theme, and alarm audio preferences |
 
 ## Routine administration

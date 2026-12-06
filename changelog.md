@@ -29,8 +29,16 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- **OSCAR 4.2.0 (Ramen) Documentation, Manuals & Metadata Synchronization (`ORNL/osh-oakridge-modules#109`, `ORNL/oscar-viewer#104`):**
-  - Synchronized `4.2.0 (Ramen)` version metadata, 4-language (`en`/`es`/`fr`/`el`) Operator & Administrator Manuals, Viewer What's New and Help/Glossary catalogs, `SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md`, and root release documentation.
+- **OSCAR 4.2.0 (Ramen) Documentation, 69 Operator Manual Screenshots & 40 Captioned Video Guides (`ORNL/osh-oakridge-modules#109`, `#114`, `ORNL/oscar-viewer#104`, `#105`, `#107`, `ORNL/oscar-video-guides@83aa2ac`):**
+  - Synchronized `4.2.0 (Ramen)` version metadata, 4-language (`en`/`es`/`fr`/`el`) Operator & Administrator Manuals (`69` verified screenshots: refreshed `62`–`64` + new `65`–`69`), Viewer What's New and Help/Glossary catalogs, `SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md`, root release documentation, and **`40`** bundled 4-language NVENC H.264 workflow video guides (`320` subtitle tracks — refreshed `#37` plus new `#38` Operator Assessment & Oversight, `#39` Multi-Year Operational Analytics & Fleet Benchmarking, and `#40` Visual Rule Editor & Zero-SSH Host Administration).
+
+### Performance, Storage & Dual-Host 10-Year Certification Hardening
+
+- **10-Year Scale Query & Startup Hardening (`ORNL/osh-addons#41`, `ORNL/osh-oakridge-modules#110`–`#113`, `ORNL/oscar-viewer#106`, `ORNL/oscar#181`–`#186`, `ORNL/oscar-regression#79`–`#87`):**
+  - Streamed Operational Analytics rollup shards via `JsonReader` with async startup cache warm-up (`ORNL/osh-oakridge-modules#110`), bounded incremental backfill month counts and filtered cold OCR scans (`#111`–`#112`), and added zero-index field-scoped normalized JSON-field SQL pushdown for fast 10-year `vehicle-search` (`ORNL/osh-addons#41`, `ORNL/osh-oakridge-modules#113`).
+  - Preserved `NationalStatsTable` core statistics column ordering ahead of reliability roll-ups (`ORNL/oscar-viewer#106`).
+  - Added fail-closed authenticated cross-release `CURRENT` backup handover across Linux (`oscar-storage.sh`) and Windows PowerShell 5.1 (`oscar-storage.ps1`) (`ORNL/oscar#184`), fixed the Linux `oscar host-admin status` CLI formatter (`#185`), and replaced the per-file PowerShell `Get-Item` loop in Windows `oscar-storage.ps1` with a compiled C# 5.0 filesystem walker (`OscarArchiveFsWalker`) plus async live heartbeat refresh and bounded task timeouts in `oscar-host-admin.{ps1,sh}` (`#186`, accelerating Windows 10-year `archive status` across `175,295` sealed generations from `38+ min` to `80.7 s`).
+  - Certified across 10-year 50-lane Ubuntu Server 24.04 LTS (`355/356` unfiltered `full` + `17/17` standalone `vehicle-ocr`, `23/23` `storage-lifecycle` including Cold-Boot Storm and 91.2 GB 10-year `backup-check`, `24/24` `ten-year-scale`, `20/20` `subsystem-diagnostics`, `0` unexpected skips under `OSCAR_FAIL_ON_SKIP=1`) and 10-year Windows 11 + WSL 2 (`28/28` Windows-supported scenarios `100%` `PASS`, `0` product defects, `0` skips).
 
 ## 4.1.3 (Beignet) 2026-12-05
 
