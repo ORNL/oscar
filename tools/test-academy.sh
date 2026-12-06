@@ -529,12 +529,14 @@ run_academy_cli() {
         bash "$repo_root/dist/release/oscar.sh" academy "$@"
 }
 
-# 4a. Standalone init generates >=12-char access code, 32-byte cookie key, dedicated TLS cert, 0600 academy.env
-run_academy_cli init --mode standalone --port 8446 --max-sessions 3 --idle-ttl-minutes 20 --max-ttl-minutes 120 --skip-build >/dev/null
+# 4a. Standalone init generates >=12-char access code, 32-byte cookie key, dedicated TLS cert (even with >64-char cloud FQDN), 0600 academy.env
+long_fqdn="fv-az1234-567.abcdefghijklmnop.bx.internal.cloudapp.net.extra12345678"
+run_academy_cli init --mode standalone --hostname "$long_fqdn" --port 8446 --max-sessions 3 --idle-ttl-minutes 20 --max-ttl-minutes 120 --skip-build >/dev/null
 [[ $(stat -c '%a' "$acad_state/academy.env") == "600" ]] || fail "academy.env must be mode 600"
 [[ $(stat -c '%a' "$acad_state/secrets/access-code.txt") == "600" ]] || fail "access-code.txt must be mode 600"
 [[ $(stat -c '%s' "$acad_state/secrets/cookie-key.bin") -eq 32 ]] || fail "cookie-key.bin must be 32 bytes"
 [[ -s "$acad_state/tls/server.crt" && -s "$acad_state/tls/server.key" ]] || fail "standalone init did not generate dedicated TLS cert/key"
+openssl x509 -in "$acad_state/tls/server.crt" -noout -ext subjectAltName | grep -Fq "DNS:${long_fqdn}" || fail "Academy TLS cert SAN missing >64-char FQDN"
 grep -Fxq 'ACADEMY_AUTH_MODE=standalone' "$acad_state/academy.env" || fail "academy.env missing standalone mode"
 
 # 4b. Symlinked input secrets MUST be rejected fail-closed without touching sentinel

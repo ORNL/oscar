@@ -569,10 +569,17 @@ do_init() {
         academy_safe_helper copy-regular "$tls_cert_src" "$academy_dir/tls" server.crt 0700 0600
         academy_safe_helper copy-regular "$tls_key_src" "$academy_dir/tls" server.key 0700 0600
     elif [[ $enable_tls == "true" && ! -f "$academy_dir/tls/server.crt" ]]; then
-        local host_cn san_list tmp_tls
+        local host_cn cert_cn san_list tmp_tls tls_err
         host_cn=${hostname_val:-$(env_value OSCAR_HOSTNAME "$(hostname -f 2>/dev/null || hostname || echo localhost)")}
         host_cn=$(printf '%s' "$host_cn" | tr -cd 'A-Za-z0-9._:-')
         [[ -n $host_cn ]] || host_cn="localhost"
+        # X.509 CN is capped at 64 octets (RFC 5280); keep full FQDN in SAN and clamp CN safely.
+        cert_cn=$host_cn
+        if (( ${#cert_cn} > 64 )); then
+            cert_cn=${host_cn%%.*}
+            cert_cn=${cert_cn:0:64}
+            [[ -n $cert_cn ]] || cert_cn="oscar-academy"
+        fi
         if [[ $host_cn =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ || $host_cn == *:* ]]; then
             san_list="IP:${host_cn},DNS:localhost,IP:127.0.0.1"
         else
@@ -580,11 +587,14 @@ do_init() {
         fi
         tmp_tls=$(mktemp -d "${TMPDIR:-/tmp}/oscar-academy-tls.XXXXXX")
         chmod 0700 "$tmp_tls"
-        openssl req -x509 -newkey rsa:2048 -sha256 -days 365 -nodes \
-            -subj "/CN=${host_cn}" \
+        if ! tls_err=$(openssl req -x509 -newkey rsa:2048 -sha256 -days 365 -nodes \
+            -subj "/CN=${cert_cn}" \
             -addext "subjectAltName=${san_list}" \
             -keyout "$tmp_tls/server.key" \
-            -out "$tmp_tls/server.crt" >/dev/null 2>&1
+            -out "$tmp_tls/server.crt" 2>&1); then
+            rm -rf -- "$tmp_tls"
+            fail "Failed to generate Academy TLS certificate for ${host_cn}: ${tls_err}"
+        fi
         academy_safe_helper copy-regular "$tmp_tls/server.crt" "$academy_dir/tls" server.crt 0700 0600
         academy_safe_helper copy-regular "$tmp_tls/server.key" "$academy_dir/tls" server.key 0700 0600
         rm -rf -- "$tmp_tls"
