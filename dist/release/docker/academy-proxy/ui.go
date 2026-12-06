@@ -251,7 +251,7 @@ var loginTmpl = template.Must(template.New("login").Parse(`<!doctype html>
     {{if .ErrorMessage}}<div class="alert" role="alert">{{.ErrorMessage}}</div>{{end}}
     <form method="post" action="/_academy/login?lang={{.Loc.LangCode}}" autocomplete="off">
       <label for="trainee_id">{{.Loc.TraineeIDLabel}}</label>
-      <input id="trainee_id" name="trainee_id" type="text" required minlength="2" maxlength="32" pattern="[A-Za-z0-9._-]{2,32}" value="{{.TraineeID}}" autofocus>
+      <input id="trainee_id" name="trainee_id" type="text" required minlength="2" maxlength="32" pattern="[A-Za-z0-9._\-]{2,32}" value="{{.TraineeID}}" autofocus>
       <div class="hint">{{.Loc.TraineeIDHint}}</div>
       <label for="access_code">{{.Loc.AccessCodeLabel}}</label>
       <input id="access_code" name="access_code" type="password" required minlength="12" maxlength="128">

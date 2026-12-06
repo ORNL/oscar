@@ -797,6 +797,167 @@ func TestRunHealthcheckFlag(t *testing.T) {
 	}
 }
 
+func TestReadyRouteCacheBurstInvalidationAndViewerHeaders(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/_next/static/") {
+			w.Header().Set("Content-Type", "application/javascript")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("console.log('ok');"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<html>ok</html>"))
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	host, portStr, _ := net.SplitHostPort(u.Host)
+	port := mustAtoi(t, portStr)
+
+	agent := &fakeAgent{
+		handler: func(req AgentRequest) (AgentResponse, error) {
+			switch req.Verb {
+			case "reset":
+				return AgentResponse{OK: true, Status: "starting", Phase: "creating_network"}, nil
+			case "stop":
+				return AgentResponse{OK: true, Status: "stopped", Phase: "stopped"}, nil
+			default:
+				return AgentResponse{
+					OK:           true,
+					Status:       "ready",
+					Phase:        "ready",
+					UpstreamHost: host,
+					UpstreamPort: port,
+					TunnelSecret: "burst-session-secret-0123456789",
+					Username:     req.Username,
+					UserHash:     req.UserHash,
+				}, nil
+			}
+		},
+	}
+
+	now := time.Unix(1800000000, 0)
+	var nowMu sync.Mutex
+	proxy, err := NewAcademyProxy(Config{
+		AuthMode:      "hub",
+		HubSecret:     []byte("super-secret-hub-key-2026"),
+		TrustHTTPS:    true,
+		RouteCacheTTL: 10 * time.Second,
+		Now: func() time.Time {
+			nowMu.Lock()
+			defer nowMu.Unlock()
+			return now
+		},
+	}, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Prime the cache with initial GET /
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "https://academy.example.org/", nil)
+	req.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
+	req.Header.Set("X-Authentik-Username", "burst-user")
+	proxy.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /, got %d", rec.Code)
+	}
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") {
+		t.Fatalf("expected OSCAR Viewer CSP on /, got %q", csp)
+	}
+
+	// Fire 48 concurrent static chunk requests — all must return 200 with immutable cache and zero extra ensure RPCs.
+	const burstN = 48
+	var wg sync.WaitGroup
+	errs := make(chan string, burstN)
+	for i := 0; i < burstN; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			r2 := httptest.NewRecorder()
+			q2 := httptest.NewRequest(http.MethodGet, "https://academy.example.org/_next/static/chunks/chunk.js", nil)
+			q2.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
+			q2.Header.Set("X-Authentik-Username", "burst-user")
+			proxy.ServeHTTP(r2, q2)
+			if r2.Code != http.StatusOK {
+				errs <- "unexpected status"
+				return
+			}
+			if cc := r2.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+				errs <- "missing immutable Cache-Control: " + cc
+				return
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for msg := range errs {
+		t.Fatal(msg)
+	}
+	if got := agent.countVerb("ensure"); got != 1 {
+		t.Fatalf("expected route cache to serve 48 burst chunks with only 1 ensure call, got %d", got)
+	}
+
+	// Reset immediately evicts cached route so the next request re-queries agent.
+	rec = httptest.NewRecorder()
+	resetReq := httptest.NewRequest(http.MethodPost, "https://academy.example.org/_academy/api/session/reset", nil)
+	resetReq.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
+	resetReq.Header.Set("X-Authentik-Username", "burst-user")
+	resetReq.Header.Set("X-Requested-With", "XMLHttpRequest")
+	resetReq.Header.Set("Origin", "https://academy.example.org")
+	proxy.ServeHTTP(rec, resetReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on reset, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodGet, "https://academy.example.org/", nil)
+	req2.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
+	req2.Header.Set("X-Authentik-Username", "burst-user")
+	proxy.ServeHTTP(rec, req2)
+	if got := agent.countVerb("ensure"); got != 2 {
+		t.Fatalf("expected cache eviction after reset to trigger fresh ensure, got %d", got)
+	}
+
+	// Advancing past RouteCacheTTL refreshes via agent again.
+	nowMu.Lock()
+	now = now.Add(11 * time.Second)
+	nowMu.Unlock()
+	rec = httptest.NewRecorder()
+	req3 := httptest.NewRequest(http.MethodGet, "https://academy.example.org/", nil)
+	req3.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
+	req3.Header.Set("X-Authentik-Username", "burst-user")
+	proxy.ServeHTTP(rec, req3)
+	if got := agent.countVerb("ensure"); got != 3 {
+		t.Fatalf("expected route cache expiry after 11s to trigger fresh ensure, got %d", got)
+	}
+}
+
+func TestLoginFormTraineeIDPatternEscapesHyphenForUnicodeSetsMode(t *testing.T) {
+	proxy, err := NewAcademyProxy(Config{
+		AuthMode:   "standalone",
+		AccessCode: []byte("Academy-2026-Class!"),
+		CookieKey:  testCookieKey(),
+		TrustHTTPS: true,
+	}, &fakeAgent{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "https://academy.local/_academy/login", nil)
+	proxy.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, `pattern="[A-Za-z0-9._-]{2,32}"`) {
+		t.Fatal("login pattern must escape hyphen for Chromium /v Unicode sets regex compilation")
+	}
+	if !strings.Contains(body, `pattern="[A-Za-z0-9._\-]{2,32}"`) {
+		t.Fatal("expected escaped trainee_id pattern attribute in login page")
+	}
+}
+
 func mustAtoi(t *testing.T, s string) int {
 	t.Helper()
 	var n int

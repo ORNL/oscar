@@ -315,10 +315,19 @@ class AcademyManager:
     def __init__(self, cfg: AgentConfig) -> None:
         self.cfg = cfg
         self.lock = threading.Lock()
+        self._user_locks: dict[str, threading.Lock] = {}
         self.sessions: dict[str, SessionRecord] = {}
         self._gen_counter = 0
         self._stop_event = threading.Event()
         self._reaper_thread: Optional[threading.Thread] = None
+
+    def _get_user_lock(self, user_hash: str) -> threading.Lock:
+        with self.lock:
+            lk = self._user_locks.get(user_hash)
+            if lk is None:
+                lk = threading.Lock()
+                self._user_locks[user_hash] = lk
+            return lk
 
     @staticmethod
     def net_name(h: str) -> str:
@@ -568,15 +577,26 @@ class AcademyManager:
         worker.start()
         return resp
 
-    def op_stop(self, user_hash: str) -> dict[str, Any]:
+    def op_stop(self, user_hash: str, *, async_teardown: bool = True) -> dict[str, Any]:
         with self.lock:
             rec = self.sessions.pop(user_hash, None)
             if rec is not None:
                 rec.status = "stopping"
                 rec.phase = "stopping"
+                stopped_gen = rec.generation
+            else:
+                stopped_gen = self._gen_counter
             active = len(self.sessions)
-        self._teardown_session_resources(user_hash)
         self.persist_sessions_snapshot()
+        if async_teardown:
+            worker = threading.Thread(
+                target=self._teardown_session_resources_serialized,
+                args=(user_hash, stopped_gen, 0.25),
+                daemon=True,
+            )
+            worker.start()
+        else:
+            self._teardown_session_resources_serialized(user_hash, stopped_gen, 0.0)
         return {
             "ok": True,
             "status": "stopped",
@@ -587,8 +607,81 @@ class AcademyManager:
         }
 
     def op_reset(self, user_hash: str, username: str, groups: str, auth_mode: str) -> dict[str, Any]:
-        self.op_stop(user_hash)
-        return self.op_ensure(user_hash, username, groups, auth_mode)
+        now = time.time()
+        with self.lock:
+            existing = self.sessions.pop(user_hash, None)
+            if existing is not None:
+                existing.status = "stopping"
+                existing.phase = "stopping"
+            else:
+                if len(self.sessions) >= self.cfg.max_sessions:
+                    return {
+                        "ok": False,
+                        "status": "capacity_full",
+                        "phase": "capacity_full",
+                        "userHash": user_hash,
+                        "activeSessions": len(self.sessions),
+                        "maxSessions": self.cfg.max_sessions,
+                        "retryAfterSeconds": 10,
+                        "error": f"Academy pool at capacity ({len(self.sessions)}/{self.cfg.max_sessions})",
+                    }
+                eff_mib, mem_mib, arc_mib = effective_available_ram_mib(
+                    self.cfg.meminfo_file, self.cfg.zfs_arcstats_file
+                )
+                required_mib = self.cfg.reserve_ram_mib + self.cfg.per_session_ram_mib
+                if not self.cfg.allow_low_memory and eff_mib < required_mib:
+                    return {
+                        "ok": False,
+                        "status": "capacity_full",
+                        "phase": "insufficient_memory",
+                        "userHash": user_hash,
+                        "activeSessions": len(self.sessions),
+                        "maxSessions": self.cfg.max_sessions,
+                        "retryAfterSeconds": 15,
+                        "error": (
+                            f"Insufficient host RAM ({eff_mib} MiB effective available: "
+                            f"{mem_mib} MiB MemAvailable + {arc_mib} MiB reclaimable OpenZFS ARC; "
+                            f">= {required_mib} MiB required)"
+                        ),
+                    }
+
+            self._gen_counter += 1
+            spawn_rec = SessionRecord(
+                user_hash=user_hash,
+                username=username,
+                groups=groups,
+                auth_mode=auth_mode,
+                generation=self._gen_counter,
+                status="starting",
+                phase="queued",
+                started_at=now,
+                last_touch=now,
+                tunnel_secret=secrets.token_hex(32),
+            )
+            self.sessions[user_hash] = spawn_rec
+            resp = self._format_response_unlocked(spawn_rec, len(self.sessions), include_secret=True)
+
+        self.persist_sessions_snapshot()
+        worker = threading.Thread(
+            target=self._provision_session,
+            args=(spawn_rec.user_hash, spawn_rec.generation, 0.25),
+            daemon=True,
+        )
+        worker.start()
+        return resp
+
+    def _teardown_session_resources_serialized(
+        self, user_hash: str, expected_gen: Optional[int] = None, delay_seconds: float = 0.0
+    ) -> None:
+        if delay_seconds > 0:
+            time.sleep(delay_seconds)
+        with self._get_user_lock(user_hash):
+            if expected_gen is not None:
+                with self.lock:
+                    cur = self.sessions.get(user_hash)
+                    if cur is not None and cur.generation > expected_gen:
+                        return
+            self._teardown_session_resources(user_hash)
 
     def _is_current(self, user_hash: str, generation: int) -> bool:
         with self.lock:
@@ -661,7 +754,13 @@ class AcademyManager:
         )
         return secrets_dir
 
-    def _provision_session(self, user_hash: str, generation: int) -> None:
+    def _provision_session(self, user_hash: str, generation: int, delay_seconds: float = 0.0) -> None:
+        if delay_seconds > 0:
+            time.sleep(delay_seconds)
+        with self._get_user_lock(user_hash):
+            self._provision_session_locked(user_hash, generation)
+
+    def _provision_session_locked(self, user_hash: str, generation: int) -> None:
         net = self.net_name(user_hash)
         s_vol = self.state_vol(user_hash)
         p_vol = self.pg_vol(user_hash)
@@ -679,6 +778,7 @@ class AcademyManager:
                 rec = self.sessions.get(user_hash)
                 if rec is None or rec.generation != generation:
                     return
+                owner_username = rec.username
                 tunnel_secret = rec.tunnel_secret
                 started_epoch = int(rec.started_at)
 
@@ -825,6 +925,7 @@ class AcademyManager:
                 return
 
             ttl_min = max(15, self.cfg.max_ttl_seconds // 60)
+            idle_ttl_min = max(5, self.cfg.idle_ttl_seconds // 60)
             oscar_cmd = [
                 "run",
                 "-d",
@@ -866,6 +967,12 @@ class AcademyManager:
                 "OSCAR_SANDBOX_MODE=true",
                 "-e",
                 "OSCAR_ACADEMY_MODE=true",
+                "-e",
+                f"OSCAR_ACADEMY_OWNER={owner_username}",
+                "-e",
+                f"OSCAR_ACADEMY_IDLE_TTL_MINUTES={idle_ttl_min}",
+                "-e",
+                "OSCAR_ACADEMY_CONTROL_BASE=/_academy/api/session",
                 "-e",
                 f"OSCAR_ACADEMY_TRAINEE_ROLE={self.cfg.trainee_role}",
                 "-e",
@@ -1049,7 +1156,7 @@ class AcademyManager:
         reaped: list[str] = []
         for h, reason in expired:
             LOG.info("Reaping session %s (%s)", h, reason)
-            self.op_stop(h)
+            self.op_stop(h, async_teardown=False)
             reaped.append(h)
         return reaped
 
@@ -1095,6 +1202,7 @@ class _UnixRPCHandler(socketserver.StreamRequestHandler):
 class AcademyUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 256
 
     def __init__(self, socket_path: str, manager: AcademyManager) -> None:
         self.manager = manager

@@ -424,6 +424,9 @@ for must in (
     ":/run/secrets/academy_tunnel_secret:ro",
     "OSCAR_SANDBOX_MODE=true",
     "OSCAR_ACADEMY_MODE=true",
+    "OSCAR_ACADEMY_OWNER=alice",
+    "OSCAR_ACADEMY_IDLE_TTL_MINUTES=",
+    "OSCAR_ACADEMY_CONTROL_BASE=/_academy/api/session",
     "/tmp:rw,noexec,nosuid,nodev",
     "/run/oscar-native:rw,exec,nosuid,nodev,size=256m,mode=0700,uid=10001,gid=10001",
     "/var/lib/oscar/archive:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=10001,gid=10001",
@@ -450,6 +453,13 @@ while time.time() < deadline:
         break
     time.sleep(0.05)
 
+# 3d-burst. Concurrent 40-connection Unix socket burst succeeds with zero EAGAIN drops
+import concurrent.futures
+with concurrent.futures.ThreadPoolExecutor(max_workers=40) as pool:
+    futs = [pool.submit(rpc, {"verb": "status", "userHash": "aaaa11112222"}) for _ in range(40)]
+    results = [f.result(timeout=10.0) for f in futs]
+assert all(r.get("status") == "ready" for r in results), f"Concurrent Unix socket burst failed: {results[:5]}"
+
 # 3e. Reset tears down and recreates with a brand-new tunnel secret
 reset_res = rpc({"verb": "reset", "userHash": "aaaa11112222", "username": "alice", "authMode": "hub"})
 assert reset_res["ok"] is True and reset_res["tunnelSecret"] != secret1, "Reset must rotate per-session tunnelSecret"
@@ -459,9 +469,22 @@ while time.time() < deadline:
         break
     time.sleep(0.05)
 
-# 3f. Stop tears down with zero residue (disconnect proxy, rm containers/network/volumes, shred secrets)
+# 3f. Stop returns immediately and tears down asynchronously with zero residue
 stop_res = rpc({"verb": "stop", "userHash": "bbbb33334444"})
 assert stop_res["ok"] is True and stop_res["status"] == "stopped"
+deadline = time.time() + 5.0
+while time.time() < deadline:
+    still_present = (
+        (pathlib.Path(docker_state) / "containers" / "oscar-academy-oscar-bbbb33334444").exists()
+        or (pathlib.Path(docker_state) / "containers" / "oscar-academy-pg-bbbb33334444").exists()
+        or (pathlib.Path(docker_state) / "networks" / "oscar_academy_s_bbbb33334444").exists()
+        or (pathlib.Path(docker_state) / "volumes" / "oscar_academy_state_bbbb33334444").exists()
+        or (pathlib.Path(docker_state) / "volumes" / "oscar_academy_pg_bbbb33334444").exists()
+        or (pathlib.Path(runtime_dir) / "sessions" / "bbbb33334444").exists()
+    )
+    if not still_present:
+        break
+    time.sleep(0.05)
 assert not (pathlib.Path(docker_state) / "containers" / "oscar-academy-oscar-bbbb33334444").exists()
 assert not (pathlib.Path(docker_state) / "containers" / "oscar-academy-pg-bbbb33334444").exists()
 assert not (pathlib.Path(docker_state) / "networks" / "oscar_academy_s_bbbb33334444").exists()
