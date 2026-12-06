@@ -347,7 +347,7 @@ jobs:
           echo "Built ${zip_name} (SHA-256 ${zip_sha}) — ${resolved}"
 
       - name: Upload branch release ZIP for staging runner
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: oscar-branch-candidate-${{ github.run_id }}
           path: build/distributions/oscar-*.zip
@@ -493,7 +493,7 @@ jobs:
 
       - name: Upload redacted certification report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: oscar-50-lane-staging-report-${{ inputs.suite }}-${{ github.run_number }}
           path: ${{ runner.temp }}/staging-report
