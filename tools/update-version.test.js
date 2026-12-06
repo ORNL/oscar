@@ -9,40 +9,90 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-test('updates canonical release metadata without rewriting historical guide boundaries', () => {
+function createFixture() {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oscar-version-update-'));
     const write = (relativePath, contents) => {
         const absolutePath = path.join(root, relativePath);
         fs.mkdirSync(path.dirname(absolutePath), {recursive: true});
         fs.writeFileSync(absolutePath, contents, 'utf8');
     };
+    fs.mkdirSync(path.join(root, 'tools'), {recursive: true});
+    fs.copyFileSync(path.join(__dirname, 'update-version.js'), path.join(root, 'tools/update-version.js'));
+    write('build.gradle', 'allprojects {\n    version = "4.3.0"\n}\n');
+    write('dist/config/standard/config.json', '{\n  "deploymentName": "OSCAR 4.3.0"\n}\n');
+    write('dist/release/.env.example', 'OSCAR_VERSION=4.3.0\n');
+    write('.github/workflows/release.yml', "env:\n  RELEASE_VERSION: '4.3.0'\n");
+    write('changelog.md', '# Change log\n## 4.3.0 2026-12-06\n## 4.2.0 2026-12-05\n');
+    write('web/oscar-viewer/changelog.md', '# Viewer change log\n## 4.3.0\n## 4.2.0\n');
+    write('README.md', 'OSCAR 4.3.0 storage-profile deployment is intentionally blocked on macOS.\nThe storage migration boundary remains pre-3.11.0.\n');
+    write('dist/release/DEPLOYMENT.md', 'The 4.3.0 storage profile fails closed on macOS.\nTo test OSCAR 4.3.0 from a connected release artifact.\n');
+    write('docs/OSCAR_ACADEMY_GUIDE.md', '# OSCAR 4.3.0 Multi-Tenant Academy Remote Onboarding Guide\nBuilt on the OSCAR 4.0.0 baseline.\n');
+    return { root, write };
+}
 
+test('updates canonical release metadata without rewriting historical guide boundaries', () => {
+    const { root } = createFixture();
     try {
-        fs.mkdirSync(path.join(root, 'tools'), {recursive: true});
-        fs.copyFileSync(path.join(__dirname, 'update-version.js'), path.join(root, 'tools/update-version.js'));
-        write('build.gradle', 'allprojects {\n    version = "3.11.0"\n}\n');
-        write('dist/config/standard/config.json', '{\n  "deploymentName": "OSCAR 3.11.0"\n}\n');
-        write('dist/release/.env.example', 'OSCAR_VERSION=3.11.0\n');
-        write('.github/workflows/release.yml', "env:\n  RELEASE_VERSION: '3.11.0'\n");
-        write('changelog.md', '# Change log\n## 3.11.0 2026-10-17\n## 3.9.1 2026-10-16\n');
-        write('web/oscar-viewer/changelog.md', '# Viewer change log\n## 3.11.0\n## 3.9.1\n');
-        write('README.md', 'The storage migration boundary remains pre-3.11.0.\n');
+        execFileSync(process.execPath, [path.join(root, 'tools/update-version.js'), '4.3.1']);
 
-        execFileSync(process.execPath, [path.join(root, 'tools/update-version.js'), '3.9.3']);
-
-        assert.match(fs.readFileSync(path.join(root, 'build.gradle'), 'utf8'), /version = "3\.9\.3"/);
-        assert.match(fs.readFileSync(path.join(root, 'dist/config/standard/config.json'), 'utf8'), /OSCAR 3\.9\.3/);
-        assert.equal(fs.readFileSync(path.join(root, 'dist/release/.env.example'), 'utf8'), 'OSCAR_VERSION=3.9.3\n');
-        assert.match(fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8'), /RELEASE_VERSION: '3\.9\.3'/);
+        assert.match(fs.readFileSync(path.join(root, 'build.gradle'), 'utf8'), /version = "4\.3\.1"/);
+        assert.match(fs.readFileSync(path.join(root, 'dist/config/standard/config.json'), 'utf8'), /OSCAR 4\.3\.1/);
+        assert.equal(fs.readFileSync(path.join(root, 'dist/release/.env.example'), 'utf8'), 'OSCAR_VERSION=4.3.1\n');
+        assert.match(fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8'), /RELEASE_VERSION: '4\.3\.1'/);
         assert.equal(
             fs.readFileSync(path.join(root, 'changelog.md'), 'utf8'),
-            '# Change log\n## 3.11.0 2026-10-17\n## 3.9.1 2026-10-16\n',
+            '# Change log\n## 4.3.0 2026-12-06\n## 4.2.0 2026-12-05\n',
         );
         assert.equal(
             fs.readFileSync(path.join(root, 'web/oscar-viewer/changelog.md'), 'utf8'),
-            '# Viewer change log\n## 3.11.0\n## 3.9.1\n',
+            '# Viewer change log\n## 4.3.0\n## 4.2.0\n',
         );
-        assert.equal(fs.readFileSync(path.join(root, 'README.md'), 'utf8'), 'The storage migration boundary remains pre-3.11.0.\n');
+        assert.equal(
+            fs.readFileSync(path.join(root, 'README.md'), 'utf8'),
+            'OSCAR 4.3.0 storage-profile deployment is intentionally blocked on macOS.\nThe storage migration boundary remains pre-3.11.0.\n',
+        );
+    } finally {
+        fs.rmSync(root, {recursive: true, force: true});
+    }
+});
+
+test('--dry-run reports planned updates without modifying any files', () => {
+    const { root } = createFixture();
+    try {
+        const output = execFileSync(
+            process.execPath,
+            [path.join(root, 'tools/update-version.js'), '4.3.1', '--include-docs', '--dry-run'],
+            { encoding: 'utf8' },
+        );
+        assert.match(output, /\[dry-run\] Would update OSCAR from 4\.3\.0 to 4\.3\.1:/);
+        assert.match(output, /docs\/OSCAR_ACADEMY_GUIDE\.md/);
+        assert.match(fs.readFileSync(path.join(root, 'build.gradle'), 'utf8'), /version = "4\.3\.0"/);
+        assert.match(fs.readFileSync(path.join(root, 'docs/OSCAR_ACADEMY_GUIDE.md'), 'utf8'), /# OSCAR 4\.3\.0/);
+    } finally {
+        fs.rmSync(root, {recursive: true, force: true});
+    }
+});
+
+test('--include-docs updates current release doc labels including OSCAR_ACADEMY_GUIDE while preserving historical versions', () => {
+    const { root } = createFixture();
+    try {
+        execFileSync(
+            process.execPath,
+            [path.join(root, 'tools/update-version.js'), '4.3.1', '--include-docs'],
+        );
+
+        assert.equal(
+            fs.readFileSync(path.join(root, 'README.md'), 'utf8'),
+            'OSCAR 4.3.1 storage-profile deployment is intentionally blocked on macOS.\nThe storage migration boundary remains pre-3.11.0.\n',
+        );
+        assert.equal(
+            fs.readFileSync(path.join(root, 'dist/release/DEPLOYMENT.md'), 'utf8'),
+            'The 4.3.1 storage profile fails closed on macOS.\nTo test OSCAR 4.3.1 from a connected release artifact.\n',
+        );
+        assert.equal(
+            fs.readFileSync(path.join(root, 'docs/OSCAR_ACADEMY_GUIDE.md'), 'utf8'),
+            '# OSCAR 4.3.1 Multi-Tenant Academy Remote Onboarding Guide\nBuilt on the OSCAR 4.0.0 baseline.\n',
+        );
     } finally {
         fs.rmSync(root, {recursive: true, force: true});
     }

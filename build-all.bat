@@ -12,6 +12,7 @@ where npm.cmd >nul 2>&1 || (
 )
 
 node tools\validate-release-metadata.js || exit /b 1
+node tools\validate-architecture-invariants.js || exit /b 1
 node --test tools\update-version.test.js tools\collect-release-contributors.test.js tools\build-all-parity.test.js || exit /b 1
 
 pushd "web\oscar-viewer" || exit /b 1

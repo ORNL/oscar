@@ -9,6 +9,8 @@ Workspace skills for AI agents are also checked into [`.agents/skills/`](.agents
 - [`.agents/skills/oscar-v312-feature-blueprints/SKILL.md`](.agents/skills/oscar-v312-feature-blueprints/SKILL.md) — File-by-file implementation blueprints for `v3.12.0` (`MobileDetectorSystem` and Opt-In Custom Widget Dashboards).
 
 Companion developer playbooks in `docs/`:
+- [`docs/MAINTAINER_HANDOVER.md`](docs/MAINTAINER_HANDOVER.md) — Day-1 lead maintainer runbook: 9-repo governance & `@ORNL/oscar-maintainers` `CODEOWNERS` transition, release cutting & Ed25519 2-release bridge key rotation, rebuilding the 50-lane staging runner & 10-year torture fixture, vendoring `ORNL/osh-js`, and annual LTS maintenance calendar.
+- [`docs/STORAGE_INTERNALS.md`](docs/STORAGE_INTERNALS.md) — 15-minute code map of `ArchiveCatalog`, `OscarTieredObsStore`, `ParquetArchiveReader`, and `JsonCqlEvaluator` (end-to-end Mermaid call flow, method index, lock/concurrency/sparse-telemetry invariants, and exact integration test commands).
 - [`docs/CUSTOM_WIDGET_DASHBOARDS_GUIDE.md`](docs/CUSTOM_WIDGET_DASHBOARDS_GUIDE.md) — Full 17-widget operator catalog plus the 10-step developer & AI-agent checklist for authoring, validating, localizing, and testing new custom dashboard widgets.
 - [`docs/PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md`](docs/PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md) & [`SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md`](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md) (`ORNL/osh-oakridge-modules`) — Cross-repo specification, Layer 1 `SubsystemAssessmentRule` & Layer 2 `EquipmentDiagnosticAdvisor` SPIs, driver telemetry contracts, bounded newest-first backfill worker, and read-only host-health contract.
 - [`docs/REGRESSION_AND_RELEASE_CERTIFICATION.md`](docs/REGRESSION_AND_RELEASE_CERTIFICATION.md) — Local & manual `workflow_dispatch` 50-lane staging certification runbook (Section 5) and the multi-repo checklist for adding new datastreams or Java `*Config` fields safely (Section 6).
@@ -46,7 +48,8 @@ Companion developer playbooks in `docs/`:
   - [Milestone `#5` — Incorporated in `v3.12.0`: Multi-Year Cold Parquet CQL Count & Query Scale](https://github.com/ORNL/oscar/milestone/5) ([`#84`](https://github.com/ORNL/oscar/issues/84), [`ORNL/osh-addons#21`](https://github.com/ORNL/osh-addons/issues/21), [`ORNL/osh-oakridge-modules#63`](https://github.com/ORNL/osh-oakridge-modules/issues/63))
   - [Milestone `#11` — Incorporated in `v4.1.0`: Predictive Subsystem Health & 4-Tab `/health`](https://github.com/ORNL/oscar/milestone/11) ([`#146`](https://github.com/ORNL/oscar/issues/146))
   - [Milestone `#12` — Incorporated in `v4.2.0`: Operational Analytics, Operator Oversight, Post-Repair Verification, Fleet Benchmarking & Zero-SSH Admin GUI](https://github.com/ORNL/oscar/milestone/12) ([`#159`](https://github.com/ORNL/oscar/issues/159)–[`#162`](https://github.com/ORNL/oscar/issues/162), [`#177`](https://github.com/ORNL/oscar/issues/177), [`#178`](https://github.com/ORNL/oscar/issues/178))
-  - [Milestone `#13` — Incorporated in `v4.3.0`: Multi-Tenant OSCAR Academy, Shared `:8444` Presence, Pagination-Scope & Accessible Overflow Tabs](https://github.com/ORNL/oscar/milestone/13) ([`#187`](https://github.com/ORNL/oscar/issues/187))
+  - [Milestone `#13` — Incorporated in `v4.3.0`: Multi-Tenant OSCAR Academy, Shared `:8444` Presence, Pagination-Scope & Accessible Overflow Tabs](https://github.com/ORNL/oscar/milestone/13) ([`#187`](https://github.com/ORNL/oscar/issues/187), [`#197`](https://github.com/ORNL/oscar/pull/197))
+  - [Milestone `#14` — Planned (`v4.3.1`): Long-Term Institutional Maintainability, Mechanical CI Guards, Safe Decomposition & Pluggable i18n/RTL](https://github.com/ORNL/oscar/milestone/14) ([`#191`](https://github.com/ORNL/oscar/issues/191)–[`#196`](https://github.com/ORNL/oscar/issues/196), [`#198`](https://github.com/ORNL/oscar/issues/198))
 - **GitHub Projects v2 Kanban Sync Tool:** [`tools/sync-project-board.mjs`](tools/sync-project-board.mjs) (`node tools/sync-project-board.mjs`)
 
 ### 2.2 Branch-Maintainer (`Write`) Workflow & Admin-Gated Releases
@@ -109,13 +112,14 @@ OSCAR is certified for **continuous 24/7 multi-year operation at 50-lane scale**
 ## 4. Quick Local Verification Commands
 
 ```bash
-# 1. Validate release & localized operator manual metadata
+# 1. Validate release metadata, localized operator manuals & architectural invariants
 node tools/validate-release-metadata.js
+node tools/validate-architecture-invariants.js
 
 # 2. Run Multi-Tenant Academy proxy + host-agent unit & SO_PEERCRED tests
 ./tools/test-academy.sh
 
-# 2. Run self-contained Java module & security unit tests
+# 3. Run self-contained Java module & security unit tests
 ./gradlew --no-parallel \
   :sensorhub-service-oscar:test \
   :sensorhub-webui-oscar:test \
@@ -129,6 +133,6 @@ node tools/validate-release-metadata.js
   :sensorhub-driver-kromek-d5:test \
   :sensorhub-driver-rapiscan:test
 
-# 3. Validate OSCAR Viewer locales, TypeScript, production bundle, and Cypress component suite
+# 4. Validate OSCAR Viewer locales, TypeScript, production bundle, and Cypress component suite
 (cd web/oscar-viewer && npm run validate:locales && npm run lint && npm run build && npm run test:component)
 ```

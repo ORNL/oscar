@@ -1,0 +1,47 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "docker"
+    directory: "/dist/release/docker/oscar"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    ignore:
+      # Keep MediaMTX pinned to 1.12.2: newer gortsplib releases trigger TCP interleaved
+      # RTP sequence/FU-A corruption with physical Reolink RTSP cameras.
+      - dependency-name: "bluenviron/mediamtx"
+
+  - package-ecosystem: "docker"
+    directory: "/dist/release/postgis"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "docker"
+    directory: "/dist/release/docker/academy-proxy"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "docker"
+    directory: "/dist/release/docker/rpm-proxy"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "docker"
+    directory: "/dist/release/docker/tunnel"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: "gomod"
+    directory: "/dist/release/docker/academy-proxy"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5

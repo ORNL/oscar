@@ -78,6 +78,24 @@ jobs:
           cache: npm
           cache-dependency-path: web/oscar-viewer/package-lock.json
 
+      - name: Verify release metadata, architectural invariants, and shell script syntax
+        run: |
+          node tools/validate-release-metadata.js
+          node tools/validate-architecture-invariants.js
+          shellcheck -S error \
+            dist/release/oscar.sh \
+            dist/release/oscar-academy.sh \
+            dist/release/oscar-host-admin.sh \
+            dist/release/oscar-host-health.sh \
+            dist/release/oscar-setup.sh \
+            dist/release/oscar-sandbox.sh \
+            dist/release/oscar-update.sh \
+            dist/release/oscar-ups.sh \
+            dist/release/oscar-rpm-proxy.sh \
+            dist/release/oscar-remote-access.sh \
+            dist/release/validate-storage-archive.sh \
+            dist/release/verify-bundle.sh
+
       - name: Prove adopted Compose volumes are preserved
         run: ./tools/test-compose-volume-preservation.sh
 
