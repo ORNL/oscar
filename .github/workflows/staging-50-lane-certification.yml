@@ -290,7 +290,7 @@ jobs:
           checkout_ornl_submodule_branch "include/osh-addons" "osh-addons" "$INPUT_ADDONS_BRANCH"
 
       - name: Set up JDK
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           java-version: ${{ env.JAVA_VERSION }}
           distribution: zulu
