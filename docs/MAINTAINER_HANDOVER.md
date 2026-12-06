@@ -236,7 +236,7 @@ All 10-year scale certification relies on the reproducible Btrfs loop-image gene
 
 ## 4. Updating, Testing & Vendoring `ORNL/osh-js`
 
-`ORNL/oscar-viewer` consumes ORNL's Connected Systems fork [`ORNL/osh-js`](https://github.com/ORNL/osh-js) (default branch: `add-consys`) as an immutable GitHub commit tarball in [`../web/oscar-viewer/package.json`](../web/oscar-viewer/package.json):
+`ORNL/oscar-viewer` consumes ORNL's Connected Systems fork [`ORNL/osh-js`](https://github.com/ORNL/osh-js) (default branch: `add-consys`) as an immutable GitHub commit tarball in [`ORNL/oscar-viewer/package.json`](https://github.com/ORNL/oscar-viewer/blob/main/package.json):
 
 ```json
 "osh-js": "https://codeload.github.com/ORNL/osh-js/tar.gz/<40-char-commit-sha>"
