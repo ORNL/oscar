@@ -40,10 +40,13 @@ const (
 	defaultCookieTTLSeconds  = 28800
 	defaultLoginRatePerMin   = 5
 	defaultTouchDebounce     = 30 * time.Second
+	defaultRouteCacheTTL     = 10 * time.Second
 	maxAgentResponseBytes    = 65536
 	minAccessCodeLen         = 12
 	minSharedSecretLen       = 16
 	minCookieKeyLen          = 32
+	// Matches dist/release/docker/gateway/default.conf for OSCAR Viewer routes.
+	oscarViewerCSP = "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: http: wss: ws: blob: data:; media-src 'self' blob: data: https:; worker-src 'self' blob:; child-src 'self' blob:; frame-src 'self' blob:; frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
 )
 
 var traineeIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{2,32}$`)
@@ -67,6 +70,7 @@ type Config struct {
 	CookieTTL          time.Duration
 	LoginRateLimit     int
 	TouchDebounce      time.Duration
+	RouteCacheTTL      time.Duration
 	AgentTimeout       time.Duration
 	Now                func() time.Time
 }
@@ -150,9 +154,27 @@ func (c *UnixAgentClient) Call(ctx context.Context, req AgentRequest) (AgentResp
 		timeout = 15 * time.Second
 	}
 	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "unix", c.SocketPath)
-	if err != nil {
-		return AgentResponse{}, fmt.Errorf("connect academy host agent: %w", err)
+	var (
+		conn net.Conn
+		err  error
+	)
+	retryBackoffs := []time.Duration{15 * time.Millisecond, 40 * time.Millisecond, 90 * time.Millisecond}
+	for attempt := 0; ; attempt++ {
+		conn, err = dialer.DialContext(ctx, "unix", c.SocketPath)
+		if err == nil {
+			break
+		}
+		transient := errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EINTR)
+		if !transient || attempt >= len(retryBackoffs) {
+			return AgentResponse{}, fmt.Errorf("connect academy host agent: %w", err)
+		}
+		timer := time.NewTimer(retryBackoffs[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return AgentResponse{}, fmt.Errorf("connect academy host agent: %w", ctx.Err())
+		case <-timer.C:
+		}
 	}
 	defer conn.Close()
 
@@ -306,14 +328,23 @@ func verifySessionCookie(key []byte, value string, now time.Time) (cookiePayload
 	return payload, nil
 }
 
+type cachedRoute struct {
+	upstreamHost string
+	upstreamPort int
+	tunnelSecret string
+	expiresAt    time.Time
+}
+
 type AcademyProxy struct {
 	cfg       Config
 	agent     AgentClient
 	limiter   *RateLimiter
 	transport http.RoundTripper
 
-	touchMu   sync.Mutex
-	lastTouch map[string]time.Time
+	touchMu    sync.Mutex
+	lastTouch  map[string]time.Time
+	routeMu    sync.RWMutex
+	routeCache map[string]cachedRoute
 }
 
 func NewAcademyProxy(cfg Config, agent AgentClient) (*AcademyProxy, error) {
@@ -325,6 +356,9 @@ func NewAcademyProxy(cfg Config, agent AgentClient) (*AcademyProxy, error) {
 	}
 	if cfg.TouchDebounce <= 0 {
 		cfg.TouchDebounce = defaultTouchDebounce
+	}
+	if cfg.RouteCacheTTL == 0 {
+		cfg.RouteCacheTTL = defaultRouteCacheTTL
 	}
 	if cfg.AgentTimeout <= 0 {
 		cfg.AgentTimeout = 15 * time.Second
@@ -372,11 +406,12 @@ func NewAcademyProxy(cfg Config, agent AgentClient) (*AcademyProxy, error) {
 	}
 
 	return &AcademyProxy{
-		cfg:       cfg,
-		agent:     agent,
-		limiter:   NewRateLimiter(cfg.LoginRateLimit, cfg.Now),
-		transport: transport,
-		lastTouch: make(map[string]time.Time),
+		cfg:        cfg,
+		agent:      agent,
+		limiter:    NewRateLimiter(cfg.LoginRateLimit, cfg.Now),
+		transport:  transport,
+		lastTouch:  make(map[string]time.Time),
+		routeCache: make(map[string]cachedRoute),
 	}, nil
 }
 
@@ -781,6 +816,13 @@ func (p *AcademyProxy) handleStartingPage(w http.ResponseWriter, r *http.Request
 		AuthMode: ident.AuthMode,
 	})
 	if err == nil && resp.Status == "ready" {
+		if resp.UpstreamHost != "" {
+			port := resp.UpstreamPort
+			if port <= 0 {
+				port = 8282
+			}
+			p.setCachedRoute(ident.UserHash, resp.UpstreamHost, port, resp.TunnelSecret)
+		}
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
@@ -860,6 +902,15 @@ func (p *AcademyProxy) handleAPIStatus(w http.ResponseWriter, r *http.Request, i
 		})
 		return
 	}
+	if resp.Status == "ready" && resp.UpstreamHost != "" {
+		port := resp.UpstreamPort
+		if port <= 0 {
+			port = 8282
+		}
+		p.setCachedRoute(ident.UserHash, resp.UpstreamHost, port, resp.TunnelSecret)
+	} else {
+		p.evictCachedRoute(ident.UserHash)
+	}
 	pub := PublicStatusResponse{
 		AcademyMode:       true,
 		AuthMode:          p.cfg.AuthMode,
@@ -901,6 +952,7 @@ func (p *AcademyProxy) handleSessionReset(w http.ResponseWriter, r *http.Request
 		return
 	}
 	p.clearTouch(ident.UserHash)
+	p.evictCachedRoute(ident.UserHash)
 	expireCookie(w, oscarSessionCookieName, p.isHTTPS(r))
 	if resp.Status == "capacity_full" {
 		w.Header().Set("Retry-After", strconv.Itoa(maxInt(resp.RetryAfterSeconds, 5)))
@@ -939,6 +991,7 @@ func (p *AcademyProxy) handleSessionEnd(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	p.clearTouch(ident.UserHash)
+	p.evictCachedRoute(ident.UserHash)
 	expireCookie(w, oscarSessionCookieName, p.isHTTPS(r))
 	expireCookie(w, sessionCookieName, p.isHTTPS(r))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -962,6 +1015,12 @@ func expireCookie(w http.ResponseWriter, name string, secure bool) {
 }
 
 func (p *AcademyProxy) handleProxyRequest(w http.ResponseWriter, r *http.Request, ident Identity) {
+	if cached, ok := p.getCachedRoute(ident.UserHash); ok {
+		p.maybeTouchAsync(ident.UserHash)
+		p.forwardToSession(w, r, ident, cached.upstreamHost, cached.upstreamPort, cached.tunnelSecret)
+		return
+	}
+
 	resp, err := p.agent.Call(r.Context(), AgentRequest{
 		Verb:     "ensure",
 		UserHash: ident.UserHash,
@@ -994,10 +1053,12 @@ func (p *AcademyProxy) handleProxyRequest(w http.ResponseWriter, r *http.Request
 		if port <= 0 {
 			port = 8282
 		}
+		p.setCachedRoute(ident.UserHash, resp.UpstreamHost, port, resp.TunnelSecret)
 		p.maybeTouchAsync(ident.UserHash)
 		p.forwardToSession(w, r, ident, resp.UpstreamHost, port, resp.TunnelSecret)
 
 	case "starting":
+		p.evictCachedRoute(ident.UserHash)
 		retryAfter := maxInt(resp.RetryAfterSeconds, 2)
 		if wantsHTML(r) {
 			w.Header().Set("Cache-Control", "no-store")
@@ -1071,6 +1132,41 @@ func (p *AcademyProxy) clearTouch(userHash string) {
 	p.touchMu.Unlock()
 }
 
+func (p *AcademyProxy) getCachedRoute(userHash string) (cachedRoute, bool) {
+	if p.cfg.RouteCacheTTL <= 0 {
+		return cachedRoute{}, false
+	}
+	now := p.now()
+	p.routeMu.RLock()
+	entry, ok := p.routeCache[userHash]
+	p.routeMu.RUnlock()
+	if !ok || !now.Before(entry.expiresAt) {
+		return cachedRoute{}, false
+	}
+	return entry, true
+}
+
+func (p *AcademyProxy) setCachedRoute(userHash, host string, port int, tunnelSecret string) {
+	if p.cfg.RouteCacheTTL <= 0 || host == "" {
+		return
+	}
+	entry := cachedRoute{
+		upstreamHost: host,
+		upstreamPort: port,
+		tunnelSecret: tunnelSecret,
+		expiresAt:    p.now().Add(p.cfg.RouteCacheTTL),
+	}
+	p.routeMu.Lock()
+	p.routeCache[userHash] = entry
+	p.routeMu.Unlock()
+}
+
+func (p *AcademyProxy) evictCachedRoute(userHash string) {
+	p.routeMu.Lock()
+	delete(p.routeCache, userHash)
+	p.routeMu.Unlock()
+}
+
 func (p *AcademyProxy) forwardToSession(w http.ResponseWriter, r *http.Request, ident Identity, host string, port int, tunnelSecret string) {
 	targetURL := &url.URL{
 		Scheme: "http",
@@ -1120,12 +1216,24 @@ func (p *AcademyProxy) forwardToSession(w http.ResponseWriter, r *http.Request, 
 			if resp.Header.Get("X-Frame-Options") == "" {
 				resp.Header.Set("X-Frame-Options", "SAMEORIGIN")
 			}
+			reqPath := ""
+			if resp.Request != nil && resp.Request.URL != nil {
+				reqPath = resp.Request.URL.Path
+			}
+			if resp.StatusCode == http.StatusOK && strings.HasPrefix(reqPath, "/_next/static/") && resp.Header.Get("Cache-Control") == "" {
+				resp.Header.Set("Cache-Control", "private, max-age=31536000, immutable")
+			}
+			isViewerPath := !strings.HasPrefix(reqPath, "/sensorhub/") && reqPath != "/sensorhub" && !strings.HasPrefix(reqPath, "/login") && reqPath != "/healthz"
+			if isViewerPath && resp.Header.Get("Content-Security-Policy") == "" {
+				resp.Header.Set("Content-Security-Policy", oscarViewerCSP)
+			}
 			return nil
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, err error) {
 			if errors.Is(req.Context().Err(), context.Canceled) {
 				return
 			}
+			p.evictCachedRoute(ident.UserHash)
 			rw.Header().Set("Retry-After", "2")
 			if wantsHTML(req) {
 				http.Redirect(rw, req, "/_academy/starting", http.StatusFound)
