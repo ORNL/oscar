@@ -321,14 +321,42 @@ requireMatch(
     'OSCAR Service documentation version',
 );
 
-const localizedManuals = [
-    'README.md',
-    'README_es.md',
-    'README_fr.md',
-    'README_el.md',
-];
+function loadRequiredPdfManualLocales() {
+    const fallback = ['en', 'es', 'fr', 'el'];
+    const registryPath = path.join(repositoryRoot, 'web/oscar-viewer/src/locales/registry.json');
+    if (!fs.existsSync(registryPath)) {
+        return fallback;
+    }
+    const parsed = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+    const rawEntries = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.locales)
+            ? parsed.locales
+            : [];
+    const strictLocales = rawEntries
+        .filter((entry) => {
+            if (!entry || typeof entry.code !== 'string' || !entry.code.trim()) {
+                return false;
+            }
+            return typeof entry.hasPdfManual === 'boolean'
+                ? entry.hasPdfManual
+                : entry.tier === 'full';
+        })
+        .map((entry) => entry.code.trim().toLowerCase());
+    return strictLocales.length > 0 ? [...new Set(strictLocales)] : fallback;
+}
+
 const manualRoot = 'include/osh-oakridge-modules/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n';
-for (const manual of localizedManuals) {
+const requiredManuals = loadRequiredPdfManualLocales().map((code) => (code === 'en' ? 'README.md' : `README_${code}.md`));
+const requiredManualSet = new Set(requiredManuals);
+const manualRootAbs = path.join(repositoryRoot, manualRoot);
+const additionalManuals = fs.existsSync(manualRootAbs)
+    ? fs.readdirSync(manualRootAbs)
+        .filter((name) => /^README_[a-z0-9-]+\.md$/i.test(name) && !requiredManualSet.has(name))
+        .sort()
+    : [];
+
+for (const manual of [...requiredManuals, ...additionalManuals]) {
     const relativePath = `${manualRoot}/${manual}`;
     requireMatch(
         relativePath,

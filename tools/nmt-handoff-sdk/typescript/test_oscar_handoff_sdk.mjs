@@ -452,6 +452,31 @@ runTest("Service receipt builder, alias normalization, validation, and OSCAR-SR:
     }), /resolutionAction/);
 });
 
+runTest("11-language DTC catalog covers all 20 DIAG-* codes and enums", () => {
+    const catalogPath = path.resolve(__dirname, "..", "schemas", "dtc-catalog-i18n.v1.json");
+    const catalog = JSON.parse(fs.readFileSync(catalogPath, "utf8"));
+    const expectedLanguages = ["en", "es", "fr", "el", "zh", "hi", "ar", "bn", "pt", "ru", "ur"];
+    assert.deepEqual(catalog.languages, expectedLanguages);
+    const dtcEntries = Object.entries(catalog.dtcCodes || {});
+    assert.equal(dtcEntries.length, 20);
+    for (const [code, entry] of dtcEntries) {
+        assert.ok(code.startsWith("DIAG-"), `Unexpected DTC key: ${code}`);
+        for (const lang of expectedLanguages) {
+            assert.ok(entry.title?.[lang]?.trim(), `Missing ${code}.title.${lang}`);
+            assert.ok(entry.summary?.[lang]?.trim(), `Missing ${code}.summary.${lang}`);
+        }
+    }
+    for (const sectionName of ["severities", "indicatorStates", "serviceCategories", "resolutionActions"]) {
+        const section = catalog[sectionName];
+        assert.ok(section && Object.keys(section).length > 0, `Missing catalog section ${sectionName}`);
+        for (const [key, labels] of Object.entries(section)) {
+            for (const lang of expectedLanguages) {
+                assert.ok(labels?.[lang]?.trim(), `Missing ${sectionName}.${key}.${lang}`);
+            }
+        }
+    }
+});
+
 // Optional Golden Vectors verification (populated from Java OSCAR backend tests)
 if (fs.existsSync(VECTORS_DIR)) {
     const files = fs.readdirSync(VECTORS_DIR).sort();

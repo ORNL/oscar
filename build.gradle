@@ -98,6 +98,7 @@ distributions{
                     include 'IDENTITY_AND_FEDERATION_GUIDE.md'
                     include 'STATUS_OF_HEALTH.md'
                     include 'PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md'
+                    include 'ADDING_A_LANGUAGE.md'
                     include 'TRANSLATION_SYSTEM.md'
                     include 'STORAGE_ARCHITECTURE.md'
                     include 'DATA_LIFECYCLE.md'
@@ -152,9 +153,7 @@ distributions{
             into("osh-node-oscar/documentation/operator-manual") {
                 from('include/osh-oakridge-modules/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n') {
                     include 'README.md'
-                    include 'README_es.md'
-                    include 'README_fr.md'
-                    include 'README_el.md'
+                    include 'README_*.md'
                 }
             }
             // Keep operator documentation outside the application build
@@ -176,6 +175,7 @@ distributions{
                     include 'IDENTITY_AND_FEDERATION_GUIDE.md'
                     include 'STATUS_OF_HEALTH.md'
                     include 'PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md'
+                    include 'ADDING_A_LANGUAGE.md'
                     include 'TRANSLATION_SYSTEM.md'
                     include 'STORAGE_ARCHITECTURE.md'
                     include 'DATA_LIFECYCLE.md'
@@ -230,9 +230,7 @@ distributions{
             into("documentation/operator-manual") {
                 from('include/osh-oakridge-modules/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n') {
                     include 'README.md'
-                    include 'README_es.md'
-                    include 'README_fr.md'
-                    include 'README_el.md'
+                    include 'README_*.md'
                 }
                 // The release workflow generates these before build-all.sh.
                 // Local builds without PDF tooling still receive Markdown.

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -1002,6 +1004,228 @@ func TestMaintenanceDrainHTMLAndJSON503(t *testing.T) {
 	proxy.ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"maintenance"`) {
 		t.Fatalf("expected 503 maintenance JSON, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAllElevenLocalesAndRTLDirection(t *testing.T) {
+	expectedLocales := []struct {
+		code string
+		dir  string
+	}{
+		{"en", "ltr"},
+		{"es", "ltr"},
+		{"fr", "ltr"},
+		{"el", "ltr"},
+		{"zh", "ltr"},
+		{"hi", "ltr"},
+		{"ar", "rtl"},
+		{"bn", "ltr"},
+		{"pt", "ltr"},
+		{"ru", "ltr"},
+		{"ur", "rtl"},
+	}
+
+	if len(academyLocales) != len(expectedLocales) {
+		t.Fatalf("expected %d academy locales, got %d", len(expectedLocales), len(academyLocales))
+	}
+	if len(academyLocaleNav) != len(expectedLocales) {
+		t.Fatalf("expected %d academy nav locales, got %d", len(expectedLocales), len(academyLocaleNav))
+	}
+
+	// Verify every field in every localeStrings entry is populated and Dir matches.
+	for _, tc := range expectedLocales {
+		loc, ok := academyLocales[tc.code]
+		if !ok {
+			t.Fatalf("missing locale %q in academyLocales", tc.code)
+		}
+		if loc.LangCode != tc.code {
+			t.Fatalf("locale %q has mismatched LangCode %q", tc.code, loc.LangCode)
+		}
+		if loc.Dir != tc.dir {
+			t.Fatalf("locale %q expected Dir=%q, got %q", tc.code, tc.dir, loc.Dir)
+		}
+		v := reflect.ValueOf(loc)
+		typ := v.Type()
+		for i := 0; i < v.NumField(); i++ {
+			if strings.TrimSpace(v.Field(i).String()) == "" {
+				t.Fatalf("locale %q has empty field %s", tc.code, typ.Field(i).Name)
+			}
+		}
+	}
+
+	standaloneProxy, err := NewAcademyProxy(Config{
+		AuthMode:   "standalone",
+		AccessCode: []byte("Academy-2026-Class!"),
+		CookieKey:  testCookieKey(),
+		TrustHTTPS: true,
+	}, &fakeAgent{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mode := "starting"
+	hubAgent := &fakeAgent{
+		handler: func(req AgentRequest) (AgentResponse, error) {
+			switch mode {
+			case "maintenance":
+				return AgentResponse{
+					OK:                false,
+					Status:            "maintenance",
+					Phase:             "draining",
+					Draining:          true,
+					DrainReason:       "Scheduled maintenance window",
+					RetryAfterSeconds: 30,
+				}, nil
+			case "capacity_full":
+				return AgentResponse{
+					OK:                false,
+					Status:            "capacity_full",
+					ActiveSessions:    4,
+					MaxSessions:       4,
+					RetryAfterSeconds: 10,
+				}, nil
+			case "agent_error":
+				return AgentResponse{}, errors.New("socket unavailable")
+			case "provision_error":
+				return AgentResponse{OK: false, Status: "error", Error: "failed"}, nil
+			default:
+				return AgentResponse{
+					OK:                true,
+					Status:            "starting",
+					Phase:             "starting_oscar",
+					ActiveSessions:    1,
+					MaxSessions:       4,
+					RetryAfterSeconds: 2,
+				}, nil
+			}
+		},
+	}
+	hubProxy, err := NewAcademyProxy(Config{
+		AuthMode:  "hub",
+		HubSecret: []byte("super-secret-hub-key-2026"),
+	}, hubAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addHubAuth := func(req *http.Request) {
+		req.Header.Set("Accept", "text/html")
+		req.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
+		req.Header.Set("X-Authentik-Username", "i18n-trainee")
+	}
+
+	for _, tc := range expectedLocales {
+		loc := academyLocales[tc.code]
+		expectedHTMLTag := `<html lang="` + tc.code + `" dir="` + tc.dir + `">`
+
+		// 1. Standalone sign-in page
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "https://academy.local/_academy/login?lang="+tc.code, nil)
+		standaloneProxy.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("[%s] login expected 200, got %d", tc.code, rec.Code)
+		}
+		if body := rec.Body.String(); !strings.Contains(body, expectedHTMLTag) || !strings.Contains(body, html.EscapeString(loc.LoginHeading)) {
+			t.Fatalf("[%s] login missing %q or heading %q", tc.code, expectedHTMLTag, loc.LoginHeading)
+		}
+
+		// 2. Starting boot splash
+		mode = "starting"
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, "/_academy/starting?lang="+tc.code, nil)
+		addHubAuth(req)
+		hubProxy.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("[%s] starting expected 200, got %d", tc.code, rec.Code)
+		}
+		if body := rec.Body.String(); !strings.Contains(body, expectedHTMLTag) || !strings.Contains(body, html.EscapeString(loc.StartingHeading)) {
+			t.Fatalf("[%s] starting missing %q or heading %q", tc.code, expectedHTMLTag, loc.StartingHeading)
+		}
+
+		// 3. Session ended page
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, "/_academy/ended?lang="+tc.code, nil)
+		hubProxy.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("[%s] ended expected 200, got %d", tc.code, rec.Code)
+		}
+		if body := rec.Body.String(); !strings.Contains(body, expectedHTMLTag) || !strings.Contains(body, html.EscapeString(loc.EndedHeading)) {
+			t.Fatalf("[%s] ended missing %q or heading %q", tc.code, expectedHTMLTag, loc.EndedHeading)
+		}
+
+		// 4. 503 Maintenance splash
+		mode = "maintenance"
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, "/?lang="+tc.code, nil)
+		addHubAuth(req)
+		hubProxy.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("[%s] maintenance expected 503, got %d", tc.code, rec.Code)
+		}
+		if body := rec.Body.String(); !strings.Contains(body, expectedHTMLTag) || !strings.Contains(body, html.EscapeString(loc.MaintenanceHeading)) {
+			t.Fatalf("[%s] maintenance missing %q or heading %q", tc.code, expectedHTMLTag, loc.MaintenanceHeading)
+		}
+
+		// 5. 503 Capacity full splash
+		mode = "capacity_full"
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, "/?lang="+tc.code, nil)
+		addHubAuth(req)
+		hubProxy.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("[%s] capacity expected 503, got %d", tc.code, rec.Code)
+		}
+		if body := rec.Body.String(); !strings.Contains(body, expectedHTMLTag) || !strings.Contains(body, html.EscapeString(loc.CapacityHeading)) {
+			t.Fatalf("[%s] capacity missing %q or heading %q", tc.code, expectedHTMLTag, loc.CapacityHeading)
+		}
+
+		// 6. 503 Session error splash (agent error + provision error)
+		for _, errMode := range []struct {
+			mode   string
+			detail string
+		}{
+			{"agent_error", loc.AgentUnavailableDetail},
+			{"provision_error", loc.ProvisionErrorDetail},
+		} {
+			mode = errMode.mode
+			rec = httptest.NewRecorder()
+			req = httptest.NewRequest(http.MethodGet, "/?lang="+tc.code, nil)
+			addHubAuth(req)
+			hubProxy.ServeHTTP(rec, req)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("[%s/%s] expected 503, got %d", tc.code, errMode.mode, rec.Code)
+			}
+			body := rec.Body.String()
+			if !strings.Contains(body, expectedHTMLTag) || !strings.Contains(body, html.EscapeString(loc.ErrorHeading)) || !strings.Contains(body, html.EscapeString(errMode.detail)) {
+				t.Fatalf("[%s/%s] session error missing %q, heading, or localized detail", tc.code, errMode.mode, expectedHTMLTag)
+			}
+		}
+	}
+
+	// Verify Accept-Language regional subtags and shared osh-language cookie resolution.
+	for _, tc := range []struct {
+		header string
+		want   string
+		dir    string
+	}{
+		{"zh-CN,zh;q=0.9,en;q=0.8", "zh", "ltr"},
+		{"ar-SA,ar;q=0.9", "ar", "rtl"},
+		{"ur-PK,ur;q=0.9", "ur", "rtl"},
+		{"pt-BR,pt;q=0.9", "pt", "ltr"},
+		{"xx-YY", "en", "ltr"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/_academy/login", nil)
+		req.Header.Set("Accept-Language", tc.header)
+		got := detectLocale(req)
+		if got.LangCode != tc.want || got.Dir != tc.dir {
+			t.Fatalf("Accept-Language %q: expected (%s,%s), got (%s,%s)", tc.header, tc.want, tc.dir, got.LangCode, got.Dir)
+		}
+	}
+
+	cookieReq := httptest.NewRequest(http.MethodGet, "/_academy/login", nil)
+	cookieReq.AddCookie(&http.Cookie{Name: "osh-language", Value: "ur"})
+	if got := detectLocale(cookieReq); got.LangCode != "ur" || got.Dir != "rtl" {
+		t.Fatalf("osh-language=ur cookie: expected (ur,rtl), got (%s,%s)", got.LangCode, got.Dir)
 	}
 }
 

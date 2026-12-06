@@ -153,8 +153,66 @@ function checkZeroDockerSock() {
 }
 
 // =============================================================================
-// Check 2: Cross-Repo 20-Rule 4-Locale Parity (Java <-> Viewer <-> NMT DTC JSON)
+// Check 2: Cross-Repo 20-Rule Registry-Aware Locale Parity (Java <-> Viewer <-> NMT DTC JSON)
 // =============================================================================
+const DEFAULT_LOCALE_CODES = ['en', 'es', 'fr', 'el'];
+
+function loadLocaleRegistry() {
+    const registryPath = path.join(repositoryRoot, 'web/oscar-viewer/src/locales/registry.json');
+    if (!fs.existsSync(registryPath)) {
+        return {
+            fromRegistry: false,
+            allLocales: [...DEFAULT_LOCALE_CODES],
+            nonEnglishLocales: DEFAULT_LOCALE_CODES.filter((c) => c !== 'en'),
+        };
+    }
+
+    let parsed;
+    try {
+        parsed = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+    } catch (err) {
+        fail('rules-i18n', `Failed to parse ${rel(registryPath)}: ${err.message}`);
+        return {
+            fromRegistry: false,
+            allLocales: [...DEFAULT_LOCALE_CODES],
+            nonEnglishLocales: DEFAULT_LOCALE_CODES.filter((c) => c !== 'en'),
+        };
+    }
+
+    const rawEntries = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.locales)
+            ? parsed.locales
+            : [];
+    const seen = new Set();
+    const allLocales = [];
+    for (const entry of rawEntries) {
+        const code = typeof entry?.code === 'string' ? entry.code.trim().toLowerCase() : '';
+        if (!code) {
+            fail('rules-i18n', `${rel(registryPath)} contains an entry with missing/empty "code".`);
+            continue;
+        }
+        if (entry.dir && entry.dir !== 'ltr' && entry.dir !== 'rtl') {
+            fail('rules-i18n', `${rel(registryPath)} locale "${code}" has invalid dir "${entry.dir}" (expected "ltr" or "rtl").`);
+        }
+        if (!seen.has(code)) {
+            seen.add(code);
+            allLocales.push(code);
+        }
+    }
+    if (!seen.has('en')) {
+        fail('rules-i18n', `${rel(registryPath)} must include canonical locale "en".`);
+    }
+    if (allLocales.length < 4) {
+        fail('rules-i18n', `${rel(registryPath)} must declare at least the 4 baseline locales (found ${allLocales.length}).`);
+    }
+    return {
+        fromRegistry: true,
+        allLocales,
+        nonEnglishLocales: allLocales.filter((c) => c !== 'en'),
+    };
+}
+
 function parseJavaBuiltinRules(healthDir) {
     const javaFiles = walkFiles(healthDir).filter((f) => f.endsWith('.java'));
     const ruleConstants = new Map();
@@ -222,24 +280,35 @@ function parseJavaBuiltinRules(healthDir) {
     return { rules, units, dtcCodes };
 }
 
-function loadViewerRuleTranslations() {
+function loadViewerRuleTranslations(registry) {
     const localesDir = path.join(repositoryRoot, 'web/oscar-viewer/src/locales');
-    const nonEnglishLocales = ['es', 'fr', 'el'];
+    const { fromRegistry, allLocales, nonEnglishLocales } = registry;
 
-    // Forward-compatible support for #198 per-locale JSON packs (src/locales/<lang>/rules.json)
-    const jsonPackPaths = nonEnglishLocales.map((loc) => path.join(localesDir, loc, 'rules.json'));
-    if (jsonPackPaths.every((p) => fs.existsSync(p))) {
+    // Registry-driven per-locale JSON packs (src/locales/<lang>/rules.json)
+    const nonEnglishPackPaths = nonEnglishLocales.map((loc) => path.join(localesDir, loc, 'rules.json'));
+    const hasAnyJsonPack = nonEnglishPackPaths.some((p) => fs.existsSync(p))
+        || fs.existsSync(path.join(localesDir, 'en', 'rules.json'));
+
+    if (fromRegistry || hasAnyJsonPack) {
+        const localesToCheck = fs.existsSync(path.join(localesDir, 'en', 'rules.json'))
+            ? allLocales
+            : nonEnglishLocales;
         const byLocale = {};
         const unitsByLocale = {};
-        for (const loc of nonEnglishLocales) {
-            const pack = JSON.parse(fs.readFileSync(path.join(localesDir, loc, 'rules.json'), 'utf8'));
+        for (const loc of localesToCheck) {
+            const packPath = path.join(localesDir, loc, 'rules.json');
+            if (!fs.existsSync(packPath)) {
+                fail('rules-i18n', `Missing Viewer rule translation pack: ${rel(packPath)}`);
+                continue;
+            }
+            const pack = JSON.parse(fs.readFileSync(packPath, 'utf8'));
             byLocale[loc] = pack.rules || pack;
             unitsByLocale[loc] = pack.units || null;
         }
-        return { source: 'json-packs', byLocale, unitsByLocale };
+        return { source: 'json-packs', localesToCheck, byLocale, unitsByLocale };
     }
 
-    // Current inline TypeScript catalog (DiagnosticsRuleTranslations.ts)
+    // Pre-#198 inline TypeScript catalog (DiagnosticsRuleTranslations.ts)
     const tsPath = path.join(repositoryRoot, 'web/oscar-viewer/src/lib/data/oscar/DiagnosticsRuleTranslations.ts');
     if (!fs.existsSync(tsPath)) {
         fail('rules-i18n', `Missing Viewer rule translations file: ${rel(tsPath)}`);
@@ -263,7 +332,7 @@ function loadViewerRuleTranslations() {
         return null;
     }
 
-    return { source: 'ts-inline', tsPath, rulesBody, unitsBody };
+    return { source: 'ts-inline', localesToCheck: nonEnglishLocales, tsPath, rulesBody, unitsBody };
 }
 
 function checkBuiltinRulesAndDtcParity() {
@@ -284,8 +353,9 @@ function checkBuiltinRulesAndDtcParity() {
         fail('rules-i18n', `Expected >= 20 DIAG-* codes in SubsystemHealthModels.java, parsed ${dtcCodes.length}.`);
     }
 
-    const viewerRules = loadViewerRuleTranslations();
-    const nonEnglishLocales = ['es', 'fr', 'el'];
+    const registry = loadLocaleRegistry();
+    const viewerRules = loadViewerRuleTranslations(registry);
+    const { allLocales, nonEnglishLocales } = registry;
     let totalParams = 0;
 
     if (viewerRules && viewerRules.source === 'ts-inline') {
@@ -338,9 +408,11 @@ function checkBuiltinRulesAndDtcParity() {
             }
         }
     } else if (viewerRules && viewerRules.source === 'json-packs') {
+        const packLocales = viewerRules.localesToCheck;
         for (const [ruleId, params] of rules) {
             totalParams += params.length;
-            for (const loc of nonEnglishLocales) {
+            for (const loc of packLocales) {
+                if (!viewerRules.byLocale[loc]) continue;
                 const entry = viewerRules.byLocale[loc]?.[ruleId];
                 if (!entry) {
                     fail('rules-i18n', `src/locales/${loc}/rules.json is missing rule "${ruleId}".`);
@@ -359,23 +431,41 @@ function checkBuiltinRulesAndDtcParity() {
                 }
             }
         }
-        for (const loc of nonEnglishLocales) {
-            if (viewerRules.unitsByLocale[loc]) {
-                for (const unit of units) {
-                    if (!viewerRules.unitsByLocale[loc]?.[unit]?.trim()) {
-                        fail('rules-i18n', `src/locales/${loc}/rules.json is missing unit "${unit}".`);
-                    }
+        for (const loc of packLocales) {
+            if (!viewerRules.byLocale[loc]) continue;
+            if (!viewerRules.unitsByLocale[loc]) {
+                if (loc !== 'en') {
+                    fail('rules-i18n', `src/locales/${loc}/rules.json is missing top-level "units" map.`);
+                }
+                continue;
+            }
+            for (const unit of units) {
+                if (!viewerRules.unitsByLocale[loc]?.[unit]?.trim()) {
+                    fail('rules-i18n', `src/locales/${loc}/rules.json is missing unit "${unit}".`);
                 }
             }
         }
     }
 
-    // Verify NMT DTC 4-locale catalog
+    // Verify NMT DTC catalog across all registered locales plus all catalog-declared languages
     const dtcCatalogPath = path.join(repositoryRoot, 'tools/nmt-handoff-sdk/schemas/dtc-catalog-i18n.v1.json');
+    let dtcLocaleCount = allLocales.length;
     if (!fs.existsSync(dtcCatalogPath)) {
         fail('rules-i18n', `Missing NMT DTC catalog: ${rel(dtcCatalogPath)}`);
     } else {
         const catalog = JSON.parse(fs.readFileSync(dtcCatalogPath, 'utf8'));
+        const declaredLanguages = Array.isArray(catalog.languages)
+            ? catalog.languages.map((c) => String(c).trim().toLowerCase()).filter(Boolean)
+            : [];
+        const dtcLocales = [...new Set([...allLocales, ...declaredLanguages])];
+        dtcLocaleCount = dtcLocales.length;
+
+        for (const loc of allLocales) {
+            if (declaredLanguages.length > 0 && !declaredLanguages.includes(loc)) {
+                fail('rules-i18n', `dtc-catalog-i18n.v1.json "languages" list is missing registered locale "${loc}".`);
+            }
+        }
+
         const catalogRuleIds = new Set();
         for (const dtcCode of dtcCodes) {
             const entry = catalog.dtcCodes?.[dtcCode];
@@ -384,12 +474,26 @@ function checkBuiltinRulesAndDtcParity() {
                 continue;
             }
             if (entry.ruleId) catalogRuleIds.add(entry.ruleId);
-            for (const loc of ['en', 'es', 'fr', 'el']) {
+            for (const loc of dtcLocales) {
                 if (!entry.title?.[loc]?.trim()) {
                     fail('rules-i18n', `dtc-catalog-i18n.v1.json is missing title.${loc} for "${dtcCode}".`);
                 }
                 if (!entry.summary?.[loc]?.trim()) {
                     fail('rules-i18n', `dtc-catalog-i18n.v1.json is missing summary.${loc} for "${dtcCode}".`);
+                }
+            }
+        }
+        for (const sectionName of ['severities', 'indicatorStates', 'serviceCategories', 'resolutionActions']) {
+            const section = catalog[sectionName];
+            if (!section || typeof section !== 'object') {
+                fail('rules-i18n', `dtc-catalog-i18n.v1.json is missing section "${sectionName}".`);
+                continue;
+            }
+            for (const [key, labels] of Object.entries(section)) {
+                for (const loc of dtcLocales) {
+                    if (!labels?.[loc]?.trim()) {
+                        fail('rules-i18n', `dtc-catalog-i18n.v1.json is missing ${sectionName}.${key}.${loc}.`);
+                    }
                 }
             }
         }
@@ -400,7 +504,14 @@ function checkBuiltinRulesAndDtcParity() {
         }
     }
 
-    return { ruleCount: rules.size, paramCount: totalParams, unitCount: units.size, dtcCount: dtcCodes.length };
+    return {
+        ruleCount: rules.size,
+        paramCount: totalParams,
+        unitCount: units.size,
+        dtcCount: dtcCodes.length,
+        viewerLocaleCount: allLocales.length,
+        dtcLocaleCount,
+    };
 }
 
 // =============================================================================
@@ -649,7 +760,7 @@ if (failures.length > 0) {
 console.log(
     `OSCAR architectural invariants passed: ` +
     `${containerManifestCount} Compose/Dockerfiles (0 docker.sock), ` +
-    `${ruleStats.ruleCount} rules / ${ruleStats.paramCount} params / ${ruleStats.unitCount} units / ${ruleStats.dtcCount} DTCs (4-locale parity), ` +
+    `${ruleStats.ruleCount} rules / ${ruleStats.paramCount} params / ${ruleStats.unitCount} units / ${ruleStats.dtcCount} DTCs (${ruleStats.viewerLocaleCount}-locale viewer, ${ruleStats.dtcLocaleCount}-locale DTC parity), ` +
     `${cliStats.sharedCount} cross-platform CLI commands (+${cliStats.linuxOnlyCount} Linux-only), ` +
     `${syncedDocCount} versioned docs in lockstep, ` +
     `${sanitizedFileCount} sanitized release/doc files.`,

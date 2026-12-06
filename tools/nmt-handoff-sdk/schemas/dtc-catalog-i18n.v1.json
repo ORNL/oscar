@@ -1,12 +1,19 @@
 {
   "schema": "org.oscar.dtc-catalog-i18n",
   "version": 1,
-  "oscarVersion": "4.2.0",
+  "oscarVersion": "4.3.0",
   "languages": [
     "en",
     "es",
     "fr",
-    "el"
+    "el",
+    "zh",
+    "hi",
+    "ar",
+    "bn",
+    "pt",
+    "ru",
+    "ur"
   ],
   "notes": "Universal language-invariant Diagnostic Trouble Codes (dtcCode), rule IDs, severities, indicator states, service categories, and resolution actions for multilingual operator <-> technician (NMT) workflows. Key NMT UI localization on dtcCode + structured metrics rather than scraping English observedText prose.",
   "dtcCodes": {
@@ -19,13 +26,27 @@
         "en": "Daily Gamma Background Swing",
         "es": "Oscilación diaria del fondo gamma",
         "fr": "Oscillation journalière du bruit de fond gamma",
-        "el": "Ημερήσια διακύμανση υποβάθρου γάμμα"
+        "el": "Ημερήσια διακύμανση υποβάθρου γάμμα",
+        "zh": "伽马本底日周期波动",
+        "hi": "दैनिक गामा पृष्ठभूमि उतार-चढ़ाव",
+        "ar": "تذبذب يومي لخلفية أشعة جاما",
+        "bn": "দৈনিক গামা ব্যাকগ্রাউন্ড দোলন",
+        "pt": "Oscilação diária do fundo gama",
+        "ru": "Суточные колебания гамма-фона",
+        "ur": "روزانہ گاما پس منظر کا اتار چڑھاؤ"
       },
       "summary": {
         "en": "Flags repeated 24-hour thermal/PMT diurnal gamma background swings exceeding threshold and deviating from site peer diurnal behavior.",
         "es": "Marca oscilaciones diarias repetidas de 24 h por temperatura/PMT que superan el umbral y se desvían del comportamiento de los portales pares del sitio.",
         "fr": "Signale les oscillations diurnes thermiques/PMT répétées sur 24 h dépassant le seuil et divergeant du comportement des portiques pairs du site.",
-        "el": "Επισημαίνει επαναλαμβανόμενες 24ωρες θερμικές/PMT διακυμάνσεις υποβάθρου γάμμα πάνω από το όριο που αποκλίνουν από τις ομότιμες πύλες του σταθμού."
+        "el": "Επισημαίνει επαναλαμβανόμενες 24ωρες θερμικές/PMT διακυμάνσεις υποβάθρου γάμμα πάνω από το όριο που αποκλίνουν από τις ομότιμες πύλες του σταθμού.",
+        "zh": "标记超过阈值且偏离同站点其他通道日变化趋势的重复 24 小时温度/PMT 伽马本底昼夜波动。",
+        "hi": "सीमा से अधिक तथा साइट के समकक्ष पोर्टलों के दैनिक व्यवहार से विचलित होने वाले बार-बार के 24-घंटे के तापीय/PMT दैनिक गामा पृष्ठभूमि उतार-चढ़ाव को चिह्नित करता है।",
+        "ar": "يُشير إلى تذبذبات خلفية أشعة جاما اليومية المتكررة خلال 24 ساعة الناتجة عن الحرارة/PMT التي تتجاوز الحد وتنحرف عن سلوك البوابات النظيرة في الموقع.",
+        "bn": "সীমা অতিক্রমকারী এবং সাইটের সমকক্ষ পোর্টালগুলোর দৈনিক আচরণ থেকে বিচ্যুত বারবার ২৪ ঘণ্টার তাপীয়/PMT দৈনিক গামা ব্যাকগ্রাউন্ড দোলন চিহ্নিত করে।",
+        "pt": "Sinaliza oscilações diurnas térmicas/PMT repetidas de 24 h no fundo gama acima do limite e divergentes do comportamento dos portais pares do local.",
+        "ru": "Фиксирует повторяющиеся 24-часовые тепловые/ФЭУ (PMT) суточные колебания гамма-фона выше порога с отклонением от аналогичных порталов площадки.",
+        "ur": "حد سے تجاوز کرنے والے اور سائٹ کے ہم منصب پورٹلز کے روزانہ رویے سے ہٹنے والے بار بار 24 گھنٹے کے حرارتی/PMT گاما پس منظر کے اتار چڑھاؤ کی نشاندہی کرتا ہے۔"
       }
     },
     "DIAG-GAMMA-SEASONAL": {
@@ -37,13 +58,27 @@
         "en": "Seasonal & Year-over-Year Gamma Stability",
         "es": "Estabilidad estacional e interanual del fondo gamma",
         "fr": "Stabilité saisonnière et interannuelle du bruit de fond gamma",
-        "el": "Εποχική και ετήσια σταθερότητα υποβάθρου γάμμα"
+        "el": "Εποχική και ετήσια σταθερότητα υποβάθρου γάμμα",
+        "zh": "季节性与同比伽马稳定性",
+        "hi": "मौसमी और वर्ष-दर-वर्ष गामा स्थिरता",
+        "ar": "استقرار أشعة جاما الموسمي والسنوي",
+        "bn": "মৌসুমী ও বছর-ভিত্তিক গামা স্থিতিশীলতা",
+        "pt": "Estabilidade sazonal e anual do fundo gama",
+        "ru": "Сезонная и межгодовая стабильность гамма-фона",
+        "ur": "موسمی اور سال بہ سال گاما استحکام"
       },
       "summary": {
         "en": "Tracks multi-year quiet pre-dawn vs. afternoon solar-peak monthly baselines to detect same-month year-over-year PMT aging drift, excess or widening seasonal thermal swings, and rising within-hour 1 Hz Fano noise.",
         "es": "Analiza líneas base mensuales de madrugada tranquila frente al pico solar de tarde durante varios años para detectar deriva interanual de envejecimiento PMT, oscilaciones térmicas estacionales crecientes y aumento del ruido Fano intrahorario de 1 Hz.",
         "fr": "Suit les lignes de base mensuelles nocturnes calmes par rapport au pic solaire d'après-midi sur plusieurs années afin de détecter la dérive interannuelle de vieillissement PMT, l'amplification des oscillations thermiques saisonnières et la hausse du bruit de Fano intrahoraire à 1 Hz.",
-        "el": "Παρακολουθεί πολυετείς μηνιαίες γραμμές βάσης ήσυχης προ-αυγινής περιόδου έναντι απογευματινής ηλιακής αιχμής για εντοπισμό ετήσιας ολίσθησης γήρανσης PMT, αυξανόμενων εποχικών θερμικών διακυμάνσεων και ανόδου του ωριαίου θορύβου Fano 1 Hz."
+        "el": "Παρακολουθεί πολυετείς μηνιαίες γραμμές βάσης ήσυχης προ-αυγινής περιόδου έναντι απογευματινής ηλιακής αιχμής για εντοπισμό ετήσιας ολίσθησης γήρανσης PMT, αυξανόμενων εποχικών θερμικών διακυμάνσεων και ανόδου του ωριαίου θορύβου Fano 1 Hz.",
+        "zh": "跟踪多年黎明前静默期与午后日照峰值月度基线，以检测同月同比 PMT 老化漂移、过度或扩大的季节性热波动以及小时内 1 Hz Fano 噪声上升。",
+        "hi": "समान माह के वर्ष-दर-वर्ष PMT आयु क्षरण विचलन, अत्यधिक या बढ़ते मौसमी तापीय उतार-चढ़ाव और घंटे के भीतर बढ़ते 1 Hz Fano शोर का पता लगाने के लिए बहु-वर्षीय शांत भोर-पूर्व बनाम दोपहर सौर-शिखर मासिक आधार रेखाओं को ट्रैक करता है।",
+        "ar": "يتتبع الخطوط المرجعية الشهرية متعددة السنوات بين الهدوء قبل الفجر وذروة الشمس بعد الظهر لاكتشاف انحراف تقادم PMT السنوي لنفس الشهر، وتوسع التذبذبات الحرارية الموسمية، وارتفاع ضوضاء Fano بتردد 1 Hz داخل الساعة.",
+        "bn": "একই মাসের বছর-ভিত্তিক PMT বার্ধক্যজনিত বিচ্যুতি, অতিরিক্ত বা ক্রমবর্ধমান মৌসুমী তাপীয় দোলন এবং ঘণ্টা-ভিত্তিক ১ Hz Fano নয়েজ বৃদ্ধি শনাক্ত করতে বহু-বছরের শান্ত ভোর-পূর্ব বনাম বিকেলের সৌর-শীর্ষ মাসিক বেসলাইন পর্যবেক্ষণ করে।",
+        "pt": "Acompanha linhas de base mensais plurianuais entre a madrugada calma e o pico solar vespertino para detectar deriva anual por envelhecimento de PMT, oscilações térmicas sazonais crescentes e aumento do ruído Fano intrahorário de 1 Hz.",
+        "ru": "Отслеживает многолетние месячные базовые уровни тихого предрассветного периода и послеполуденного солнечного пика для выявления межгодового дрейфа старения ФЭУ (PMT), роста сезонных тепловых колебаний и повышения внутричасового шума Фано 1 Гц.",
+        "ur": "ہم ماہ سال بہ سال PMT کی عمر رسیدگی کے انحراف، زائد یا بڑھتے ہوئے موسمی حرارتی اتار چڑھاؤ، اور فی گھنٹہ بڑھتے 1 Hz Fano شور کی نشاندہی کے لیے کثیر سالہ پُرسکون سحر سے قبل بمقابلہ سہ پہر شمسی عروج کی ماہانہ بنیادوں کو ٹریک کرتا ہے۔"
       }
     },
     "DIAG-GAMMA-DRIFT": {
@@ -55,13 +90,27 @@
         "en": "Sustained Gamma Background Drift",
         "es": "Deriva sostenida del fondo gamma",
         "fr": "Dérive prolongée du bruit de fond gamma",
-        "el": "Παρατεταμένη ολίσθηση υποβάθρου γάμμα"
+        "el": "Παρατεταμένη ολίσθηση υποβάθρου γάμμα",
+        "zh": "持续伽马本底漂移",
+        "hi": "निरंतर गामा पृष्ठभूमि विचलन",
+        "ar": "انحراف مستمر في خلفية أشعة جاما",
+        "bn": "স্থায়ী গামা ব্যাকগ্রাউন্ড বিচ্যুতি",
+        "pt": "Deriva sustentada do fundo gama",
+        "ru": "Устойчивый дрейф гамма-фона",
+        "ur": "مسلسل گاما پس منظر کا انحراف"
       },
       "summary": {
         "en": "Combines 14-day baseline step-shift detection (with post-tamper correlation) and 60–180 d peer-normalized slow-ramp PMT/HV aging drift detection.",
         "es": "Combina detección de cambios bruscos de línea base a 14 días (con correlación tras manipulación) y detección de deriva gradual por envejecimiento de PMT/HV en 60–180 días.",
         "fr": "Combine la détection d'un décalage de ligne de base sur 14 jours (corrélé aux sabotages) et la dérive lente sur 60–180 jours liée au vieillissement PMT/HT.",
-        "el": "Συνδυάζει ανίχνευση απότομης μετατόπισης βάσης 14 ημερών (με συσχέτιση παραβίασης) και σταδιακής ολίσθησης γήρανσης PMT/υψηλής τάσης σε βάθος 60–180 ημερών."
+        "el": "Συνδυάζει ανίχνευση απότομης μετατόπισης βάσης 14 ημερών (με συσχέτιση παραβίασης) και σταδιακής ολίσθησης γήρανσης PMT/υψηλής τάσης σε βάθος 60–180 ημερών.",
+        "zh": "结合 14 天基线阶跃变化检测（含防拆告警后相关性）与 60–180 天同站点归一化 PMT/高压（HV）缓慢老化漂移检测。",
+        "hi": "14-दिवसीय आधार रेखा चरण-बदलाव पहचान (छेड़छाड़ के बाद सहसंबंध सहित) और 60–180 दिन समकक्ष-सामान्यीकृत धीमी PMT/HV आयु क्षरण विचलन पहचान को संयोजित करता है।",
+        "ar": "يجمع بين اكتشاف القفزة المفاجئة في الخط المرجعي خلال 14 يومًا (مع الارتباط بحوادث العبث) واكتشاف الانحراف التدريجي البطيء لتقادم PMT/الجهد العالي (HV) المطبّع مقارنة بالنظائر خلال 60–180 يومًا.",
+        "bn": "১৪ দিনের বেসলাইন ধাপ-পরিবর্তন শনাক্তকরণ (টেম্পার-পরবর্তী সহসম্পর্কসহ) এবং ৬০–১৮০ দিনের সমকক্ষ-স্বাভাবিকীকৃত ধীর PMT/HV বার্ধক্যজনিত বিচ্যুতি শনাক্তকরণ একত্রিত করে।",
+        "pt": "Combina detecção de degrau na linha de base em 14 dias (com correlação pós-violação) e detecção de deriva gradual normalizada por pares de envelhecimento PMT/AT (HV) em 60–180 dias.",
+        "ru": "Объединяет обнаружение 14-дневного скачка базовой линии (с корреляцией после вскрытия) и 60–180-дневного медленного дрейфа старения ФЭУ/ВН (PMT/HV), нормированного по соседним порталам.",
+        "ur": "14 روزہ بنیادی سطح میں اچانک تبدیلی کی شناخت (چھیڑ چھاڑ کے بعد ربط سمیت) اور 60–180 دن کے ہم منصب معمول شدہ سست PMT/HV عمر رسیدگی انحراف کی شناخت کو یکجا کرتا ہے۔"
       }
     },
     "DIAG-GAMMA-ALIGNMENT": {
@@ -73,13 +122,27 @@
         "en": "Gamma Detector Channel Imbalance",
         "es": "Desequilibrio entre canales del detector gamma",
         "fr": "Déséquilibre entre canaux du détecteur gamma",
-        "el": "Ασυμμετρία καναλιών ανιχνευτή γάμμα"
+        "el": "Ασυμμετρία καναλιών ανιχνευτή γάμμα",
+        "zh": "伽马探测器通道失衡",
+        "hi": "गामा डिटेक्टर चैनल असंतुलन",
+        "ar": "عدم توازن قنوات كاشف أشعة جاما",
+        "bn": "গামা ডিটেক্টর চ্যানেল ভারসাম্যহীনতা",
+        "pt": "Desequilíbrio entre canais do detector gama",
+        "ru": "Дисбаланс каналов гамма-детектора",
+        "ur": "گاما ڈیٹیکٹر چینل کا عدم توازن"
       },
       "summary": {
         "en": "Detects single gamma detector or master/slave pillar divergence from sibling channels sustained across ≥12 hours in 24 h.",
         "es": "Detecta divergencia de un detector gamma o pilar maestro/esclavo frente a canales hermanos sostenida durante ≥12 horas en 24 h.",
         "fr": "Détecte la divergence d'un détecteur gamma ou d'un pilier maître/esclave par rapport aux canaux frères sur ≥12 heures en 24 h.",
-        "el": "Εντοπίζει απόκλιση μεμονωμένου ανιχνευτή γάμμα ή κύριας/δευτερεύουσας στήλης από τα υπόλοιπα κανάλια για ≥12 ώρες εντός 24ώρου."
+        "el": "Εντοπίζει απόκλιση μεμονωμένου ανιχνευτή γάμμα ή κύριας/δευτερεύουσας στήλης από τα υπόλοιπα κανάλια για ≥12 ώρες εντός 24ώρου.",
+        "zh": "检测单个伽马探测器或主/从立柱相对同组兄弟通道在 24 小时内持续 ≥12 小时的偏离。",
+        "hi": "24 घंटे में ≥12 घंटे तक लगातार बने रहने वाले एकल गामा डिटेक्टर या मास्टर/स्लेव पिलर का समकक्ष चैनलों से विचलन पहचानता है।",
+        "ar": "يكتشف انحراف كاشف جاما واحد أو العمود الرئيسي/التابع عن القنوات الشقيقة بشكل مستمر لمدة ≥12 ساعة خلال 24 ساعة.",
+        "bn": "২৪ ঘণ্টার মধ্যে ≥১২ ঘণ্টা স্থায়ীভাবে সহোদর চ্যানেলগুলো থেকে একক গামা ডিটেক্টর বা মাস্টার/স্লেভ পিলারের বিচ্যুতি শনাক্ত করে।",
+        "pt": "Detecta divergência de um detector gama ou pilar mestre/escravo em relação aos canais irmãos mantida por ≥12 horas em 24 h.",
+        "ru": "Обнаруживает отклонение одного гамма-детектора или ведущей/ведомой стойки от соседних каналов, сохраняющееся ≥12 часов за 24 ч.",
+        "ur": "24 گھنٹوں میں ≥12 گھنٹے تک مسلسل برقرار رہنے والا کسی ایک گاما ڈیٹیکٹر یا ماسٹر/سلیو ستون کا ہم منصب چینلز سے انحراف شناخت کرتا ہے۔"
       }
     },
     "DIAG-GAMMA-HV-SHORT": {
@@ -91,13 +154,27 @@
         "en": "Gamma High-Voltage Noise or Low-Count Fault",
         "es": "Ruido de alta tensión o fallo de bajo conteo gamma",
         "fr": "Bruit haute tension ou défaut Gamma Bas",
-        "el": "Θόρυβος υψηλής τάσης ή σφάλμα χαμηλού γάμμα"
+        "el": "Θόρυβος υψηλής τάσης ή σφάλμα χαμηλού γάμμα",
+        "zh": "伽马高压噪声或低计数故障",
+        "hi": "गामा हाई-वोल्टेज शोर या लो-काउंट त्रुटि",
+        "ar": "ضوضاء الجهد العالي لأشعة جاما أو عطل العدّ المنخفض",
+        "bn": "গামা হাই-ভোল্টেজ নয়েজ বা লো-কাউন্ট ত্রুটি",
+        "pt": "Ruído de alta tensão ou falha de baixa contagem gama",
+        "ru": "Высоковольтный шум или ошибка низкого счёта гамма-канала",
+        "ur": "گاما ہائی وولٹیج شور یا کم گنتی کی خرابی"
       },
       "summary": {
         "en": "Detects bidirectional HV spikes, excessive Fano noise, isolated stuck/dead scalers, and repeated Gamma Low (GL) faults.",
         "es": "Detecta picos bidireccionales de alta tensión, ruido Fano excesivo, escaladores bloqueados o sin señal y fallos repetidos de Gamma Bajo (GL).",
         "fr": "Détecte les pics bidirectionnels HT, le bruit de Fano excessif, les compteurs figés ou inactifs et les défauts Gamma Bas (GL) répétés.",
-        "el": "Εντοπίζει αμφίδρομες αιχμές υψηλής τάσης, υπερβολικό θόρυβο Fano, κολλημένους ή νεκρούς μετρητές και επαναλαμβανόμενα σφάλματα Χαμηλού Γάμμα (GL)."
+        "el": "Εντοπίζει αμφίδρομες αιχμές υψηλής τάσης, υπερβολικό θόρυβο Fano, κολλημένους ή νεκρούς μετρητές και επαναλαμβανόμενα σφάλματα Χαμηλού Γάμμα (GL).",
+        "zh": "检测双向高压（HV）尖峰、过高的 Fano 噪声、单个卡滞或无响应计数器以及重复的伽马过低（GL）故障。",
+        "hi": "द्विदिशीय HV स्पाइक्स, अत्यधिक Fano शोर, पृथक अटके/निष्क्रिय स्केलर और बार-बार होने वाली गामा लो (GL) त्रुटियों का पता लगाता है।",
+        "ar": "يكتشف طفرات الجهد العالي ثنائية الاتجاه، وضوضاء Fano المفرطة، والعدادات المتجمدة أو المعطلة المنفردة، وأعطال انخفاض جاما (GL) المتكررة.",
+        "bn": "দ্বিমুখী HV স্পাইক, অতিরিক্ত Fano নয়েজ, বিচ্ছিন্ন আটকে থাকা/নিষ্ক্রিয় স্কেলার এবং পুনরাবৃত্ত গামা লো (GL) ত্রুটি শনাক্ত করে।",
+        "pt": "Detecta picos bidirecionais de alta tensão (HV), ruído Fano excessivo, contadores travados ou inativos e falhas repetidas de Gama Baixo (GL).",
+        "ru": "Выявляет двунаправленные высоковольтные выбросы (HV), избыточный шум Фано, зависшие или неработающие счётчики и повторяющиеся ошибки низкого гамма-счёта (GL).",
+        "ur": "دو طرفہ HV اسپائکس، حد سے زیادہ Fano شور، الگ تھلگ منجمد یا غیر فعال اسکیلرز، اور بار بار آنے والی گاما لو (GL) خرابیوں کی شناخت کرتا ہے۔"
       }
     },
     "DIAG-GAMMA-SUPPRESSION": {
@@ -109,13 +186,27 @@
         "en": "Gamma Background Suppression",
         "es": "Supresión del fondo gamma",
         "fr": "Suppression du bruit de fond gamma",
-        "el": "Καταστολή υποβάθρου γάμμα"
+        "el": "Καταστολή υποβάθρου γάμμα",
+        "zh": "伽马本底抑制",
+        "hi": "गामा पृष्ठभूमि अवरोधन",
+        "ar": "كبح خلفية أشعة جاما",
+        "bn": "গামা ব্যাকগ্রাউন্ড অবদমন",
+        "pt": "Supressão do fundo gama",
+        "ru": "Подавление гамма-фона",
+        "ur": "گاما پس منظر کا دباؤ (سپریشن)"
       },
       "summary": {
         "en": "Flags repeated ≥10% background suppression dips paired with sub-threshold gamma alarms indicating shielding interference or parked vehicles.",
         "es": "Marca caídas repetidas de supresión de fondo ≥10% combinadas con alarmas gamma por debajo del umbral, indicativas de blindaje o vehículos estacionados.",
         "fr": "Signale les baisses répétées ≥10 % du fond par écran associées à des alarmes gamma sous-seuil, signe de masquage ou de véhicules stationnés.",
-        "el": "Επισημαίνει επαναλαμβανόμενες πτώσεις καταστολής υποβάθρου ≥10% σε συνδυασμό με υπο-κατωφλικούς συναγερμούς γάμμα λόγω θωράκισης ή σταθμευμένων οχημάτων."
+        "el": "Επισημαίνει επαναλαμβανόμενες πτώσεις καταστολής υποβάθρου ≥10% σε συνδυασμό με υπο-κατωφλικούς συναγερμούς γάμμα λόγω θωράκισης ή σταθμευμένων οχημάτων.",
+        "zh": "标记重复出现 ≥10% 本底抑制下降并伴随低阈值伽马报警的情况，提示可能存在屏蔽干扰或停放车辆遮挡。",
+        "hi": "परिरक्षण हस्तक्षेप या पार्क किए गए वाहनों का संकेत देने वाले उप-सीमा गामा अलार्म के साथ बार-बार ≥10% पृष्ठभूमि अवरोधन गिरावट को चिह्नित करता है।",
+        "ar": "يُشير إلى الانخفاضات المتكررة ≥10% في كبح الخلفية المقترنة بإنذارات جاما دون العتبة، مما يدل على تداخل الحجب أو مركبات متوقفة.",
+        "bn": "শিল্ডিং হস্তক্ষেপ বা পার্ক করা যানবাহনের ইঙ্গিতবাহী উপ-সীমা গামা অ্যালার্মসহ পুনরাবৃত্ত ≥১০% ব্যাকগ্রাউন্ড অবদমন পতন চিহ্নিত করে।",
+        "pt": "Sinaliza quedas repetidas de supressão de fundo ≥10% associadas a alarmes gama abaixo do limite, indicando interferência por blindagem ou veículos estacionados.",
+        "ru": "Отмечает повторяющиеся провалы подавления фона ≥10% в сочетании с подпороговыми гамма-тревогами, указывающие на экранирование или припаркованный транспорт.",
+        "ur": "شیلڈنگ کی مداخلت یا کھڑی گاڑیوں کی نشاندہی کرنے والے ذیلی حد گاما الارمز کے ساتھ بار بار ≥10% پس منظر میں کمی کو نشان زد کرتا ہے۔"
       }
     },
     "DIAG-GAMMA-HIGH-REPEAT": {
@@ -127,13 +218,27 @@
         "en": "Repeated Gamma High Faults",
         "es": "Fallos repetidos de Gamma Alto",
         "fr": "Défauts Gamma Haut répétés",
-        "el": "Επαναλαμβανόμενα σφάλματα Υψηλού Γάμμα"
+        "el": "Επαναλαμβανόμενα σφάλματα Υψηλού Γάμμα",
+        "zh": "重复伽马过高故障",
+        "hi": "बार-बार गामा हाई त्रुटियां",
+        "ar": "أعطال ارتفاع أشعة جاما المتكررة",
+        "bn": "পুনরাবৃত্ত গামা হাই ত্রুটি",
+        "pt": "Falhas repetidas de Gama Alto",
+        "ru": "Повторяющиеся ошибки высокого гамма-счёта",
+        "ur": "بار بار گاما ہائی خرابیاں"
       },
       "summary": {
         "en": "Detects recurring quick-recovery Gamma High faults outside rainfall washout windows and reports shift-hour clustering (e.g., adjacent NII X-ray).",
         "es": "Detecta fallos recurrentes de Gamma Alto con recuperación rápida fuera de episodios de lluvia e informa de agrupaciones por turno (p. ej., escáner NII adyacente).",
         "fr": "Détecte les défauts Gamma Haut récurrents à reprise rapide hors épisodes de pluie et identifie le regroupement par créneau horaire (ex. scanner NII voisin).",
-        "el": "Εντοπίζει επαναλαμβανόμενα σφάλματα Υψηλού Γάμμα ταχείας επαναφοράς εκτός περιόδων βροχόπτωσης και αναφέρει ομαδοποίηση ανά βάρδια (π.χ. γειτονικό X-ray NII)."
+        "el": "Εντοπίζει επαναλαμβανόμενα σφάλματα Υψηλού Γάμμα ταχείας επαναφοράς εκτός περιόδων βροχόπτωσης και αναφέρει ομαδοποίηση ανά βάρδια (π.χ. γειτονικό X-ray NII).",
+        "zh": "检测降雨冲刷窗口之外反复出现且快速恢复的伽马过高故障，并报告班次时段聚集特征（例如邻近 NII X 射线设备）。",
+        "hi": "वर्षा धुलाई अवधि के बाहर बार-बार होने वाली त्वरित-पुनर्प्राप्ति गामा हाई त्रुटियों का पता लगाता है और शिफ्ट-घंटा समूहन (जैसे, समीपवर्ती NII X-ray) की रिपोर्ट करता है।",
+        "ar": "يكتشف أعطال ارتفاع جاما المتكررة سريعة التعافي خارج فترات غسيل الأمطار ويُبلغ عن تجمعها حسب ساعات الوردية (مثل جهاز أشعة NII المجاور).",
+        "bn": "বৃষ্টির ধোয়া সময়সীমার বাইরে বারবার দ্রুত পুনরুদ্ধার হওয়া গামা হাই ত্রুটি শনাক্ত করে এবং শিফট-ঘণ্টা গুচ্ছ (যেমন পাশের NII এক্স-রে) প্রতিবেদন করে।",
+        "pt": "Detecta falhas recorrentes de Gama Alto com recuperação rápida fora de janelas de chuva e informa agrupamento por turno (ex.: raio-X NII adjacente).",
+        "ru": "Выявляет повторяющиеся быстро восстанавливающиеся ошибки высокого гамма-счёта вне периодов дождя и фиксирует кластеризацию по сменам (например, соседний рентген NII).",
+        "ur": "بارش کے اثرات سے باہر تیزی سے بحال ہونے والی بار بار گاما ہائی خرابیوں کی شناخت کرتا ہے اور شفٹ کے اوقات میں اجتماع (مثلاً قریبی NII ایکس رے) کی اطلاع دیتا ہے۔"
       }
     },
     "DIAG-NEUTRON-CORONA": {
@@ -145,13 +250,27 @@
         "en": "Neutron Moisture or High-Voltage Noise",
         "es": "Humedad o ruido de alta tensión en neutrones",
         "fr": "Humidité ou bruit haute tension neutrons",
-        "el": "Υγρασία ή θόρυβος υψηλής τάσης νετρονίων"
+        "el": "Υγρασία ή θόρυβος υψηλής τάσης νετρονίων",
+        "zh": "中子防潮或高压噪声",
+        "hi": "न्यूट्रॉन नमी या हाई-वोल्टेज शोर",
+        "ar": "رطوبة أو ضوضاء الجهد العالي للنيوترونات",
+        "bn": "নিউট্রন আর্দ্রতা বা হাই-ভোল্টেজ নয়েজ",
+        "pt": "Umidade ou ruído de alta tensão em nêutrons",
+        "ru": "Влага или высоковольтный шум нейтронного канала",
+        "ur": "نیوٹران نمی یا ہائی وولٹیج شور"
       },
       "summary": {
         "en": "Identifies single-channel neutron spike bursts and early-morning (04:00–08:00 UTC) humidity-cycle anti-phase elevation.",
         "es": "Identifica ráfagas de picos en un solo canal de neutrones y elevaciones en contrafase a primera hora de la mañana (04:00–08:00 UTC) por ciclo de humedad.",
         "fr": "Identifie les rafales de pics sur un seul canal neutrons et les élévations matinales (04:00–08:00 UTC) en opposition de phase liées à l'humidité.",
-        "el": "Αναγνωρίζει ριπές αιχμών σε μεμονωμένο κανάλι νετρονίων και πρωινή (04:00–08:00 UTC) άνοδο σε αντίφαση λόγω κύκλου υγρασίας."
+        "el": "Αναγνωρίζει ριπές αιχμών σε μεμονωμένο κανάλι νετρονίων και πρωινή (04:00–08:00 UTC) άνοδο σε αντίφαση λόγω κύκλου υγρασίας.",
+        "zh": "识别单通道中子尖峰脉冲群以及清晨（04:00–08:00 UTC）湿度循环引起的反相抬升。",
+        "hi": "एकल-चैनल न्यूट्रॉन स्पाइक बर्स्ट और प्रातःकालीन (04:00–08:00 UTC) आर्द्रता-चक्र विपरीत-कला वृद्धि की पहचान करता है।",
+        "ar": "يحدد رشقات طفرات النيوترونات أحادية القناة والارتفاع المعاكس للطور في الصباح الباكر (04:00–08:00 UTC) المرتبط بدورة الرطوبة.",
+        "bn": "একক-চ্যানেল নিউট্রন স্পাইক বার্স্ট এবং ভোরের (04:00–08:00 UTC) আর্দ্রতা-চক্র বিপরীত-ফেজ বৃদ্ধি চিহ্নিত করে।",
+        "pt": "Identifica rajadas de picos em um único canal de nêutrons e elevações matinais em contrafase (04:00–08:00 UTC) ligadas ao ciclo de umidade.",
+        "ru": "Выявляет пачки импульсных выбросов в одном нейтронном канале и утренний (04:00–08:00 UTC) противофазный рост, связанный с циклом влажности.",
+        "ur": "واحد چینل نیوٹران اسپائک برسٹس اور علی الصبح (04:00–08:00 UTC) نمی کے چکر سے متعلق مخالف فیز اضافے کی نشاندہی کرتا ہے۔"
       }
     },
     "DIAG-NEUTRON-DRIFT": {
@@ -163,13 +282,27 @@
         "en": "Neutron Background Drift",
         "es": "Deriva del fondo de neutrones",
         "fr": "Dérive du bruit de fond neutrons",
-        "el": "Ολίσθηση υποβάθρου νετρονίων"
+        "el": "Ολίσθηση υποβάθρου νετρονίων",
+        "zh": "中子本底漂移",
+        "hi": "न्यूट्रॉन पृष्ठभूमि विचलन",
+        "ar": "انحراف خلفية النيوترونات",
+        "bn": "নিউট্রন ব্যাকগ্রাউন্ড বিচ্যুতি",
+        "pt": "Deriva do fundo de nêutrons",
+        "ru": "Дрейф нейтронного фона",
+        "ur": "نیوٹران پس منظر کا انحراف"
       },
       "summary": {
         "en": "Detects sustained 14-day neutron background rate shifts or prolonged abnormal neutron Fano variance ratios.",
         "es": "Detecta desplazamientos sostenidos de 14 días en la tasa de fondo de neutrones o relaciones de varianza Fano anómalas prolongadas.",
         "fr": "Détecte les dérives durables sur 14 jours du fond neutrons ou les rapports de variance Fano anormaux prolongés.",
-        "el": "Εντοπίζει παρατεταμένη 14ήμερη μετατόπιση υποβάθρου νετρονίων ή παρατεταμένη μη φυσιολογική διακύμανση λόγου Fano νετρονίων."
+        "el": "Εντοπίζει παρατεταμένη 14ήμερη μετατόπιση υποβάθρου νετρονίων ή παρατεταμένη μη φυσιολογική διακύμανση λόγου Fano νετρονίων.",
+        "zh": "检测持续 14 天的中子本底计数率偏移或长时间异常的中子 Fano 方差比。",
+        "hi": "14 दिनों तक निरंतर न्यूट्रॉन पृष्ठभूमि दर में बदलाव या लंबे समय तक असामान्य न्यूट्रॉन Fano विचरण अनुपात का पता लगाता है।",
+        "ar": "يكتشف التحولات المستمرة لمدة 14 يومًا في معدل خلفية النيوترونات أو نسب تباين Fano غير الطبيعية المطولة للنيوترونات.",
+        "bn": "১৪ দিন স্থায়ী নিউট্রন ব্যাকগ্রাউন্ড হারের পরিবর্তন অথবা দীর্ঘস্থায়ী অস্বাভাবিক নিউট্রন Fano ভেদাঙ্ক অনুপাত শনাক্ত করে।",
+        "pt": "Detecta deslocamentos sustentados de 14 dias na taxa de fundo de nêutrons ou razões de variância Fano anômalas prolongadas.",
+        "ru": "Обнаруживает устойчивые 14-дневные сдвиги скорости счёта нейтронного фона или длительные аномальные коэффициенты дисперсии Фано.",
+        "ur": "مسلسل 14 روزہ نیوٹران پس منظر کی شرح میں تبدیلی یا طویل غیر معمولی نیوٹران Fano ویریئنس تناسب کی شناخت کرتا ہے۔"
       }
     },
     "DIAG-RF-GAMMA-NEUTRON": {
@@ -181,13 +314,27 @@
         "en": "Suspected Gamma-to-Neutron Interference",
         "es": "Posible interferencia gamma-neutrón",
         "fr": "Interférence suspectée gamma vers neutrons",
-        "el": "Ύποπτη παρεμβολή γάμμα προς νετρόνια"
+        "el": "Ύποπτη παρεμβολή γάμμα προς νετρόνια",
+        "zh": "疑似伽马至中子串扰",
+        "hi": "संदिग्ध गामा-से-न्यूट्रॉन हस्तक्षेप",
+        "ar": "اشتباه تداخل من جاما إلى النيوترونات",
+        "bn": "সন্দেহভাজন গামা-থেকে-নিউট্রন হস্তক্ষেপ",
+        "pt": "Suspeita de interferência gama para nêutrons",
+        "ru": "Предполагаемые помехи из гамма- в нейтронный канал",
+        "ur": "مشتبہ گاما سے نیوٹران مداخلت"
       },
       "summary": {
         "en": "Detects simultaneous gamma and neutron alarms where neutron counts occur strictly in the Master pillar (n1+n2 ≥ 4× n3+n4).",
         "es": "Detecta alarmas simultáneas de gamma y neutrones donde el aumento de neutrones ocurre solo en el pilar maestro (n1+n2 ≥ 4× n3+n4).",
         "fr": "Détecte les alarmes simultanées gamma+neutrons où l'élévation neutrons survient strictement dans le pilier maître (n1+n2 ≥ 4× n3+n4).",
-        "el": "Εντοπίζει ταυτόχρονους συναγερμούς γάμμα+νετρονίων όπου οι μετρήσεις νετρονίων αυξάνονται αποκλειστικά στην κύρια στήλη (n1+n2 ≥ 4× n3+n4)."
+        "el": "Εντοπίζει ταυτόχρονους συναγερμούς γάμμα+νετρονίων όπου οι μετρήσεις νετρονίων αυξάνονται αποκλειστικά στην κύρια στήλη (n1+n2 ≥ 4× n3+n4).",
+        "zh": "检测伽马与中子同时报警且中子计数严格集中在主立柱（n1+n2 ≥ 4× n3+n4）的异常事件。",
+        "hi": "एक साथ गामा और न्यूट्रॉन अलार्म का पता लगाता है जहाँ न्यूट्रॉन गणना केवल मास्टर पिलर (n1+n2 ≥ 4× n3+n4) में होती है।",
+        "ar": "يكتشف إنذارات جاما والنيوترونات المتزامنة حيث تحدث عدّات النيوترونات حصريًا في العمود الرئيسي (n1+n2 ≥ 4× n3+n4).",
+        "bn": "একই সাথে গামা ও নিউট্রন অ্যালার্ম শনাক্ত করে যেখানে নিউট্রন গণনা কেবল মাস্টার পিলারে ঘটে (n1+n2 ≥ 4× n3+n4)।",
+        "pt": "Detecta alarmes simultâneos de gama e nêutrons nos quais a contagem de nêutrons ocorre estritamente no pilar Mestre (n1+n2 ≥ 4× n3+n4).",
+        "ru": "Выявляет одновременные гамма- и нейтронные тревоги, при которых рост нейтронного счёта происходит строго в ведущей стойке (n1+n2 ≥ 4× n3+n4).",
+        "ur": "بیک وقت گاما اور نیوٹران الارمز کی شناخت کرتا ہے جہاں نیوٹران گنتی صرف ماسٹر ستون (n1+n2 ≥ 4× n3+n4) میں ہوتی ہے۔"
       }
     },
     "DIAG-WEATHER-RAINFALL": {
@@ -199,13 +346,27 @@
         "en": "Rainfall Background Elevation (Radon Washout)",
         "es": "Elevación del fondo por lluvia (lavado de radón)",
         "fr": "Élévation du fond par pluie (lessivage du radon)",
-        "el": "Αύξηση υποβάθρου λόγω βροχόπτωσης (έκπλυση ραδονίου)"
+        "el": "Αύξηση υποβάθρου λόγω βροχόπτωσης (έκπλυση ραδονίου)",
+        "zh": "降雨致本底抬升（氡气冲刷）",
+        "hi": "वर्षा पृष्ठभूमि वृद्धि (रेडॉन धुलाई)",
+        "ar": "ارتفاع الخلفية بسبب الأمطار (غسيل الرادون)",
+        "bn": "বৃষ্টিজনিত ব্যাকগ্রাউন্ড বৃদ্ধি (রেডন ধোয়া)",
+        "pt": "Elevação do fundo por chuva (lavagem de radônio)",
+        "ru": "Повышение фона из-за осадков (вымывание радона)",
+        "ur": "بارش سے پس منظر میں اضافہ (ریڈون واش آؤٹ)"
       },
       "summary": {
         "en": "Detects concerted all-channel gamma background elevation (≥15%) paired with flat neutron counts and a characteristic 2–4 h Pb-214 decay tail.",
         "es": "Detecta elevaciones coordinadas del fondo gamma en todos los canales (≥15%) con cuentas de neutrones estables y una cola de decaimiento característica de Pb-214 de 2–4 h.",
         "fr": "Détecte une hausse coordonnée du fond gamma sur tous les canaux (≥15 %) avec un fond neutrons stable et une décroissance caractéristique Pb-214 sur 2–4 h.",
-        "el": "Εντοπίζει ταυτόχρονη άνοδο του υποβάθρου γάμμα σε όλα τα κανάλια (≥15%) με σταθερές μετρήσεις νετρονίων και χαρακτηριστική αποσύνθεση Pb-214 διάρκειας 2–4 ωρών."
+        "el": "Εντοπίζει ταυτόχρονη άνοδο του υποβάθρου γάμμα σε όλα τα κανάλια (≥15%) με σταθερές μετρήσεις νετρονίων και χαρακτηριστική αποσύνθεση Pb-214 διάρκειας 2–4 ωρών.",
+        "zh": "检测全通道协同伽马本底抬升（≥15%），伴随平稳的中子计数以及典型的 2–4 小时 Pb-214 衰变尾迹。",
+        "hi": "स्थिर न्यूट्रॉन गणना और विशिष्ट 2–4 घंटे के Pb-214 क्षय वक्र के साथ सभी चैनलों में संयुक्त गामा पृष्ठभूमि वृद्धि (≥15%) का पता लगाता है।",
+        "ar": "يكتشف ارتفاعًا متزامنًا لخلفية أشعة جاما في جميع القنوات (≥15%) مقترنًا بثبات عدّات النيوترونات وذيل اضمحلال Pb-214 المميز لمدة 2–4 ساعات.",
+        "bn": "স্থির নিউট্রন গণনা এবং বৈশিষ্ট্যপূর্ণ ২–৪ ঘণ্টার Pb-214 ক্ষয় লেজসহ সকল চ্যানেলে সমন্বিত গামা ব্যাকগ্রাউন্ড বৃদ্ধি (≥১৫%) শনাক্ত করে।",
+        "pt": "Detecta elevação coordenada do fundo gama em todos os canais (≥15%) combinada a contagens de nêutrons estáveis e cauda característica de decaimento de Pb-214 de 2–4 h.",
+        "ru": "Обнаруживает синхронный рост гамма-фона по всем каналам (≥15%) при ровном нейтронном счёте и характерном хвосте распада Pb-214 длительностью 2–4 ч.",
+        "ur": "مستحکم نیوٹران گنتی اور مخصوص 2–4 گھنٹے کی Pb-214 انحطاطی دم کے ساتھ تمام چینلز میں مشترکہ گاما پس منظر میں اضافہ (≥15%) شناخت کرتا ہے۔"
       }
     },
     "DIAG-TAMPER-FLAP": {
@@ -217,13 +378,27 @@
         "en": "Intermittent Cabinet Tamper Switch Chatter",
         "es": "Conmutación intermitente del interruptor de manipulación",
         "fr": "Battement intermittent du contact de sabotage",
-        "el": "Διαλείπουσα ενεργοποίηση διακόπτη παραβίασης ερμαρίου"
+        "el": "Διαλείπουσα ενεργοποίηση διακόπτη παραβίασης ερμαρίου",
+        "zh": "机柜防拆开关间歇性抖动",
+        "hi": "अंतरायिक कैबिनेट टैम्पर स्विच चैटर",
+        "ar": "اهتزاز متقطع لمفتاح العبث بالخزانة",
+        "bn": "বিরতিহীন ক্যাবিনেট টেম্পার সুইচ চ্যাটার",
+        "pt": "Oscilação intermitente do interruptor de violação do gabinete",
+        "ru": "Прерывистый дребезг датчика вскрытия шкафа",
+        "ur": "کابینہ ٹیمپر سوئچ کی وقفے وقفے سے جھنجھناہٹ"
       },
       "summary": {
         "en": "Identifies single-lane rapid tamper switch chatter (≥5 transitions/24 h with median dwell <30 s), suppressed during site AC outages.",
         "es": "Identifica rebotes rápidos del interruptor de manipulación en un solo carril (≥5 transiciones/24 h con permanencia mediana <30 s), suprimido durante cortes de CA del sitio.",
         "fr": "Identifie le battement rapide du contact de sabotage sur une seule voie (≥5 transitions/24 h, durée médiane <30 s), filtré lors des coupures CA du site.",
-        "el": "Αναγνωρίζει ταχείες μεταπτώσεις διακόπτη παραβίασης σε μία λωρίδα (≥5 μεταπτώσεις/24ωρο με διάμεση διάρκεια <30 δευτ.), με καταστολή σε διακοπές AC του σταθμού."
+        "el": "Αναγνωρίζει ταχείες μεταπτώσεις διακόπτη παραβίασης σε μία λωρίδα (≥5 μεταπτώσεις/24ωρο με διάμεση διάρκεια <30 δευτ.), με καταστολή σε διακοπές AC του σταθμού.",
+        "zh": "识别单通道防拆开关快速抖动（24 小时内 ≥5 次状态切换且中位驻留时间 <30 秒），在站点交流断电期间自动抑制。",
+        "hi": "एकल लेन में त्वरित टैम्पर स्विच चैटर (24 घंटे में ≥5 संक्रमण, माध्यिका अवधि <30 सेकंड) की पहचान करता है, जिसे साइट AC आउटेज के दौरान दबा दिया जाता है।",
+        "ar": "يحدد اهتزاز مفتاح العبث السريع في مسار واحد (≥5 انتقالات خلال 24 ساعة بمتوسط بقاء <30 ثانية)، مع كبحه أثناء انقطاعات التيار المتردد في الموقع.",
+        "bn": "একক লেনে দ্রুত টেম্পার সুইচ চ্যাটার (২৪ ঘণ্টায় ≥৫ বার পরিবর্তন এবং মধ্যমা স্থিতিকাল <৩০ সেকেন্ড) শনাক্ত করে, যা সাইটে AC বিদ্যুৎ বিভ্রাটের সময় দমন করা হয়।",
+        "pt": "Identifica oscilação rápida do interruptor de violação em uma única pista (≥5 transições/24 h com permanência mediana <30 s), suprimida durante quedas de CA no local.",
+        "ru": "Выявляет частый дребезг датчика вскрытия на одной полосе (≥5 переключений за 24 ч с медианной длительностью <30 с); подавляется при отключении питания AC на площадке.",
+        "ur": "واحد لین میں تیز ٹیمپر سوئچ چھیڑ چھاڑ (24 گھنٹے میں ≥5 تبدیلیاں، اوسط دورانیہ <30 سیکنڈ) کی شناخت کرتا ہے، جو سائٹ AC بجلی کی بندش کے دوران دبائی جاتی ہے۔"
       }
     },
     "DIAG-POWER-LOSS-TAMPER": {
@@ -235,13 +410,27 @@
         "en": "Site AC Power Loss or Backup Battery Depletion",
         "es": "Pérdida de alimentación CA o agotamiento de batería de respaldo",
         "fr": "Coupure secteur CA ou épuisement de batterie de secours",
-        "el": "Απώλεια ισχύος AC ή εξάντληση εφεδρικής μπαταρίας"
+        "el": "Απώλεια ισχύος AC ή εξάντληση εφεδρικής μπαταρίας",
+        "zh": "站点交流断电或备用电池耗尽",
+        "hi": "साइट AC बिजली हानि या बैकअप बैटरी समाप्ति",
+        "ar": "انقطاع التيار المتردد للموقع أو نفاد البطارية الاحتياطية",
+        "bn": "সাইট AC বিদ্যুৎ বিচ্ছিন্নতা বা ব্যাকআপ ব্যাটারি নিঃশেষ",
+        "pt": "Perda de energia CA no local ou esgotamento da bateria de reserva",
+        "ru": "Потеря сетевого питания AC или разряд резервной батареи",
+        "ur": "سائٹ AC بجلی کا انقطاع یا بیک اپ بیٹری کا خاتمہ"
       },
       "summary": {
         "en": "Correlates multi-lane simultaneous tamper onset (≤30 s), 5–9 h backup depletion signatures, and <120 min early backup battery collapse.",
         "es": "Correlaciona activaciones simultáneas de manipulación en varios carriles (≤30 s), firmas de agotamiento de batería a las 5–9 h y caídas tempranas de respaldo (<120 min).",
         "fr": "Corrèle les déclenchements simultanés de sabotage multi-voies (≤30 s), l'épuisement batterie après 5–9 h et les pertes précoces d'autonomie (<120 min).",
-        "el": "Συσχετίζει ταυτόχρονη παραβίαση σε πολλές λωρίδες (≤30 δευτ.), εξάντληση εφεδρικής μπαταρίας στις 5–9 ώρες και πρόωρη απώλεια (<120 λεπτά)."
+        "el": "Συσχετίζει ταυτόχρονη παραβίαση σε πολλές λωρίδες (≤30 δευτ.), εξάντληση εφεδρικής μπαταρίας στις 5–9 ώρες και πρόωρη απώλεια (<120 λεπτά).",
+        "zh": "关联多通道同步防拆触发（≤30 秒）、5–9 小时备用电源耗尽特征以及 <120 分钟的早期备用电池骤降。",
+        "hi": "बहु-लेन एक साथ टैम्पर शुरुआत (≤30 सेकंड), 5–9 घंटे बैकअप समाप्ति संकेतों और <120 मिनट में समयपूर्व बैकअप बैटरी विफलता को सहसंबंधित करता है।",
+        "ar": "يربط بين بدء العبث المتزامن عبر عدة مسارات (≤30 ثانية)، وبصمات نفاد النسخ الاحتياطي خلال 5–9 ساعات، والانهيار المبكر للبطارية الاحتياطية (<120 دقيقة).",
+        "bn": "বহু-লেনে একযোগে টেম্পার শুরু (≤৩০ সেকেন্ড), ৫–৯ ঘণ্টার ব্যাকআপ নিঃশেষ হওয়ার লক্ষণ এবং <১২০ মিনিটে অকাল ব্যাকআপ ব্যাটারি পতনের মধ্যে সহসম্পর্ক স্থাপন করে।",
+        "pt": "Correlaciona acionamentos simultâneos de violação em múltiplas pistas (≤30 s), assinaturas de esgotamento de reserva em 5–9 h e queda precoce da bateria (<120 min).",
+        "ru": "Коррелирует одновременное срабатывание датчиков вскрытия на нескольких полосах (≤30 с), признаки разряда резерва через 5–9 ч и ранний отказ батареи (<120 мин).",
+        "ur": "متعدد لینوں میں بیک وقت ٹیمپر آغاز (≤30 سیکنڈ)، 5–9 گھنٹے کے بیک اپ خاتمے کی علامات، اور <120 منٹ میں قبل از وقت بیک اپ بیٹری کی ناکامی کو باہم مربوط کرتا ہے۔"
       }
     },
     "DIAG-OCC-SPEED-ANOMALY": {
@@ -253,13 +442,27 @@
         "en": "Occupancy, Speed Sensor or Alarm-Rate Anomaly",
         "es": "Anomalía de ocupación, velocidad o tasa de alarmas",
         "fr": "Anomalie d'occupation, de vitesse ou de taux d'alarmes",
-        "el": "Ανωμαλία παρουσίας, αισθητήρα ταχύτητας ή ρυθμού συναγερμών"
+        "el": "Ανωμαλία παρουσίας, αισθητήρα ταχύτητας ή ρυθμού συναγερμών",
+        "zh": "占用传感器、测速传感器或报警率异常",
+        "hi": "ऑक्यूपेंसी, गति सेंसर या अलार्म-दर विसंगति",
+        "ar": "شذوذ مستشعر الإشغال أو السرعة أو معدل الإنذارات",
+        "bn": "অকুপেন্সি, গতি সেন্সর বা অ্যালার্ম-হারের অসংগতি",
+        "pt": "Anomalia de ocupação, sensor de velocidade ou taxa de alarmes",
+        "ru": "Аномалия датчика присутствия, скорости или частоты тревог",
+        "ur": "آکوپنسی، رفتار سینسر یا الارم کی شرح میں بے ضابطگی"
       },
       "summary": {
         "en": "Detects dead occupancy sensors (0 occ/48 h vs. active peers), stuck every-occupancy alarming, ghost <1 s triggers, missing speed sensors, excessive modal speed, and peer-normalized high gamma alarm rates.",
         "es": "Detecta sensores de ocupación inactivos (0 ocup./48 h frente a carriles activos), alarmas en casi cada ocupación, detecciones fantasma <1 s, velocidad ausente o excesiva y tasas altas de alarmas gamma.",
         "fr": "Détecte les capteurs d'occupation inactifs (0 occ./48 h face aux voies actives), les alarmes sur chaque passage, les passages fantômes <1 s, l'absence de vitesse, les vitesses excessives et les taux élevés d'alarmes gamma.",
-        "el": "Εντοπίζει ανενεργούς αισθητήρες παρουσίας (0 διελεύσεις/48ωρο έναντι ενεργών λωρίδων), συναγερμούς σε κάθε διέλευση, ψευδείς διελεύσεις <1 δευτ., ελλείπουσα ή υπερβολική ταχύτητα και υψηλό ποσοστό συναγερμών γάμμα."
+        "el": "Εντοπίζει ανενεργούς αισθητήρες παρουσίας (0 διελεύσεις/48ωρο έναντι ενεργών λωρίδων), συναγερμούς σε κάθε διέλευση, ψευδείς διελεύσεις <1 δευτ., ελλείπουσα ή υπερβολική ταχύτητα και υψηλό ποσοστό συναγερμών γάμμα.",
+        "zh": "检测失效的占用传感器（相对活跃同级通道 48 小时 0 次占用）、每次通过均触发报警的卡滞状态、<1 秒虚假触发、测速传感器缺失、过高的众数车速以及同站点归一化偏高的伽马报警率。",
+        "hi": "निष्क्रिय ऑक्यूपेंसी सेंसर (सक्रिय समकक्षों की तुलना में 0 ऑक्यूपेंसी/48 घंटे), हर प्रवेश पर अटका अलार्म, <1 सेकंड के फैंटम ट्रिगर, अनुपस्थित गति सेंसर, अत्यधिक मॉडल गति और समकक्ष-सामान्यीकृत उच्च गामा अलार्म दर का पता लगाता है।",
+        "ar": "يكتشف مستشعرات الإشغال المعطلة (0 مرور/48 ساعة مقارنة بالنظائر النشطة)، والإنذار العالق عند كل مرور، والإشارات الوهمية <1 ثانية، وغياب مستشعر السرعة، والسرعة النمطية المفرطة، ومعدلات إنذار جاما المرتفعة المطبّعة بالنظائر.",
+        "bn": "নিষ্ক্রিয় অকুপেন্সি সেন্সর (সক্রিয় সমকক্ষদের তুলনায় ৪৮ ঘণ্টায় ০ অকুপেন্সি), প্রতিটি পারাপারে আটকে থাকা অ্যালার্ম, <১ সেকেন্ডের ভৌতিক ট্রিগার, অনুপস্থিত গতি সেন্সর, অতিরিক্ত মোডাল গতি এবং সমকক্ষ-স্বাভাবিকীকৃত উচ্চ গামা অ্যালার্ম হার শনাক্ত করে।",
+        "pt": "Detecta sensores de ocupação inativos (0 ocup./48 h diante de pares ativos), alarme travado em toda passagem, disparos fantasma <1 s, ausência de sensor de velocidade, velocidade modal excessiva e taxas elevadas de alarme gama normalizadas por pares.",
+        "ru": "Выявляет неработающие датчики присутствия (0 проездов за 48 ч на фоне активных полос), залипшие тревоги при каждом проезде, ложные срабатывания <1 с, отсутствие датчика скорости, завышенную модальную скорость и повышенную долю гамма-тревог относительно других полос.",
+        "ur": "غیر فعال آکوپنسی سینسرز (فعال ہم منصبوں کے مقابلے میں 48 گھنٹے میں 0 آمد)، ہر گزر پر مستقل الارم، <1 سیکنڈ کے جھوٹے ٹریگرز، مفقود رفتار سینسرز، حد سے زیادہ عمومی رفتار، اور ہم منصب معمول شدہ بلند گاما الارم شرحوں کی شناخت کرتا ہے۔"
       }
     },
     "DIAG-CAM-OPTICS-OCR": {
@@ -271,13 +474,27 @@
         "en": "Camera, Optics & OCR Degradation",
         "es": "Degradación de cámara, óptica u OCR",
         "fr": "Dégradation caméra, optique ou OCR",
-        "el": "Υποβάθμιση κάμερας, οπτικών ή OCR"
+        "el": "Υποβάθμιση κάμερας, οπτικών ή OCR",
+        "zh": "摄像头、光学组件与 OCR 性能退化",
+        "hi": "कैमरा, ऑप्टिक्स और OCR में गिरावट",
+        "ar": "تدهور الكاميرا والبصريات والتعرف الضوئي (OCR)",
+        "bn": "ক্যামেরা, অপটিক্স ও OCR মান অবনমন",
+        "pt": "Degradação de câmera, óptica e OCR",
+        "ru": "Деградация камеры, оптики и OCR",
+        "ur": "کیمرہ، آپٹکس اور OCR کی کارکردگی میں کمی"
       },
       "summary": {
         "en": "Detects RTSP disconnect churn, nighttime low-luminance IR degradation, declining OCR P50 confidence, and WebRelay control error bursts.",
         "es": "Detecta desconexiones frecuentes de RTSP, degradación de iluminación nocturna IR, caída de confianza OCR P50 y ráfagas de errores de control WebRelay.",
         "fr": "Détecte les déconnexions RTSP fréquentes, la baisse de luminance nocturne IR, la chute de confiance OCR P50 et les rafales d'erreurs WebRelay.",
-        "el": "Εντοπίζει συχνές αποσυνδέσεις RTSP, νυχτερινή υποβάθμιση φωτισμού IR, πτώση εμπιστοσύνης OCR P50 και ριπές σφαλμάτων WebRelay."
+        "el": "Εντοπίζει συχνές αποσυνδέσεις RTSP, νυχτερινή υποβάθμιση φωτισμού IR, πτώση εμπιστοσύνης OCR P50 και ριπές σφαλμάτων WebRelay.",
+        "zh": "检测 RTSP 频繁断连、夜间低照度红外（IR）补光退化、OCR P50 置信度下降以及 WebRelay 控制错误突发。",
+        "hi": "बार-बार RTSP विच्छेदन, रात्रिकालीन कम-प्रकाश IR गिरावट, घटते OCR P50 विश्वास स्तर और WebRelay नियंत्रण त्रुटि विस्फोटों का पता लगाता है।",
+        "ar": "يكتشف تكرار انقطاع بث RTSP، وتدهور إضاءة الأشعة تحت الحمراء (IR) الليلية منخفضة السطوع، وانخفاض ثقة OCR P50، ورشقات أخطاء تحكم WebRelay.",
+        "bn": "বারবার RTSP বিচ্ছিন্নতা, রাতের নিম্ন-আলোর IR অবনমন, হ্রাসপ্রাপ্ত OCR P50 আত্মবিশ্বাস এবং WebRelay নিয়ন্ত্রণ ত্রুটির প্রবাহ শনাক্ত করে।",
+        "pt": "Detecta desconexões frequentes de RTSP, degradação de luminância noturna IR, queda na confiança OCR P50 e rajadas de erros de controle WebRelay.",
+        "ru": "Выявляет частые обрывы RTSP, падение ночной ИК-подсветки (IR), снижение медианной уверенности OCR P50 и всплески ошибок управления WebRelay.",
+        "ur": "بار بار RTSP منقطع ہونے، رات کے کم روشنی IR انحطاط، گرتے ہوئے OCR P50 اعتماد، اور WebRelay کنٹرول کی خرابیوں کے جھرمٹ کی شناخت کرتا ہے۔"
       }
     },
     "DIAG-MOBILE-STAB-BATT": {
@@ -289,13 +506,27 @@
         "en": "Mobile Detector Battery, Stabilization or Sync Issue",
         "es": "Problema de batería, estabilización o sincronización en unidad móvil",
         "fr": "Batterie, stabilisation ou synchronisation d'unité mobile",
-        "el": "Πρόβλημα μπαταρίας, σταθεροποίησης ή συγχρονισμού κινητής μονάδας"
+        "el": "Πρόβλημα μπαταρίας, σταθεροποίησης ή συγχρονισμού κινητής μονάδας",
+        "zh": "移动探测器电池、稳谱或同步异常",
+        "hi": "मोबाइल डिटेक्टर बैटरी, स्थिरीकरण या सिंक समस्या",
+        "ar": "مشكلة بطارية أو تثبيت أو مزامنة الكاشف المتنقل",
+        "bn": "মোবাইল ডিটেক্টরের ব্যাটারি, স্থিতিশীলতা বা সিঙ্ক সমস্যা",
+        "pt": "Problema de bateria, estabilização ou sincronização em detector móvel",
+        "ru": "Проблема батареи, стабилизации или синхронизации мобильного детектора",
+        "ur": "موبائل ڈیٹیکٹر کی بیٹری، استحکام یا ہم آہنگی کا مسئلہ"
       },
       "summary": {
         "en": "Monitors RS-350 and Kromek D5 battery runtime decay, K-40 stabilization latency and lock losses, energy resolution (FWHM), RTC skew, and GPS fix loss.",
         "es": "Supervisa pérdida de autonomía de batería en RS-350 y Kromek D5, latencia y pérdidas de enganche K-40, resolución energética (FWHM), desfase RTC y pérdida de señal GPS.",
         "fr": "Surveille la perte d'autonomie batterie des RS-350 et Kromek D5, la latence et les pertes de verrouillage K-40, la résolution énergétique (FWHM), l'écart RTC et la perte GPS.",
-        "el": "Παρακολουθεί μείωση αυτονομίας μπαταρίας RS-350 και Kromek D5, καθυστέρηση και απώλειες κλειδώματος K-40, ενεργειακή διακριτικότητα (FWHM), απόκλιση RTC και απώλεια GPS."
+        "el": "Παρακολουθεί μείωση αυτονομίας μπαταρίας RS-350 και Kromek D5, καθυστέρηση και απώλειες κλειδώματος K-40, ενεργειακή διακριτικότητα (FWHM), απόκλιση RTC και απώλεια GPS.",
+        "zh": "监控 RS-350 和 Kromek D5 电池续航衰减、K-40 稳谱延迟与失锁、能量分辨率（FWHM）、RTC 时钟偏移及 GPS 定位丢失。",
+        "hi": "RS-350 और Kromek D5 बैटरी रनटाइम क्षय, K-40 स्थिरीकरण विलंबता और लॉक हानि, ऊर्जा रिज़ॉल्यूशन (FWHM), RTC विचलन और GPS सिग्नल हानि की निगरानी करता है।",
+        "ar": "يراقب تراجع عمر بطارية RS-350 وKromek D5، وزمن تثبيت K-40 وفقدان القفل، ودقة الطاقة (FWHM)، وانحراف ساعة RTC، وفقدان إشارة GPS.",
+        "bn": "RS-350 এবং Kromek D5 ব্যাটারির কার্যকাল হ্রাস, K-40 স্থিতিশীলকরণ বিলম্ব ও লক হারানো, শক্তি রেজোলিউশন (FWHM), RTC বিচ্যুতি এবং GPS ফিক্স হারানো পর্যবেক্ষণ করে।",
+        "pt": "Monitora degradação de autonomia da bateria em RS-350 e Kromek D5, latência e perdas de travamento K-40, resolução energética (FWHM), desvio de RTC e perda de sinal GPS.",
+        "ru": "Отслеживает снижение автономности батарей RS-350 и Kromek D5, задержку и срывы стабилизации по K-40, энергетическое разрешение (FWHM), рассинхронизацию RTC и потерю сигнала GPS.",
+        "ur": "RS-350 اور Kromek D5 بیٹری کے دورانیے میں کمی، K-40 استحکام کی تاخیر اور لاک کا کھونا، توانائی ریزولوشن (FWHM)، RTC وقت کا فرق، اور GPS سگنل کے ضیاع کی نگرانی کرتا ہے۔"
       }
     },
     "DIAG-NET-CORRELATED-DROP": {
@@ -307,13 +538,27 @@
         "en": "Shared Network or Multi-Lane Outage",
         "es": "Fallo de red compartida o caída de múltiples carriles",
         "fr": "Panne réseau partagée ou coupure multi-voies",
-        "el": "Βλάβη κοινού δικτύου ή ταυτόχρονη διακοπή λωρίδων"
+        "el": "Βλάβη κοινού δικτύου ή ταυτόχρονη διακοπή λωρίδων",
+        "zh": "共享网络故障或多通道同时离线",
+        "hi": "साझा नेटवर्क या बहु-लेन आउटेज",
+        "ar": "انقطاع الشبكة المشتركة أو توقف عدة مسارات",
+        "bn": "শেয়ার্ড নেটওয়ার্ক বা বহু-লেন বিভ্রাট",
+        "pt": "Falha de rede compartilhada ou queda de múltiplas pistas",
+        "ru": "Сбой общей сети или одновременное отключение полос",
+        "ur": "مشترکہ نیٹ ورک یا متعدد لینوں کا انقطاع"
       },
       "summary": {
         "en": "Clusters ≥3 lanes dropping offline within ≤3 s and flags host NIC link downgrade/errors, NTP drift, Cargo UFF SMB stalls, and Zero-Trust tunnel churn.",
         "es": "Agrupa caídas simultáneas de ≥3 carriles en ≤3 s y señala degradación o errores de NIC del servidor, deriva NTP, bloqueos SMB de Cargo UFF e inestabilidad del túnel Zero-Trust.",
         "fr": "Regroupe les coupures simultanées de ≥3 voies en ≤3 s et signale les dégradations/erreurs NIC hôte, dérives NTP, lenteurs SMB Cargo UFF et coupures de tunnel Zero-Trust.",
-        "el": "Ομαδοποιεί ταυτόχρονες αποσυνδέσεις ≥3 λωρίδων εντός ≤3 δευτ. και επισημαίνει υποβάθμιση/σφάλματα NIC, ολίσθηση NTP, καθυστερήσεις SMB Cargo UFF και αποσυνδέσεις σήραγγας Zero-Trust."
+        "el": "Ομαδοποιεί ταυτόχρονες αποσυνδέσεις ≥3 λωρίδων εντός ≤3 δευτ. και επισημαίνει υποβάθμιση/σφάλματα NIC, ολίσθηση NTP, καθυστερήσεις SMB Cargo UFF και αποσυνδέσεις σήραγγας Zero-Trust.",
+        "zh": "聚类 ≤3 秒内 ≥3 条通道同时离线事件，并标记主机网卡（NIC）降速或错误、NTP 时钟漂移、Cargo UFF SMB 阻塞以及 Zero-Trust 隧道频繁重连。",
+        "hi": "≤3 सेकंड में ≥3 लेन के एक साथ ऑफ़लाइन होने को समूहित करता है और होस्ट NIC लिंक गिरावट/त्रुटियों, NTP विचलन, Cargo UFF SMB अवरोध और Zero-Trust टनल अस्थिरता को चिह्नित करता है।",
+        "ar": "يُجمّع انقطاع ≥3 مسارات خلال ≤3 ثوانٍ ويُشير إلى انخفاض سرعة أو أخطاء بطاقة الشبكة (NIC) للمضيف، وانحراف NTP، وتوقف Cargo UFF SMB، وعدم استقرار نفق Zero-Trust.",
+        "bn": "≤৩ সেকেন্ডের মধ্যে ≥৩টি লেন অফলাইন হওয়াকে একত্রিত করে এবং হোস্ট NIC লিঙ্ক অবনমন/ত্রুটি, NTP বিচ্যুতি, Cargo UFF SMB স্থবিরতা এবং Zero-Trust টানেল অস্থিরতা চিহ্নিত করে।",
+        "pt": "Agrupa quedas simultâneas de ≥3 pistas em ≤3 s e sinaliza redução de velocidade ou erros de NIC do host, deriva NTP, travamentos SMB do Cargo UFF e instabilidade do túnel Zero-Trust.",
+        "ru": "Группирует одновременный выход из сети ≥3 полос за ≤3 с и фиксирует снижение скорости/ошибки NIC хоста, дрейф NTP, зависания SMB Cargo UFF и нестабильность туннеля Zero-Trust.",
+        "ur": "≤3 سیکنڈ کے اندر ≥3 لینوں کے آف لائن ہونے کو یکجا کرتا ہے اور ہوسٹ NIC لنک کی کمی/خرابیوں، NTP انحراف، Cargo UFF SMB رکاوٹوں، اور Zero-Trust ٹنل کے عدم استحکام کی نشاندہی کرتا ہے۔"
       }
     },
     "DIAG-HOST-STORAGE-THERMAL": {
@@ -325,13 +570,27 @@
         "en": "Host Server Storage, Cooling, Backup or TLS Alert",
         "es": "Alerta de almacenamiento, refrigeración, copias o TLS del servidor",
         "fr": "Alerte stockage, refroidissement, sauvegarde ou TLS du serveur",
-        "el": "Ειδοποίηση αποθήκευσης, ψύξης, αντιγράφων ή TLS διακομιστή"
+        "el": "Ειδοποίηση αποθήκευσης, ψύξης, αντιγράφων ή TLS διακομιστή",
+        "zh": "主机存储、散热、备份或 TLS 证书告警",
+        "hi": "होस्ट सर्वर स्टोरेज, कूलिंग, बैकअप या TLS अलर्ट",
+        "ar": "تنبيه التخزين أو التبريد أو النسخ الاحتياطي أو TLS للخادم المضيف",
+        "bn": "হোস্ট সার্ভার স্টোরেজ, কুলিং, ব্যাকআপ বা TLS সতর্কতা",
+        "pt": "Alerta de armazenamento, resfriamento, backup ou TLS do servidor host",
+        "ru": "Предупреждение о хранилище, охлаждении, резервном копировании или TLS хоста",
+        "ur": "ہوسٹ سرور اسٹوریج، کولنگ، بیک اپ یا TLS انتباہ"
       },
       "summary": {
         "en": "Evaluates NVMe/USB SSD SMART wear & media errors, CPU thermal throttling, projected days to 85% disk utilization, stale verified backups, and gateway TLS certificate expiration.",
         "es": "Evalúa desgaste SMART y errores de medios NVMe/USB, estrangulamiento térmico de CPU, días proyectados al 85% de disco, copias verificadas desactualizadas y caducidad del certificado TLS.",
         "fr": "Évalue l'usure SMART et erreurs média NVMe/USB, le bridage thermique CPU, les jours projetés avant 85 % de disque, les sauvegardes vérifiées anciennes et l'expiration du certificat TLS.",
-        "el": "Αξιολογεί φθορά SMART και σφάλματα μέσου NVMe/USB, θερμικό περιορισμό CPU, προβλεπόμενες ημέρες έως 85% δίσκου, παλαιά επαληθευμένα αντίγραφα και λήξη πιστοποιητικού TLS."
+        "el": "Αξιολογεί φθορά SMART και σφάλματα μέσου NVMe/USB, θερμικό περιορισμό CPU, προβλεπόμενες ημέρες έως 85% δίσκου, παλαιά επαληθευμένα αντίγραφα και λήξη πιστοποιητικού TLS.",
+        "zh": "评估 NVMe/USB SSD SMART 损耗与介质错误、CPU 过热降频、磁盘使用率达到 85% 的预计天数、过期的已验证备份以及网关 TLS 证书到期。",
+        "hi": "NVMe/USB SSD SMART घिसाव व मीडिया त्रुटियों, CPU तापीय थ्रॉटलिंग, 85% डिस्क उपयोग तक अनुमानित दिनों, पुराने सत्यापित बैकअप और गेटवे TLS प्रमाणपत्र समाप्ति का मूल्यांकन करता है।",
+        "ar": "يُقيّم تآكل SMART وأخطاء الوسائط لأقراص NVMe/USB SSD، والاختناق الحراري للمعالج (CPU)، والأيام المتوقعة لبلوغ 85% من امتلاء القرص، والنسخ الاحتياطية المتحقق منها القديمة، وانتهاء صلاحية شهادة TLS للبوابة.",
+        "bn": "NVMe/USB SSD SMART ক্ষয় ও মিডিয়া ত্রুটি, CPU তাপীয় থ্রটলিং, ৮৫% ডিস্ক ব্যবহারে পৌঁছানোর আনুমানিক দিন, পুরোনো যাচাইকৃত ব্যাকআপ এবং গেটওয়ে TLS সনদের মেয়াদোত্তীর্ণতা মূল্যায়ন করে।",
+        "pt": "Avalia desgaste SMART e erros de mídia NVMe/USB SSD, limitação térmica de CPU, dias projetados para 85% de uso de disco, backups verificados antigos e expiração do certificado TLS do gateway.",
+        "ru": "Оценивает износ SMART и ошибки носителя NVMe/USB SSD, тепловой троттлинг CPU, прогноз дней до 85% заполнения диска, устаревшие проверенные резервные копии и истечение срока сертификата TLS шлюза.",
+        "ur": "NVMe/USB SSD SMART گھساؤ اور میڈیا کی خرابیوں، CPU حرارتی تھروٹلنگ، 85% ڈسک استعمال تک متوقع دنوں، پرانے تصدیق شدہ بیک اپس، اور گیٹ وے TLS سرٹیفکیٹ کی میعاد ختم ہونے کا جائزہ لیتا ہے۔"
       }
     },
     "DIAG-UPS-POWER-QUALITY": {
@@ -343,13 +602,27 @@
         "en": "UPS Power Quality or Battery Health Alert",
         "es": "Alerta de calidad eléctrica o batería del SAI (UPS)",
         "fr": "Alerte qualité électrique ou batterie de l'onduleur (UPS)",
-        "el": "Ειδοποίηση ποιότητας ισχύος ή μπαταρίας UPS"
+        "el": "Ειδοποίηση ποιότητας ισχύος ή μπαταρίας UPS",
+        "zh": "UPS 电能质量或电池健康告警",
+        "hi": "UPS पावर गुणवत्ता या बैटरी स्वास्थ्य अलर्ट",
+        "ar": "تنبيه جودة طاقة UPS أو سلامة البطارية",
+        "bn": "UPS বিদ্যুৎ মান বা ব্যাটারি স্বাস্থ্য সতর্কতা",
+        "pt": "Alerta de qualidade de energia ou saúde da bateria do nobreak (UPS)",
+        "ru": "Предупреждение о качестве питания или состоянии батареи ИБП (UPS)",
+        "ur": "UPS بجلی کے معیار یا بیٹری کی صحت کا انتباہ"
       },
       "summary": {
         "en": "Evaluates UPS replace-battery flags, input voltage brownout bursts, repeated on-battery transfers, and 30-day full-charge runtime degradation.",
         "es": "Evalúa avisos de reemplazo de batería del SAI, ráfagas de caídas de tensión, transferencias repetidas a batería y pérdida de autonomía en carga completa a 30 días.",
         "fr": "Évalue les alertes de remplacement batterie onduleur, les chutes de tension répétées, les bascules sur batterie et la perte d'autonomie à pleine charge sur 30 jours.",
-        "el": "Αξιολογεί ενδείξεις αντικατάστασης μπαταρίας UPS, ριπές πτώσεων τάσης, επαναλαμβανόμενες μεταβάσεις σε μπαταρία και 30ήμερη μείωση αυτονομίας πλήρους φόρτισης."
+        "el": "Αξιολογεί ενδείξεις αντικατάστασης μπαταρίας UPS, ριπές πτώσεων τάσης, επαναλαμβανόμενες μεταβάσεις σε μπαταρία και 30ήμερη μείωση αυτονομίας πλήρους φόρτισης.",
+        "zh": "评估 UPS 更换电池标志、输入电压欠压突发、频繁切换至电池供电以及 30 天满电续航时间退化。",
+        "hi": "UPS बैटरी बदलने के संकेत, इनपुट वोल्टेज ब्राउनआउट बर्स्ट, बार-बार बैटरी पर स्थानांतरण और 30-दिवसीय पूर्ण-चार्ज रनटाइम गिरावट का मूल्यांकन करता है।",
+        "ar": "يُقيّم مؤشرات استبدال بطارية UPS، ورشقات انخفاض جهد الدخل، والتحويلات المتكررة إلى البطارية، وتدهور مدة التشغيل بالشحن الكامل خلال 30 يومًا.",
+        "bn": "UPS ব্যাটারি পরিবর্তনের সংকেত, ইনপুট ভোল্টেজ ব্রাউনআউট বার্স্ট, বারবার ব্যাটারিতে স্থানান্তর এবং ৩০ দিনের পূর্ণ-চার্জ কার্যকাল হ্রাস মূল্যায়ন করে।",
+        "pt": "Avalia alertas de substituição de bateria do UPS, rajadas de subtensão na entrada, transferências repetidas para bateria e degradação da autonomia em carga plena em 30 dias.",
+        "ru": "Оценивает флаги замены батареи ИБП (UPS), серии просадок входного напряжения, частые переходы на батарею и 30-дневное снижение времени автономной работы при полном заряде.",
+        "ur": "UPS بیٹری تبدیلی کی علامات، ان پٹ وولٹیج میں کمی کے جھٹکوں، بار بار بیٹری پر منتقلی، اور 30 روزہ مکمل چارج دورانیے میں کمی کا جائزہ لیتا ہے۔"
       }
     },
     "DIAG-CONFIG-OR-REBOOT": {
@@ -361,13 +634,27 @@
         "en": "Controller Configuration Change, Reboot or Clock Skew",
         "es": "Cambio de configuración, reinicio o desfase horario del controlador",
         "fr": "Changement de configuration, redémarrage ou dérive horloge contrôleur",
-        "el": "Αλλαγή ρυθμίσεων, επανεκκίνηση ή απόκλιση ρολογιού ελεγκτή"
+        "el": "Αλλαγή ρυθμίσεων, επανεκκίνηση ή απόκλιση ρολογιού ελεγκτή",
+        "zh": "控制器配置变更、重启或时钟偏移",
+        "hi": "नियंत्रक कॉन्फ़िगरेशन परिवर्तन, रीबूट या घड़ी विचलन",
+        "ar": "تغيير إعدادات المتحكم أو إعادة التشغيل أو انحراف الساعة",
+        "bn": "কন্ট্রোলার কনফিগারেশন পরিবর্তন, রিবুট বা ঘড়ির বিচ্যুতি",
+        "pt": "Alteração de configuração, reinicialização ou desvio de relógio do controlador",
+        "ru": "Изменение конфигурации, перезагрузка или расхождение часов контроллера",
+        "ur": "کنٹرولر کنفیگریشن تبدیلی، ری بوٹ یا گھڑی کا فرق"
       },
       "summary": {
         "en": "Detects SG2 detector channel mask reductions, controller setup parameter edits, clock skew, and isolated mid-day power cycles while filtering simultaneous ≥3-lane site rollovers.",
         "es": "Detecta reducciones en la máscara de canales SG2, cambios de parámetros del controlador, desfase horario y reinicios aislados durante el día filtrando cambios de jornada simultáneos en ≥3 carriles.",
         "fr": "Détecte les réductions du masque de canaux SG2, les modifications de paramètres contrôleur, les décalages d'horloge et les redémarrages isolés en filtrant les bascules simultanées ≥3 voies.",
-        "el": "Εντοπίζει μειώσεις μάσκας καναλιών SG2, αλλαγές παραμέτρων ελεγκτή, απόκλιση ρολογιού και μεμονωμένες επανεκκινήσεις, φιλτράροντας ταυτόχρονες αλλαγές ημέρας σε ≥3 λωρίδες."
+        "el": "Εντοπίζει μειώσεις μάσκας καναλιών SG2, αλλαγές παραμέτρων ελεγκτή, απόκλιση ρολογιού και μεμονωμένες επανεκκινήσεις, φιλτράροντας ταυτόχρονες αλλαγές ημέρας σε ≥3 λωρίδες.",
+        "zh": "检测 SG2 探测器通道掩码缩减、控制器设置参数修改、时钟偏移以及单通道日间意外重启，同时过滤 ≥3 条通道同步的站点日切事件。",
+        "hi": "≥3 लेन के एक साथ साइट रोलओवर को फ़िल्टर करते हुए SG2 डिटेक्टर चैनल मास्क में कमी, नियंत्रक सेटअप पैरामीटर संपादन, घड़ी विचलन और पृथक दिन के समय पावर साइकिल का पता लगाता है।",
+        "ar": "يكتشف تقليص قناع قنوات كاشف SG2، وتعديلات معلمات إعداد المتحكم، وانحراف الساعة، ودورات إعادة التشغيل المعزولة نهارًا مع تصفية التحولات المتزامنة لـ ≥3 مسارات في الموقع.",
+        "bn": "একযোগে ≥৩ লেনের সাইট রোলওভার ফিল্টার করে SG2 ডিটেক্টর চ্যানেল মাস্ক হ্রাস, কন্ট্রোলার সেটআপ প্যারামিটার পরিবর্তন, ঘড়ির বিচ্যুতি এবং বিচ্ছিন্ন দিনের বেলার পাওয়ার সাইকেল শনাক্ত করে।",
+        "pt": "Detecta reduções na máscara de canais SG2, edições de parâmetros do controlador, desvio de relógio e reinicializações isoladas durante o dia, filtrando viradas simultâneas em ≥3 pistas.",
+        "ru": "Выявляет уменьшение маски каналов детектора SG2, изменение параметров контроллера, расхождение часов и одиночные дневные перезагрузки, отфильтровывая одновременные переключения ≥3 полос.",
+        "ur": "بیک وقت ≥3 لینوں کے سائٹ رول اوورز کو فلٹر کرتے ہوئے SG2 ڈیٹیکٹر چینل ماسک میں کمی، کنٹرولر سیٹ اپ پیرامیٹر کی ترامیم، گھڑی کے فرق، اور دن کے وقت الگ تھلگ پاور سائیکلز کی شناخت کرتا ہے۔"
       }
     }
   },
@@ -376,25 +663,53 @@
       "en": "Nominal",
       "es": "Normal",
       "fr": "Nominal",
-      "el": "Φυσιολογικό"
+      "el": "Φυσιολογικό",
+      "zh": "正常",
+      "hi": "सामान्य",
+      "ar": "طبيعي",
+      "bn": "স্বাভাবিক",
+      "pt": "Normal",
+      "ru": "Норма",
+      "ur": "معمول کے مطابق"
     },
     "ADVISORY": {
       "en": "Advisory",
       "es": "Aviso",
       "fr": "Avis",
-      "el": "Σύσταση"
+      "el": "Σύσταση",
+      "zh": "提示",
+      "hi": "सलाहकार",
+      "ar": "إرشادي",
+      "bn": "পরামর্শমূলক",
+      "pt": "Aviso",
+      "ru": "Предупреждение",
+      "ur": "مشاورتی"
     },
     "MAINTENANCE": {
       "en": "Maintenance",
       "es": "Mantenimiento",
       "fr": "Maintenance",
-      "el": "Συντήρηση"
+      "el": "Συντήρηση",
+      "zh": "维护",
+      "hi": "रखरखाव",
+      "ar": "صيانة",
+      "bn": "রক্ষণাবেক্ষণ",
+      "pt": "Manutenção",
+      "ru": "Обслуживание",
+      "ur": "دیکھ بھال"
     },
     "CRITICAL": {
       "en": "Critical",
       "es": "Crítico",
       "fr": "Critique",
-      "el": "Κρίσιμο"
+      "el": "Κρίσιμο",
+      "zh": "严重",
+      "hi": "गंभीर",
+      "ar": "حرج",
+      "bn": "গুরুতর",
+      "pt": "Crítico",
+      "ru": "Критично",
+      "ur": "انتہائی اہم"
     }
   },
   "indicatorStates": {
@@ -402,31 +717,66 @@
       "en": "Active",
       "es": "Activo",
       "fr": "Actif",
-      "el": "Ενεργό"
+      "el": "Ενεργό",
+      "zh": "活动",
+      "hi": "सक्रिय",
+      "ar": "نشط",
+      "bn": "সক্রিয়",
+      "pt": "Ativo",
+      "ru": "Активно",
+      "ur": "فعال"
     },
     "DEFERRED_MAINTENANCE": {
       "en": "Pending Maintenance (Hidden on Dashboard)",
       "es": "Pendiente de mantenimiento (oculto en el Panel)",
       "fr": "En attente de maintenance (masqué du Tableau de bord)",
-      "el": "Σε αναμονή συντήρησης (κρυφό στον Πίνακα ελέγχου)"
+      "el": "Σε αναμονή συντήρησης (κρυφό στον Πίνακα ελέγχου)",
+      "zh": "待维护（仪表板中已隐藏）",
+      "hi": "रखरखाव लंबित (डैशबोर्ड पर छिपा हुआ)",
+      "ar": "بانتظار الصيانة (مخفي في لوحة التحكم)",
+      "bn": "রক্ষণাবেক্ষণ মুলতুবি (ড্যাশবোর্ডে লুকানো)",
+      "pt": "Manutenção pendente (oculto no Painel)",
+      "ru": "Ожидает обслуживания (скрыто на панели)",
+      "ur": "دیکھ بھال زیرِ التواء (ڈیش بورڈ پر پوشیدہ)"
     },
     "SNOOZED": {
       "en": "Snoozed",
       "es": "Pospuesto",
       "fr": "Reporté",
-      "el": "Σε αναβολή"
+      "el": "Σε αναβολή",
+      "zh": "已延后",
+      "hi": "स्थगित",
+      "ar": "مؤجّل",
+      "bn": "স্থগিত",
+      "pt": "Adiado",
+      "ru": "Отложено",
+      "ur": "مؤخر"
     },
     "DISMISSED_AT_BASELINE": {
       "en": "Dismissed",
       "es": "Descartado",
       "fr": "Ignoré",
-      "el": "Απορρίφθηκε"
+      "el": "Απορρίφθηκε",
+      "zh": "已忽略",
+      "hi": "खारिज",
+      "ar": "مُستبعد",
+      "bn": "বাতিল",
+      "pt": "Dispensado",
+      "ru": "Отклонено",
+      "ur": "مسترد"
     },
     "RESOLVED": {
       "en": "Resolved",
       "es": "Resuelto",
       "fr": "Résolu",
-      "el": "Επιλύθηκε"
+      "el": "Επιλύθηκε",
+      "zh": "已解决",
+      "hi": "हल किया गया",
+      "ar": "تم الحل",
+      "bn": "সমাধান হয়েছে",
+      "pt": "Resolvido",
+      "ru": "Решено",
+      "ur": "حل ہو گیا"
     }
   },
   "serviceCategories": {
@@ -434,37 +784,79 @@
       "en": "Hardware Replacement",
       "es": "Reemplazo de hardware",
       "fr": "Remplacement matériel",
-      "el": "Αντικατάσταση υλικού"
+      "el": "Αντικατάσταση υλικού",
+      "zh": "硬件更换",
+      "hi": "हार्डवेयर प्रतिस्थापन",
+      "ar": "استبدال الأجهزة",
+      "bn": "হার্ডওয়্যার প্রতিস্থাপন",
+      "pt": "Substituição de hardware",
+      "ru": "Замена оборудования",
+      "ur": "ہارڈویئر کی تبدیلی"
     },
     "CALIBRATION": {
       "en": "Calibration / Alignment",
       "es": "Calibración / Alineación",
       "fr": "Étalonnage / Alignement",
-      "el": "Βαθμονόμηση / Ευθυγράμμιση"
+      "el": "Βαθμονόμηση / Ευθυγράμμιση",
+      "zh": "校准 / 通道对齐",
+      "hi": "कैलिब्रेशन / संरेखण",
+      "ar": "المعايرة / المحاذاة",
+      "bn": "ক্যালিব্রেশন / সারিবদ্ধকরণ",
+      "pt": "Calibração / Alinhamento",
+      "ru": "Калибровка / юстировка",
+      "ur": "کیلیبریشن / سیدھ"
     },
     "CLEANING_ALIGNMENT": {
       "en": "Cleaning / Sensor Alignment",
       "es": "Limpieza / Alineación de sensores",
       "fr": "Nettoyage / Alignement capteur",
-      "el": "Καθαρισμός / Ευθυγράμμιση αισθητήρα"
+      "el": "Καθαρισμός / Ευθυγράμμιση αισθητήρα",
+      "zh": "清洁 / 传感器对准",
+      "hi": "सफाई / सेंसर संरेखण",
+      "ar": "التنظيف / محاذاة المستشعر",
+      "bn": "পরিষ্কার / সেন্সর সারিবদ্ধকরণ",
+      "pt": "Limpeza / Alinhamento de sensor",
+      "ru": "Очистка / юстировка датчиков",
+      "ur": "صفائی / سینسر کی سیدھ"
     },
     "NETWORK_FIX": {
       "en": "Network / Switch Repair",
       "es": "Reparación de red / conmutador",
       "fr": "Intervention réseau / commutateur",
-      "el": "Επισκευή δικτύου / μεταγωγέα"
+      "el": "Επισκευή δικτύου / μεταγωγέα",
+      "zh": "网络 / 交换机维修",
+      "hi": "नेटवर्क / स्विच मरम्मत",
+      "ar": "إصلاح الشبكة / المبدّل",
+      "bn": "নেটওয়ার্ক / সুইচ মেরামত",
+      "pt": "Reparo de rede / switch",
+      "ru": "Ремонт сети / коммутатора",
+      "ur": "نیٹ ورک / سوئچ کی مرمت"
     },
     "FIRMWARE_UPDATE": {
       "en": "Firmware / Software Update",
       "es": "Actualización de firmware / software",
       "fr": "Mise à jour firmware / logiciel",
-      "el": "Ενημέρωση υλικολογισμικού / λογισμικού"
+      "el": "Ενημέρωση υλικολογισμικού / λογισμικού",
+      "zh": "固件 / 软件更新",
+      "hi": "फ़र्मवेयर / सॉफ़्टवेयर अपडेट",
+      "ar": "تحديث البرامج الثابتة / البرمجيات",
+      "bn": "ফার্মওয়্যার / সফটওয়্যার হালনাগাদ",
+      "pt": "Atualização de firmware / software",
+      "ru": "Обновление прошивки / ПО",
+      "ur": "فرم ویئر / سافٹ ویئر اپ ڈیٹ"
     },
     "OTHER": {
       "en": "Other Maintenance",
       "es": "Otro mantenimiento",
       "fr": "Autre maintenance",
-      "el": "Άλλη συντήρηση"
+      "el": "Άλλη συντήρηση",
+      "zh": "其他维护",
+      "hi": "अन्य रखरखाव",
+      "ar": "صيانة أخرى",
+      "bn": "অন্যান্য রক্ষণাবেক্ষণ",
+      "pt": "Outra manutenção",
+      "ru": "Прочее обслуживание",
+      "ur": "دیگر دیکھ بھال"
     }
   },
   "resolutionActions": {
@@ -472,43 +864,92 @@
       "en": "Resolved",
       "es": "Resuelto",
       "fr": "Résolu",
-      "el": "Επίλυση"
+      "el": "Επίλυση",
+      "zh": "已解决",
+      "hi": "हल किया गया",
+      "ar": "تم الحل",
+      "bn": "সমাধান হয়েছে",
+      "pt": "Resolvido",
+      "ru": "Решено",
+      "ur": "حل ہو گیا"
     },
     "DEFER_FOR_MAINTENANCE": {
       "en": "Deferred to Maintenance",
       "es": "Diferido a mantenimiento",
       "fr": "Différé en maintenance",
-      "el": "Αναβολή για συντήρηση"
+      "el": "Αναβολή για συντήρηση",
+      "zh": "已转入维护队列",
+      "hi": "रखरखाव के लिए स्थगित",
+      "ar": "مؤجّل للصيانة",
+      "bn": "রক্ষণাবেক্ষণের জন্য স্থগিত",
+      "pt": "Adiado para manutenção",
+      "ru": "Передано на обслуживание",
+      "ur": "دیکھ بھال کے لیے مؤخر"
     },
     "SNOOZE_24H": {
       "en": "Snoozed 24h",
       "es": "Pospuesto 24 h",
       "fr": "Reporté 24 h",
-      "el": "Αναβολή 24 ωρών"
+      "el": "Αναβολή 24 ωρών",
+      "zh": "已延后 24 小时",
+      "hi": "24 घंटे के लिए स्थगित",
+      "ar": "مؤجّل 24 ساعة",
+      "bn": "২৪ ঘণ্টা স্থগিত",
+      "pt": "Adiado 24 h",
+      "ru": "Отложено на 24 ч",
+      "ur": "24 گھنٹے کے لیے مؤخر"
     },
     "SNOOZE_7D": {
       "en": "Snoozed 7d",
       "es": "Pospuesto 7 d",
       "fr": "Reporté 7 j",
-      "el": "Αναβολή 7 ημερών"
+      "el": "Αναβολή 7 ημερών",
+      "zh": "已延后 7 天",
+      "hi": "7 दिन के लिए स्थगित",
+      "ar": "مؤجّل 7 أيام",
+      "bn": "৭ দিন স্থগিত",
+      "pt": "Adiado 7 d",
+      "ru": "Отложено на 7 дн.",
+      "ur": "7 دن کے لیے مؤخر"
     },
     "SNOOZE_30D": {
       "en": "Snoozed 30d",
       "es": "Pospuesto 30 d",
       "fr": "Reporté 30 j",
-      "el": "Αναβολή 30 ημερών"
+      "el": "Αναβολή 30 ημερών",
+      "zh": "已延后 30 天",
+      "hi": "30 दिन के लिए स्थगित",
+      "ar": "مؤجّل 30 يومًا",
+      "bn": "৩০ দিন স্থগিত",
+      "pt": "Adiado 30 d",
+      "ru": "Отложено на 30 дн.",
+      "ur": "30 دن کے لیے مؤخر"
     },
     "DISMISS_AT_BASELINE": {
       "en": "Dismissed at Baseline",
       "es": "Descartado en línea base",
       "fr": "Ignoré au niveau actuel",
-      "el": "Απόρριψη στο επίπεδο βάσης"
+      "el": "Απόρριψη στο επίπεδο βάσης",
+      "zh": "按当前基线忽略",
+      "hi": "आधार रेखा पर खारिज",
+      "ar": "مُستبعد عند المستوى المرجعي",
+      "bn": "বর্তমান বেসলাইনে বাতিল",
+      "pt": "Dispensado na linha de base",
+      "ru": "Отклонено на текущем базовом уровне",
+      "ur": "بنیادی سطح پر مسترد"
     },
     "ANNOTATION_ONLY": {
       "en": "Note Only",
       "es": "Solo nota",
       "fr": "Note seule",
-      "el": "Μόνο σημείωση"
+      "el": "Μόνο σημείωση",
+      "zh": "仅备注",
+      "hi": "केवल टिप्पणी",
+      "ar": "ملاحظة فقط",
+      "bn": "শুধু নোট",
+      "pt": "Somente observação",
+      "ru": "Только заметка",
+      "ur": "صرف نوٹ"
     }
   }
 }

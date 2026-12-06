@@ -423,6 +423,25 @@ class TestOscarHandoffSdk(unittest.TestCase):
                 self.assertEqual(rc2, 0)
                 self.assertTrue(json.loads(buf2.getvalue())["pinned_key_matched"])
 
+    def test_eleven_language_dtc_catalog_completeness(self) -> None:
+        catalog_path = Path(__file__).resolve().parent.parent / "schemas" / "dtc-catalog-i18n.v1.json"
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        expected_languages = ["en", "es", "fr", "el", "zh", "hi", "ar", "bn", "pt", "ru", "ur"]
+        self.assertEqual(catalog["languages"], expected_languages)
+        dtc_codes = catalog["dtcCodes"]
+        self.assertEqual(len(dtc_codes), 20)
+        for code, entry in dtc_codes.items():
+            self.assertTrue(code.startswith("DIAG-"), code)
+            for lang in expected_languages:
+                self.assertTrue(entry["title"].get(lang, "").strip(), f"Missing {code}.title.{lang}")
+                self.assertTrue(entry["summary"].get(lang, "").strip(), f"Missing {code}.summary.{lang}")
+        for section_name in ("severities", "indicatorStates", "serviceCategories", "resolutionActions"):
+            section = catalog[section_name]
+            self.assertGreater(len(section), 0)
+            for key, labels in section.items():
+                for lang in expected_languages:
+                    self.assertTrue(labels.get(lang, "").strip(), f"Missing {section_name}.{key}.{lang}")
+
     def test_golden_vectors_if_present(self) -> None:
         if not VECTORS_DIR.is_dir():
             return
