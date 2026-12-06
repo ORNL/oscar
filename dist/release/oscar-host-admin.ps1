@@ -168,13 +168,104 @@ function Get-OscarVersion {
 }
 
 function Initialize-HostAdminNativeMethods {
-    if ('OscarHostAdminNative' -as [type]) { return }
+    if (('OscarHostAdminNative' -as [type]) -and ('OscarHostAdminProcessCapture' -as [type])) { return }
     Add-Type -TypeDefinition @'
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
 public static class OscarHostAdminNative {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool MoveFileEx(string existingName, string newName, uint flags);
+}
+
+public sealed class OscarHostAdminProcessCapture : IDisposable {
+    private readonly object _sync = new object();
+    private readonly StringBuilder _sb = new StringBuilder();
+    private readonly int _maxChars;
+    private bool _truncated = false;
+    private readonly ManualResetEvent _stdoutEof = new ManualResetEvent(false);
+    private readonly ManualResetEvent _stderrEof = new ManualResetEvent(false);
+    private bool _disposed = false;
+
+    public OscarHostAdminProcessCapture(int maxChars) {
+        _maxChars = maxChars > 0 ? maxChars : 262144;
+    }
+
+    public void Attach(Process proc) {
+        proc.OutputDataReceived += OnStdout;
+        proc.ErrorDataReceived += OnStderr;
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
+    }
+
+    private void OnStdout(object sender, DataReceivedEventArgs e) {
+        if (e == null || e.Data == null) {
+            SignalEvent(_stdoutEof);
+            return;
+        }
+        AppendLine(e.Data);
+    }
+
+    private void OnStderr(object sender, DataReceivedEventArgs e) {
+        if (e == null || e.Data == null) {
+            SignalEvent(_stderrEof);
+            return;
+        }
+        AppendLine(e.Data);
+    }
+
+    private void SignalEvent(ManualResetEvent ev) {
+        lock (_sync) {
+            if (_disposed) return;
+            try { ev.Set(); } catch { }
+        }
+    }
+
+    private void AppendLine(string line) {
+        lock (_sync) {
+            if (_truncated) return;
+            if (_sb.Length > 0) {
+                if (_sb.Length + 1 > _maxChars) {
+                    _truncated = true;
+                    return;
+                }
+                _sb.Append('\n');
+            }
+            int remaining = _maxChars - _sb.Length;
+            if (line.Length <= remaining) {
+                _sb.Append(line);
+            } else {
+                if (remaining > 0) {
+                    _sb.Append(line, 0, remaining);
+                }
+                _truncated = true;
+            }
+        }
+    }
+
+    public void WaitForDrain(int timeoutMs) {
+        int bounded = timeoutMs > 0 ? timeoutMs : 1000;
+        try { _stdoutEof.WaitOne(bounded); } catch { }
+        try { _stderrEof.WaitOne(bounded); } catch { }
+    }
+
+    public string GetOutput() {
+        lock (_sync) {
+            return _sb.ToString();
+        }
+    }
+
+    public void Dispose() {
+        lock (_sync) {
+            if (_disposed) return;
+            _disposed = true;
+            try { _stdoutEof.Close(); } catch { }
+            try { _stderrEof.Close(); } catch { }
+        }
+    }
 }
 '@
 }
@@ -711,31 +802,191 @@ function Read-AndConsumeSecretKey([string]$RequestId) {
     return @{ Key = $cleanKey; Error = $null }
 }
 
+function Get-ActionTimeoutSeconds([string]$ActionName) {
+    $override = $env:OSCAR_HOST_ADMIN_CMD_TIMEOUT_SEC
+    if (-not [string]::IsNullOrWhiteSpace($override) -and ($override -cmatch '^[1-9][0-9]*$')) {
+        $parsed = 0
+        if ([int]::TryParse($override, [ref]$parsed) -and $parsed -gt 0) {
+            return $parsed
+        }
+    }
+    if ($ActionName -ceq 'archive-verify') { return 1800 }
+    return 300
+}
+
+function Get-HeartbeatIntervalSeconds {
+    $override = $env:OSCAR_HOST_ADMIN_HEARTBEAT_INTERVAL_SEC
+    if (-not [string]::IsNullOrWhiteSpace($override) -and ($override -cmatch '^[1-9][0-9]*$')) {
+        $parsed = 0
+        if ([int]::TryParse($override, [ref]$parsed) -and $parsed -gt 0 -and $parsed -le 60) {
+            return $parsed
+        }
+    }
+    return 10
+}
+
+function ConvertTo-Win32ArgString([string[]]$ArgList) {
+    $quoted = New-Object System.Collections.Generic.List[string]
+    foreach ($arg in @($ArgList)) {
+        if ($null -eq $arg -or $arg.Length -eq 0) {
+            $quoted.Add('""')
+            continue
+        }
+        if ($arg -notmatch '[\s"]') {
+            $quoted.Add($arg)
+            continue
+        }
+        $sb = New-Object System.Text.StringBuilder
+        [void]$sb.Append('"')
+        $backslashes = 0
+        for ($i = 0; $i -lt $arg.Length; $i++) {
+            $ch = $arg[$i]
+            if ($ch -eq '\') {
+                $backslashes++
+            } elseif ($ch -eq '"') {
+                if ($backslashes -gt 0) { [void]$sb.Append([char]'\', $backslashes * 2) }
+                [void]$sb.Append('\"')
+                $backslashes = 0
+            } else {
+                if ($backslashes -gt 0) { [void]$sb.Append([char]'\', $backslashes) }
+                [void]$sb.Append($ch)
+                $backslashes = 0
+            }
+        }
+        if ($backslashes -gt 0) { [void]$sb.Append([char]'\', $backslashes * 2) }
+        [void]$sb.Append('"')
+        $quoted.Add($sb.ToString())
+    }
+    return ($quoted.ToArray() -join ' ')
+}
+
+function Stop-ProcessTreeSafe([System.Diagnostics.Process]$Process) {
+    if ($null -eq $Process) { return }
+    $childPid = 0
+    try { $childPid = $Process.Id } catch { return }
+    $taskkillExe = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+    if (Test-Path -LiteralPath $taskkillExe -PathType Leaf) {
+        $tkProc = $null
+        try {
+            $tkPsi = New-Object System.Diagnostics.ProcessStartInfo
+            $tkPsi.FileName = $taskkillExe
+            $tkPsi.Arguments = "/T /F /PID $childPid"
+            $tkPsi.UseShellExecute = $false
+            $tkPsi.CreateNoWindow = $true
+            $tkPsi.RedirectStandardOutput = $true
+            $tkPsi.RedirectStandardError = $true
+            $tkProc = [System.Diagnostics.Process]::Start($tkPsi)
+            if ($null -ne $tkProc) {
+                [void]$tkProc.StandardOutput.ReadToEndAsync()
+                [void]$tkProc.StandardError.ReadToEndAsync()
+                [void]$tkProc.WaitForExit(5000)
+            }
+        } catch {} finally {
+            if ($null -ne $tkProc) { try { $tkProc.Dispose() } catch {} }
+        }
+    }
+    try {
+        if (-not $Process.HasExited) { $Process.Kill() }
+    } catch {}
+    try { [void]$Process.WaitForExit(2000) } catch {}
+}
+
+function Invoke-HostManagedProcess {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$Arguments = @(),
+        [string]$WorkingDirectory = $ScriptRoot,
+        [int]$TimeoutSeconds = 300,
+        [scriptblock]$OnHeartbeat = $null,
+        [int]$HeartbeatIntervalSeconds = 10,
+        [string]$DisplayName = ''
+    )
+    Initialize-HostAdminNativeMethods
+    $effectiveTimeout = if ($TimeoutSeconds -gt 0) { $TimeoutSeconds } else { 300 }
+    $effectiveHbInterval = if ($HeartbeatIntervalSeconds -gt 0) { $HeartbeatIntervalSeconds } else { 10 }
+    $timeoutMs = ([long]$effectiveTimeout) * ([long]1000)
+    $hbIntervalMs = ([long]$effectiveHbInterval) * ([long]1000)
+    $label = if (-not [string]::IsNullOrWhiteSpace($DisplayName)) { $DisplayName } else { $FilePath }
+
+    $proc = $null
+    $capture = $null
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $FilePath
+        $psi.Arguments = (ConvertTo-Win32ArgString $Arguments)
+        if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory) -and (Test-Path -LiteralPath $WorkingDirectory -PathType Container)) {
+            $psi.WorkingDirectory = $WorkingDirectory
+        }
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        $capture = New-Object OscarHostAdminProcessCapture(262144)
+        [void]$proc.Start()
+        try { $proc.StandardInput.Close() } catch {}
+        $capture.Attach($proc)
+
+        $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+        $lastHeartbeatMs = [long]0
+        $didTimeout = $false
+        while (-not $proc.WaitForExit(1000)) {
+            $elapsedMs = $stopwatch.ElapsedMilliseconds
+            if ($elapsedMs -ge $timeoutMs) {
+                $didTimeout = $true
+                break
+            }
+            if ($null -ne $OnHeartbeat -and ($elapsedMs - $lastHeartbeatMs) -ge $hbIntervalMs) {
+                $lastHeartbeatMs = $elapsedMs
+                try { & $OnHeartbeat } catch {}
+            }
+        }
+
+        if ($didTimeout) {
+            Stop-ProcessTreeSafe $proc
+            try { $proc.CancelOutputRead() } catch {}
+            try { $proc.CancelErrorRead() } catch {}
+            $capture.WaitForDrain(1000)
+            $partialOut = $capture.GetOutput()
+            $timeoutMsg = "ERROR: Host command '$label' timed out after ${effectiveTimeout}s and was terminated."
+            $combinedOut = if ([string]::IsNullOrEmpty($partialOut)) { $timeoutMsg } else { "$partialOut`n$timeoutMsg" }
+            return @{ ExitCode = 124; Output = $combinedOut; TimedOut = $true }
+        }
+
+        $capture.WaitForDrain(5000)
+        return @{ ExitCode = [int]$proc.ExitCode; Output = $capture.GetOutput(); TimedOut = $false }
+    } catch {
+        if ($null -ne $proc) {
+            try {
+                if (-not $proc.HasExited) { Stop-ProcessTreeSafe $proc }
+            } catch {}
+        }
+        return @{ ExitCode = 1; Output = "ERROR: $($_.Exception.Message)"; TimedOut = $false }
+    } finally {
+        if ($null -ne $capture) { try { $capture.Dispose() } catch {} }
+        if ($null -ne $proc) { try { $proc.Dispose() } catch {} }
+    }
+}
+
 function Invoke-HostPowerShellScript {
     param(
         [Parameter(Mandatory = $true)][string]$ScriptName,
-        [string[]]$Arguments = @()
+        [string[]]$Arguments = @(),
+        [int]$TimeoutSeconds = 300,
+        [scriptblock]$OnHeartbeat = $null,
+        [int]$HeartbeatIntervalSeconds = 10
     )
     $targetPath = Join-Path $ScriptRoot $ScriptName
     $item = Get-Item -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue
     if (-not $item -or $item.PSIsContainer -or (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
-        return @{ ExitCode = 1; Output = "ERROR: Host script missing or unsafe symlink: $ScriptName" }
+        return @{ ExitCode = 1; Output = "ERROR: Host script missing or unsafe symlink: $ScriptName"; TimedOut = $false }
     }
     $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $cliArgs = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $targetPath) + @($Arguments)
-    $prev = $ErrorActionPreference
-    try {
-        $ErrorActionPreference = 'Continue'
-        $lines = & $psExe @cliArgs 2>&1 | ForEach-Object {
-            if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.ToString() } else { [string]$_ }
-        }
-        $rc = $LASTEXITCODE
-        return @{ ExitCode = $rc; Output = ($lines -join "`n") }
-    } catch {
-        return @{ ExitCode = 1; Output = "ERROR: $($_.Exception.Message)" }
-    } finally {
-        $ErrorActionPreference = $prev
-    }
+    return (Invoke-HostManagedProcess -FilePath $psExe -Arguments $cliArgs -WorkingDirectory $ScriptRoot -TimeoutSeconds $TimeoutSeconds -OnHeartbeat $OnHeartbeat -HeartbeatIntervalSeconds $HeartbeatIntervalSeconds -DisplayName $ScriptName)
 }
 
 function Invoke-WindowsDiscoverDevices([string]$InterfaceName = '') {
@@ -1303,9 +1554,15 @@ function Invoke-BridgeTick {
 
         $chunks = New-Object System.Collections.Generic.List[string]
         $exitCode = 0
+        $timedOut = $false
         $secretsToScrub = @()
         $extraData = [ordered]@{}
         foreach ($k in $validation.Meta.Keys) { $extraData[$k] = $validation.Meta[$k] }
+        $actionTimeoutSec = Get-ActionTimeoutSeconds $rawAction
+        $heartbeatIntervalSec = Get-HeartbeatIntervalSeconds
+        $heartbeatCallback = {
+            Write-StatusDoc -AgentActive $AgentActive -Busy $true -ActiveRequestId $safeReqId -ActiveAction $rawAction
+        }
 
         try {
             foreach ($step in @($validation.Steps)) {
@@ -1313,27 +1570,25 @@ function Invoke-BridgeTick {
                 $stepRc = 0
                 switch ($step.Kind) {
                     'script' {
-                        $r = Invoke-HostPowerShellScript -ScriptName $step.Script -Arguments $step.Args
+                        $r = Invoke-HostPowerShellScript -ScriptName $step.Script -Arguments $step.Args -TimeoutSeconds $actionTimeoutSec -OnHeartbeat $heartbeatCallback -HeartbeatIntervalSeconds $heartbeatIntervalSec
                         $stepRc = $r.ExitCode
                         $stepOut = $r.Output
+                        if ($r.TimedOut) { $timedOut = $true }
                     }
                     'compose-logs' {
-                        $prevEap = $ErrorActionPreference
                         $savedEnv = @{}
                         foreach ($ek in @('COMPOSE_FILE', 'COMPOSE_PROJECT_NAME', 'COMPOSE_ENV_FILES', 'COMPOSE_PROFILES')) {
                             if (Test-Path "Env:$ek") { $savedEnv[$ek] = (Get-Item "Env:$ek").Value; Remove-Item "Env:$ek" -ErrorAction SilentlyContinue }
                         }
-                        Push-Location $ScriptRoot
                         try {
-                            $ErrorActionPreference = 'Continue'
-                            $logLines = & docker compose --project-name oscar --env-file (Join-Path $ScriptRoot '.env') --file (Join-Path $ScriptRoot 'compose.yaml') logs --no-color --tail ([string]$step.Tail) $step.Service 2>&1 | ForEach-Object {
-                                if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.ToString() } else { [string]$_ }
-                            }
-                            $stepRc = $LASTEXITCODE
-                            $stepOut = ($logLines -join "`n")
+                            $dockerCmd = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue
+                            $dockerExe = if ($dockerCmd) { $dockerCmd.Source } else { 'docker.exe' }
+                            $composeArgs = @('compose', '--project-name', 'oscar', '--env-file', (Join-Path $ScriptRoot '.env'), '--file', (Join-Path $ScriptRoot 'compose.yaml'), 'logs', '--no-color', '--tail', ([string]$step.Tail), $step.Service)
+                            $r = Invoke-HostManagedProcess -FilePath $dockerExe -Arguments $composeArgs -WorkingDirectory $ScriptRoot -TimeoutSeconds $actionTimeoutSec -OnHeartbeat $heartbeatCallback -HeartbeatIntervalSeconds $heartbeatIntervalSec -DisplayName 'docker compose logs'
+                            $stepRc = $r.ExitCode
+                            $stepOut = $r.Output
+                            if ($r.TimedOut) { $timedOut = $true }
                         } finally {
-                            Pop-Location
-                            $ErrorActionPreference = $prevEap
                             foreach ($ek in $savedEnv.Keys) { Set-Item "Env:$ek" -Value $savedEnv[$ek] }
                         }
                     }
@@ -1355,9 +1610,10 @@ function Invoke-BridgeTick {
                             if (-not [string]::IsNullOrWhiteSpace($step.LoginUrl)) {
                                 $raArgs += @('-LoginUrl', $step.LoginUrl)
                             }
-                            $r = Invoke-HostPowerShellScript -ScriptName 'oscar-remote-access.ps1' -Arguments $raArgs
+                            $r = Invoke-HostPowerShellScript -ScriptName 'oscar-remote-access.ps1' -Arguments $raArgs -TimeoutSeconds $actionTimeoutSec -OnHeartbeat $heartbeatCallback -HeartbeatIntervalSeconds $heartbeatIntervalSec
                             $stepRc = $r.ExitCode
                             $stepOut = $r.Output
+                            if ($r.TimedOut) { $timedOut = $true }
                         } finally {
                             Remove-LocalSecretFileSecure $tmpKeyFile
                             Remove-Item -LiteralPath $tmpKeyDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -1393,7 +1649,8 @@ function Invoke-BridgeTick {
             }
         }
 
-        $summary = Get-ResultSummary $rawAction $finalState $exitCode $redacted
+        $fallbackSummary = if ($timedOut) { "Action '$rawAction' timed out after ${actionTimeoutSec}s." } else { '' }
+        $summary = Get-ResultSummary $rawAction $finalState $exitCode $redacted $fallbackSummary
         $finalDoc = [ordered]@{
             schemaVersion  = 1
             requestId      = $safeReqId

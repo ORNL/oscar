@@ -1072,9 +1072,9 @@ function Write-ComposeShellInputOutputToFile([string]$InputText, [string[]]$Argu
         $pinned = @(
             'compose', '--project-name', 'oscar', '--env-file', (Join-Path $ScriptRoot '.env'),
             '--file', (Join-Path $ScriptRoot 'compose.yaml')) + $Arguments
-        $writer = [IO.StreamWriter]::new($Path, $false, $Utf8NoBom)
+        $writer = [IO.StreamWriter]::new($Path, $false, $Utf8NoBom, 65536)
         $writer.NewLine = "`n"
-        (ConvertTo-ShellStdin $InputText) | & docker @pinned | ForEach-Object { $writer.WriteLine(([string]$_).TrimEnd("`r")) }
+        (ConvertTo-ShellStdin $InputText) | & docker @pinned | . { process { $writer.WriteLine(([string]$_).TrimEnd("`r")) } }
         $exitCode = $LASTEXITCODE
         $writer.Flush()
         if ($exitCode -ne 0) { Fail "docker compose shell stream exited with code $exitCode." }
@@ -1390,23 +1390,414 @@ function Resolve-ConfinedArchivePath([string]$Relative, [switch]$AllowMissing) {
     return Resolve-ConfinedStorageFile $ArchiveDirectory $Relative -AllowMissing:$AllowMissing
 }
 
+function Initialize-ArchiveFsWalker {
+    if ('OscarArchiveFsWalker' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+
+public sealed class OscarArchiveFsWalkResult {
+    public const int MaxDiagnostics = 1000;
+    public long Failures;
+    public long FreshPartials;
+    public readonly List<string> Errors = new List<string>();
+    public readonly List<string> Warnings = new List<string>();
+
+    public void AddError(string message) {
+        Failures++;
+        if (Errors.Count < MaxDiagnostics) {
+            Errors.Add(message);
+        }
+    }
+
+    public void AddWarning(string message) {
+        FreshPartials++;
+        if (Warnings.Count < MaxDiagnostics) {
+            Warnings.Add(message);
+        }
+    }
+}
+
+public sealed class OscarArchiveCompareResult {
+    public const int MaxDiagnostics = 1000;
+    public long Failures;
+    public readonly List<string> UnregisteredPaths = new List<string>();
+
+    public void AddUnregistered(string path) {
+        Failures++;
+        if (UnregisteredPaths.Count < MaxDiagnostics) {
+            UnregisteredPaths.Add(path);
+        }
+    }
+}
+
+public static class OscarArchiveFsWalker {
+    private const int IoBufferBytes = 65536;
+    private const int MergeFanIn = 16;
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
+
+    private static readonly Regex RelativePathRegex = new Regex(
+        @"^[A-Za-z0-9][A-Za-z0-9._/+=-]*\z",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex ParentSegmentRegex = new Regex(
+        @"(^|/)\.\.(/|\z)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex DirDateRegex = new Regex(
+        @"^datasets/observations/date=[0-9]{4}-[0-9]{2}-[0-9]{2}\z",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex DirProfileRegex = new Regex(
+        @"^datasets/observations/date=[0-9]{4}-[0-9]{2}-[0-9]{2}/profile=[A-Za-z0-9_-]+\z",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex ObjectPathRegex = new Regex(
+        @"^datasets/observations/date=[0-9]{4}-[0-9]{2}-[0-9]{2}/profile=[A-Za-z0-9_-]+/generation-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.(?:parquet|schemas\.json\.gz|manifest\.json)\z",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex PartialPathRegex = new Regex(
+        @"^datasets/observations/date=[0-9]{4}-[0-9]{2}-[0-9]{2}/profile=[A-Za-z0-9_-]+/generation-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.(?:parquet|schemas\.json\.gz|manifest\.json)\.partial.*\z",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private struct WalkDir {
+        public DirectoryInfo Directory;
+        public string RelativePrefix;
+
+        public WalkDir(DirectoryInfo directory, string relativePrefix) {
+            Directory = directory;
+            RelativePrefix = relativePrefix;
+        }
+    }
+
+    public static bool IsRelativeObjectPath(string value) {
+        if (string.IsNullOrEmpty(value)) return false;
+        if (!RelativePathRegex.IsMatch(value)) return false;
+        if (Path.IsPathRooted(value)) return false;
+        if (ParentSegmentRegex.IsMatch(value)) return false;
+        if (value.IndexOf("//", StringComparison.Ordinal) >= 0) return false;
+        return true;
+    }
+
+    public static bool IsArchiveObjectPath(string value) {
+        return IsRelativeObjectPath(value) && ObjectPathRegex.IsMatch(value);
+    }
+
+    public static string FindFirstInvalidCatalogPath(string catalogPath) {
+        using (StreamReader reader = new StreamReader(catalogPath, Utf8NoBom, true, IoBufferBytes)) {
+            string line;
+            while ((line = reader.ReadLine()) != null) {
+                if (!IsArchiveObjectPath(line)) {
+                    return line;
+                }
+            }
+        }
+        return null;
+    }
+
+    public static OscarArchiveFsWalkResult WalkArchiveTree(
+        string rootPath,
+        string candidateOutputPath,
+        bool rejectPartials
+    ) {
+        OscarArchiveFsWalkResult result = new OscarArchiveFsWalkResult();
+        string fullRoot = Path.GetFullPath(rootPath);
+        Stack<WalkDir> pending = new Stack<WalkDir>();
+        pending.Push(new WalkDir(new DirectoryInfo(fullRoot), string.Empty));
+
+        using (StreamWriter writer = new StreamWriter(candidateOutputPath, false, Utf8NoBom, IoBufferBytes)) {
+            writer.NewLine = "\n";
+            while (pending.Count > 0) {
+                WalkDir current = pending.Pop();
+                foreach (FileSystemInfo entry in current.Directory.EnumerateFileSystemInfos()) {
+                    string name = entry.Name;
+                    string relative = current.RelativePrefix.Length == 0
+                        ? name
+                        : (current.RelativePrefix + "/" + name);
+                    FileAttributes attrs = entry.Attributes;
+                    if ((attrs & FileAttributes.ReparsePoint) != 0) {
+                        result.AddError("Unsafe reparse-point archive entry: " + relative);
+                        continue;
+                    }
+                    // The administrator-owned root identity is host metadata, not an
+                    // archive object. Only its exact root-level name is exempt from
+                    // the narrower object-path grammar.
+                    if (string.Equals(relative, ".oscar-storage-root", StringComparison.Ordinal)) {
+                        if (!(entry is FileInfo) || (attrs & FileAttributes.Directory) != 0 || (attrs & FileAttributes.Device) != 0) {
+                            result.AddError("Archive root identity marker is not a regular file: " + relative);
+                        }
+                        continue;
+                    }
+                    if (!IsRelativeObjectPath(relative)) {
+                        result.AddError("Unsafe archive filesystem path: " + relative);
+                        continue;
+                    }
+                    if ((attrs & FileAttributes.Device) != 0) {
+                        result.AddError("Unsafe non-regular archive entry: " + relative);
+                        continue;
+                    }
+                    DirectoryInfo dirEntry = entry as DirectoryInfo;
+                    if (dirEntry != null) {
+                        bool validDirectory =
+                            string.Equals(relative, "datasets", StringComparison.Ordinal) ||
+                            string.Equals(relative, "datasets/observations", StringComparison.Ordinal) ||
+                            DirDateRegex.IsMatch(relative) ||
+                            DirProfileRegex.IsMatch(relative);
+                        if (!validDirectory) {
+                            result.AddError("Archive directory is outside the approved datasets layout: " + relative);
+                        }
+                        pending.Push(new WalkDir(dirEntry, relative));
+                        continue;
+                    }
+                    FileInfo fileEntry = entry as FileInfo;
+                    if (fileEntry != null) {
+                        if (name.IndexOf(".partial", StringComparison.Ordinal) >= 0) {
+                            if (!PartialPathRegex.IsMatch(relative)) {
+                                result.AddError("Archive partial is outside the approved generation-object layout: " + relative);
+                                continue;
+                            }
+                            if (rejectPartials) {
+                                result.AddError("Archive partial exists while writers are quiesced: " + relative);
+                            } else if ((DateTime.UtcNow - fileEntry.LastWriteTimeUtc).TotalSeconds >= 7200.0) {
+                                result.AddError("Stale archive partial (at least two hours old): " + relative);
+                            } else {
+                                result.AddWarning("Archive partial is still within the two-hour in-progress window: " + relative);
+                            }
+                            continue;
+                        }
+                        if (!ObjectPathRegex.IsMatch(relative)) {
+                            result.AddError("Archive file is outside the approved generation-object layout: " + relative);
+                        } else {
+                            writer.WriteLine(relative);
+                        }
+                        continue;
+                    }
+                    result.AddError("Unsafe non-regular archive entry: " + relative);
+                }
+            }
+        }
+        return result;
+    }
+
+    public static void WriteSortedUniqueChunk(List<string> lines, string destinationPath) {
+        lines.Sort(StringComparer.Ordinal);
+        using (StreamWriter writer = new StreamWriter(destinationPath, false, Utf8NoBom, IoBufferBytes)) {
+            writer.NewLine = "\n";
+            string previous = null;
+            bool hasPrevious = false;
+            for (int i = 0; i < lines.Count; i++) {
+                string line = lines[i];
+                if (!hasPrevious || !StringComparer.Ordinal.Equals(previous, line)) {
+                    writer.WriteLine(line);
+                    previous = line;
+                    hasPrevious = true;
+                }
+            }
+        }
+    }
+
+    public static void MergeSortedFiles(string leftPath, string rightPath, string destinationPath) {
+        StreamReader left = null;
+        StreamReader right = null;
+        StreamWriter writer = null;
+        try {
+            left = new StreamReader(leftPath, Utf8NoBom, true, IoBufferBytes);
+            right = new StreamReader(rightPath, Utf8NoBom, true, IoBufferBytes);
+            writer = new StreamWriter(destinationPath, false, Utf8NoBom, IoBufferBytes);
+            writer.NewLine = "\n";
+            string leftLine = left.ReadLine();
+            string rightLine = right.ReadLine();
+            string previous = null;
+            bool hasPrevious = false;
+            while (leftLine != null || rightLine != null) {
+                string selected;
+                if (rightLine == null) {
+                    selected = leftLine;
+                    leftLine = left.ReadLine();
+                } else if (leftLine == null) {
+                    selected = rightLine;
+                    rightLine = right.ReadLine();
+                } else {
+                    int cmp = StringComparer.Ordinal.Compare(leftLine, rightLine);
+                    if (cmp < 0) {
+                        selected = leftLine;
+                        leftLine = left.ReadLine();
+                    } else if (cmp > 0) {
+                        selected = rightLine;
+                        rightLine = right.ReadLine();
+                    } else {
+                        selected = leftLine;
+                        leftLine = left.ReadLine();
+                        rightLine = right.ReadLine();
+                    }
+                }
+                if (!hasPrevious || !StringComparer.Ordinal.Equals(previous, selected)) {
+                    writer.WriteLine(selected);
+                    previous = selected;
+                    hasPrevious = true;
+                }
+            }
+        } finally {
+            if (writer != null) writer.Dispose();
+            if (right != null) right.Dispose();
+            if (left != null) left.Dispose();
+        }
+    }
+
+    private static void MergeSortedFileGroup(List<string> inputPaths, string destinationPath) {
+        if (inputPaths.Count == 2) {
+            MergeSortedFiles(inputPaths[0], inputPaths[1], destinationPath);
+            return;
+        }
+        int k = inputPaths.Count;
+        StreamReader[] readers = new StreamReader[k];
+        string[] current = new string[k];
+        StreamWriter writer = null;
+        try {
+            int readerBuffer = 16384;
+            for (int i = 0; i < k; i++) {
+                readers[i] = new StreamReader(inputPaths[i], Utf8NoBom, true, readerBuffer);
+                current[i] = readers[i].ReadLine();
+            }
+            writer = new StreamWriter(destinationPath, false, Utf8NoBom, IoBufferBytes);
+            writer.NewLine = "\n";
+            string previous = null;
+            bool hasPrevious = false;
+            while (true) {
+                int bestIndex = -1;
+                string bestValue = null;
+                for (int i = 0; i < k; i++) {
+                    string val = current[i];
+                    if (val == null) continue;
+                    if (bestIndex < 0 || StringComparer.Ordinal.Compare(val, bestValue) < 0) {
+                        bestIndex = i;
+                        bestValue = val;
+                    }
+                }
+                if (bestIndex < 0) break;
+                for (int i = 0; i < k; i++) {
+                    if (current[i] != null && StringComparer.Ordinal.Equals(current[i], bestValue)) {
+                        current[i] = readers[i].ReadLine();
+                    }
+                }
+                if (!hasPrevious || !StringComparer.Ordinal.Equals(previous, bestValue)) {
+                    writer.WriteLine(bestValue);
+                    previous = bestValue;
+                    hasPrevious = true;
+                }
+            }
+        } finally {
+            if (writer != null) writer.Dispose();
+            for (int i = 0; i < k; i++) {
+                if (readers[i] != null) readers[i].Dispose();
+            }
+        }
+    }
+
+    public static void SortUniqueFileExternal(string inputPath, string outputPath, int chunkLineLimit) {
+        if (chunkLineLimit < 1 || chunkLineLimit > 65536) {
+            throw new ArgumentOutOfRangeException("chunkLineLimit", "Archive audit sort chunk size must be between 1 and 65536 lines.");
+        }
+        string parentDir = Path.GetDirectoryName(outputPath);
+        if (string.IsNullOrEmpty(parentDir)) {
+            parentDir = ".";
+        }
+        string sortRoot = Path.Combine(parentDir, "sort-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(sortRoot);
+        try {
+            List<string> buffer = new List<string>(chunkLineLimit);
+            int chunkCount = 0;
+            using (StreamReader reader = new StreamReader(inputPath, Utf8NoBom, true, IoBufferBytes)) {
+                string line;
+                while ((line = reader.ReadLine()) != null) {
+                    if (line.Length == 0) continue;
+                    buffer.Add(line);
+                    if (buffer.Count >= chunkLineLimit) {
+                        string chunkPath = Path.Combine(sortRoot, string.Format("pass-0000-{0:D8}.txt", chunkCount));
+                        WriteSortedUniqueChunk(buffer, chunkPath);
+                        buffer.Clear();
+                        chunkCount++;
+                    }
+                }
+            }
+            if (buffer.Count != 0) {
+                string chunkPath = Path.Combine(sortRoot, string.Format("pass-0000-{0:D8}.txt", chunkCount));
+                WriteSortedUniqueChunk(buffer, chunkPath);
+                buffer.Clear();
+                chunkCount++;
+            }
+            if (chunkCount == 0) {
+                File.WriteAllText(outputPath, string.Empty, Utf8NoBom);
+                return;
+            }
+            int pass = 0;
+            while (chunkCount > 1) {
+                int nextCount = 0;
+                for (int index = 0; index < chunkCount; index += MergeFanIn) {
+                    int groupSize = Math.Min(MergeFanIn, chunkCount - index);
+                    string destination = Path.Combine(sortRoot, string.Format("pass-{0:D4}-{1:D8}.txt", pass + 1, nextCount));
+                    if (groupSize == 1) {
+                        string single = Path.Combine(sortRoot, string.Format("pass-{0:D4}-{1:D8}.txt", pass, index));
+                        File.Move(single, destination);
+                    } else {
+                        List<string> group = new List<string>(groupSize);
+                        for (int g = 0; g < groupSize; g++) {
+                            group.Add(Path.Combine(sortRoot, string.Format("pass-{0:D4}-{1:D8}.txt", pass, index + g)));
+                        }
+                        MergeSortedFileGroup(group, destination);
+                        for (int g = 0; g < group.Count; g++) {
+                            if (File.Exists(group[g])) File.Delete(group[g]);
+                        }
+                    }
+                    nextCount++;
+                }
+                pass++;
+                chunkCount = nextCount;
+            }
+            string finalChunk = Path.Combine(sortRoot, string.Format("pass-{0:D4}-00000000.txt", pass));
+            if (File.Exists(outputPath)) {
+                File.Delete(outputPath);
+            }
+            File.Move(finalChunk, outputPath);
+        } finally {
+            if (Directory.Exists(sortRoot)) {
+                try { Directory.Delete(sortRoot, true); } catch { }
+            }
+        }
+    }
+
+    public static OscarArchiveCompareResult CompareSortedFiles(string candidatePath, string catalogPath) {
+        OscarArchiveCompareResult result = new OscarArchiveCompareResult();
+        StreamReader candidates = null;
+        StreamReader catalog = null;
+        try {
+            candidates = new StreamReader(candidatePath, Utf8NoBom, true, IoBufferBytes);
+            catalog = new StreamReader(catalogPath, Utf8NoBom, true, IoBufferBytes);
+            string candidate = candidates.ReadLine();
+            string registered = catalog.ReadLine();
+            while (candidate != null) {
+                while (registered != null && StringComparer.Ordinal.Compare(registered, candidate) < 0) {
+                    registered = catalog.ReadLine();
+                }
+                if (registered == null || StringComparer.Ordinal.Compare(registered, candidate) > 0) {
+                    result.AddUnregistered(candidate);
+                }
+                candidate = candidates.ReadLine();
+            }
+        } finally {
+            if (catalog != null) catalog.Dispose();
+            if (candidates != null) candidates.Dispose();
+        }
+        return result;
+    }
+}
+'@
+}
+
 function Write-ArchiveAuditSortedChunk(
     [Collections.Generic.List[string]]$Lines,
     [string]$Path
 ) {
-    [void]$Lines.Sort([StringComparer]::Ordinal)
-    $writer = [IO.StreamWriter]::new($Path, $false, $Utf8NoBom)
-    try {
-        $previous = $null
-        $hasPrevious = $false
-        foreach ($line in $Lines) {
-            if (-not $hasPrevious -or -not [StringComparer]::Ordinal.Equals($previous, $line)) {
-                $writer.WriteLine($line)
-                $previous = $line
-                $hasPrevious = $true
-            }
-        }
-    } finally { $writer.Dispose() }
+    Initialize-ArchiveFsWalker
+    [OscarArchiveFsWalker]::WriteSortedUniqueChunk($Lines, $Path)
 }
 
 function Merge-ArchiveAuditSortedFiles(
@@ -1414,49 +1805,8 @@ function Merge-ArchiveAuditSortedFiles(
     [string]$RightPath,
     [string]$DestinationPath
 ) {
-    $left = $null
-    $right = $null
-    $writer = $null
-    try {
-        $left = [IO.StreamReader]::new($LeftPath, $Utf8NoBom, $true, 65536)
-        $right = [IO.StreamReader]::new($RightPath, $Utf8NoBom, $true, 65536)
-        $writer = [IO.StreamWriter]::new($DestinationPath, $false, $Utf8NoBom, 65536)
-        $leftLine = $left.ReadLine()
-        $rightLine = $right.ReadLine()
-        $previous = $null
-        $hasPrevious = $false
-        while ($null -ne $leftLine -or $null -ne $rightLine) {
-            if ($null -eq $rightLine) {
-                $selected = $leftLine
-                $leftLine = $left.ReadLine()
-            } elseif ($null -eq $leftLine) {
-                $selected = $rightLine
-                $rightLine = $right.ReadLine()
-            } else {
-                $comparison = [StringComparer]::Ordinal.Compare($leftLine, $rightLine)
-                if ($comparison -lt 0) {
-                    $selected = $leftLine
-                    $leftLine = $left.ReadLine()
-                } elseif ($comparison -gt 0) {
-                    $selected = $rightLine
-                    $rightLine = $right.ReadLine()
-                } else {
-                    $selected = $leftLine
-                    $leftLine = $left.ReadLine()
-                    $rightLine = $right.ReadLine()
-                }
-            }
-            if (-not $hasPrevious -or -not [StringComparer]::Ordinal.Equals($previous, $selected)) {
-                $writer.WriteLine($selected)
-                $previous = $selected
-                $hasPrevious = $true
-            }
-        }
-    } finally {
-        if ($writer) { $writer.Dispose() }
-        if ($right) { $right.Dispose() }
-        if ($left) { $left.Dispose() }
-    }
+    Initialize-ArchiveFsWalker
+    [OscarArchiveFsWalker]::MergeSortedFiles($LeftPath, $RightPath, $DestinationPath)
 }
 
 function ConvertTo-ArchiveAuditSortedUniqueFile(
@@ -1467,104 +1817,31 @@ function ConvertTo-ArchiveAuditSortedUniqueFile(
     if ($ChunkLineLimit -lt 1 -or $ChunkLineLimit -gt 65536) {
         Fail 'Archive audit sort chunk size must be between 1 and 65536 lines.'
     }
-    $sortRoot = Join-Path (Split-Path -Parent $OutputPath) ('sort-' + [Guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $sortRoot | Out-Null
-    $reader = $null
-    try {
-        $buffer = New-Object 'Collections.Generic.List[string]'
-        $chunkCount = 0
-        $reader = [IO.StreamReader]::new($InputPath, $Utf8NoBom, $true, 65536)
-        while (($line = $reader.ReadLine()) -ne $null) {
-            if ($line.Length -eq 0) { continue }
-            $buffer.Add($line)
-            if ($buffer.Count -ge $ChunkLineLimit) {
-                $chunk = Join-Path $sortRoot ('pass-0000-{0:D8}.txt' -f $chunkCount)
-                Write-ArchiveAuditSortedChunk $buffer $chunk
-                $buffer.Clear()
-                $chunkCount++
-            }
-        }
-        if ($buffer.Count -ne 0) {
-            $chunk = Join-Path $sortRoot ('pass-0000-{0:D8}.txt' -f $chunkCount)
-            Write-ArchiveAuditSortedChunk $buffer $chunk
-            $buffer.Clear()
-            $chunkCount++
-        }
-        $reader.Dispose()
-        $reader = $null
-
-        if ($chunkCount -eq 0) {
-            [IO.File]::WriteAllText($OutputPath, '', $Utf8NoBom)
-            return
-        }
-
-        $pass = 0
-        while ($chunkCount -gt 1) {
-            $nextCount = 0
-            for ($index = 0; $index -lt $chunkCount; $index += 2) {
-                $left = Join-Path $sortRoot ('pass-{0:D4}-{1:D8}.txt' -f $pass, $index)
-                $destination = Join-Path $sortRoot ('pass-{0:D4}-{1:D8}.txt' -f ($pass + 1), $nextCount)
-                if (($index + 1) -lt $chunkCount) {
-                    $right = Join-Path $sortRoot ('pass-{0:D4}-{1:D8}.txt' -f $pass, ($index + 1))
-                    Merge-ArchiveAuditSortedFiles $left $right $destination
-                    Remove-Item -LiteralPath $right -Force
-                } else {
-                    [IO.File]::Move($left, $destination)
-                }
-                if (Test-Path -LiteralPath $left) { Remove-Item -LiteralPath $left -Force }
-                $nextCount++
-            }
-            $pass++
-            $chunkCount = $nextCount
-        }
-
-        $finalChunk = Join-Path $sortRoot ('pass-{0:D4}-00000000.txt' -f $pass)
-        if (Test-Path -LiteralPath $OutputPath) { Remove-Item -LiteralPath $OutputPath -Force }
-        [IO.File]::Move($finalChunk, $OutputPath)
-    } finally {
-        if ($reader) { $reader.Dispose() }
-        if (Test-Path -LiteralPath $sortRoot) {
-            Remove-Item -LiteralPath $sortRoot -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    }
+    Initialize-ArchiveFsWalker
+    [OscarArchiveFsWalker]::SortUniqueFileExternal($InputPath, $OutputPath, $ChunkLineLimit)
 }
 
 function Write-RegisteredArchivePaths([string]$Path) {
     $sql = "SELECT relative_path FROM oscar_archive_object WHERE state IN ('ACTIVE','DELETING') ORDER BY relative_path;"
     Write-PsqlLinesToFile $sql $Path
-    foreach ($relative in [IO.File]::ReadLines($Path)) {
-        if (-not (Test-ArchiveObjectPath $relative)) {
-            Fail "Catalog contains an object path outside the approved archive layout: $relative"
-        }
+    Initialize-ArchiveFsWalker
+    $invalidPath = [OscarArchiveFsWalker]::FindFirstInvalidCatalogPath($Path)
+    if ($null -ne $invalidPath) {
+        Fail "Catalog contains an object path outside the approved archive layout: $invalidPath"
     }
 }
 
 function Compare-ArchiveAuditSortedFiles([string]$CandidatePath, [string]$CatalogPath) {
-    $candidates = $null
-    $catalog = $null
-    $failures = 0
-    try {
-        $candidates = [IO.StreamReader]::new($CandidatePath, $Utf8NoBom, $true, 65536)
-        $catalog = [IO.StreamReader]::new($CatalogPath, $Utf8NoBom, $true, 65536)
-        $candidate = $candidates.ReadLine()
-        $registered = $catalog.ReadLine()
-        while ($null -ne $candidate) {
-            while ($null -ne $registered -and
-                [StringComparer]::Ordinal.Compare($registered, $candidate) -lt 0) {
-                $registered = $catalog.ReadLine()
-            }
-            if ($null -eq $registered -or
-                [StringComparer]::Ordinal.Compare($registered, $candidate) -gt 0) {
-                Write-Error "Unregistered archive object: $candidate" -ErrorAction Continue
-                $failures++
-            }
-            $candidate = $candidates.ReadLine()
-        }
-    } finally {
-        if ($catalog) { $catalog.Dispose() }
-        if ($candidates) { $candidates.Dispose() }
+    Initialize-ArchiveFsWalker
+    $result = [OscarArchiveFsWalker]::CompareSortedFiles($CandidatePath, $CatalogPath)
+    foreach ($candidate in $result.UnregisteredPaths) {
+        Write-Error "Unregistered archive object: $candidate" -ErrorAction Continue
     }
-    return $failures
+    if ($result.Failures -gt $result.UnregisteredPaths.Count) {
+        $omitted = $result.Failures - $result.UnregisteredPaths.Count
+        Write-Error "Additional unregistered archive object(s) omitted: $omitted (total unregistered: $($result.Failures))" -ErrorAction Continue
+    }
+    return [int]$result.Failures
 }
 
 function Test-ArchiveFilesystemRegistration([switch]$RejectPartials) {
@@ -1573,7 +1850,6 @@ function Test-ArchiveFilesystemRegistration([switch]$RejectPartials) {
     $root = [IO.Path]::GetFullPath($ArchiveDirectory).TrimEnd('\', '/')
     $scratch = Join-Path ([IO.Path]::GetTempPath()) ('oscar-archive-audit-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $scratch | Out-Null
-    $candidateWriter = $null
     try {
         if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { Protect-PrivateDirectory $scratch }
         $catalogFirstRaw = Join-Path $scratch 'catalog-first.raw'
@@ -1585,86 +1861,24 @@ function Test-ArchiveFilesystemRegistration([switch]$RejectPartials) {
         $candidateSorted = Join-Path $scratch 'candidates.sorted'
         Write-RegisteredArchivePaths $catalogFirstRaw
 
-        $candidateWriter = [IO.StreamWriter]::new($candidateRaw, $false, $Utf8NoBom, 65536)
-        $pending = New-Object System.Collections.Generic.Stack[string]
-        $pending.Push($root)
-        $failures = 0
-        $freshPartials = 0
-        while ($pending.Count -gt 0) {
-            $directory = $pending.Pop()
-            $entries = [IO.Directory]::EnumerateFileSystemEntries($directory).GetEnumerator()
-            try {
-                while ($entries.MoveNext()) {
-                    $item = Get-Item -LiteralPath ([string]$entries.Current) -Force
-                    $relative = $item.FullName.Substring($root.Length).TrimStart('\', '/').Replace('\', '/')
-                    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-                        Write-Error "Unsafe reparse-point archive entry: $relative" -ErrorAction Continue
-                        $failures++
-                        continue
-                    }
-                    # The administrator-owned root identity is host metadata, not an
-                    # archive object. The command dispatcher authenticates it before
-                    # every live archive operation; only its exact root-level name is
-                    # exempt from the intentionally narrower object-path grammar.
-                    if ($relative -ceq '.oscar-storage-root') {
-                        if ($item.PSIsContainer -or $item -isnot [IO.FileInfo]) {
-                            Write-Error "Archive root identity marker is not a regular file: $relative" -ErrorAction Continue
-                            $failures++
-                        }
-                        continue
-                    }
-                    if (-not (Test-RelativeObjectPath $relative)) {
-                        Write-Error "Unsafe archive filesystem path: $relative" -ErrorAction Continue
-                        $failures++
-                        continue
-                    }
-                    $validDirectory = $relative -ceq 'datasets' -or $relative -ceq 'datasets/observations' -or
-                        $relative -cmatch '^datasets/observations/date=[0-9]{4}-[0-9]{2}-[0-9]{2}$' -or
-                        $relative -cmatch '^datasets/observations/date=[0-9]{4}-[0-9]{2}-[0-9]{2}/profile=[A-Za-z0-9_-]+$'
-                    $validObject = Test-ArchiveObjectPath $relative
-                    $validPartial = $relative -cmatch '^datasets/observations/date=[0-9]{4}-[0-9]{2}-[0-9]{2}/profile=[A-Za-z0-9_-]+/generation-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.(?:parquet|schemas\.json\.gz|manifest\.json)\.partial.*$'
-                    if ($item.Name.IndexOf('.partial', [StringComparison]::Ordinal) -ge 0) {
-                        if (-not $validPartial) {
-                            Write-Error "Archive partial is outside the approved generation-object layout: $relative" -ErrorAction Continue
-                            $failures++
-                            continue
-                        }
-                        if ($RejectPartials) {
-                            Write-Error "Archive partial exists while writers are quiesced: $relative" -ErrorAction Continue
-                            $failures++
-                        } elseif (([DateTime]::UtcNow - $item.LastWriteTimeUtc).TotalSeconds -ge 7200) {
-                            Write-Error "Stale archive partial (at least two hours old): $relative" -ErrorAction Continue
-                            $failures++
-                        } else {
-                            Write-Warning "Archive partial is still within the two-hour in-progress window: $relative"
-                            $freshPartials++
-                        }
-                        continue
-                    }
-                    if ($item.PSIsContainer) {
-                        if (-not $validDirectory) {
-                            Write-Error "Archive directory is outside the approved datasets layout: $relative" -ErrorAction Continue
-                            $failures++
-                        }
-                        $pending.Push($item.FullName)
-                    } elseif ($item -is [IO.FileInfo]) {
-                        if (-not $validObject) {
-                            Write-Error "Archive file is outside the approved generation-object layout: $relative" -ErrorAction Continue
-                            $failures++
-                        } else {
-                            $candidateWriter.WriteLine($relative)
-                        }
-                    } else {
-                        Write-Error "Unsafe non-regular archive entry: $relative" -ErrorAction Continue
-                        $failures++
-                    }
-                }
-            } finally {
-                if ($entries -is [IDisposable]) { $entries.Dispose() }
-            }
+        Initialize-ArchiveFsWalker
+        $walkResult = [OscarArchiveFsWalker]::WalkArchiveTree($root, $candidateRaw, [bool]$RejectPartials)
+        $failures = [long]$walkResult.Failures
+        $freshPartials = [long]$walkResult.FreshPartials
+        foreach ($walkError in $walkResult.Errors) {
+            Write-Error $walkError -ErrorAction Continue
         }
-        $candidateWriter.Dispose()
-        $candidateWriter = $null
+        if ($walkResult.Failures -gt $walkResult.Errors.Count) {
+            $omittedErrors = $walkResult.Failures - $walkResult.Errors.Count
+            Write-Error "Additional archive filesystem error(s) omitted: $omittedErrors (total walk errors: $($walkResult.Failures))" -ErrorAction Continue
+        }
+        foreach ($walkWarning in $walkResult.Warnings) {
+            Write-Warning $walkWarning
+        }
+        if ($walkResult.FreshPartials -gt $walkResult.Warnings.Count) {
+            $omittedWarnings = $walkResult.FreshPartials - $walkResult.Warnings.Count
+            Write-Warning "Additional recent archive partial warning(s) omitted: $omittedWarnings (total recent partials: $($walkResult.FreshPartials))"
+        }
 
         # Merge a second catalog read so a generation activated during the scan is
         # not reported as an orphan merely because publication and catalog commit race.
@@ -1677,7 +1891,6 @@ function Test-ArchiveFilesystemRegistration([switch]$RejectPartials) {
         if ($failures -ne 0) { Fail "$failures archive filesystem reconciliation failure(s); no files were changed" }
         if ($freshPartials -ne 0) { Write-Host "$freshPartials recent archive partial(s) reported but not treated as stale." }
     } finally {
-        if ($candidateWriter) { $candidateWriter.Dispose() }
         if (Test-Path -LiteralPath $scratch) {
             Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
         }

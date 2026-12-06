@@ -17,6 +17,7 @@ $remoteAccessScript = Join-Path $repoRoot 'dist\release\oscar-remote-access.ps1'
 $rpmProxyScript = Join-Path $repoRoot 'dist\release\oscar-rpm-proxy.ps1'
 $upsScript = Join-Path $repoRoot 'dist\release\oscar-ups.ps1'
 $hostHealthScript = Join-Path $repoRoot 'dist\release\oscar-host-health.ps1'
+$hostAdminScript = Join-Path $repoRoot 'dist\release\oscar-host-admin.ps1'
 $setupScript = Join-Path $repoRoot 'dist\release\oscar-setup.ps1'
 $hostPrepScript = Join-Path $repoRoot 'dist\release\configure-windows-host.ps1'
 $verifyScript = Join-Path $repoRoot 'dist\release\verify-bundle.ps1'
@@ -25,7 +26,7 @@ $offlineBuilderScript = Join-Path $repoRoot 'tools\offline\build-offline-bundle.
 $composeFile = Join-Path $repoRoot 'dist\release\compose.yaml'
 $oscarDockerfile = Join-Path $repoRoot 'dist\release\docker\oscar\Dockerfile'
 $oscarEntrypoint = Join-Path $repoRoot 'dist\release\docker\oscar\entrypoint.sh'
-$releasePowerShellScripts = @($storageScript, $usbBackupScript, $sandboxScript, $updateScript, $remoteAccessScript, $rpmProxyScript, $upsScript, $hostHealthScript, $setupScript, $hostPrepScript, $verifyScript, $autoinstallUsbScript, $offlineBuilderScript)
+$releasePowerShellScripts = @($storageScript, $usbBackupScript, $sandboxScript, $updateScript, $remoteAccessScript, $rpmProxyScript, $upsScript, $hostHealthScript, $hostAdminScript, $setupScript, $hostPrepScript, $verifyScript, $autoinstallUsbScript, $offlineBuilderScript)
 $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ('oscar-storage-ps5-' + [Guid]::NewGuid().ToString('N'))
 $createdDockerGroup = $false
 
@@ -1239,20 +1240,21 @@ SELECT 'single quote '' and $dollar';
     $auditEnd = $storageSource.IndexOf('function Protect-PrivateDirectory', $auditStart, [StringComparison]::Ordinal)
     Assert-True ($auditStart -ge 0 -and $auditEnd -gt $auditStart) 'Could not isolate the Windows archive reconciliation implementation.'
     $auditSource = $storageSource.Substring($auditStart, $auditEnd - $auditStart)
-    foreach ($forbidden in @('Collections.Generic.HashSet', 'New-Object System.Collections.Generic.List[string]', 'Invoke-PsqlLines')) {
-        Assert-True (-not $auditSource.Contains($forbidden)) "Windows archive reconciliation materializes an unbounded catalog/candidate collection: $forbidden"
+    foreach ($forbidden in @('Collections.Generic.HashSet', 'New-Object System.Collections.Generic.List[string]', 'Invoke-PsqlLines', 'Get-Item ')) {
+        Assert-True (-not $auditSource.Contains($forbidden)) "Windows archive reconciliation materializes an unbounded catalog/candidate collection or uses per-entry Get-Item: $forbidden"
     }
     foreach ($required in @(
         'Write-RegisteredArchivePaths $catalogFirstRaw',
         'Write-RegisteredArchivePaths $catalogSecondRaw',
         'ConvertTo-ArchiveAuditSortedUniqueFile $candidateRaw $candidateSorted',
         'Compare-ArchiveAuditSortedFiles $candidateSorted $catalogMerged',
-        '[IO.Directory]::EnumerateFileSystemEntries')) {
+        '[OscarArchiveFsWalker]::WalkArchiveTree')) {
         Assert-True ($auditSource.Contains($required)) "Windows archive reconciliation is missing its bounded file-backed operation: $required"
     }
     Assert-True ($storageSource.Contains('$ArchiveAuditSortChunkLines = 4096') -and
-        $storageSource.Contains('$buffer.Count -ge $ChunkLineLimit')) `
-        'The Windows archive reconciliation sort does not enforce its fixed-size memory chunk.'
+        $storageSource.Contains('EnumerateFileSystemInfos()') -and
+        $storageSource.Contains('buffer.Count >= chunkLineLimit')) `
+        'The Windows archive reconciliation walker/sort does not enforce streaming enumeration and fixed-size memory chunks.'
 
     # Force five input records through three chunks, then exercise pairwise
     # merging and the streaming candidate-minus-catalog comparison.
@@ -3302,6 +3304,296 @@ exit 0
             $tamperRejected = $false
             try { Invoke-SingleBackupRecoveryCleanup -AllowPriorReleaseCurrent 3>$null } catch { $tamperRejected = $true }
             Assert-True $tamperRejected "Windows Invoke-SingleBackupRecoveryCleanup -AllowPriorReleaseCurrent failed to reject tampered case '$tamperCase'."
+        }
+    }
+
+    # Verify compiled C# OscarArchiveFsWalker security invariants, error/warning
+    # parity, and multi-thousand-file 10-year scale performance on Windows 11.
+    & {
+        Initialize-ArchiveFsWalker
+        $walkerRoot = Join-Path $temporaryRoot 'walker-suite'
+        New-Item -ItemType Directory -Path $walkerRoot -Force | Out-Null
+
+        # 1. Valid archive tree + root .oscar-storage-root + fresh .partial handling
+        $validArchive = Join-Path $walkerRoot 'valid-archive'
+        $validProfileDir = Join-Path $validArchive 'datasets\observations\date=2026-10-17\profile=RAW_GATED'
+        New-Item -ItemType Directory -Path $validProfileDir -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $validArchive '.oscar-storage-root'), "root-id`n", $Utf8NoBom)
+        $gen1 = '11111111-1111-4111-8111-111111111111'
+        $gen2 = '22222222-2222-4222-8222-222222222222'
+        $validParquet = "datasets/observations/date=2026-10-17/profile=RAW_GATED/generation-$gen1.parquet"
+        $validSchemas = "datasets/observations/date=2026-10-17/profile=RAW_GATED/generation-$gen1.schemas.json.gz"
+        $validManifest = "datasets/observations/date=2026-10-17/profile=RAW_GATED/generation-$gen1.manifest.json"
+        $freshPartial = "datasets/observations/date=2026-10-17/profile=RAW_GATED/generation-$gen2.parquet.partial.tmp1"
+        foreach ($rel in @($validParquet, $validSchemas, $validManifest, $freshPartial)) {
+            [IO.File]::WriteAllText((Join-Path $validArchive ($rel.Replace('/', '\'))), "payload`n", $Utf8NoBom)
+        }
+        $candOut = Join-Path $walkerRoot 'valid-candidates.raw'
+        $walkOk = [OscarArchiveFsWalker]::WalkArchiveTree($validArchive, $candOut, $false)
+        Assert-True ($walkOk.Failures -eq 0 -and $walkOk.FreshPartials -eq 1 -and
+            $walkOk.Warnings.Count -eq 1 -and $walkOk.Warnings[0].Contains('two-hour in-progress window')) `
+            "OscarArchiveFsWalker failed on valid archive tree with fresh partial (failures=$($walkOk.Failures), fresh=$($walkOk.FreshPartials))."
+        $walkedLines = @([IO.File]::ReadAllLines($candOut) | Sort-Object)
+        Assert-True (($walkedLines -join '|') -ceq (@($validManifest, $validParquet, $validSchemas) -join '|')) `
+            "OscarArchiveFsWalker emitted unexpected candidate objects: $($walkedLines -join '|')"
+
+        $walkQuiesced = [OscarArchiveFsWalker]::WalkArchiveTree($validArchive, $candOut, $true)
+        Assert-True ($walkQuiesced.Failures -eq 1 -and $walkQuiesced.Errors[0].Contains('Archive partial exists while writers are quiesced')) `
+            'OscarArchiveFsWalker did not reject fresh .partial when RejectPartials is true.'
+
+        # 2. Stale .partial (>= 2 hours old) must fail even when RejectPartials is false
+        $partialPath = Join-Path $validArchive ($freshPartial.Replace('/', '\'))
+        [IO.File]::SetLastWriteTimeUtc($partialPath, [DateTime]::UtcNow.AddHours(-3))
+        $walkStale = [OscarArchiveFsWalker]::WalkArchiveTree($validArchive, $candOut, $false)
+        Assert-True ($walkStale.Failures -eq 1 -and $walkStale.FreshPartials -eq 0 -and
+            $walkStale.Errors[0].Contains('Stale archive partial (at least two hours old)')) `
+            'OscarArchiveFsWalker did not reject a 3-hour-old stale .partial file.'
+        Remove-Item -LiteralPath $partialPath -Force
+
+        # 3. Reparse point (NTFS Junction) must be rejected and NEVER recursed into
+        $outsideTarget = Join-Path $walkerRoot 'outside-target'
+        New-Item -ItemType Directory -Path $outsideTarget -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $outsideTarget 'poison-unvisited.txt'), "must-not-recurse`n", $Utf8NoBom)
+        $junctionArchive = Join-Path $walkerRoot 'junction-archive'
+        New-Item -ItemType Directory -Path (Join-Path $junctionArchive 'datasets\observations') -Force | Out-Null
+        $junctionPath = Join-Path $junctionArchive 'datasets\observations\date=2026-10-18'
+        New-Item -ItemType Junction -Path $junctionPath -Target $outsideTarget | Out-Null
+        try {
+            $walkJunction = [OscarArchiveFsWalker]::WalkArchiveTree($junctionArchive, $candOut, $false)
+            Assert-True ($walkJunction.Failures -eq 1 -and
+                $walkJunction.Errors[0].Contains('Unsafe reparse-point archive entry: datasets/observations/date=2026-10-18')) `
+                "OscarArchiveFsWalker did not reject or stop recursing at NTFS junction (failures=$($walkJunction.Failures): $($walkJunction.Errors -join '; '))."
+        } finally {
+            if (Test-Path -LiteralPath $junctionPath) { [IO.Directory]::Delete($junctionPath) }
+        }
+
+        # 4. .oscar-storage-root as directory, nested marker, bad directory, bad file, unsafe path, bad partial
+        $badArchive = Join-Path $walkerRoot 'bad-archive'
+        New-Item -ItemType Directory -Path (Join-Path $badArchive '.oscar-storage-root') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $badArchive 'datasets\rogue-dir') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $badArchive 'datasets\observations\date=2026-10-17\profile=RAW_GATED') -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $badArchive 'datasets\.oscar-storage-root'), "nested`n", $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $badArchive 'datasets\observations\bad space.txt'), "unsafe`n", $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $badArchive 'datasets\observations\stray.partial'), "bad-partial`n", $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $badArchive 'datasets\observations\date=2026-10-17\profile=RAW_GATED\notes.txt'), "bad-file`n", $Utf8NoBom)
+        $walkBad = [OscarArchiveFsWalker]::WalkArchiveTree($badArchive, $candOut, $false)
+        $badJoined = $walkBad.Errors -join "`n"
+        Assert-True ($walkBad.Failures -eq 6 -and
+            $badJoined.Contains('Archive root identity marker is not a regular file: .oscar-storage-root') -and
+            $badJoined.Contains('Archive directory is outside the approved datasets layout: datasets/rogue-dir') -and
+            $badJoined.Contains('Archive file is outside the approved generation-object layout: datasets/.oscar-storage-root') -and
+            $badJoined.Contains('Unsafe archive filesystem path: datasets/observations/bad space.txt') -and
+            $badJoined.Contains('Archive partial is outside the approved generation-object layout: datasets/observations/stray.partial') -and
+            $badJoined.Contains('Archive file is outside the approved generation-object layout: datasets/observations/date=2026-10-17/profile=RAW_GATED/notes.txt')) `
+            "OscarArchiveFsWalker missed expected diagnostic(s) (failures=$($walkBad.Failures)): $badJoined"
+
+        # 5. End-to-end Test-ArchiveFilesystemRegistration performance & scale sanity (4,500 files across 30 days)
+        $scaleArchive = Join-Path $walkerRoot 'scale-archive'
+        New-Item -ItemType Directory -Path $scaleArchive -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $scaleArchive '.oscar-storage-root'), "scale-root`n", $Utf8NoBom)
+        $scaleCatalog = New-Object 'System.Collections.Generic.List[string]'
+        $baseDate = [DateTime]::SpecifyKind([DateTime]::Parse('2026-01-01'), [DateTimeKind]::Utc)
+        for ($d = 0; $d -lt 30; $d++) {
+            $dayStr = $baseDate.AddDays($d).ToString('yyyy-MM-dd')
+            $profDir = Join-Path $scaleArchive "datasets\observations\date=$dayStr\profile=RAW_GATED"
+            [void][IO.Directory]::CreateDirectory($profDir)
+            for ($g = 0; $g -lt 50; $g++) {
+                $uuid = '{0:x8}-0000-4000-8000-{1:x12}' -f ($d + 1), ($g + 1)
+                foreach ($ext in @('parquet', 'schemas.json.gz', 'manifest.json')) {
+                    $fileName = "generation-$uuid.$ext"
+                    [IO.File]::WriteAllBytes((Join-Path $profDir $fileName), [byte[]]@())
+                    $scaleCatalog.Add("datasets/observations/date=$dayStr/profile=RAW_GATED/$fileName")
+                }
+            }
+        }
+        $savedArchiveDirectory = $ArchiveDirectory
+        try {
+            $ArchiveDirectory = $scaleArchive
+            function Write-PsqlLinesToFile([string]$Sql, [string]$Path) {
+                [IO.File]::WriteAllLines($Path, $scaleCatalog, $Utf8NoBom)
+            }
+            $scaleTimer = [System.Diagnostics.Stopwatch]::StartNew()
+            Test-ArchiveFilesystemRegistration
+            $scaleTimer.Stop()
+            Assert-True ($scaleTimer.Elapsed.TotalSeconds -lt 15.0) `
+                "Test-ArchiveFilesystemRegistration took $($scaleTimer.Elapsed.TotalSeconds)s for 4,500 files (expected < 15s)."
+
+            # Inject 1 unregistered orphan and verify Test-ArchiveFilesystemRegistration fails
+            $orphanRel = 'datasets/observations/date=2026-01-01/profile=RAW_GATED/generation-deadbeef-0000-4000-8000-000000009999.parquet'
+            [IO.File]::WriteAllBytes((Join-Path $scaleArchive ($orphanRel.Replace('/', '\'))), [byte[]]@())
+            $orphanRejected = $false
+            try { Test-ArchiveFilesystemRegistration 2>$null } catch { $orphanRejected = $_.Exception.Message -like '*1 archive filesystem reconciliation failure*' }
+            Assert-True $orphanRejected 'Test-ArchiveFilesystemRegistration did not fail on a single unregistered orphan in a 4,500-file archive.'
+        } finally {
+            $ArchiveDirectory = $savedArchiveDirectory
+        }
+    }
+
+    # Verify Windows Detached Host-Agent Admin Bridge (oscar-host-admin.ps1):
+    # async stdout/stderr pipe draining (no multi-MB deadlock), live heartbeat
+    # refresh during long-running actions, per-action timeout with process-tree
+    # cleanup, and non-wedging recovery for subsequent requests.
+    & {
+        $haWork = Join-Path $temporaryRoot 'host-admin-ps5-suite'
+        $haRel = Join-Path $haWork 'release'
+        $haCtrl = Join-Path $haWork 'control'
+        New-Item -ItemType Directory -Path $haRel, $haCtrl -Force | Out-Null
+        Copy-Item -LiteralPath $hostAdminScript -Destination (Join-Path $haRel 'oscar-host-admin.ps1')
+        [IO.File]::WriteAllText((Join-Path $haRel '.env'), "OSCAR_VERSION=4.2.0-test`n", $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $haRel '.env.example'), "OSCAR_VERSION=4.2.0-test`n", $Utf8NoBom)
+
+        # Stub scripts for Invoke-HostPowerShellScript direct unit tests
+        [IO.File]::WriteAllText((Join-Path $haRel 'stub-noisy.ps1'), @'
+param([string]$Tag = '')
+Write-Output "TAG=$Tag"
+$chunk = 'X' * 200
+for ($i = 0; $i -lt 900; $i++) {
+    Write-Output "OUT-$i-$chunk"
+    if (($i % 3) -eq 0) { [Console]::Error.WriteLine("ERR-$i-$chunk") }
+}
+Write-Output 'NOISY-DONE'
+'@, $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $haRel 'stub-slow.ps1'), @'
+Write-Output 'SLOW-START'
+Start-Sleep -Seconds 4
+Write-Output 'SLOW-DONE'
+'@, $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $haRel 'stub-hang.ps1'), @'
+Write-Output 'HANG-START'
+[Console]::Out.Flush()
+$child = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoLogo', '-NoProfile', '-Command', 'Start-Sleep -Seconds 60') -PassThru -WindowStyle Hidden
+Start-Sleep -Seconds 60
+'@, $Utf8NoBom)
+
+        # Stub oscar-setup.ps1 and oscar-ups.ps1 for end-to-end process-once tests
+        [IO.File]::WriteAllText((Join-Path $haRel 'oscar-setup.ps1'), @'
+param(
+    [string]$Command = '',
+    [string]$StorageAction = ''
+)
+if ($env:OSCAR_TEST_SETUP_MODE -ceq 'slow') {
+    Write-Output 'Slow archive status running...'
+    Start-Sleep -Seconds 4
+    Write-Output 'Archive status OK after slow walk.'
+    exit 0
+}
+if ($env:OSCAR_TEST_SETUP_MODE -ceq 'hang') {
+    Write-Output 'Simulated hung archive status...'
+    [Console]::Out.Flush()
+    Start-Sleep -Seconds 60
+    exit 0
+}
+Write-Output "Stub setup $Command $StorageAction OK"
+'@, $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $haRel 'oscar-ups.ps1'), @'
+param([string]$Sub = 'status')
+Write-Output "UPS monitoring: ONLINE ($Sub)"
+'@, $Utf8NoBom)
+
+        # Direct function tests in isolated child scope
+        & {
+            . (Join-Path $haRel 'oscar-host-admin.ps1') help | Out-Null
+            Assert-True ((ConvertTo-Win32ArgString @('plain', 'two words', 'quote"here', 'C:\dir space\', '')) -ceq 'plain "two words" "quote\"here" "C:\dir space\\" ""') `
+                'ConvertTo-Win32ArgString did not encode Win32 argv edge cases cleanly.'
+            Assert-True ((Get-ActionTimeoutSeconds 'archive-verify') -eq 1800) 'archive-verify timeout must default to 1800s.'
+            Assert-True ((Get-ActionTimeoutSeconds 'archive-status') -eq 300) 'archive-status timeout must default to 300s.'
+
+            $noisyRes = Invoke-HostPowerShellScript -ScriptName 'stub-noisy.ps1' -Arguments @('space "arg" test') -TimeoutSeconds 30
+            Assert-True ($noisyRes.ExitCode -eq 0 -and (-not $noisyRes.TimedOut) -and
+                $noisyRes.Output.Contains('TAG=space "arg" test') -and
+                $noisyRes.Output.Contains('OUT-0-') -and $noisyRes.Output.Contains('ERR-0-')) `
+                "Invoke-HostPowerShellScript failed or deadlocked on multi-hundred-KiB stdout/stderr (rc=$($noisyRes.ExitCode))."
+
+            $script:HaHeartbeatTicks = 0
+            $slowRes = Invoke-HostPowerShellScript -ScriptName 'stub-slow.ps1' -TimeoutSeconds 15 -HeartbeatIntervalSeconds 1 -OnHeartbeat { $script:HaHeartbeatTicks++ }
+            Assert-True ($slowRes.ExitCode -eq 0 -and (-not $slowRes.TimedOut) -and
+                $slowRes.Output.Contains('SLOW-DONE') -and $script:HaHeartbeatTicks -ge 2) `
+                "Invoke-HostPowerShellScript did not refresh heartbeats during slow execution (rc=$($slowRes.ExitCode), ticks=$($script:HaHeartbeatTicks))."
+
+            $hangTimer = [System.Diagnostics.Stopwatch]::StartNew()
+            $hangRes = Invoke-HostPowerShellScript -ScriptName 'stub-hang.ps1' -TimeoutSeconds 2 -HeartbeatIntervalSeconds 1
+            $hangTimer.Stop()
+            Assert-True ($hangRes.ExitCode -eq 124 -and $hangRes.TimedOut -and
+                $hangRes.Output.Contains('timed out after 2s') -and $hangTimer.Elapsed.TotalSeconds -lt 12.0) `
+                "Invoke-HostPowerShellScript did not terminate hung child process tree promptly (rc=$($hangRes.ExitCode), elapsed=$($hangTimer.Elapsed.TotalSeconds)s)."
+        }
+
+        # End-to-end process-once heartbeat refresh + timeout recovery (non-wedging!)
+        $savedHaEnv = @{
+            OSCAR_HOST_ADMIN_ALLOW_NONADMIN         = $env:OSCAR_HOST_ADMIN_ALLOW_NONADMIN
+            OSCAR_HOST_ADMIN_CONTROL_DIR            = $env:OSCAR_HOST_ADMIN_CONTROL_DIR
+            OSCAR_HOST_ADMIN_CMD_TIMEOUT_SEC        = $env:OSCAR_HOST_ADMIN_CMD_TIMEOUT_SEC
+            OSCAR_HOST_ADMIN_HEARTBEAT_INTERVAL_SEC = $env:OSCAR_HOST_ADMIN_HEARTBEAT_INTERVAL_SEC
+            OSCAR_TEST_SETUP_MODE                   = $env:OSCAR_TEST_SETUP_MODE
+        }
+        try {
+            $env:OSCAR_HOST_ADMIN_ALLOW_NONADMIN = '1'
+            $env:OSCAR_HOST_ADMIN_CONTROL_DIR = $haCtrl
+            $env:OSCAR_HOST_ADMIN_HEARTBEAT_INTERVAL_SEC = '1'
+            $env:OSCAR_HOST_ADMIN_CMD_TIMEOUT_SEC = '15'
+            $env:OSCAR_TEST_SETUP_MODE = 'slow'
+
+            [IO.File]::WriteAllText((Join-Path $haCtrl 'request.json'), '{"schemaVersion":1,"requestId":"req-ps-slow","action":"archive-status","requestedBy":"admin","requestedAtUtc":"2026-12-06T00:00:00Z","params":{}}', $Utf8NoBom)
+            $bgSlow = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', (Join-Path $haRel 'oscar-host-admin.ps1'), 'process-once') -PassThru -WindowStyle Hidden
+            $seenBusyHeartbeats = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+            $pollSw = [System.Diagnostics.Stopwatch]::StartNew()
+            while (-not $bgSlow.HasExited -and $pollSw.Elapsed.TotalSeconds -lt 15) {
+                $stFile = Join-Path $haCtrl 'status.json'
+                if (Test-Path -LiteralPath $stFile -PathType Leaf) {
+                    try {
+                        $stObj = [IO.File]::ReadAllText($stFile, $Utf8NoBom) | ConvertFrom-Json
+                        if ($stObj.busy -and $stObj.activeRequestId -ceq 'req-ps-slow' -and $stObj.activeAction -ceq 'archive-status') {
+                            [void]$seenBusyHeartbeats.Add([string]$stObj.lastHeartbeatUtc)
+                        }
+                    } catch {}
+                }
+                Start-Sleep -Milliseconds 300
+            }
+            $bgSlow.WaitForExit()
+            Assert-True ($bgSlow.ExitCode -eq 0) "oscar-host-admin.ps1 slow process-once exited $($bgSlow.ExitCode)."
+            Assert-True ($seenBusyHeartbeats.Count -ge 2) "Windows Host-Admin bridge did not refresh status.json lastHeartbeatUtc while busy (distinct timestamps=$($seenBusyHeartbeats.Count))."
+            $slowResultDoc = [IO.File]::ReadAllText((Join-Path $haCtrl 'results\req-ps-slow.json'), $Utf8NoBom) | ConvertFrom-Json
+            $slowStatusDoc = [IO.File]::ReadAllText((Join-Path $haCtrl 'status.json'), $Utf8NoBom) | ConvertFrom-Json
+            Assert-True ($slowResultDoc.state -ceq 'SUCCEEDED' -and $slowResultDoc.exitCode -eq 0 -and (-not $slowStatusDoc.busy)) `
+                'Windows Host-Admin bridge did not transition cleanly from busy=true to SUCCEEDED / busy=false.'
+
+            # Now test hung action timeout (2s) -> exitCode=124, busy=false, and follow-up ups-status succeeds!
+            $env:OSCAR_HOST_ADMIN_CMD_TIMEOUT_SEC = '2'
+            $env:OSCAR_TEST_SETUP_MODE = 'hang'
+            [IO.File]::WriteAllText((Join-Path $haCtrl 'request.json'), '{"schemaVersion":1,"requestId":"req-ps-hang","action":"archive-status","requestedBy":"admin","requestedAtUtc":"2026-12-06T00:00:10Z","params":{}}', $Utf8NoBom)
+            $hangProcSw = [System.Diagnostics.Stopwatch]::StartNew()
+            $hangProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', (Join-Path $haRel 'oscar-host-admin.ps1'), 'process-once') -Wait -PassThru -WindowStyle Hidden
+            $hangProcSw.Stop()
+            Assert-True ($hangProc.ExitCode -eq 0 -and $hangProcSw.Elapsed.TotalSeconds -lt 12.0) `
+                "oscar-host-admin.ps1 hung-action process-once failed or stalled (rc=$($hangProc.ExitCode), elapsed=$($hangProcSw.Elapsed.TotalSeconds)s)."
+            $hangResultDoc = [IO.File]::ReadAllText((Join-Path $haCtrl 'results\req-ps-hang.json'), $Utf8NoBom) | ConvertFrom-Json
+            $hangStatusDoc = [IO.File]::ReadAllText((Join-Path $haCtrl 'status.json'), $Utf8NoBom) | ConvertFrom-Json
+            Assert-True ($hangResultDoc.state -ceq 'FAILED' -and $hangResultDoc.exitCode -eq 124 -and
+                $hangResultDoc.redactedOutput.Contains('timed out after 2s') -and (-not $hangStatusDoc.busy)) `
+                "Windows Host-Admin bridge did not record exitCode=124 / busy=false after action timeout: $($hangResultDoc | ConvertTo-Json -Compress)"
+
+            $env:OSCAR_HOST_ADMIN_CMD_TIMEOUT_SEC = '15'
+            $env:OSCAR_TEST_SETUP_MODE = ''
+            [IO.File]::WriteAllText((Join-Path $haCtrl 'request.json'), '{"schemaVersion":1,"requestId":"req-ps-after-timeout","action":"ups-status","requestedBy":"admin","requestedAtUtc":"2026-12-06T00:00:20Z","params":{}}', $Utf8NoBom)
+            $recoverProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', (Join-Path $haRel 'oscar-host-admin.ps1'), 'process-once') -Wait -PassThru -WindowStyle Hidden
+            Assert-True ($recoverProc.ExitCode -eq 0) 'oscar-host-admin.ps1 recovery process-once exited non-zero.'
+            $recoverDoc = [IO.File]::ReadAllText((Join-Path $haCtrl 'results\req-ps-after-timeout.json'), $Utf8NoBom) | ConvertFrom-Json
+            Assert-True ($recoverDoc.state -ceq 'SUCCEEDED' -and $recoverDoc.exitCode -eq 0 -and $recoverDoc.redactedOutput.Contains('ONLINE')) `
+                'Windows Host-Admin bridge remained wedged after child script timeout.'
+        } finally {
+            foreach ($ek in $savedHaEnv.Keys) {
+                if ($null -eq $savedHaEnv[$ek]) {
+                    Remove-Item "Env:$ek" -ErrorAction SilentlyContinue
+                } else {
+                    Set-Item "Env:$ek" -Value $savedHaEnv[$ek]
+                }
+            }
         }
     }
 

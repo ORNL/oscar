@@ -89,10 +89,12 @@ import platform
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -932,9 +934,16 @@ def action_timeout_seconds(action: str) -> int:
         return int(override)
     if action == "archive-verify":
         return 1800
-    if action in ("tls-refresh", "discover-devices", "remote-access-enroll"):
+    if action in ("archive-status", "tls-refresh", "discover-devices", "remote-access-enroll"):
         return 300
     return 120
+
+
+def heartbeat_interval_seconds() -> int:
+    override = os.environ.get("OSCAR_HOST_ADMIN_HEARTBEAT_INTERVAL_SEC", "")
+    if override.isdigit() and 1 <= int(override) <= 60:
+        return int(override)
+    return 10
 
 
 def clean_subprocess_env():
@@ -944,23 +953,106 @@ def clean_subprocess_env():
     return env
 
 
-def run_step(step, action: str, ephemeral_secret: str = None):
+def run_process_with_heartbeat(
+    argv,
+    cwd: str,
+    env: dict,
+    timeout_sec: int,
+    on_heartbeat=None,
+    heartbeat_interval: int = 10,
+):
+    max_capture_bytes = MAX_OUTPUT_BYTES * 4
+    proc = subprocess.Popen(
+        argv,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    captured = bytearray()
+
+    def drain_stdout():
+        try:
+            while True:
+                chunk = proc.stdout.read(8192)
+                if not chunk:
+                    break
+                remaining = max_capture_bytes - len(captured)
+                if remaining > 0:
+                    captured.extend(chunk[:remaining])
+        except OSError:
+            pass
+        finally:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+
+    reader = threading.Thread(target=drain_stdout, daemon=True)
+    reader.start()
+
+    start_ts = time.monotonic()
+    last_hb = start_ts
+    try:
+        while True:
+            elapsed = time.monotonic() - start_ts
+            remaining_timeout = timeout_sec - elapsed
+            if remaining_timeout <= 0:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        pass
+                reader.join(timeout=1.0)
+                raise subprocess.TimeoutExpired(argv, timeout_sec, output=bytes(captured))
+            wait_slice = min(1.0, remaining_timeout)
+            try:
+                rc = proc.wait(timeout=wait_slice)
+                reader.join(timeout=5.0)
+                return rc, bytes(captured).decode("utf-8", errors="replace")
+            except subprocess.TimeoutExpired:
+                now_ts = time.monotonic()
+                if on_heartbeat is not None and (now_ts - last_hb) >= heartbeat_interval:
+                    last_hb = now_ts
+                    try:
+                        on_heartbeat()
+                    except Exception:
+                        pass
+    finally:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def run_step(step, action: str, ephemeral_secret: str = None, on_heartbeat=None):
     timeout_sec = action_timeout_seconds(action)
+    hb_interval = heartbeat_interval_seconds()
     kind = step[0]
     if kind == "script":
         script_path = assert_host_script_safe(step[1])
         argv = ["bash", script_path] + list(step[2])
-        proc = subprocess.run(
+        return run_process_with_heartbeat(
             argv,
             cwd=SCRIPT_DIR,
             env=clean_subprocess_env(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=timeout_sec,
-            check=False,
+            timeout_sec=timeout_sec,
+            on_heartbeat=on_heartbeat,
+            heartbeat_interval=hb_interval,
         )
-        return proc.returncode, proc.stdout.decode("utf-8", errors="replace")
 
     if kind == "compose-logs":
         service, tail = step[1], step[2]
@@ -979,17 +1071,14 @@ def run_step(step, action: str, ephemeral_secret: str = None):
             str(tail),
             service,
         ]
-        proc = subprocess.run(
+        return run_process_with_heartbeat(
             argv,
             cwd=SCRIPT_DIR,
             env=clean_subprocess_env(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=timeout_sec,
-            check=False,
+            timeout_sec=timeout_sec,
+            on_heartbeat=on_heartbeat,
+            heartbeat_interval=hb_interval,
         )
-        return proc.returncode, proc.stdout.decode("utf-8", errors="replace")
 
     if kind == "remote-access-enroll":
         domain, service, login_url = step[1], step[2], step[3]
@@ -1021,17 +1110,14 @@ def run_step(step, action: str, ephemeral_secret: str = None):
             ]
             if login_url:
                 argv.extend(["--login-url", login_url])
-            proc = subprocess.run(
+            return run_process_with_heartbeat(
                 argv,
                 cwd=SCRIPT_DIR,
                 env=clean_subprocess_env(),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                timeout=timeout_sec,
-                check=False,
+                timeout_sec=timeout_sec,
+                on_heartbeat=on_heartbeat,
+                heartbeat_interval=hb_interval,
             )
-            return proc.returncode, proc.stdout.decode("utf-8", errors="replace")
         finally:
             try:
                 if os.path.isfile(key_path) and not os.path.islink(key_path):
@@ -1347,9 +1433,17 @@ def main():
         combined_chunks = []
         exit_code = 0
         fallback_summary = ""
+        refresh_busy_heartbeat = lambda: write_status(
+            ctrl_dfd, results_dfd, AGENT_ACTIVE, True, safe_req_id, raw_action
+        )
         try:
             for step in steps:
-                rc, chunk = run_step(step, raw_action, ephemeral_secret=ephemeral_secret)
+                rc, chunk = run_step(
+                    step,
+                    raw_action,
+                    ephemeral_secret=ephemeral_secret,
+                    on_heartbeat=refresh_busy_heartbeat,
+                )
                 if chunk:
                     combined_chunks.append(chunk)
                 exit_code = rc
@@ -1363,7 +1457,11 @@ def main():
                     if isinstance(exc.stdout, bytes)
                     else str(exc.stdout)
                 )
-            fallback_summary = f"Action '{raw_action}' timed out after {action_timeout_seconds(raw_action)}s."
+            timeout_s = action_timeout_seconds(raw_action)
+            combined_chunks.append(
+                f"ERROR: Action '{raw_action}' timed out after {timeout_s}s and was terminated."
+            )
+            fallback_summary = f"Action '{raw_action}' timed out after {timeout_s}s."
         except Exception as exc:
             exit_code = 1
             combined_chunks.append(f"ERROR: {exc}")
