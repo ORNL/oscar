@@ -355,7 +355,18 @@ All five UI surfaces and three export formats consume the same authenticated dia
 
 ---
 
-### 8.4 Tactical Mobility & TAK Interoperability Readiness (Beyond `v4.0.0`)
+### 8.4 Incorporated (`v4.3.0 Ramen` — Milestone `#14`) Track — Long-Term Institutional Maintainability, Mechanical CI Guards, Safe Decomposition & 11-Language Global Support
+
+- **Status:** **Done (`v4.3.0 Ramen`)** — merged & integrated prior to tagging `v4.3.0` ([Milestone `#14`](https://github.com/ORNL/oscar/milestone/14); tracked `Done` on **ORNL Project Board `#10`**).
+- **Tracking Issues & Integrated PRs:** [`ORNL/oscar#191`](https://github.com/ORNL/oscar/issues/191)–[`#196`](https://github.com/ORNL/oscar/issues/196), [`#198`](https://github.com/ORNL/oscar/issues/198), [`#209`](https://github.com/ORNL/oscar/issues/209) · `ORNL/oscar#199`, `#210` · `ORNL/osh-addons#43` · `ORNL/osh-core#15`, `#16` · `ORNL/osh-oakridge-modules#118`, `#127`, `#128`, `#129` · `ORNL/oscar-viewer#110`–`#115` · `ORNL/oscar-federation-hub#19` · `ORNL/oscar-video-guides#23`.
+- **Key Deliverables:**
+  - **Mechanical CI Fitness Guards & Institutional Handover (`#193`, `#194`):** Added `ORNL/osh-addons` PR CI (unit + live PG 19 / PostGIS 3.7 integration), `ArchitectureInvariantsTest.java` (scanning all 602 backend Java files), Viewer `validate-ui-invariants.js` wired into `prebuild`/CI, root `validate-architecture-invariants.js` + `shellcheck -S error`, `CODEOWNERS`, `dependabot.yml`, `docs/MAINTAINER_HANDOVER.md`, `docs/STORAGE_INTERNALS.md`, `docs/ADDING_A_LANGUAGE.md`, and `tools/update-version.js --dry-run --include-docs`.
+  - **Zero-Behavior-Change Modular Decomposition (`#191`, `#192`, `#195`, `#196`):** Extracted all 20 built-in calibrated predictive rules from `SubsystemHealthEvaluator.java` (`4,859 -> 1,564` lines) into 20 standalone SPI rule classes with parity tests; decomposed `RuntimeExtensionsManager.tsx` (`2,599 -> 582`), `UsersAccessManager.tsx` (`2,840 -> 404`), `HostAdminConsole.tsx` (`2,533 -> 489`), and `EventTable.tsx` (`3,898 -> 1,743`) into focused panels/hooks; removed 6 verified dead Viewer source files.
+  - **Pluggable Locale Registry, Built-In RTL & 11-Language In-Software Support (`#198`, `#209`):** Migrated OSCAR Viewer to `src/locales/registry.json` + 6 lazy per-locale JSON packs (`-30%` initial JS bundle, `+3.5 KiB` for 7 added languages), `npm run locale:add`, and built-in RTL (`stylis-plugin-rtl` + CSS logical properties). Expanded 100% of the running software (Viewer, Help/Glossary, 23 Academy labs, 20 diagnostic rules, 40 video guides / 880 caption tracks, Login, SensorHub Admin `AdminI18n` + 48 bundles + 24 in-UI READMEs, Academy proxy, and NMT DTC catalog) to **11 languages** (`en`, `es`, `fr`, `el` [`hasPdfManual: true`] + `zh`, `hi`, `ar` [RTL], `bn`, `pt`, `ru`, `ur` [RTL] [`hasManual: true`, `hasVideoCaptions: true`, `hasPdfManual: false`]).
+
+---
+
+### 8.5 Tactical Mobility & TAK Interoperability Readiness (Beyond `v4.0.0`)
 
 OSCAR `4.0.0`'s storage catalog, spatial bounds, and gateway streaming layer are intentionally structured to support future field-event mobile deployments without breaking `4.0.0+` in-place upgrades:
 
