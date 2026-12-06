@@ -242,8 +242,8 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar', kind: 'pr', number: 186, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 188, targetColumn: 'Done' },
 
-    // In Progress / Release Candidate (v4.3.0 — Multi-Tenant OSCAR Academy, Shared :8444 Presence, OverflowTabs, 4-Locale Diagnostic Rules & Pagination-Scope Hardening)
-    { repo: 'ORNL/oscar', kind: 'issue', number: 187, targetColumn: 'In Progress' },
+    // Incorporated (v4.3.0 Ramen — Multi-Tenant OSCAR Academy, Shared :8444 Presence, OverflowTabs, 4-Locale Diagnostic Rules & Pagination-Scope Hardening)
+    { repo: 'ORNL/oscar', kind: 'issue', number: 187, targetColumn: 'Done' },
     { repo: 'ORNL/osh-addons', kind: 'pr', number: 42, targetColumn: 'Done' },
     { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 115, targetColumn: 'Done' },
     { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 116, targetColumn: 'Done' },
@@ -256,14 +256,16 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar-regression', kind: 'pr', number: 90, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 189, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 190, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 197, targetColumn: 'Done' },
 
-    // Planned / Todo (v4.3.1 — Long-Term Institutional Maintainability, Mechanical CI Guards & Safe Decomposition)
+    // Planned / Todo (v4.3.1 — Long-Term Institutional Maintainability, Mechanical CI Guards, Safe Decomposition & Pluggable i18n/RTL)
     { repo: 'ORNL/oscar', kind: 'issue', number: 193, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'issue', number: 194, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'issue', number: 191, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'issue', number: 195, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'issue', number: 192, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'issue', number: 196, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 198, targetColumn: 'Todo' },
 ];
 
 function ghGraphql(query, variables = {}) {
