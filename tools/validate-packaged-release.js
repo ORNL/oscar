@@ -82,6 +82,8 @@ for (const [relative, expected] of Object.entries(backupDisabledMessages)) {
 
 const expected = [
     'compose.sandbox.yaml', 'oscar-sandbox.sh', 'oscar-sandbox.ps1',
+    'compose.academy.yaml', 'compose.academy-tunnel.yaml', 'oscar-academy.sh', 'oscar-academy-agent.py',
+    'docker/academy-proxy/Dockerfile', 'docker/academy-proxy/go.mod', 'docker/academy-proxy/main.go', 'docker/academy-proxy/ui.go',
     'oscar-update.sh', 'oscar-update.ps1',
     'oscar-ups.sh', 'oscar-ups.ps1',
     'oscar-host-health.sh', 'oscar-host-health.ps1',
@@ -118,6 +120,7 @@ const expected = [
     'documentation/CARGO_UFF_INTEGRATION.md',
     'documentation/RADIATION_DETECTOR_DRIVER_GUIDE.md',
     'documentation/TRAINING_SANDBOX_GUIDE.md',
+    'documentation/OSCAR_ACADEMY_GUIDE.md',
     'documentation/LANE_WEBRELAY_GUIDE.md',
     'documentation/NMT_INTEGRATION_GUIDE.md',
     'tools/nmt-handoff-sdk/README.md',

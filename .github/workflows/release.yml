@@ -99,11 +99,12 @@ jobs:
       - name: Verify real-time 50-lane Rapiscan RPM Edge Proxy fan-out and disconnect gating
         run: python3 ./tools/test-rpm-proxy.py
 
-      - name: Verify zero-login GitHub System Update agent, fail-safe rollback, and Detached Host-Agent Admin Bridge
+      - name: Verify zero-login GitHub System Update agent, fail-safe rollback, Detached Host-Agent Admin Bridge, and OSCAR Academy orchestrator
         run: |
           ./tools/test-system-update.sh
           ./tools/test-autoinstall-usb-creator.sh
           ./tools/test-host-admin-bridge.sh
+          ./tools/test-academy.sh
 
   tiered-storage-postgres:
     name: Tiered Storage / PostgreSQL
@@ -445,16 +446,21 @@ jobs:
             documentation/CONTINUAL_AND_USB_BACKUP_GUIDE.md \
             documentation/PLUGGABLE_EXTENSIONS_GUIDE.md \
             documentation/TRAINING_SANDBOX_GUIDE.md \
+            documentation/OSCAR_ACADEMY_GUIDE.md \
             documentation/RPM_EDGE_PROXY_GUIDE.md \
             documentation/UPS_MONITORING_GUIDE.md \
             documentation/daily-file-journal-v1.md \
             documentation/retained-media-v1.md \
             compose.rpm-proxy.yaml \
             compose.sandbox.yaml \
+            compose.academy.yaml \
+            compose.academy-tunnel.yaml \
             oscar-rpm-proxy.sh \
             oscar-rpm-proxy.ps1 \
             oscar-sandbox.sh \
             oscar-sandbox.ps1 \
+            oscar-academy.sh \
+            oscar-academy-agent.py \
             oscar-update.sh \
             oscar-update.ps1 \
             oscar-ups.sh \
@@ -587,10 +593,14 @@ jobs:
               compose.tunnel.yaml
               compose.rpm-proxy.yaml
               compose.sandbox.yaml
+              compose.academy.yaml
+              compose.academy-tunnel.yaml
               compose.yaml
               configure-ubuntu-host.sh
               configure-windows-host.ps1
               offline-images.tar
+              oscar-academy.sh
+              oscar-academy-agent.py
               oscar-remote-access.ps1
               oscar-remote-access.sh
               oscar-rpm-proxy.ps1
@@ -633,6 +643,7 @@ jobs:
               documentation/CONTINUAL_AND_USB_BACKUP_GUIDE.md
               documentation/PLUGGABLE_EXTENSIONS_GUIDE.md
               documentation/TRAINING_SANDBOX_GUIDE.md
+              documentation/OSCAR_ACADEMY_GUIDE.md
               documentation/RPM_EDGE_PROXY_GUIDE.md
               documentation/UPS_MONITORING_GUIDE.md
               documentation/daily-file-journal-v1.md
@@ -650,6 +661,10 @@ jobs:
               docker/oscar/atomic-publish.c
               docker/oscar/Dockerfile
               docker/oscar/entrypoint.sh
+              docker/academy-proxy/Dockerfile
+              docker/academy-proxy/go.mod
+              docker/academy-proxy/main.go
+              docker/academy-proxy/ui.go
               docker/rpm-proxy/Dockerfile
               docker/tunnel/Dockerfile
               docker/tunnel/entrypoint.sh
@@ -698,12 +713,16 @@ jobs:
                 compose.tunnel.yaml \
                 compose.rpm-proxy.yaml \
                 compose.sandbox.yaml \
+                compose.academy.yaml \
+                compose.academy-tunnel.yaml \
                 compose.yaml \
                 configure-ubuntu-host.sh \
                 configure-windows-host.ps1 \
                 docker \
                 documentation \
                 offline-images.tar \
+                oscar-academy.sh \
+                oscar-academy-agent.py \
                 oscar-remote-access.ps1 \
                 oscar-remote-access.sh \
                 oscar-rpm-proxy.ps1 \

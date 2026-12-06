@@ -1,0 +1,598 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+work_dir=$(mktemp -d "${TMPDIR:-/tmp}/oscar-academy-test.XXXXXX")
+cleanup() {
+    if [[ -n ${agent_pid:-} ]]; then
+        kill "$agent_pid" 2>/dev/null || true
+        wait "$agent_pid" 2>/dev/null || true
+    fi
+    rm -rf -- "$work_dir"
+}
+trap cleanup EXIT
+
+fail() {
+    printf 'FAIL: %s\n' "$*" >&2
+    exit 1
+}
+
+pass() {
+    printf '  [OK] %s\n' "$*"
+}
+
+echo "=== OSCAR Academy Multi-Tenant Sandbox Test Suite ==="
+
+# ------------------------------------------------------------------------------
+# 1. Compose, Dockerfile, Entrypoint & Security Hardening Contract Assertions
+# ------------------------------------------------------------------------------
+echo "--- [1] Compose, Dockerfile, go.mod & entrypoint.sh invariants ---"
+python3 - "$repo_root" <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(sys.argv[1])
+rel = root / "dist" / "release"
+
+# 1a. compose.yaml live stack must remain free of academy resources & docker.sock
+live_compose = (rel / "compose.yaml").read_text(encoding="utf-8")
+assert "docker.sock" not in live_compose, "compose.yaml must never mount docker.sock"
+assert "academy" not in live_compose.lower(), "compose.yaml live operational stack must stay unchanged/free of academy"
+
+# 1b. compose.academy.yaml hardening
+acad_compose = (rel / "compose.academy.yaml").read_text(encoding="utf-8")
+assert "docker.sock" not in acad_compose, "compose.academy.yaml must NEVER mount /var/run/docker.sock"
+for required in (
+    "name: oscar-academy",
+    "academy-proxy:",
+    'user: "10004:10004"',
+    'ACADEMY_LISTEN_ADDR: "edge:8445"',
+    "read_only: true",
+    "- ALL",
+    "no-new-privileges:true",
+    "/run/oscar-academy/control",
+    "academy_edge_net",
+    '"-healthcheck"',
+):
+    assert required in acad_compose, f"compose.academy.yaml missing required hardening setting: {required}"
+assert "oscar_oscar_state" not in acad_compose and "oscar_postgres_data" not in acad_compose, \
+    "compose.academy.yaml must never reference production volumes"
+
+# 1c. compose.academy-tunnel.yaml hardening
+tunnel_compose = (rel / "compose.academy-tunnel.yaml").read_text(encoding="utf-8")
+assert "docker.sock" not in tunnel_compose, "compose.academy-tunnel.yaml must NEVER mount docker.sock"
+for required in (
+    "academy-tunnel:",
+    'image: "oscar-tunnel:${OSCAR_VERSION:-local}"',
+    'TUNNEL_MODE: "academy"',
+    'TUNNEL_SERVE_PORT: "18445"',
+    'TUNNEL_UPSTREAM: "tcp://academy-proxy:8445"',
+    "tag:oscar-academy",
+    "read_only: true",
+    "- ALL",
+    "no-new-privileges:true",
+):
+    assert required in tunnel_compose, f"compose.academy-tunnel.yaml missing required setting: {required}"
+
+# 1d. compose.sandbox.yaml adopts JDK 25 CompactObjectHeaders + G1GC idle-heap uncommit
+sb_compose = (rel / "compose.sandbox.yaml").read_text(encoding="utf-8")
+for flag in (
+    "-XX:+UseCompactObjectHeaders",
+    "-XX:G1PeriodicGCInterval=300000",
+    "-XX:+G1PeriodicGCInvokesConcurrent",
+    "-XX:MinHeapFreeRatio=15",
+    "-XX:MaxHeapFreeRatio=35",
+):
+    assert flag in sb_compose, f"compose.sandbox.yaml missing JDK 25 / G1GC flag: {flag}"
+assert "docker.sock" not in sb_compose, "compose.sandbox.yaml must never mount docker.sock"
+
+# 1e. entrypoint.sh strictly gates configure-academy inside OSCAR_SANDBOX_MODE=true
+ep = (rel / "docker" / "oscar" / "entrypoint.sh").read_text(encoding="utf-8")
+sb_idx = ep.index('if [ "${OSCAR_SANDBOX_MODE:-false}" = "true" ]; then')
+ac_idx = ep.index('if [ "${OSCAR_ACADEMY_MODE:-false}" = "true" ] && [ -s /run/secrets/academy_tunnel_secret ]; then')
+assert ac_idx > sb_idx, "OSCAR_ACADEMY_MODE hook must be nested inside OSCAR_SANDBOX_MODE=true"
+assert "SandboxAuthConfigSeeder" in ep[ac_idx:ac_idx+350] and "configure-academy" in ep[ac_idx:ac_idx+350], \
+    "entrypoint.sh must invoke SandboxAuthConfigSeeder configure-academy"
+
+# 1f. go.mod zero external dependencies & digest-pinned scratch Dockerfile
+gomod = (rel / "docker" / "academy-proxy" / "go.mod").read_text(encoding="utf-8")
+assert "module oscar-academy-proxy" in gomod and "go 1.24" in gomod
+assert "require" not in gomod, "oscar-academy-proxy go.mod must have ZERO external dependencies"
+
+dockerfile = (rel / "docker" / "academy-proxy" / "Dockerfile").read_text(encoding="utf-8")
+assert re.search(r"FROM golang:1\.24-alpine@sha256:[0-9a-f]{64} AS builder", dockerfile), \
+    "academy-proxy Dockerfile must pin golang:1.24-alpine by sha256 digest"
+for required in ("CGO_ENABLED=0", "FROM scratch", "ca-certificates.crt", "USER 10004:10004", 'ENTRYPOINT ["/oscar-academy-proxy"]'):
+    assert required in dockerfile, f"academy-proxy Dockerfile missing: {required}"
+
+# Optional YAML parser check when PyYAML is available
+try:
+    import yaml
+    for name in ("compose.academy.yaml", "compose.academy-tunnel.yaml", "compose.sandbox.yaml"):
+        doc = yaml.safe_load((rel / name).read_text(encoding="utf-8"))
+        assert isinstance(doc, dict) and "services" in doc, f"Invalid YAML structure in {name}"
+except ImportError:
+    pass
+PY
+pass "Compose files, Dockerfile digest pin, zero-dep go.mod, and entrypoint.sh invariants verified"
+
+# ------------------------------------------------------------------------------
+# 2. Pure-Go oscar-academy-proxy Unit & Race Test Suite
+# ------------------------------------------------------------------------------
+echo "--- [2] oscar-academy-proxy Go unit test suite ---"
+proxy_src="$repo_root/dist/release/docker/academy-proxy"
+pinned_go_img=$(awk '/^FROM golang:1\.24-alpine@sha256:/ { print $2; exit }' "$proxy_src/Dockerfile")
+
+run_go_tests_native() {
+    (
+        cd "$proxy_src"
+        go vet ./...
+        go test -v -race ./...
+    )
+}
+
+go_tested=false
+if command -v go >/dev/null 2>&1; then
+    go_ver=$(go version | awk '{print $3}' | sed 's/^go//')
+    if python3 - "$go_ver" <<'PY'
+import sys
+parts = [int(x) for x in sys.argv[1].split(".")[:2]]
+raise SystemExit(0 if tuple(parts) >= (1, 24) else 1)
+PY
+    then
+        run_go_tests_native >/dev/null
+        go_tested=true
+        pass "oscar-academy-proxy native go vet + go test -race passed (go $go_ver)"
+    fi
+fi
+
+if ! $go_tested && command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    docker run --rm -v "${proxy_src}:/src:ro" -w /src "$pinned_go_img" \
+        sh -c 'go vet ./... && go test -v ./...' >/dev/null
+    go_tested=true
+    pass "oscar-academy-proxy go vet + go test passed inside $pinned_go_img"
+fi
+
+if ! $go_tested; then
+    pass "Skipped Go test execution (neither Go >= 1.24 nor reachable Docker daemon available)"
+fi
+
+# ------------------------------------------------------------------------------
+# 3. oscar-academy-agent.py Mocked Docker, Meminfo/OpenZFS ARC & TTL Reaper Tests
+# ------------------------------------------------------------------------------
+echo "--- [3] oscar-academy-agent.py mocked Docker, RAM/ARC, isolation & TTL tests ---"
+agent_dir="$work_dir/agent"
+mock_bin="$agent_dir/bin"
+docker_log="$agent_dir/docker.log"
+docker_state="$agent_dir/docker-state"
+runtime_dir="$agent_dir/runtime"
+meminfo_path="$agent_dir/meminfo"
+arcstats_path="$agent_dir/arcstats"
+mkdir -p "$mock_bin" "$docker_state" "$runtime_dir"
+: >"$docker_log"
+
+cat >"$mock_bin/docker" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+log_file="$docker_log"
+state_dir="$docker_state"
+printf '%s\n' "\$*" >>"\$log_file"
+sub=\${1:-}
+shift || true
+case "\$sub" in
+    network)
+        op=\${1:-}; shift || true
+        case "\$op" in
+            create)
+                net=\${!#}
+                mkdir -p "\$state_dir/networks"
+                : >"\$state_dir/networks/\$net"
+                printf 'net-%s\n' "\$net"
+                ;;
+            ls)
+                if [[ -d "\$state_dir/networks" ]]; then
+                    ls -1 "\$state_dir/networks" 2>/dev/null || true
+                fi
+                ;;
+            rm)
+                for n in "\$@"; do
+                    rm -f "\$state_dir/networks/\$n" 2>/dev/null || true
+                done
+                ;;
+            connect|disconnect)
+                ;;
+        esac
+        ;;
+    volume)
+        op=\${1:-}; shift || true
+        case "\$op" in
+            create)
+                vol=\${!#}
+                mkdir -p "\$state_dir/volumes"
+                : >"\$state_dir/volumes/\$vol"
+                printf '%s\n' "\$vol"
+                ;;
+            ls)
+                if [[ -d "\$state_dir/volumes" ]]; then
+                    ls -1 "\$state_dir/volumes" 2>/dev/null || true
+                fi
+                ;;
+            rm)
+                for v in "\$@"; do
+                    [[ \$v == -* ]] && continue
+                    rm -f "\$state_dir/volumes/\$v" 2>/dev/null || true
+                done
+                ;;
+        esac
+        ;;
+    run)
+        cname=""
+        prev=""
+        for arg in "\$@"; do
+            if [[ \$prev == "--name" ]]; then cname=\$arg; fi
+            prev=\$arg
+        done
+        if [[ -n \$cname ]]; then
+            mkdir -p "\$state_dir/containers"
+            : >"\$state_dir/containers/\$cname"
+        fi
+        printf 'cid-%s\n' "\${cname:-ephemeral}"
+        ;;
+    inspect)
+        fmt=""
+        target=""
+        prev=""
+        for arg in "\$@"; do
+            if [[ \$prev == "--format" ]]; then fmt=\$arg; fi
+            target=\$arg
+            prev=\$arg
+        done
+        if [[ \$fmt == *"IPAddress"* ]]; then
+            printf '172.30.99.42\n'
+        elif [[ \$fmt == *"State.Running"* ]]; then
+            if [[ -f "\$state_dir/containers/\$target" ]]; then
+                printf 'true\n'
+            else
+                exit 1
+            fi
+        fi
+        ;;
+    exec)
+        exit 0
+        ;;
+    ps)
+        if [[ -d "\$state_dir/containers" ]]; then
+            ls -1 "\$state_dir/containers" 2>/dev/null || true
+        fi
+        ;;
+    rm)
+        for c in "\$@"; do
+            [[ \$c == -* ]] && continue
+            rm -f "\$state_dir/containers/\$c" 2>/dev/null || true
+        done
+        ;;
+esac
+EOF
+chmod +x "$mock_bin/docker"
+
+# Pre-seed an orphaned container, network, volume, and secret dir to verify startup cleanup
+mkdir -p "$docker_state/containers" "$docker_state/networks" "$docker_state/volumes" \
+         "$runtime_dir/sessions/deadbeef0000/secrets"
+: >"$docker_state/containers/oscar-academy-oscar-deadbeef0000"
+: >"$docker_state/networks/oscar_academy_s_deadbeef0000"
+: >"$docker_state/volumes/oscar_academy_state_deadbeef0000"
+printf 'stale-secret-data\n' >"$runtime_dir/sessions/deadbeef0000/secrets/academy-tunnel-secret.txt"
+
+# Initial low RAM (2048 MiB MemAvailable, no ZFS ARC) -> below reserve(3072)+per(2048)=5120
+printf 'MemTotal:       16777216 kB\nMemAvailable:    2097152 kB\n' >"$meminfo_path"
+
+sock_path="$runtime_dir/control/agent.sock"
+python3 "$repo_root/dist/release/oscar-academy-agent.py" \
+    --socket "$sock_path" \
+    --runtime-dir "$runtime_dir" \
+    --max-sessions 2 \
+    --idle-ttl-minutes 1 \
+    --max-ttl-minutes 15 \
+    --per-session-ram-mib 2048 \
+    --reserve-ram-mib 3072 \
+    --oscar-version 4.2.0 \
+    --docker-bin "$mock_bin/docker" \
+    --meminfo-file "$meminfo_path" \
+    --zfs-arcstats-file "$arcstats_path" \
+    --reaper-interval-seconds 60 \
+    --boot-poll-interval-seconds 0.05 \
+    >"$agent_dir/agent.log" 2>&1 &
+agent_pid=$!
+
+for _ in $(seq 1 40); do
+    [[ -S $sock_path ]] && break
+    sleep 0.1
+done
+[[ -S $sock_path ]] || fail "oscar-academy-agent.py did not create $sock_path (log: $(cat "$agent_dir/agent.log"))"
+
+# Verify startup orphan sweep wiped pre-existing orphan resources
+[[ ! -e "$docker_state/containers/oscar-academy-oscar-deadbeef0000" ]] || fail "Orphan container not cleaned on startup"
+[[ ! -e "$docker_state/networks/oscar_academy_s_deadbeef0000" ]] || fail "Orphan network not cleaned on startup"
+[[ ! -e "$docker_state/volumes/oscar_academy_state_deadbeef0000" ]] || fail "Orphan volume not cleaned on startup"
+[[ ! -e "$runtime_dir/sessions/deadbeef0000" ]] || fail "Orphan session secrets dir not cleaned on startup"
+pass "oscar-academy-agent.py cleaned pre-existing orphaned containers, networks, volumes, and secrets on startup"
+
+python3 - "$sock_path" "$docker_log" "$docker_state" "$runtime_dir" "$meminfo_path" "$arcstats_path" "$repo_root/dist/release" <<'PY'
+import importlib.util
+import json
+import os
+import pathlib
+import socket
+import stat
+import sys
+import time
+
+sock_path, docker_log, docker_state, runtime_dir, meminfo_path, arcstats_path, rel_dir = sys.argv[1:8]
+
+
+def rpc(payload_obj):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(5.0)
+        s.connect(sock_path)
+        s.sendall((json.dumps(payload_obj) + "\n").encode("utf-8"))
+        buf = b""
+        while b"\n" not in buf:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+    return json.loads(buf.decode("utf-8"))
+
+
+# 3a. Strict 5-verb + userHash validation
+for bad_req in (
+    {"verb": "exec", "userHash": "0123456789ab"},
+    {"verb": "list", "userHash": "0123456789ab"},
+    {"verb": "status", "userHash": "../etc/pass"},
+    {"verb": "status", "userHash": "ABCDEF012345"},
+    {"verb": "status", "userHash": "short"},
+    {"verb": "ensure", "userHash": "0123456789ab;id"},
+):
+    res = rpc(bad_req)
+    assert res["ok"] is False and res["status"] == "error", f"Accepted invalid request {bad_req}: {res}"
+
+# 3b. Low RAM rejection without ZFS ARC
+res = rpc({"verb": "ensure", "userHash": "aaaa11112222", "username": "alice", "authMode": "hub"})
+assert res["ok"] is False and res["status"] == "capacity_full", f"Expected RAM preflight capacity_full, got {res}"
+assert "Insufficient host RAM" in res["error"], f"Missing RAM explanation: {res}"
+
+# 3c. OpenZFS ARC reclaimable headroom (6 GiB size - 1 GiB c_min = +5120 MiB -> effective 7168 MiB >= 5120 MiB) admits session!
+pathlib.Path(arcstats_path).write_text(
+    "name type data\n"
+    f"size 4 {6 * 1024 * 1024 * 1024}\n"
+    f"c_min 4 {1 * 1024 * 1024 * 1024}\n",
+    encoding="utf-8",
+)
+res1 = rpc({"verb": "ensure", "userHash": "aaaa11112222", "username": "alice", "groups": "oscar-trainees", "authMode": "hub"})
+assert res1["ok"] is True and res1["status"] in ("starting", "ready"), f"Expected ZFS-ARC-assisted admission, got {res1}"
+secret1 = res1["tunnelSecret"]
+assert len(secret1) == 64, "Expected 64-hex per-session tunnelSecret"
+
+# Wait for async provisioner to reach ready
+deadline = time.time() + 5.0
+st = res1
+while time.time() < deadline:
+    st = rpc({"verb": "status", "userHash": "aaaa11112222"})
+    if st["status"] == "ready":
+        break
+    time.sleep(0.05)
+assert st["status"] == "ready" and st["upstreamHost"] == "172.30.99.42" and st["upstreamPort"] == 8282, f"Session did not become ready: {st}"
+
+# Verify sessions.json is 0600 and NEVER leaks tunnelSecret
+snap_path = pathlib.Path(runtime_dir) / "sessions.json"
+assert snap_path.is_file()
+assert (snap_path.stat().st_mode & 0o777) == 0o600, f"sessions.json must be 0600, got {oct(snap_path.stat().st_mode)}"
+snap_text = snap_path.read_text(encoding="utf-8")
+assert secret1 not in snap_text, "sessions.json leaked tunnelSecret!"
+assert "aaaa11112222" in snap_text
+
+# Verify exact Docker security & isolation flags recorded
+cmds = pathlib.Path(docker_log).read_text(encoding="utf-8").splitlines()
+net_create = [c for c in cmds if c.startswith("network create ")]
+assert any("--internal" in c and "oscar_academy_s_aaaa11112222" in c for c in net_create), \
+    f"Missing --internal per-session bridge: {net_create}"
+
+pg_runs = [c for c in cmds if "oscar-academy-pg-aaaa11112222" in c and c.startswith("run ")]
+assert len(pg_runs) == 1
+pg_cmd = pg_runs[0]
+for must in (
+    "--network oscar_academy_s_aaaa11112222",
+    "--user postgres",
+    "--read-only",
+    "--cap-drop ALL",
+    "--security-opt no-new-privileges:true",
+    "-v oscar_academy_pg_aaaa11112222:/var/lib/postgresql",
+    "archive_mode=off",
+):
+    assert must in pg_cmd, f"PG container missing {must}: {pg_cmd}"
+assert "/var/lib/postgresql/data" not in pg_cmd, "PG container must use native PG 19 versioned PGDATA, never /var/lib/postgresql/data"
+assert "docker.sock" not in pg_cmd and "oscar_postgres_data" not in pg_cmd
+
+osc_runs = [c for c in cmds if "oscar-academy-oscar-aaaa11112222" in c and c.startswith("run ")]
+assert len(osc_runs) == 1
+osc_cmd = osc_runs[0]
+for must in (
+    "--network oscar_academy_s_aaaa11112222",
+    "--read-only",
+    "--cap-drop ALL",
+    "--security-opt no-new-privileges:true",
+    "-v oscar_academy_state_aaaa11112222:/var/lib/oscar",
+    ":/run/secrets/academy_tunnel_secret:ro",
+    "OSCAR_SANDBOX_MODE=true",
+    "OSCAR_ACADEMY_MODE=true",
+    "/tmp:rw,noexec,nosuid,nodev",
+    "/run/oscar-native:rw,exec,nosuid,nodev,size=256m,mode=0700,uid=10001,gid=10001",
+    "/var/lib/oscar/archive:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=10001,gid=10001",
+    "-XX:+UseCompactObjectHeaders",
+):
+    assert must in osc_cmd, f"OSCAR trainee container missing {must}: {osc_cmd}"
+for forbidden in ("docker.sock", "oscar_oscar_state", "oscar_postgres_data", "OSCAR_ARCHIVE_DIR"):
+    assert forbidden not in osc_cmd, f"OSCAR trainee container contains forbidden mount/token {forbidden}: {osc_cmd}"
+
+assert any(c == "network connect oscar_academy_s_aaaa11112222 oscar-academy-proxy" for c in cmds), \
+    "Proxy container was not connected to trainee session network"
+
+# 3d. ACADEMY_MAX_SESSIONS=2 cap enforcement
+res2 = rpc({"verb": "ensure", "userHash": "bbbb33334444", "username": "bob", "authMode": "hub"})
+assert res2["ok"] is True
+res3 = rpc({"verb": "ensure", "userHash": "cccc55556666", "username": "carol", "authMode": "hub"})
+assert res3["ok"] is False and res3["status"] == "capacity_full" and res3["activeSessions"] == 2 and res3["maxSessions"] == 2, \
+    f"Expected max_sessions=2 capacity_full, got {res3}"
+
+# Wait for bob ready too
+deadline = time.time() + 5.0
+while time.time() < deadline:
+    if rpc({"verb": "status", "userHash": "bbbb33334444"})["status"] == "ready":
+        break
+    time.sleep(0.05)
+
+# 3e. Reset tears down and recreates with a brand-new tunnel secret
+reset_res = rpc({"verb": "reset", "userHash": "aaaa11112222", "username": "alice", "authMode": "hub"})
+assert reset_res["ok"] is True and reset_res["tunnelSecret"] != secret1, "Reset must rotate per-session tunnelSecret"
+deadline = time.time() + 5.0
+while time.time() < deadline:
+    if rpc({"verb": "status", "userHash": "aaaa11112222"})["status"] == "ready":
+        break
+    time.sleep(0.05)
+
+# 3f. Stop tears down with zero residue (disconnect proxy, rm containers/network/volumes, shred secrets)
+stop_res = rpc({"verb": "stop", "userHash": "bbbb33334444"})
+assert stop_res["ok"] is True and stop_res["status"] == "stopped"
+assert not (pathlib.Path(docker_state) / "containers" / "oscar-academy-oscar-bbbb33334444").exists()
+assert not (pathlib.Path(docker_state) / "containers" / "oscar-academy-pg-bbbb33334444").exists()
+assert not (pathlib.Path(docker_state) / "networks" / "oscar_academy_s_bbbb33334444").exists()
+assert not (pathlib.Path(docker_state) / "volumes" / "oscar_academy_state_bbbb33334444").exists()
+assert not (pathlib.Path(docker_state) / "volumes" / "oscar_academy_pg_bbbb33334444").exists()
+assert not (pathlib.Path(runtime_dir) / "sessions" / "bbbb33334444").exists()
+
+# 3g. Unit-test idle TTL reaper, max TTL reaper, and symlinked meminfo refusal directly on AcademyManager
+spec = importlib.util.spec_from_file_location("academy_agent", os.path.join(rel_dir, "oscar-academy-agent.py"))
+mod = importlib.util.module_from_spec(spec)
+sys.modules["academy_agent"] = mod
+spec.loader.exec_module(mod)
+
+sym_mem = pathlib.Path(runtime_dir) / "symlinked-meminfo"
+sym_mem.symlink_to(meminfo_path)
+assert mod.read_meminfo_available_mib(str(sym_mem)) == 0, "Symlinked meminfo must fail safe to 0 MiB"
+
+reap_cfg = mod.AgentConfig(
+    runtime_dir=os.path.join(runtime_dir, "reap-test"),
+    idle_ttl_seconds=60,
+    max_ttl_seconds=300,
+    docker_bin=os.path.join(os.path.dirname(docker_log), "bin", "docker"),
+    meminfo_file=meminfo_path,
+    zfs_arcstats_file=arcstats_path,
+)
+mgr = mod.AcademyManager(reap_cfg)
+t0 = 1800000000.0
+mgr.sessions["111111111111"] = mod.SessionRecord(
+    user_hash="111111111111", username="idle-user", groups="", auth_mode="hub",
+    generation=1, status="ready", phase="ready", started_at=t0, last_touch=t0, tunnel_secret="a"*64,
+)
+mgr.sessions["222222222222"] = mod.SessionRecord(
+    user_hash="222222222222", username="max-user", groups="", auth_mode="hub",
+    generation=2, status="ready", phase="ready", started_at=t0, last_touch=t0 + 290, tunnel_secret="b"*64,
+)
+# At t0 + 65: idle-user expires (>60s idle), max-user stays alive (Wait: ensure container exists in mock state)
+(pathlib.Path(docker_state) / "containers" / "oscar-academy-oscar-222222222222").touch()
+reaped1 = mgr.reap_expired_once(now=t0 + 65)
+assert reaped1 == ["111111111111"], f"Expected only idle-user reaped, got {reaped1}"
+# At t0 + 305: max-user expires (>300s max TTL) even though last_touch was only 15s ago
+reaped2 = mgr.reap_expired_once(now=t0 + 305)
+assert reaped2 == ["222222222222"], f"Expected max-user reaped at max TTL, got {reaped2}"
+PY
+pass "oscar-academy-agent.py 5-verb validation, ZFS-ARC RAM preflight, isolation, cap, reset/stop & idle/max TTL reapers verified"
+
+# ------------------------------------------------------------------------------
+# 4. oscar-academy.sh CLI Commands & Symlink Hardening Tests
+# ------------------------------------------------------------------------------
+echo "--- [4] oscar-academy.sh CLI init, status, sessions, kick, tunnel & symlink safety ---"
+cli_dir="$work_dir/cli"
+acad_state="$cli_dir/academy-state"
+acad_systemd="$cli_dir/systemd"
+sentinel="$cli_dir/host-sentinel.txt"
+mkdir -p "$cli_dir" "$acad_systemd"
+printf 'UNTOUCHED-ACADEMY-SENTINEL\n' >"$sentinel"
+
+run_academy_cli() {
+    OSCAR_ACADEMY_ALLOW_NONROOT=1 \
+    OSCAR_ACADEMY_SKIP_SYSTEMD=1 \
+    OSCAR_ACADEMY_DIR="$acad_state" \
+    OSCAR_ACADEMY_RUNTIME_DIR="$runtime_dir" \
+    OSCAR_ACADEMY_SYSTEMD_DIR="$acad_systemd" \
+    ACADEMY_MEMINFO_FILE="$meminfo_path" \
+    ACADEMY_ZFS_ARCSTATS_FILE="$arcstats_path" \
+        bash "$repo_root/dist/release/oscar.sh" academy "$@"
+}
+
+# 4a. Standalone init generates >=12-char access code, 32-byte cookie key, dedicated TLS cert (even with >64-char cloud FQDN), 0600 academy.env
+long_fqdn="fv-az1234-567.abcdefghijklmnop.bx.internal.cloudapp.net.extra12345678"
+run_academy_cli init --mode standalone --hostname "$long_fqdn" --port 8446 --max-sessions 3 --idle-ttl-minutes 20 --max-ttl-minutes 120 --skip-build >/dev/null
+[[ $(stat -c '%a' "$acad_state/academy.env") == "600" ]] || fail "academy.env must be mode 600"
+[[ $(stat -c '%a' "$acad_state/secrets/access-code.txt") == "600" ]] || fail "access-code.txt must be mode 600"
+[[ $(stat -c '%s' "$acad_state/secrets/cookie-key.bin") -eq 32 ]] || fail "cookie-key.bin must be 32 bytes"
+[[ -s "$acad_state/tls/server.crt" && -s "$acad_state/tls/server.key" ]] || fail "standalone init did not generate dedicated TLS cert/key"
+openssl x509 -in "$acad_state/tls/server.crt" -noout -ext subjectAltName | grep -Fq "DNS:${long_fqdn}" || fail "Academy TLS cert SAN missing >64-char FQDN"
+grep -Fxq 'ACADEMY_AUTH_MODE=standalone' "$acad_state/academy.env" || fail "academy.env missing standalone mode"
+
+# 4b. Symlinked input secrets MUST be rejected fail-closed without touching sentinel
+ln -s "$sentinel" "$cli_dir/evil-code.txt"
+if run_academy_cli init --mode standalone --access-code-file "$cli_dir/evil-code.txt" --skip-build >/dev/null 2>&1; then
+    fail "oscar-academy.sh accepted symlinked --access-code-file"
+fi
+ln -s "$sentinel" "$cli_dir/evil-key.txt"
+if run_academy_cli enable-tunnel --domain hub.example.org --service academy --auth-key-file "$cli_dir/evil-key.txt" --skip-start >/dev/null 2>&1; then
+    fail "oscar-academy.sh accepted symlinked --auth-key-file"
+fi
+[[ $(cat "$sentinel") == "UNTOUCHED-ACADEMY-SENTINEL" ]] || fail "Symlink refusal modified sentinel!"
+
+# 4c. Hub init defaults bind host to 127.0.0.1 and creates hub-secret.txt
+rm -rf -- "$acad_state"
+run_academy_cli init --mode hub --max-sessions 6 --skip-build >/dev/null
+grep -Fxq 'ACADEMY_BIND_HOST=127.0.0.1' "$acad_state/academy.env" || fail "hub mode must default ACADEMY_BIND_HOST=127.0.0.1"
+[[ -s "$acad_state/secrets/hub-secret.txt" ]] || fail "hub init did not create hub-secret.txt"
+
+# 4d. install-agent & uninstall-agent write clean systemd unit
+run_academy_cli install-agent >/dev/null
+[[ -f "$acad_systemd/oscar-academy-agent.service" ]] || fail "install-agent did not write systemd unit"
+grep -Fq 'oscar-academy-agent.py' "$acad_systemd/oscar-academy-agent.service" || fail "systemd unit missing agent script"
+run_academy_cli uninstall-agent >/dev/null
+[[ ! -e "$acad_systemd/oscar-academy-agent.service" ]] || fail "uninstall-agent did not remove systemd unit"
+
+# 4e. status --json, sessions --json & kick against live mocked agent
+status_json=$(run_academy_cli status --json)
+python3 - "$status_json" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["initialized"] is True and d["authMode"] == "hub" and d["maxSessions"] == 6
+assert d["activeSessions"] == 1
+assert d["zfsArcReclaimableMib"] == 5120
+assert d["effectiveAvailableRamMib"] == 7168
+PY
+sessions_json=$(run_academy_cli sessions --json)
+grep -Fq 'aaaa11112222' <<<"$sessions_json" || fail "sessions --json missing active session aaaa11112222"
+
+run_academy_cli kick aaaa11112222 >/dev/null
+sessions_after=$(run_academy_cli sessions --json)
+python3 - "$sessions_after" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["activeSessions"] == 0, f"Expected 0 sessions after kick, got {d}"
+PY
+
+# 4f. enable-tunnel --skip-start & disable-tunnel --purge-state
+printf 'tskey-auth-test-1234567890abcdef\n' >"$cli_dir/good-auth-key.txt"
+run_academy_cli enable-tunnel --domain hub.example.org --service academy-east --auth-key-file "$cli_dir/good-auth-key.txt" --skip-start >/dev/null
+grep -Fxq 'ACADEMY_TUNNEL_ENABLED=true' "$acad_state/tunnel.env" || fail "enable-tunnel did not write tunnel.env"
+grep -Fxq 'ACADEMY_TUNNEL_TAGS=tag:oscar-academy' "$acad_state/tunnel.env" || fail "enable-tunnel missing default tag:oscar-academy"
+run_academy_cli disable-tunnel --purge-state >/dev/null
+grep -Fxq 'ACADEMY_TUNNEL_ENABLED=false' "$acad_state/tunnel.env" || fail "disable-tunnel did not set ACADEMY_TUNNEL_ENABLED=false"
+[[ ! -e "$acad_state/tunnel-auth-key.txt" ]] || fail "disable-tunnel --purge-state did not remove tunnel-auth-key.txt"
+
+pass "oscar-academy.sh init, install-agent/uninstall-agent, status, sessions, kick, tunnel & symlink refusal verified"
+
+echo "PASS: All OSCAR Academy multi-tenant tests succeeded."

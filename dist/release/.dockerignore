@@ -3,6 +3,7 @@
 !docker/oscar/**
 !docker/rpm-proxy/**
 !docker/tunnel/**
+!docker/academy-proxy/**
 **/__pycache__/**
 **/*.py[cod]
 **/*eml*.jar

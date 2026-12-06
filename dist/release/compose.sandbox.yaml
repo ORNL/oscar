@@ -66,7 +66,7 @@ services:
       OSCAR_SANDBOX_INITIAL_TRACK: "${OSCAR_SANDBOX_INITIAL_TRACK:-operator}"
       INITIAL_ADMIN_PASSWORD_FILE: /run/secrets/oscar_admin_password
       OSCAR_DB_PASSWORD_FILE: /run/secrets/oscar_db_password
-      JAVA_OPTS: "${OSCAR_SANDBOX_JAVA_OPTS:--Xms512m -Xmx2g -Xss256k -XX:ReservedCodeCacheSize=256m -XX:+UseG1GC}"
+      JAVA_OPTS: "${OSCAR_SANDBOX_JAVA_OPTS:--Xms512m -Xmx2g -Xss256k -XX:ReservedCodeCacheSize=256m -XX:+UseG1GC -XX:+UseCompactObjectHeaders -XX:G1PeriodicGCInterval=300000 -XX:+G1PeriodicGCInvokesConcurrent -XX:MinHeapFreeRatio=15 -XX:MaxHeapFreeRatio=35}"
     volumes:
       - sandbox_state:/var/lib/oscar
     read_only: true

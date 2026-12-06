@@ -3,6 +3,10 @@ set -eu
 
 KEY_FILE="${TUNNEL_AUTH_KEY_MOUNT:-/run/secrets/tunnel_auth_key}"
 SANDBOX_PORT="${OSCAR_SANDBOX_PORT:-8444}"
+TUNNEL_MODE="${TUNNEL_MODE:-site}"
+TUNNEL_SERVE_PORT="${TUNNEL_SERVE_PORT:-18445}"
+TUNNEL_UPSTREAM="${TUNNEL_UPSTREAM:-tcp://academy-proxy:8445}"
+TUNNEL_ADVERTISE_TAGS="${TUNNEL_ADVERTISE_TAGS:-}"
 STATE_ROOT="/var/lib/tailscale"
 NODE_STATE_DIR="${STATE_ROOT}/node"
 STATE_FILE="${NODE_STATE_DIR}/tailscaled.state"
@@ -24,19 +28,20 @@ case "${SANDBOX_PORT}" in
     ''|*[!0-9]*) SANDBOX_PORT=8444 ;;
 esac
 
-mkdir -p \
-    /tmp/tunnel/nginx/body \
-    /tmp/tunnel/nginx/proxy \
-    /tmp/tunnel/nginx/fastcgi \
-    /tmp/tunnel/nginx/uwsgi \
-    /tmp/tunnel/nginx/scgi \
-    /tmp/tunnel/nginx/html \
-    "${NODE_STATE_DIR}"
-chmod 0700 /tmp/tunnel/nginx "${NODE_STATE_DIR}" 2>/dev/null || true
+if [ "${TUNNEL_MODE}" != "academy" ]; then
+    mkdir -p \
+        /tmp/tunnel/nginx/body \
+        /tmp/tunnel/nginx/proxy \
+        /tmp/tunnel/nginx/fastcgi \
+        /tmp/tunnel/nginx/uwsgi \
+        /tmp/tunnel/nginx/scgi \
+        /tmp/tunnel/nginx/html \
+        "${NODE_STATE_DIR}"
+    chmod 0700 /tmp/tunnel/nginx "${NODE_STATE_DIR}" 2>/dev/null || true
 
-LIVE_URL="https://${TUNNEL_SERVICE}.${TUNNEL_DOMAIN}"
+    LIVE_URL="https://${TUNNEL_SERVICE}.${TUNNEL_DOMAIN}"
 
-cat >/tmp/tunnel/nginx/html/__oscar_sandbox_offline.html <<EOF
+    cat >/tmp/tunnel/nginx/html/__oscar_sandbox_offline.html <<EOF
 <!doctype html>
 <html lang="en">
 <head>
@@ -71,7 +76,7 @@ cat >/tmp/tunnel/nginx/html/__oscar_sandbox_offline.html <<EOF
 </html>
 EOF
 
-cat >/tmp/tunnel/nginx/nginx.conf <<EOF
+    cat >/tmp/tunnel/nginx/nginx.conf <<EOF
 worker_processes 1;
 pid /tmp/tunnel/nginx/nginx.pid;
 error_log /dev/stderr warn;
@@ -134,8 +139,12 @@ http {
 }
 EOF
 
-nginx -t -p /tmp/tunnel/nginx -c /tmp/tunnel/nginx/nginx.conf -e /dev/stderr >/dev/null 2>&1
-nginx -p /tmp/tunnel/nginx -c /tmp/tunnel/nginx/nginx.conf -e /dev/stderr
+    nginx -t -p /tmp/tunnel/nginx -c /tmp/tunnel/nginx/nginx.conf -e /dev/stderr >/dev/null 2>&1
+    nginx -p /tmp/tunnel/nginx -c /tmp/tunnel/nginx/nginx.conf -e /dev/stderr
+else
+    mkdir -p "${NODE_STATE_DIR}"
+    chmod 0700 "${NODE_STATE_DIR}" 2>/dev/null || true
+fi
 
 # Support restored flat tailscaled.state file copied into /var/lib/tailscale/tailscaled.state
 if [ ! -s "${STATE_FILE}" ] && [ -s "${STATE_ROOT}/tailscaled.state" ]; then
@@ -175,36 +184,47 @@ if [ "${READY}" -ne 1 ]; then
     exit 1
 fi
 
-NODE_HOSTNAME="oscar-${TUNNEL_SERVICE}"
+if [ "${TUNNEL_MODE}" = "academy" ]; then
+    NODE_HOSTNAME="oscar-academy-${TUNNEL_SERVICE}"
+else
+    NODE_HOSTNAME="oscar-${TUNNEL_SERVICE}"
+fi
 
 NEEDS_LOGIN=0
 if [ "${HAD_STATE}" -eq 0 ] || /usr/local/bin/tailscale --socket="${SOCKET_PATH}" status --json 2>/dev/null | grep -Eq '"BackendState"[[:space:]]*:[[:space:]]*"NeedsLogin"'; then
     NEEDS_LOGIN=1
 fi
 
+set -- \
+    --login-server="${LOGIN_URL}" \
+    --hostname="${NODE_HOSTNAME}" \
+    --accept-dns=false
+if [ -n "${TUNNEL_ADVERTISE_TAGS}" ]; then
+    set -- "$@" --advertise-tags="${TUNNEL_ADVERTISE_TAGS}"
+fi
+
 if [ "${NEEDS_LOGIN}" -eq 1 ] && [ -s "${KEY_FILE}" ]; then
     CLEAN_KEY="/tmp/tunnel/auth.key"
     tr -d '\r\n ' < "${KEY_FILE}" > "${CLEAN_KEY}"
     chmod 0600 "${CLEAN_KEY}"
-    /usr/local/bin/tailscale --socket="${SOCKET_PATH}" up \
-        --login-server="${LOGIN_URL}" \
-        --hostname="${NODE_HOSTNAME}" \
-        --accept-dns=false \
-        --auth-key="file:${CLEAN_KEY}"
+    /usr/local/bin/tailscale --socket="${SOCKET_PATH}" up "$@" --auth-key="file:${CLEAN_KEY}"
     rm -f "${CLEAN_KEY}"
 elif [ "${HAD_STATE}" -eq 1 ]; then
-    /usr/local/bin/tailscale --socket="${SOCKET_PATH}" up \
-        --login-server="${LOGIN_URL}" \
-        --hostname="${NODE_HOSTNAME}" \
-        --accept-dns=false
+    /usr/local/bin/tailscale --socket="${SOCKET_PATH}" up "$@"
 else
     echo "ERROR: Neither existing Tailscale node state (${STATE_FILE}) nor enrollment auth key (${KEY_FILE}) was found." >&2
     exit 1
 fi
 
-# Expose OSCAR's HTTPS gateway (:443) and Practice Sandbox proxy (:18444) strictly inside
-# the Headscale WireGuard mesh (enforced by Headscale Hub-and-Spoke ACLs).
-/usr/local/bin/tailscale --socket="${SOCKET_PATH}" serve --bg --tcp=443 tcp://gateway:8443
-/usr/local/bin/tailscale --socket="${SOCKET_PATH}" serve --bg --tcp=18444 tcp://127.0.0.1:18444
+if [ "${TUNNEL_MODE}" = "academy" ]; then
+    # Expose OSCAR Academy's edge proxy strictly inside the Headscale WireGuard mesh
+    # under tag:oscar-academy (enforced by Headscale Hub-and-Spoke ACLs).
+    /usr/local/bin/tailscale --socket="${SOCKET_PATH}" serve --bg --tcp="${TUNNEL_SERVE_PORT}" "${TUNNEL_UPSTREAM}"
+else
+    # Expose OSCAR's HTTPS gateway (:443) and Practice Sandbox proxy (:18444) strictly inside
+    # the Headscale WireGuard mesh (enforced by Headscale Hub-and-Spoke ACLs).
+    /usr/local/bin/tailscale --socket="${SOCKET_PATH}" serve --bg --tcp=443 tcp://gateway:8443
+    /usr/local/bin/tailscale --socket="${SOCKET_PATH}" serve --bg --tcp=18444 tcp://127.0.0.1:18444
+fi
 
 wait "${TS_PID}"

@@ -112,6 +112,7 @@ distributions{
                     include 'CARGO_UFF_INTEGRATION.md'
                     include 'RADIATION_DETECTOR_DRIVER_GUIDE.md'
                     include 'TRAINING_SANDBOX_GUIDE.md'
+                    include 'OSCAR_ACADEMY_GUIDE.md'
                     include 'LANE_WEBRELAY_GUIDE.md'
                     include 'RPM_EDGE_PROXY_GUIDE.md'
                     include 'UPS_MONITORING_GUIDE.md'
@@ -122,7 +123,7 @@ distributions{
                                 .replace('https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/', '')
                         }
                     }
-                    filesMatching(['RELEASE_NOTES_AND_UPGRADE_GUIDE.md', 'EML_INTEGRATION.md', 'LIVE_VIDEO.md', 'CUSTOM_WIDGET_DASHBOARDS_GUIDE.md', 'VEHICLE_OCR_GUIDE.md', 'IDENTITY_AND_FEDERATION_GUIDE.md', 'STATUS_OF_HEALTH.md', 'PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md', 'UBUNTU_FIELD_SETUP_GUIDE.md', 'CONTINUAL_AND_USB_BACKUP_GUIDE.md', 'PLUGGABLE_EXTENSIONS_GUIDE.md', 'CARGO_UFF_INTEGRATION.md', 'RADIATION_DETECTOR_DRIVER_GUIDE.md', 'TRAINING_SANDBOX_GUIDE.md', 'LANE_WEBRELAY_GUIDE.md', 'RPM_EDGE_PROXY_GUIDE.md', 'UPS_MONITORING_GUIDE.md', 'NMT_INTEGRATION_GUIDE.md']) {
+                    filesMatching(['RELEASE_NOTES_AND_UPGRADE_GUIDE.md', 'EML_INTEGRATION.md', 'LIVE_VIDEO.md', 'CUSTOM_WIDGET_DASHBOARDS_GUIDE.md', 'VEHICLE_OCR_GUIDE.md', 'IDENTITY_AND_FEDERATION_GUIDE.md', 'STATUS_OF_HEALTH.md', 'PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md', 'UBUNTU_FIELD_SETUP_GUIDE.md', 'CONTINUAL_AND_USB_BACKUP_GUIDE.md', 'PLUGGABLE_EXTENSIONS_GUIDE.md', 'CARGO_UFF_INTEGRATION.md', 'RADIATION_DETECTOR_DRIVER_GUIDE.md', 'TRAINING_SANDBOX_GUIDE.md', 'OSCAR_ACADEMY_GUIDE.md', 'LANE_WEBRELAY_GUIDE.md', 'RPM_EDGE_PROXY_GUIDE.md', 'UPS_MONITORING_GUIDE.md', 'NMT_INTEGRATION_GUIDE.md']) {
                         filter { line ->
                             line.replace('../dist/release/ubuntu/', '../../ubuntu/')
                                 .replace('../dist/release/', '')
@@ -189,6 +190,7 @@ distributions{
                     include 'CARGO_UFF_INTEGRATION.md'
                     include 'RADIATION_DETECTOR_DRIVER_GUIDE.md'
                     include 'TRAINING_SANDBOX_GUIDE.md'
+                    include 'OSCAR_ACADEMY_GUIDE.md'
                     include 'LANE_WEBRELAY_GUIDE.md'
                     include 'RPM_EDGE_PROXY_GUIDE.md'
                     include 'UPS_MONITORING_GUIDE.md'
@@ -199,7 +201,7 @@ distributions{
                                 .replace('https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/', '')
                         }
                     }
-                    filesMatching(['RELEASE_NOTES_AND_UPGRADE_GUIDE.md', 'EML_INTEGRATION.md', 'LIVE_VIDEO.md', 'CUSTOM_WIDGET_DASHBOARDS_GUIDE.md', 'VEHICLE_OCR_GUIDE.md', 'IDENTITY_AND_FEDERATION_GUIDE.md', 'STATUS_OF_HEALTH.md', 'PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md', 'UBUNTU_FIELD_SETUP_GUIDE.md', 'CONTINUAL_AND_USB_BACKUP_GUIDE.md', 'PLUGGABLE_EXTENSIONS_GUIDE.md', 'CARGO_UFF_INTEGRATION.md', 'RADIATION_DETECTOR_DRIVER_GUIDE.md', 'TRAINING_SANDBOX_GUIDE.md', 'LANE_WEBRELAY_GUIDE.md', 'RPM_EDGE_PROXY_GUIDE.md', 'UPS_MONITORING_GUIDE.md', 'NMT_INTEGRATION_GUIDE.md']) {
+                    filesMatching(['RELEASE_NOTES_AND_UPGRADE_GUIDE.md', 'EML_INTEGRATION.md', 'LIVE_VIDEO.md', 'CUSTOM_WIDGET_DASHBOARDS_GUIDE.md', 'VEHICLE_OCR_GUIDE.md', 'IDENTITY_AND_FEDERATION_GUIDE.md', 'STATUS_OF_HEALTH.md', 'PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md', 'UBUNTU_FIELD_SETUP_GUIDE.md', 'CONTINUAL_AND_USB_BACKUP_GUIDE.md', 'PLUGGABLE_EXTENSIONS_GUIDE.md', 'CARGO_UFF_INTEGRATION.md', 'RADIATION_DETECTOR_DRIVER_GUIDE.md', 'TRAINING_SANDBOX_GUIDE.md', 'OSCAR_ACADEMY_GUIDE.md', 'LANE_WEBRELAY_GUIDE.md', 'RPM_EDGE_PROXY_GUIDE.md', 'UPS_MONITORING_GUIDE.md', 'NMT_INTEGRATION_GUIDE.md']) {
                         filter { line ->
                             line.replace('../dist/release/ubuntu/', '../ubuntu/')
                                 .replace('../dist/release/', '')
@@ -315,9 +317,12 @@ distributions{
                 include 'compose.tunnel.yaml'
                 include 'compose.rpm-proxy.yaml'
                 include 'compose.sandbox.yaml'
+                include 'compose.academy.yaml'
+                include 'compose.academy-tunnel.yaml'
                 include 'configure-ubuntu-host.sh'
                 include 'configure-windows-host.ps1'
                 include 'docker/gateway/default.conf'
+                include 'docker/academy-proxy/**'
                 include 'docker/rpm-proxy/**'
                 include 'docker/tunnel/Dockerfile'
                 include 'docker/tunnel/entrypoint.sh'
@@ -326,6 +331,8 @@ distributions{
                 include 'docker/oscar/Dockerfile'
                 include 'docker/oscar/entrypoint.sh'
                 include 'installers/README.md'
+                include 'oscar-academy.sh'
+                include 'oscar-academy-agent.py'
                 include 'oscar-remote-access.ps1'
                 include 'oscar-remote-access.sh'
                 include 'oscar-rpm-proxy.ps1'
@@ -380,7 +387,7 @@ distributions{
                 filesMatching(['DEPLOYMENT.md', 'QUICKSTART.md']) {
                     filter { line -> line.replace('../../docs/', 'documentation/') }
                 }
-                filesMatching('**/*.sh') {
+                filesMatching(['**/*.sh', 'oscar-academy-agent.py']) {
                     // Preserve desktop/terminal launchability in the release ZIP,
                     // even when the archive is assembled on Windows.
                     permissions {
