@@ -56,6 +56,35 @@ assert "OSCAR-HostAdminAgent" in setup_ps1_text, "oscar-setup.ps1 missing OSCAR-
 assert "'host-admin'" in setup_ps1_text, "oscar-setup.ps1 missing host-admin dispatch"
 assert b"\r\n" in bat_raw and b'goto host_admin\r\n' in bat_raw, "oscar.bat missing CRLF host-admin dispatch"
 
+# Windows heartbeat refresh & per-action timeout invariants in oscar-host-admin.ps1
+for token in [
+    "class OscarHostAdminProcessCapture",
+    "function Invoke-HostManagedProcess",
+    "function Get-ActionTimeoutSeconds",
+    "[int]$TimeoutSeconds = 300",
+    "[scriptblock]$OnHeartbeat = $null",
+    "[int]$HeartbeatIntervalSeconds = 10",
+    "if ($ActionName -ceq 'archive-verify') { return 1800 }",
+    "$psi.RedirectStandardOutput = $true",
+    "$psi.RedirectStandardError = $true",
+    "$psi.UseShellExecute = $false",
+    "$psi.CreateNoWindow = $true",
+    "taskkill.exe",
+    "$Process.Kill()",
+    "ExitCode = 124",
+    "Write-StatusDoc -AgentActive $AgentActive -Busy $true -ActiveRequestId $safeReqId -ActiveAction $rawAction",
+]:
+    assert token in ps1_text, f"oscar-host-admin.ps1 missing required heartbeat/timeout token: {token}"
+
+# Linux heartbeat refresh & per-action timeout invariants in oscar-host-admin.sh
+for token in [
+    "def run_process_with_heartbeat(",
+    "start_new_session=True",
+    "os.killpg(proc.pid, signal.SIGKILL)",
+    "on_heartbeat=refresh_busy_heartbeat",
+]:
+    assert token in sh_text, f"oscar-host-admin.sh missing required heartbeat/timeout token: {token}"
+
 # Exact 19-action parity between Linux .sh and Windows .ps1
 expected_19 = [
     "ups-status", "ups-configure", "ups-disable", "ups-dry-run",
@@ -186,7 +215,18 @@ case "\${1:-}" in
         ;;
     archive)
         case "\${2:-}" in
-            status) printf 'Archive status: 12 sealed generations, 0 active holds.\n' ;;
+            status)
+                if [[ \${OSCAR_TEST_ARCHIVE_MODE:-} == slow ]]; then
+                    printf 'Slow archive status running...\n'
+                    sleep 4
+                    printf 'Archive status: 12 sealed generations, 0 active holds (slow).\n'
+                elif [[ \${OSCAR_TEST_ARCHIVE_MODE:-} == hang ]]; then
+                    printf 'Simulated hung archive status...\n'
+                    sleep 60
+                else
+                    printf 'Archive status: 12 sealed generations, 0 active holds.\n'
+                fi
+                ;;
             verify) printf 'Archive verification passed: 12/12 checksums verified.\n' ;;
             hold)
                 case "\${3:-}" in
@@ -604,6 +644,69 @@ grep -Fq "Allowlisted Ops: 19" <<<"$status_cli_out" || fail "CLI status missing 
 grep -Fq "Recent Tasks:    20" <<<"$status_cli_out" || fail "CLI status missing Recent Tasks line: $status_cli_out"
 grep -Fq "req-prune-35" <<<"$status_cli_out" || fail "CLI status missing latest recent task entry: $status_cli_out"
 pass "CLI status formatted status.json and recent tasks cleanly"
+
+# 7c. Live heartbeat refresh during slow action & clean timeout recovery (exitCode=124, busy=false)
+enqueue_req '{"schemaVersion":1,"requestId":"req-slow-hb","action":"archive-status","requestedBy":"admin","requestedAtUtc":"2026-12-05T15:03:00Z","params":{}}'
+(
+    OSCAR_TEST_ARCHIVE_MODE=slow \
+    OSCAR_HOST_ADMIN_HEARTBEAT_INTERVAL_SEC=1 \
+    OSCAR_HOST_ADMIN_CMD_TIMEOUT_SEC=15 \
+    run_ha process-once
+) &
+slow_pid=$!
+hb_seen=$(python3 - "$ctrl_dir/status.json" "$slow_pid" <<'PY'
+import json, os, pathlib, sys, time
+st_path = pathlib.Path(sys.argv[1])
+pid = int(sys.argv[2])
+seen = set()
+deadline = time.monotonic() + 15.0
+while time.monotonic() < deadline:
+    try:
+        os.kill(pid, 0)
+        alive = True
+    except OSError:
+        alive = False
+    if st_path.is_file():
+        try:
+            d = json.loads(st_path.read_text(encoding="utf-8"))
+            if d.get("busy") is True and d.get("activeRequestId") == "req-slow-hb" and d.get("activeAction") == "archive-status":
+                seen.add(d.get("lastHeartbeatUtc"))
+        except Exception:
+            pass
+    if not alive:
+        break
+    time.sleep(0.25)
+print(len(seen))
+PY
+)
+wait "$slow_pid" || fail "Slow action with live heartbeat refresh exited non-zero"
+[[ $hb_seen -ge 2 ]] || fail "Expected at least 2 distinct busy lastHeartbeatUtc timestamps during slow action, saw $hb_seen"
+assert_result req-slow-hb SUCCEEDED 'd["exitCode"] == 0 and "12 sealed" in d["redactedOutput"]'
+python3 - "$ctrl_dir/status.json" <<'PY' || fail "Bridge stayed busy after slow action completed"
+import json, pathlib, sys
+st = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert st["busy"] is False and st["activeRequestId"] is None
+PY
+pass "Live heartbeat refresh during slow action verified ($hb_seen distinct busy heartbeats)"
+
+enqueue_req '{"schemaVersion":1,"requestId":"req-timeout-1","action":"archive-status","requestedBy":"admin","requestedAtUtc":"2026-12-05T15:03:10Z","params":{}}'
+t0=$(date +%s)
+OSCAR_TEST_ARCHIVE_MODE=hang \
+OSCAR_HOST_ADMIN_CMD_TIMEOUT_SEC=2 \
+OSCAR_HOST_ADMIN_HEARTBEAT_INTERVAL_SEC=1 \
+run_ha process-once
+t1=$(date +%s)
+[[ $((t1 - t0)) -lt 10 ]] || fail "Timed-out action took too long to terminate ($((t1 - t0))s)"
+assert_result req-timeout-1 FAILED 'd["exitCode"] == 124 and "timed out after 2s" in d["summary"] and "timed out after 2s" in d["redactedOutput"]'
+python3 - "$ctrl_dir/status.json" <<'PY' || fail "Bridge stayed busy after action timeout"
+import json, pathlib, sys
+st = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert st["busy"] is False and st["activeRequestId"] is None
+PY
+enqueue_req '{"schemaVersion":1,"requestId":"req-after-timeout","action":"ups-status","requestedBy":"admin","requestedAtUtc":"2026-12-05T15:03:20Z","params":{}}'
+run_ha process-once
+assert_result req-after-timeout SUCCEEDED 'd["exitCode"] == 0 and "ONLINE" in d["redactedOutput"]'
+pass "Per-action timeout (exitCode=124) terminates hung child process group cleanly and recovers bridge immediately"
 
 # 8. uninstall-agent cleanup
 run_ha uninstall-agent >/dev/null

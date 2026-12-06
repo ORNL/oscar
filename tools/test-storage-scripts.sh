@@ -4924,9 +4924,11 @@ assert_not_contains '^function Get-RegisteredArchivePaths' "$powershell_script"
 assert_contains '^\$ArchiveAuditSortChunkLines = 4096$' "$powershell_script"
 assert_contains '^function ConvertTo-ArchiveAuditSortedUniqueFile' "$powershell_script"
 assert_contains '^function Compare-ArchiveAuditSortedFiles' "$powershell_script"
+assert_contains 'EnumerateFileSystemInfos\(\)' "$powershell_script"
+assert_contains 'buffer\.Count >= chunkLineLimit' "$powershell_script"
 ps_reconcile_body=$(awk '/^function Test-ArchiveFilesystemRegistration/,/^function Protect-PrivateDirectory/' "$powershell_script")
-if grep -Eq 'Collections\.Generic\.HashSet|New-Object System\.Collections\.Generic\.List\[string\]|Invoke-PsqlLines' <<<"$ps_reconcile_body"; then
-    printf 'PowerShell archive reconciliation still materializes a full catalog/candidate collection.\n' >&2
+if grep -Eq 'Collections\.Generic\.HashSet|New-Object System\.Collections\.Generic\.List\[string\]|Invoke-PsqlLines|Get-Item ' <<<"$ps_reconcile_body"; then
+    printf 'PowerShell archive reconciliation still materializes a full catalog/candidate collection or calls per-entry Get-Item.\n' >&2
     exit 1
 fi
 for operation in \
@@ -4934,7 +4936,7 @@ for operation in \
     'Write-RegisteredArchivePaths $catalogSecondRaw' \
     'ConvertTo-ArchiveAuditSortedUniqueFile $candidateRaw $candidateSorted' \
     'Compare-ArchiveAuditSortedFiles $candidateSorted $catalogMerged' \
-    '[IO.Directory]::EnumerateFileSystemEntries'; do
+    '[OscarArchiveFsWalker]::WalkArchiveTree'; do
     grep -Fq -- "$operation" <<<"$ps_reconcile_body" || {
         printf 'PowerShell archive reconciliation is missing bounded operation: %s\n' "$operation" >&2
         exit 1
