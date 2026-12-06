@@ -146,6 +146,11 @@ if [ "${OSCAR_SANDBOX_MODE:-false}" = "true" ]; then
             apply "${STATE_DIR}/.moduledata/sandbox-auth-seed.json" "${CONFIG_FILE}" || true
         rm -f -- "${STATE_DIR}/.moduledata/sandbox-auth-seed.json"
     fi
+    if [ "${OSCAR_ACADEMY_MODE:-false}" = "true" ] && [ -s /run/secrets/academy_tunnel_secret ]; then
+        java -classpath '/opt/oscar/lib/*' \
+            com.botts.impl.service.oscar.sandbox.SandboxAuthConfigSeeder \
+            configure-academy "${CONFIG_FILE}" /run/secrets/academy_tunnel_secret "${OSCAR_ACADEMY_TRAINEE_ROLE:-admin}"
+    fi
     awk '
         /"objClass": "org.sensorhub.impl.datastore.postgis.archive.TieredArchiveConfig"/ { in_archive = 1 }
         in_archive && /"enabled": true/ { sub(/"enabled": true/, "\"enabled\": false"); in_archive = 0 }

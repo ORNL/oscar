@@ -1,0 +1,52 @@
+services:
+  academy-tunnel:
+    build:
+      context: .
+      dockerfile: docker/tunnel/Dockerfile
+      args:
+        OSCAR_VERSION: "${OSCAR_VERSION:-local}"
+    image: "oscar-tunnel:${OSCAR_VERSION:-local}"
+    container_name: oscar-academy-tunnel
+    restart: unless-stopped
+    depends_on:
+      academy-proxy:
+        condition: service_healthy
+    networks:
+      - academy_edge_net
+    environment:
+      TZ: "${OSCAR_TIMEZONE:-UTC}"
+      TUNNEL_MODE: "academy"
+      TUNNEL_DOMAIN: "${ACADEMY_TUNNEL_DOMAIN:?ACADEMY_TUNNEL_DOMAIN is required}"
+      TUNNEL_SERVICE: "${ACADEMY_TUNNEL_SERVICE:?ACADEMY_TUNNEL_SERVICE is required}"
+      TUNNEL_LOGIN_URL: "${ACADEMY_TUNNEL_LOGIN_URL:-}"
+      TUNNEL_ADVERTISE_TAGS: "${ACADEMY_TUNNEL_TAGS:-tag:oscar-academy}"
+      TUNNEL_SERVE_PORT: "18445"
+      TUNNEL_UPSTREAM: "tcp://academy-proxy:8445"
+    secrets:
+      - source: academy_tunnel_auth_key
+        target: tunnel_auth_key
+    volumes:
+      - "${ACADEMY_TUNNEL_STATE_DIR:?ACADEMY_TUNNEL_STATE_DIR is required}:/var/lib/tailscale"
+    read_only: true
+    tmpfs:
+      - /tmp/tunnel:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=10002,gid=10002
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "tailscale --socket=/tmp/tunnel/tailscaled.sock status --json 2>/dev/null | grep -Eq '\"BackendState\"[[:space:]]*:[[:space:]]*\"Running\"'"]
+      start_period: 25s
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+secrets:
+  academy_tunnel_auth_key:
+    file: "${ACADEMY_TUNNEL_AUTH_KEY_FILE:?ACADEMY_TUNNEL_AUTH_KEY_FILE is required}"

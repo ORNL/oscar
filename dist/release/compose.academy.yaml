@@ -1,0 +1,65 @@
+name: oscar-academy
+
+services:
+  academy-proxy:
+    build:
+      context: .
+      dockerfile: docker/academy-proxy/Dockerfile
+      args:
+        OSCAR_VERSION: "${OSCAR_VERSION:-local}"
+    image: "oscar-academy-proxy:${OSCAR_VERSION:-local}"
+    container_name: oscar-academy-proxy
+    restart: unless-stopped
+    user: "10004:10004"
+    ports:
+      - "${ACADEMY_BIND_HOST:-0.0.0.0}:${ACADEMY_PORT:-8445}:8445"
+    networks:
+      - academy_edge_net
+    environment:
+      TZ: "${OSCAR_TIMEZONE:-UTC}"
+      ACADEMY_AUTH_MODE: "${ACADEMY_AUTH_MODE:-standalone}"
+      ACADEMY_LISTEN_ADDR: "edge:8445"
+      ACADEMY_EDGE_INTERFACE: "eth0"
+      ACADEMY_AGENT_SOCKET: "/run/oscar-academy/control/agent.sock"
+      ACADEMY_TLS_CERT_FILE: "${ACADEMY_CONTAINER_TLS_CERT_FILE:-}"
+      ACADEMY_TLS_KEY_FILE: "${ACADEMY_CONTAINER_TLS_KEY_FILE:-}"
+      ACADEMY_ACCESS_CODE_FILE: "${ACADEMY_CONTAINER_ACCESS_CODE_FILE:-}"
+      ACADEMY_COOKIE_KEY_FILE: "${ACADEMY_CONTAINER_COOKIE_KEY_FILE:-}"
+      ACADEMY_HUB_SECRET_FILE: "${ACADEMY_CONTAINER_HUB_SECRET_FILE:-}"
+      ACADEMY_PROXY_SECRET_FILE: "${ACADEMY_CONTAINER_PROXY_SECRET_FILE:-}"
+      ACADEMY_PROXY_SECRET_HEADER: "${ACADEMY_PROXY_SECRET_HEADER:-X-Oscar-Academy-Secret}"
+      ACADEMY_PROXY_USER_HEADER: "${ACADEMY_PROXY_USER_HEADER:-X-Forwarded-User}"
+      ACADEMY_PROXY_UID_HEADER: "${ACADEMY_PROXY_UID_HEADER:-}"
+      ACADEMY_PROXY_GROUPS_HEADER: "${ACADEMY_PROXY_GROUPS_HEADER:-X-Forwarded-Groups}"
+      ACADEMY_TRUST_HTTPS: "${ACADEMY_TRUST_HTTPS:-true}"
+      ACADEMY_COOKIE_TTL_SECONDS: "${ACADEMY_COOKIE_TTL_SECONDS:-28800}"
+      ACADEMY_LOGIN_RATE_LIMIT: "${ACADEMY_LOGIN_RATE_LIMIT:-5}"
+    volumes:
+      - type: bind
+        source: "${ACADEMY_CONTROL_DIR:-/run/oscar-academy/control}"
+        target: /run/oscar-academy/control
+      - type: bind
+        source: "${ACADEMY_PROXY_SECRETS_DIR:-/run/oscar-academy/proxy-secrets}"
+        target: /run/oscar-academy/secrets
+        read_only: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/oscar-academy-proxy", "-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  academy_edge_net:
+    name: oscar_academy_edge_net

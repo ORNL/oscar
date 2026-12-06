@@ -17,6 +17,9 @@ case "$command_name" in
     sandbox|training-sandbox)
         exec bash "$script_dir/oscar-sandbox.sh" "$@"
         ;;
+    academy)
+        exec bash "$script_dir/oscar-academy.sh" "$@"
+        ;;
     update|self-update)
         exec bash "$script_dir/oscar-update.sh" "$@"
         ;;
@@ -105,6 +108,7 @@ OSCAR deployment administration
   sudo ./oscar.sh usb-backup restore [--from PATH] [--backup-key FILE] --confirm RESTORE
   sudo ./oscar.sh sandbox start [--port 8444] [--ttl-minutes 120] [--track operator|supervisor|administrator]
   sudo ./oscar.sh sandbox stop|reset|status
+  sudo ./oscar.sh academy init|start|stop|status|sessions|kick|install-agent|uninstall-agent|enable-tunnel|disable-tunnel
   sudo ./oscar.sh rpm-proxy configure --from-csv LANES_CSV [--mode port-map|virtual-ip] [--start]
   sudo ./oscar.sh rpm-proxy start|stop|restart|upgrade|status|logs|validate|disable
   sudo ./oscar.sh ups configure [--driver auto|nut|apcupsd|sysfs] [--target TARGET] [--min-battery-pct 20] [--min-runtime-seconds 300]

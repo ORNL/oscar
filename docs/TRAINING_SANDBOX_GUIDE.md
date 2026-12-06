@@ -25,8 +25,11 @@ A core requirement of radiation portal operations is that training data, practic
   - **On Direct LAN / Tailscale / VPN (`https://<oscar-host>`):** Clicking **Open Practice Sandbox (`:8444`)** opens **`https://<oscar-host>:8444`** directly in a new browser tab (both access paths work simultaneously). If the site uses a local/self-signed TLS certificate on LAN, accept the browser's HTTPS prompt once on port `:8444`.
   - Sign in with **your existing OSCAR username/password, OIDC SSO, or WebAuthn Passkey** (`oscar-sandbox` performs a one-way read-only seed on startup; changes inside the sandbox never write back to `:443`).
   - Every `PDF`, `CSV`, `JSON`, `XLSX`, and `QR` file exported from the sandbox is stamped **`TRAINING SANDBOX — NON-OPERATIONAL`**.
-- **Safe Multi-User Role Rules (`Start` vs. `Stop`/`Reset`):**
-  - Any signed-in user (`Viewer`, `Operator`, or `Administrator`) can view `:8444` host status/countdown and click **Launch Practice Sandbox (`:8444`)** when stopped. If `:8444` is already running, `start` is **idempotent** — it joins the active session without resetting another trainee's work. Only **Administrators** can trigger early **Stop & Flush** or **Reset**.
+- **Safe Multi-User Role Rules (`Start` vs. `Stop`/`Reset`) & Shared-Session Presence Awareness:**
+  - Operational OSCAR servers keep `:8444` single-instance by default so live radiation monitoring is never starved of RAM or CPU.
+  - Any signed-in user (`Viewer`, `Operator`, or `Administrator`) can view `:8444` status, see remaining TTL, and launch the sandbox when stopped. Launching while `:8444` is already active joins the shared session without resetting another trainee's work.
+  - When multiple learners share the `:8444` sandbox simultaneously, OSCAR surfaces lightweight active-session presence so trainees know who else is practicing in the shared workspace. Only **Administrators** can trigger early **Stop & Flush** or **Reset**.
+  - For classroom cohorts or remote Federation Hub onboarding where every trainee needs an isolated private sandbox, use the opt-in multi-tenant launcher documented in the [OSCAR Academy Multi-Tenant Onboarding Guide](OSCAR_ACADEMY_GUIDE.md).
 
 | Dimension | Operational OSCAR (`compose.yaml`, `:443`) | Ephemeral Training Sandbox (`compose.sandbox.yaml`, `:8444`) |
 | :--- | :--- | :--- |
@@ -171,6 +174,7 @@ Inside `:8444` (and in Read-Only Refresher Mode via **Guided Walkthrough** on `:
 
 ## 5. Related Documentation
 
+- [OSCAR Academy Multi-Tenant Onboarding Guide](OSCAR_ACADEMY_GUIDE.md)
 - [Quick Start Guide](../dist/release/QUICKSTART.md)
 - [Administrator Deployment Guide](../dist/release/DEPLOYMENT.md)
 - [Operator & Administrator Manual (English)](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README.md)

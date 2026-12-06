@@ -1,0 +1,195 @@
+# OSCAR 4.2.0 Multi-Tenant Academy Remote Onboarding Guide (`oscar.sh academy`)
+
+OSCAR Academy is an opt-in multi-tenant training launcher for classroom cohorts and remote Federation Hub onboarding. Each authenticated trainee receives an isolated, short-lived OSCAR sandbox backed by private containers, a private zero-egress network, and disposable storage volumes.
+
+Operational portal deployments remain unaffected because live `compose.yaml` is never modified. Run OSCAR Academy on a dedicated Ubuntu Server 24.04 or 26.04 LTS training host, or on a high-memory server with explicit RAM headroom reserved for live operations.
+
+---
+
+## 1. Built-In `:8444` Sandbox vs. Opt-In Multi-Tenant Academy
+
+Choose the training mode that matches your team size and host resources:
+
+| Capability | Built-In Practice Sandbox (`:8444`) | Opt-In Multi-Tenant Academy (`:8445` / Hub) |
+| :--- | :--- | :--- |
+| **Primary Use Case** | Shift refreshers and 1-click practice on live site hosts | Classroom cohorts and remote multi-user onboarding |
+| **Concurrency Model** | Single shared disposable stack with active-session presence | Hard-capped pool of private per-trainee stacks (`ACADEMY_MAX_SESSIONS`) |
+| **Curriculum & Emulators** | Full 23-lab 4-locale Guided Academy and loopback emulators | Identical 23-lab 4-locale Guided Academy and loopback emulators |
+| **Network Isolation** | Dedicated `oscar-sandbox` bridge | One `--internal` zero-egress bridge (`oscar_academy_s_<hash>`) per trainee |
+| **Authentication** | Operational accounts / Passkeys / OIDC seeded one-way | Standalone Class Access Code, Federation Hub Authentik SSO, or Custom Proxy |
+| **Default Expiration** | `120 min` fixed TTL (extendable to `8 h`) | `30 min` idle TTL and `240 min` hard maximum TTL (`15 s` reaper) |
+| **Live Stack Overhead** | Zero when stopped (`compose.sandbox.yaml`) | Zero unless explicitly initialized (`compose.academy.yaml`) |
+
+See the [Training Sandbox Guide](TRAINING_SANDBOX_GUIDE.md) for the single-instance `:8444` workflow and full 23-lab curriculum syllabus.
+
+---
+
+## 2. Architecture & Security Boundaries
+
+OSCAR Academy splits traffic routing from Docker container orchestration across a strict privilege boundary:
+
+```mermaid
+flowchart LR
+  Trainee["Trainee Browser (HTTPS)"] --> Edge["oscar-academy-proxy (UID 10004, FROM scratch, read_only)"]
+  Edge -- "5-verb JSON over Unix socket" --> Agent["oscar-academy-agent.py (Root host systemd service)"]
+  Agent -- "Spawns & reaps" --> NetA["--internal bridge oscar_academy_s_<hashA>"]
+  Agent -- "Spawns & reaps" --> NetB["--internal bridge oscar_academy_s_<hashB>"]
+  Edge -. "Outbound HTTP/WS :8282 only" .-> NetA
+  Edge -. "Outbound HTTP/WS :8282 only" .-> NetB
+  NetA --> OscA["oscar-academy-oscar-<hashA> + PG 19"]
+  NetB --> OscB["oscar-academy-oscar-<hashB> + PG 19"]
+```
+
+Non-negotiable isolation guarantees enforced on every deployment:
+
+1. **Zero `docker.sock` in Any Container:** Neither `oscar-academy-proxy`, `oscar-academy-tunnel`, operational `oscar`, nor any trainee container mounts `/var/run/docker.sock`. Only the host-side `oscar-academy-agent.service` talks to Docker.
+2. **Hardened Zero-Dependency Edge Proxy:** `oscar-academy-proxy` is a static Go standard-library binary running inside `FROM scratch` as non-root `UID 10004` with `read_only: true`, `cap_drop: ALL`, and `no-new-privileges:true`.
+3. **Edge-Only Listener Binding:** `oscar-academy-proxy` binds strictly to its `academy_edge_net` IP (`ACADEMY_LISTEN_ADDR=edge:8445`). Trainee containers attached to per-user `--internal` bridges cannot connect inbound to the proxy listener.
+4. **Strict 5-Verb Unix Socket Control Plane:** The host socket (`/run/oscar-academy/control/agent.sock`, mode `0660`, group `10004`) accepts only `ensure`, `reset`, `stop`, `status`, and `touch` for validated 12-hex `userHash` identifiers.
+5. **Per-Trainee Zero-Egress Bridges & Disposable Volumes:** Every trainee session runs on its own `--internal` Docker network (`oscar_academy_s_<hash>`) with zero LAN/WAN egress and zero lateral movement between trainees. Each session uses disposable named volumes (`oscar_academy_state_<hash>` and `oscar_academy_pg_<hash>` with native PostgreSQL 19 `PGDATA=/var/lib/postgresql/19/docker`), zero anonymous volumes, and zero production mounts.
+6. **Per-Session Ephemeral Secrets:** Each trainee container receives a unique 64-hex `/run/secrets/academy_tunnel_secret` wired by `entrypoint.sh` via `SandboxAuthConfigSeeder configure-academy`. All session secrets are zero-overwritten and deleted on session teardown.
+
+---
+
+## 3. Host RAM Sizing & OpenZFS ARC Preflight
+
+Each active trainee session runs a compact JDK 25 OSCAR sandbox (`-Xmx1536m`, `-XX:+UseCompactObjectHeaders`, G1GC idle-heap uncommit) paired with a tuned PostgreSQL 19 instance (`384 MiB` cap).
+
+Before admitting a new trainee, `oscar-academy-agent.py` checks effective available RAM:
+
+- **Linux Memory Calculation:** Reads `/proc/meminfo` `MemAvailable` and automatically adds reclaimable OpenZFS ARC cache (`/proc/spl/kstat/zfs/arcstats` `size - c_min`) on OpenZFS hosts.
+- **Admission Floor:** Requires at least `ACADEMY_RESERVE_RAM_MIB + ACADEMY_PER_SESSION_RAM_MIB` (`3,072 + 2,048 = 5,120 MiB` by default) of effective free RAM before spawning another session.
+- **Hard Capacity Cap:** Enforces `ACADEMY_MAX_SESSIONS` concurrently and returns HTTP `503` with `Retry-After` when either the session cap or RAM floor is reached.
+
+| Dedicated Academy Host RAM | Recommended `ACADEMY_MAX_SESSIONS` | Suggested `ACADEMY_RESERVE_RAM_MIB` |
+| :--- | :---: | :---: |
+| `16 GiB` | `4` | `3072` |
+| `32 GiB` | `10` | `4096` |
+| `64 GiB` | `20` | `6144` |
+| `128 GiB` | `40` | `8192` |
+
+---
+
+## 4. Deployment Mode A — Standalone Classroom / LAN Server
+
+Use `standalone` mode for local training labs, workshops, and air-gapped classrooms without an external Identity Provider.
+
+1. Initialize Academy configuration and generate a Class Access Code (`>= 12` characters), 32-byte HMAC cookie key, and dedicated self-signed TLS certificate:
+   ```bash
+   sudo bash oscar.sh academy init \
+     --mode standalone \
+     --port 8445 \
+     --max-sessions 4 \
+     --idle-ttl-minutes 30 \
+     --max-ttl-minutes 240
+   ```
+   Pass `--tls-cert /path/to/academy.crt --tls-key /path/to/academy.key` to import a CA-issued TLS certificate instead of generating a self-signed keypair. Academy never copies operational `tls/server.key`.
+2. Install the root host orchestrator systemd service and launch the edge proxy:
+   ```bash
+   sudo bash oscar.sh academy install-agent
+   sudo bash oscar.sh academy start
+   ```
+3. Share the HTTPS URL (`https://<training-host>:8445`) and the Class Access Code printed by `academy init`.
+4. Trainees open `/_academy/login` (localized across `en`, `es`, `fr`, `el`), enter their Trainee ID (`2–32` alphanumeric, `.`, `_`, or `-` characters) and Class Access Code, and receive an `HttpOnly; Secure; SameSite=Lax` HMAC-SHA256 `OSCAR_ACADEMY_SESSION` cookie. Login attempts are rate-limited to `5` requests per minute per client IP.
+
+---
+
+## 5. Deployment Mode B — Zero-Trust Federation Hub Publishing
+
+Use `hub` mode to publish OSCAR Academy through an `ORNL/oscar-federation-hub` Caddy + Authentik + Headscale gateway with zero inbound firewall ports.
+
+1. Initialize Academy in `hub` mode. By default, `hub` mode binds the proxy listener to `127.0.0.1:8445` on the host while keeping `academy_edge_net` reachable by the companion WireGuard tunnel:
+   ```bash
+   sudo bash oscar.sh academy init \
+     --mode hub \
+     --max-sessions 8 \
+     --idle-ttl-minutes 30 \
+     --max-ttl-minutes 240
+   ```
+2. Copy the generated shared secret from `<storage-root>/academy/secrets/hub-secret.txt` into your Federation Hub Caddy route (`X-Oscar-Academy-Secret`). On every request, `oscar-academy-proxy` strips spoofable headers, verifies `X-Oscar-Academy-Secret` in constant time, and maps `X-Authentik-Uid` / `X-Authentik-Username` / `X-Authentik-Groups` to a deterministic private trainee session.
+3. Install the host agent and start Academy:
+   ```bash
+   sudo bash oscar.sh academy install-agent
+   sudo bash oscar.sh academy start
+   ```
+4. Enroll the dedicated Zero-Trust tunnel sidecar (`oscar-tunnel`, `tag:oscar-academy`, serving `tcp://academy-proxy:8445` on WireGuard port `:18445`):
+   ```bash
+   sudo bash oscar.sh academy enable-tunnel \
+     --domain hub.example.org \
+     --service academy \
+     --auth-key-file /root/academy-headscale-preauth.key
+   ```
+5. Disable the tunnel at any time without removing Academy settings:
+   ```bash
+   sudo bash oscar.sh academy disable-tunnel
+   ```
+
+---
+
+## 6. Deployment Mode C — Custom Enterprise Reverse Proxy
+
+Use `proxy-headers` mode when terminating TLS and SSO behind an existing enterprise reverse proxy (Nginx, Traefik, Apache, or Envoy).
+
+```bash
+sudo bash oscar.sh academy init \
+  --mode proxy-headers \
+  --bind-host 127.0.0.1 \
+  --port 8445 \
+  --proxy-secret-header X-Oscar-Academy-Secret \
+  --proxy-user-header X-Forwarded-User \
+  --proxy-groups-header X-Forwarded-Groups \
+  --hub-secret-file /root/academy-proxy-secret.txt
+```
+
+Your upstream reverse proxy must terminate HTTPS, strip untrusted client headers, inject the configured shared secret header (`>= 16` characters), and forward WebSocket upgrades for `/sensorhub/mqtt` and `/sensorhub/admin`.
+
+---
+
+## 7. Trainee Experience, Controls & Automatic Reaping
+
+- **Boot Splash (`/_academy/starting`):** When a trainee signs in for the first time (or after a reset), `oscar-academy-proxy` serves an inline 4-locale Boot Splash page that polls `GET /_academy/api/status` every `1.5 s`, shows startup progress phases, and redirects to `/` as soon as the container is ready. Non-HTML API/XHR callers receive HTTP `503` with `Retry-After: 2` during startup.
+- **Reset My Sandbox (`POST /_academy/api/session/reset`):** Protected by same-origin and `X-Requested-With` CSRF validation. Tears down the caller's containers, volumes, and secrets, clears `OSCAR_SESSION`, and spawns a clean sandbox.
+- **End Session (`POST /_academy/api/session/end`):** Protected by the same CSRF checks. Permanently wipes the caller's containers, volumes, and secrets, clears session cookies, and navigates to `/_academy/ended`.
+- **15-Second Idle & Max TTL Reaper:** Active proxied requests debounce `touch` heartbeats every `30 s`. Every `15 s`, `oscar-academy-agent.py` reaps any session exceeding `ACADEMY_IDLE_TTL_MINUTES` or `ACADEMY_MAX_TTL_MINUTES` and wipes all disposable resources with zero residue.
+
+---
+
+## 8. Administrator CLI Reference
+
+Run all Academy commands from the OSCAR release directory:
+
+```bash
+# Initialize or reconfigure Academy settings and secrets
+sudo bash oscar.sh academy init [--mode standalone|hub|proxy-headers] [--max-sessions N]
+
+# Install or remove the host orchestrator systemd service
+sudo bash oscar.sh academy install-agent
+sudo bash oscar.sh academy uninstall-agent
+
+# Start or stop Academy (stop wipes all active trainee sessions and secrets)
+sudo bash oscar.sh academy start
+sudo bash oscar.sh academy stop
+
+# Inspect proxy, host agent, tunnel, session capacity, and OpenZFS-aware RAM
+sudo bash oscar.sh academy status [--json]
+
+# List active trainee sessions and remaining idle/max TTL
+sudo bash oscar.sh academy sessions [--json]
+
+# Immediately terminate and wipe one trainee session or all sessions
+sudo bash oscar.sh academy kick <12-hex-userHash>
+sudo bash oscar.sh academy kick --all
+
+# Enable or disable the optional Headscale WireGuard Hub tunnel (:18445)
+sudo bash oscar.sh academy enable-tunnel --domain <HUB_DOMAIN> --service <SLUG> --auth-key-file <PATH>
+sudo bash oscar.sh academy disable-tunnel [--purge-state]
+```
+
+---
+
+## 9. Related Documentation
+
+- [Training Sandbox & Guided Walkthrough Guide](TRAINING_SANDBOX_GUIDE.md)
+- [Identity & Federation Guide](IDENTITY_AND_FEDERATION_GUIDE.md)
+- [Administrator Deployment Guide](../dist/release/DEPLOYMENT.md)
+- [Quick Start Guide](../dist/release/QUICKSTART.md)
