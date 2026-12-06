@@ -255,7 +255,7 @@ jobs:
           validate_ref "addons_branch" "$INPUT_ADDONS_BRANCH" 1
 
       - name: Checkout ORNL/oscar at requested ref
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.oscar_ref }}
           submodules: recursive
