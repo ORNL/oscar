@@ -15,6 +15,7 @@ Companion developer playbooks in `docs/`:
 - [`docs/PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md`](docs/PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md) & [`SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md`](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md) (`ORNL/osh-oakridge-modules`) — Cross-repo specification, Layer 1 `SubsystemAssessmentRule` & Layer 2 `EquipmentDiagnosticAdvisor` SPIs, driver telemetry contracts, bounded newest-first backfill worker, and read-only host-health contract.
 - [`docs/REGRESSION_AND_RELEASE_CERTIFICATION.md`](docs/REGRESSION_AND_RELEASE_CERTIFICATION.md) — Local & manual `workflow_dispatch` 50-lane staging certification runbook (Section 5) and the multi-repo checklist for adding new datastreams or Java `*Config` fields safely (Section 6).
 - [`docs/RADIATION_DETECTOR_DRIVER_GUIDE.md`](docs/RADIATION_DETECTOR_DRIVER_GUIDE.md) — End-to-end guide for adding new radiation portal or mobile detector drivers.
+- [`docs/ADDING_A_LANGUAGE.md`](docs/ADDING_A_LANGUAGE.md) — 1-page mechanical partner guide for adding new LTR or RTL languages via `registry.json`, `npm run locale:add`, 6 lazy per-locale JSON packs, Java `ConfigMessages`/`README_<lang>.md`, Academy Proxy, NMT DTCs, and 40 WebVTT caption tracks.
 
 ---
 
@@ -49,7 +50,7 @@ Companion developer playbooks in `docs/`:
   - [Milestone `#11` — Incorporated in `v4.1.0`: Predictive Subsystem Health & 4-Tab `/health`](https://github.com/ORNL/oscar/milestone/11) ([`#146`](https://github.com/ORNL/oscar/issues/146))
   - [Milestone `#12` — Incorporated in `v4.2.0`: Operational Analytics, Operator Oversight, Post-Repair Verification, Fleet Benchmarking & Zero-SSH Admin GUI](https://github.com/ORNL/oscar/milestone/12) ([`#159`](https://github.com/ORNL/oscar/issues/159)–[`#162`](https://github.com/ORNL/oscar/issues/162), [`#177`](https://github.com/ORNL/oscar/issues/177), [`#178`](https://github.com/ORNL/oscar/issues/178))
   - [Milestone `#13` — Incorporated in `v4.3.0`: Multi-Tenant OSCAR Academy, Shared `:8444` Presence, Pagination-Scope & Accessible Overflow Tabs](https://github.com/ORNL/oscar/milestone/13) ([`#187`](https://github.com/ORNL/oscar/issues/187), [`#197`](https://github.com/ORNL/oscar/pull/197))
-  - [Milestone `#14` — Planned (`v4.3.1`): Long-Term Institutional Maintainability, Mechanical CI Guards, Safe Decomposition & Pluggable i18n/RTL](https://github.com/ORNL/oscar/milestone/14) ([`#191`](https://github.com/ORNL/oscar/issues/191)–[`#196`](https://github.com/ORNL/oscar/issues/196), [`#198`](https://github.com/ORNL/oscar/issues/198))
+  - [Milestone `#14` — Planned (`v4.3.1`): Long-Term Institutional Maintainability, Mechanical CI Guards, Safe Decomposition & Pluggable i18n/RTL](https://github.com/ORNL/oscar/milestone/14) ([`#191`](https://github.com/ORNL/oscar/issues/191)–[`#196`](https://github.com/ORNL/oscar/issues/196), [`#198`](https://github.com/ORNL/oscar/issues/198), [`#209`](https://github.com/ORNL/oscar/issues/209))
 - **GitHub Projects v2 Kanban Sync Tool:** [`tools/sync-project-board.mjs`](tools/sync-project-board.mjs) (`node tools/sync-project-board.mjs`)
 
 ### 2.2 Branch-Maintainer (`Write`) Workflow & Admin-Gated Releases
@@ -95,8 +96,8 @@ OSCAR is certified for **continuous 24/7 multi-year operation at 50-lane scale**
    - Preserve all 8 canonical Viewer routes (`/`, `/map`, `/event-log`, `/lane-view`, `/report-view`, `/health`, `/servers`, `/users`), `scopedHref` `?view=<scope>` propagation, and `data-testid` attributes verified by `ORNL/oscar-regression` and `ORNL/oscar-video-guides`. New workspaces (such as `v3.12.0` `/dashboards`) must be **opt-in and additive**.
 6. **Safety-Critical Global `AlarmAudio` Singleton:**
    - `AlarmAudio` must remain mounted once inside `web/oscar-viewer/src/app/Providers.tsx` so audible Gamma and Neutron radiation alarms sound on every route without duplicate per-widget audio instances.
-7. **4-Locale Parity (`en`, `es`, `fr`, `el`) & Release Metadata Lockstep:**
-   - Maintain 4-locale parity across Viewer catalogs (`npm run validate:locales`), all 20 built-in Predictive Maintenance rule titles/descriptions/parameters/units (`DiagnosticsRuleTranslations.ts`), SensorHub Admin `ConfigMessages*.properties` and `README{,_es,_fr,_el}.md` (`:sensorhub-webui-oscar:test`), `oscar-academy-proxy` sign-in/maintenance pages, and release metadata (`node tools/validate-release-metadata.js`).
+7. **Pluggable Locale Parity (`en`, `es`, `fr`, `el` full + `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` UI packs) & Release Metadata Lockstep:**
+   - Maintain 100% locale parity across all registered locales in `web/oscar-viewer/src/locales/registry.json` (`npm run validate:locales`), all 20 built-in Predictive Maintenance rule titles/descriptions/parameters/units (`node tools/validate-architecture-invariants.js`), SensorHub Admin `ConfigMessages*.properties` and `README*.md` (`:sensorhub-webui-oscar:test`), 11-language `oscar-academy-proxy` LTR/RTL pages (`./tools/test-academy.sh`), 11-language NMT DTC catalog (`tools/nmt-handoff-sdk/schemas/dtc-catalog-i18n.v1.json`), and release metadata (`node tools/validate-release-metadata.js`). See [`docs/ADDING_A_LANGUAGE.md`](docs/ADDING_A_LANGUAGE.md).
 8. **Strict Repository Sanitization:**
    - Never commit private RFC1918 lab IP addresses, private tailnet hostnames, internal `.local` / lab hostnames, credentials, `.DS_Store`, or non-redistributable vendor/EML binaries (`tools/validate-packaged-release.js`).
 9. **Zero-`docker.sock` Host-Agent & Multi-Tenant Academy Isolation (`v4.2.0` / `v4.3.0`):**

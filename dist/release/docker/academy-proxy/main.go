@@ -1060,7 +1060,11 @@ func (p *AcademyProxy) handleProxyRequest(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		w.Header().Set("Retry-After", "5")
 		if wantsHTML(r) {
-			http.Error(w, "OSCAR Academy host agent is temporarily unavailable.", http.StatusServiceUnavailable)
+			loc := detectLocale(r)
+			renderHTML(w, http.StatusServiceUnavailable, sessionErrorTmpl, struct {
+				Loc    localeStrings
+				Detail string
+			}{Loc: loc, Detail: loc.AgentUnavailableDetail})
 			return
 		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -1141,7 +1145,11 @@ func (p *AcademyProxy) handleProxyRequest(w http.ResponseWriter, r *http.Request
 	default:
 		w.Header().Set("Retry-After", "5")
 		if wantsHTML(r) {
-			http.Error(w, "Unable to provision OSCAR Academy session.", http.StatusServiceUnavailable)
+			loc := detectLocale(r)
+			renderHTML(w, http.StatusServiceUnavailable, sessionErrorTmpl, struct {
+				Loc    localeStrings
+				Detail string
+			}{Loc: loc, Detail: loc.ProvisionErrorDetail})
 			return
 		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{

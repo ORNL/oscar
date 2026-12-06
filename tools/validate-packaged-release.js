@@ -28,6 +28,10 @@ const fail = message => {
 
 const validateLocalizedMediaDefaults = relative => {
     const source = fs.readFileSync(path.join(root, relative), 'utf8');
+    const titleVersion = source.match(/^# .*OSCAR (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?).*$/m)?.[1];
+    if (titleVersion !== version) {
+        fail(`${relative} title header expected OSCAR ${version}, received ${titleVersion || '<missing>'}`);
+    }
     const section = source.match(/^### 4\.3[^\n]*\n([\s\S]*?)(?=\n### |(?![\s\S]))/m)?.[1];
     if (!section) {
         fail(`${relative} is missing localized video-retention section 4.3`);
@@ -41,6 +45,30 @@ const validateLocalizedMediaDefaults = relative => {
     const expected = [0, 5, 6, 24, 360, 2, 24, 24, 15, 200, 200, 5, 85, 24];
     if (JSON.stringify(numericDefaults) !== JSON.stringify(expected)) {
         fail(`${relative} video-retention defaults do not match the production profile`);
+    }
+};
+
+const loadStrictPdfManualLocales = () => {
+    const fallback = ['en', 'es', 'fr', 'el'];
+    const registryPath = path.resolve(__dirname, '..', 'web/oscar-viewer/src/locales/registry.json');
+    if (!fs.existsSync(registryPath)) {
+        return fallback;
+    }
+    try {
+        const parsed = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+        const rawEntries = Array.isArray(parsed)
+            ? parsed
+            : Array.isArray(parsed?.locales)
+                ? parsed.locales
+                : [];
+        const strictLocales = rawEntries
+            .filter(entry => entry && typeof entry.code === 'string' && entry.code.trim()
+                && (typeof entry.hasPdfManual === 'boolean' ? entry.hasPdfManual : entry.tier === 'full'))
+            .map(entry => entry.code.trim().toLowerCase());
+        return strictLocales.length > 0 ? [...new Set(strictLocales)] : fallback;
+    } catch (error) {
+        fail(`unable to parse locale registry ${registryPath}: ${error.message}`);
+        return fallback;
     }
 };
 
@@ -109,7 +137,7 @@ const expected = [
     'documentation/CUSTOM_WIDGET_DASHBOARDS_GUIDE.md',
     'documentation/VEHICLE_OCR_GUIDE.md',
     'documentation/IDENTITY_AND_FEDERATION_GUIDE.md',
-    'documentation/STATUS_OF_HEALTH.md', 'documentation/PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md', 'documentation/TRANSLATION_SYSTEM.md',
+    'documentation/STATUS_OF_HEALTH.md', 'documentation/PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md', 'documentation/ADDING_A_LANGUAGE.md', 'documentation/TRANSLATION_SYSTEM.md',
     'documentation/STORAGE_ARCHITECTURE.md', 'documentation/DATA_LIFECYCLE.md',
     'documentation/ARCHIVE_FORMAT.md', 'documentation/BACKUP_RESTORE.md',
     'documentation/STORAGE_OPERATIONS.md', 'documentation/DIAGNOSTICS_AND_FLIGHT_RECORDER.md',
@@ -246,9 +274,17 @@ if (offline) {
     if (!fs.existsSync(path.join(root, 'osh-node-oscar', 'web', 'video-guides', 'index.html'))) {
         fail('missing bundled in-app video guides at osh-node-oscar/web/video-guides/index.html');
     }
-    for (const subtitleLocale of ['es', 'fr', 'el']) {
-        const sampleCaption = path.join(root, 'osh-node-oscar', 'web', 'video-guides', 'captions', subtitleLocale, '01-deployment-init-and-credentials.vtt');
-        if (!fs.existsSync(sampleCaption)) {
+    const strictSubtitleLocales = loadStrictPdfManualLocales().filter(code => code !== 'en');
+    const captionsRoot = path.join(root, 'osh-node-oscar', 'web', 'video-guides', 'captions');
+    const presentSubtitleLocales = fs.existsSync(captionsRoot)
+        ? fs.readdirSync(captionsRoot, { withFileTypes: true })
+            .filter(entry => entry.isDirectory() && /^[a-z0-9-]+$/i.test(entry.name) && entry.name !== 'en')
+            .map(entry => entry.name)
+            .sort()
+        : [];
+    for (const subtitleLocale of [...new Set([...strictSubtitleLocales, ...presentSubtitleLocales])]) {
+        const sampleCaption = path.join(captionsRoot, subtitleLocale, '01-deployment-init-and-credentials.vtt');
+        if (!fs.existsSync(sampleCaption) || fs.statSync(sampleCaption).size === 0) {
             fail(`missing localized video subtitle track: osh-node-oscar/web/video-guides/captions/${subtitleLocale}/01-deployment-init-and-credentials.vtt`);
         }
     }
@@ -397,10 +433,15 @@ for (const relative of files) {
 }
 
 const markdownFiles = files.filter(relative => relative.endsWith('.md'));
-for (const manual of ['README.md', 'README_es.md', 'README_fr.md', 'README_el.md']) {
-    const relative = `documentation/operator-manual/${manual}`;
+const requiredManualRelatives = loadStrictPdfManualLocales()
+    .map(code => `documentation/operator-manual/${code === 'en' ? 'README.md' : `README_${code}.md`}`);
+const requiredManualRelativeSet = new Set(requiredManualRelatives);
+for (const relative of requiredManualRelatives) {
     if (!files.includes(relative)) fail(`missing localized operator manual ${relative}`);
     else validateLocalizedMediaDefaults(relative);
+}
+for (const relative of files.filter(file => /^documentation\/operator-manual\/README_[a-z0-9-]+\.md$/i.test(file) && !requiredManualRelativeSet.has(file))) {
+    validateLocalizedMediaDefaults(relative);
 }
 const linkPattern = /!?\[[^\]]*\]\(([^)]+)\)/g;
 for (const relative of markdownFiles) {
