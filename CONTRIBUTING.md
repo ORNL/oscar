@@ -8,13 +8,24 @@ OSCAR is composed of coordinated repositories under the `ORNL` GitHub organizati
 
 | Repository | Default Branch | Purpose |
 | --- | --- | --- |
-| [`ORNL/oscar`](https://github.com/ORNL/oscar) | `main` | Top-level Gradle build root, Docker Compose deployment, storage/backup CLI, release packaging, and documentation |
-| [`ORNL/osh-oakridge-modules`](https://github.com/ORNL/osh-oakridge-modules) | `main` | Submodule (`include/osh-oakridge-modules`): OSCAR OpenSensorHub drivers, services, media/journal lifecycle, and localized operator manuals |
-| [`ORNL/oscar-viewer`](https://github.com/ORNL/oscar-viewer) | `main` | Submodule (`web/oscar-viewer`): Next.js / TypeScript web interface |
+| [`ORNL/oscar`](https://github.com/ORNL/oscar) | `main` | Top-level Gradle build root, Docker Compose deployment, storage/backup/Academy CLI, release packaging, and documentation ([`AGENTS.md`](AGENTS.md)) |
+| [`ORNL/osh-oakridge-modules`](https://github.com/ORNL/osh-oakridge-modules) | `main` | Submodule (`include/osh-oakridge-modules`): OSCAR OpenSensorHub drivers, services, diagnostics, media/journal lifecycle, and localized operator manuals ([`AGENTS.md`](https://github.com/ORNL/osh-oakridge-modules/blob/main/AGENTS.md)) |
+| [`ORNL/oscar-viewer`](https://github.com/ORNL/oscar-viewer) | `main` | Submodule (`web/oscar-viewer`): Next.js / TypeScript web interface ([`AGENTS.md`](https://github.com/ORNL/oscar-viewer/blob/main/AGENTS.md)) |
 | [`ORNL/osh-core`](https://github.com/ORNL/osh-core) | `OSCAR` | Submodule (`include/osh-core`): OpenSensorHub core fork |
-| [`ORNL/osh-addons`](https://github.com/ORNL/osh-addons) | `OSCAR` | Submodule (`include/osh-addons`): OpenSensorHub addons & tiered PostGIS/Parquet datastore |
+| [`ORNL/osh-addons`](https://github.com/ORNL/osh-addons) | `OSCAR` | Submodule (`include/osh-addons`): OpenSensorHub addons & tiered PostGIS/Parquet datastore ([`AGENTS.md`](https://github.com/ORNL/osh-addons/blob/OSCAR/AGENTS.md)) |
 | [`ORNL/osh-js`](https://github.com/ORNL/osh-js) | `add-consys` | Locked tarball dependency in `ORNL/oscar-viewer` |
-| [`ORNL/oscar-regression`](https://github.com/ORNL/oscar-regression) | `main` | Automated Playwright, ConSys API, emulator fault-injection, and 50-lane end-to-end regression suite |
+| [`ORNL/oscar-regression`](https://github.com/ORNL/oscar-regression) | `main` | Automated Playwright, ConSys API, emulator fault-injection, Academy, and 50-lane 10-year end-to-end regression suite |
+| [`ORNL/oscar-federation-hub`](https://github.com/ORNL/oscar-federation-hub) | `main` | Standalone Zero-Trust multi-site federation gateway & Academy routing console |
+
+## Mandatory Architectural Invariants (Read Before Coding)
+
+OSCAR is engineered for **continuous 10-year, 50-lane operation** without database bloat, query degradation, or container privilege escalation. Before opening a pull request, read [`AGENTS.md`](AGENTS.md) and the target repository's `AGENTS.md`, and confirm your change preserves:
+
+1. **Zero growing SQL indexes & exclusive `PARQUET_PRIMARY`** (25 persisted streams + live-only `dailyFile`, sparse `oscar_archive_stream_set`, `0.00 MiB` export temp spill, native PG 19 versioned `PGDATA`, zero anonymous Docker volumes).
+2. **Bounded DuckDB cold-tier concurrency (`<= 2` sessions/JVM)** and mandatory `try-with-resources` + `.withLimit(1)` on all Java observation/system store streams; zero DuckDB sessions on interactive `/`, `/health`, `/lane-view`, `/national-view`, `/dashboards`, or analytics endpoints.
+3. **Zero `docker.sock` inside any container** — all host admin, UPS, update, host-health, and Multi-Tenant Academy orchestration crosses strictly allowlisted host-agent / `SO_PEERCRED` boundaries.
+4. **Pagination-scope & aggregate truth in OSCAR Viewer** — never compute multi-page totals, bulk-action confirmations, or badges from only Page 0 rows; use `<OverflowTabs>` for all tab strips and maintain 4-locale (`en`, `es`, `fr`, `el`) parity across UI strings, built-in diagnostic rules, and operator manuals.
+5. **10-year fixture lockstep** — any new table/column, Parquet profile, datastream, bucket artifact, report, or operational script must also update `ORNL/oscar-regression/tools/ten-year-seeder` and its verifiers.
 
 ## Fork & Pull Request Workflow
 

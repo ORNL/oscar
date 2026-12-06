@@ -21,6 +21,7 @@ import signal
 import socket
 import socketserver
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -30,6 +31,7 @@ from typing import Any, Optional
 LOG = logging.getLogger("oscar-academy-agent")
 
 ALLOWED_VERBS = frozenset({"ensure", "reset", "stop", "status", "touch"})
+ADMIN_VERBS = frozenset({"drain", "resume", "pool-status"})
 USER_HASH_RE = re.compile(r"^[0-9a-f]{12}$")
 SAFE_LABEL_RE = re.compile(r"[^A-Za-z0-9._@ -]+")
 SAFE_ROLE_VALUES = frozenset({"admin", "operator", "viewer"})
@@ -318,6 +320,9 @@ class AcademyManager:
         self._user_locks: dict[str, threading.Lock] = {}
         self.sessions: dict[str, SessionRecord] = {}
         self._gen_counter = 0
+        self.draining: bool = False
+        self.drain_reason: str = ""
+        self.drain_deadline: float = 0.0
         self._stop_event = threading.Event()
         self._reaper_thread: Optional[threading.Thread] = None
 
@@ -390,6 +395,9 @@ class AcademyManager:
             "expiresAtEpoch": int(rec.started_at + self.cfg.max_ttl_seconds),
             "idleExpiresAtEpoch": int(rec.last_touch + self.cfg.idle_ttl_seconds),
             "retryAfterSeconds": 2 if rec.status == "starting" else 5,
+            "draining": self.draining,
+            "drainReason": self.drain_reason,
+            "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
             "error": rec.error,
         }
         return resp
@@ -398,6 +406,9 @@ class AcademyManager:
         """Write root-only 0600 snapshot of active sessions (never containing secrets)."""
         now = time.time()
         with self.lock:
+            draining = self.draining
+            drain_reason = self.drain_reason
+            drain_deadline_epoch = int(self.drain_deadline) if self.drain_deadline > 0 else 0
             items = []
             for rec in sorted(self.sessions.values(), key=lambda r: r.started_at):
                 items.append(
@@ -422,6 +433,9 @@ class AcademyManager:
             "maxSessions": self.cfg.max_sessions,
             "idleTtlSeconds": self.cfg.idle_ttl_seconds,
             "maxTtlSeconds": self.cfg.max_ttl_seconds,
+            "draining": draining,
+            "drainReason": drain_reason,
+            "drainDeadlineEpoch": drain_deadline_epoch,
             "effectiveAvailableRamMib": eff_mib,
             "memAvailableMib": mem_mib,
             "zfsArcReclaimableMib": arc_mib,
@@ -438,7 +452,7 @@ class AcademyManager:
         except OSError as exc:
             LOG.warning("Failed to persist sessions.json: %s", exc)
 
-    def handle_request(self, raw_line: bytes) -> dict[str, Any]:
+    def handle_request(self, raw_line: bytes, *, peer_uid: Optional[int] = None) -> dict[str, Any]:
         if len(raw_line) > MAX_REQUEST_BYTES:
             return {"ok": False, "status": "error", "error": "request_too_large"}
         try:
@@ -449,8 +463,29 @@ class AcademyManager:
             return {"ok": False, "status": "error", "error": "invalid_request"}
 
         verb = req.get("verb")
+        if not isinstance(verb, str):
+            return {"ok": False, "status": "error", "error": "unsupported_verb"}
+
+        if verb in ADMIN_VERBS:
+            is_admin = peer_uid is not None and (peer_uid == 0 or peer_uid == os.geteuid())
+            if not is_admin:
+                return {"ok": False, "status": "error", "error": "admin_verb_forbidden"}
+            if verb == "pool-status":
+                return self.op_pool_status()
+            if verb == "resume":
+                return self.op_resume()
+            if verb == "drain":
+                reason = self._sanitize_text(req.get("reason", ""), 160)
+                raw_timeout = req.get("timeoutSeconds", 0)
+                try:
+                    timeout_sec = max(0, min(86400, int(raw_timeout)))
+                except (TypeError, ValueError):
+                    timeout_sec = 0
+                return self.op_drain(reason, timeout_sec)
+            return {"ok": False, "status": "error", "error": "unsupported_verb"}
+
         user_hash = req.get("userHash")
-        if not isinstance(verb, str) or verb not in ALLOWED_VERBS:
+        if verb not in ALLOWED_VERBS:
             return {"ok": False, "status": "error", "error": "unsupported_verb"}
         if not isinstance(user_hash, str) or not USER_HASH_RE.match(user_hash):
             return {"ok": False, "status": "error", "error": "invalid_user_hash"}
@@ -471,11 +506,79 @@ class AcademyManager:
             return self.op_reset(user_hash, username, groups, auth_mode)
         return {"ok": False, "status": "error", "error": "unsupported_verb"}
 
+    def op_pool_status(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "ok": True,
+                "status": "maintenance" if self.draining else "open",
+                "phase": "draining" if self.draining else "open",
+                "draining": self.draining,
+                "drainReason": self.drain_reason,
+                "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
+                "activeSessions": len(self.sessions),
+                "maxSessions": self.cfg.max_sessions,
+            }
+
+    def op_drain(self, reason: str = "", timeout_seconds: int = 0) -> dict[str, Any]:
+        now = time.time()
+        with self.lock:
+            self.draining = True
+            self.drain_reason = reason or "Scheduled staging maintenance"
+            self.drain_deadline = (now + timeout_seconds) if timeout_seconds > 0 else 0.0
+            resp = {
+                "ok": True,
+                "status": "maintenance",
+                "phase": "draining",
+                "draining": True,
+                "drainReason": self.drain_reason,
+                "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
+                "activeSessions": len(self.sessions),
+                "maxSessions": self.cfg.max_sessions,
+            }
+        LOG.info("Academy pool entered drain mode (active=%d, reason=%r, timeout=%ds)", resp["activeSessions"], self.drain_reason, timeout_seconds)
+        self.persist_sessions_snapshot()
+        return resp
+
+    def op_resume(self) -> dict[str, Any]:
+        with self.lock:
+            self.draining = False
+            self.drain_reason = ""
+            self.drain_deadline = 0.0
+            resp = {
+                "ok": True,
+                "status": "open",
+                "phase": "open",
+                "draining": False,
+                "drainReason": "",
+                "drainDeadlineEpoch": 0,
+                "activeSessions": len(self.sessions),
+                "maxSessions": self.cfg.max_sessions,
+            }
+        LOG.info("Academy pool resumed accepting new sessions (active=%d)", resp["activeSessions"])
+        self.persist_sessions_snapshot()
+        return resp
+
     def op_status(self, user_hash: str) -> dict[str, Any]:
         with self.lock:
             rec = self.sessions.get(user_hash)
             active = len(self.sessions)
             if rec is None:
+                if self.draining:
+                    return {
+                        "ok": False,
+                        "status": "maintenance",
+                        "phase": "draining",
+                        "userHash": user_hash,
+                        "activeSessions": active,
+                        "maxSessions": self.cfg.max_sessions,
+                        "idleTtlSeconds": self.cfg.idle_ttl_seconds,
+                        "maxTtlSeconds": self.cfg.max_ttl_seconds,
+                        "draining": True,
+                        "drainReason": self.drain_reason,
+                        "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
+                        "retryAfterSeconds": 30,
+                        "error": self.drain_reason or "OSCAR Academy is temporarily paused for maintenance.",
+                    }
                 return {
                     "ok": True,
                     "status": "stopped",
@@ -485,6 +588,9 @@ class AcademyManager:
                     "maxSessions": self.cfg.max_sessions,
                     "idleTtlSeconds": self.cfg.idle_ttl_seconds,
                     "maxTtlSeconds": self.cfg.max_ttl_seconds,
+                    "draining": False,
+                    "drainReason": "",
+                    "drainDeadlineEpoch": 0,
                     "retryAfterSeconds": 2,
                 }
             return self._format_response_unlocked(rec, active, include_secret=True)
@@ -517,6 +623,22 @@ class AcademyManager:
                 existing.last_touch = now
                 resp = self._format_response_unlocked(existing, len(self.sessions), include_secret=True)
                 return resp
+
+            # Block new sessions while pool is draining for maintenance or staging tasks.
+            if self.draining:
+                return {
+                    "ok": False,
+                    "status": "maintenance",
+                    "phase": "draining",
+                    "userHash": user_hash,
+                    "activeSessions": len(self.sessions),
+                    "maxSessions": self.cfg.max_sessions,
+                    "draining": True,
+                    "drainReason": self.drain_reason,
+                    "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
+                    "retryAfterSeconds": 30,
+                    "error": self.drain_reason or "OSCAR Academy is temporarily paused for maintenance.",
+                }
 
             # Enforce hard session pool cap.
             if len(self.sessions) >= self.cfg.max_sessions:
@@ -609,6 +731,20 @@ class AcademyManager:
     def op_reset(self, user_hash: str, username: str, groups: str, auth_mode: str) -> dict[str, Any]:
         now = time.time()
         with self.lock:
+            if self.draining:
+                return {
+                    "ok": False,
+                    "status": "maintenance",
+                    "phase": "draining",
+                    "userHash": user_hash,
+                    "activeSessions": len(self.sessions),
+                    "maxSessions": self.cfg.max_sessions,
+                    "draining": True,
+                    "drainReason": self.drain_reason,
+                    "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
+                    "retryAfterSeconds": 30,
+                    "error": self.drain_reason or "OSCAR Academy is temporarily paused for maintenance.",
+                }
             existing = self.sessions.pop(user_hash, None)
             if existing is not None:
                 existing.status = "stopping"
@@ -1133,8 +1269,11 @@ class AcademyManager:
         expired: list[tuple[str, str]] = []
         ready_hashes: list[str] = []
         with self.lock:
+            drain_expired = self.draining and self.drain_deadline > 0 and ts >= self.drain_deadline
             for h, rec in list(self.sessions.items()):
-                if (ts - rec.last_touch) >= self.cfg.idle_ttl_seconds:
+                if drain_expired:
+                    expired.append((h, "drain_deadline_reached"))
+                elif (ts - rec.last_touch) >= self.cfg.idle_ttl_seconds:
                     expired.append((h, "idle_ttl_expired"))
                 elif (ts - rec.started_at) >= self.cfg.max_ttl_seconds:
                     expired.append((h, "max_ttl_expired"))
@@ -1184,6 +1323,17 @@ class AcademyManager:
 
 
 class _UnixRPCHandler(socketserver.StreamRequestHandler):
+    def _peer_uid(self) -> Optional[int]:
+        try:
+            so_peercred = getattr(socket, "SO_PEERCRED", None)
+            if so_peercred is None:
+                return None
+            raw_cred = self.connection.getsockopt(socket.SOL_SOCKET, so_peercred, struct.calcsize("3i"))
+            _pid, uid, _gid = struct.unpack("3i", raw_cred)
+            return uid
+        except OSError:
+            return None
+
     def handle(self) -> None:
         try:
             self.connection.settimeout(15.0)
@@ -1191,7 +1341,7 @@ class _UnixRPCHandler(socketserver.StreamRequestHandler):
             if not raw:
                 return
             manager: AcademyManager = self.server.manager  # type: ignore[attr-defined]
-            resp = manager.handle_request(raw)
+            resp = manager.handle_request(raw, peer_uid=self._peer_uid())
             out = (json.dumps(resp) + "\n").encode("utf-8")
             self.wfile.write(out)
             self.wfile.flush()

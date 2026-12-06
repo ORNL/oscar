@@ -1,6 +1,6 @@
 # Cargo Non-Intrusive Inspection (WCO UFF 2.0 & 3.0) Integration Guide
 
-OSCAR 4.2.0 integrates natively with commercial Cargo Non-Intrusive Inspection (NII) X-ray portals and mobile/rail scanners that publish **World Customs Organization (WCO) Unified File Format (`UFF 2.0` and `UFF 3.0.0`)** `.uff` inspection packages.
+OSCAR 4.3.0 integrates natively with commercial Cargo Non-Intrusive Inspection (NII) X-ray portals and mobile/rail scanners that publish **World Customs Organization (WCO) Unified File Format (`UFF 2.0` and `UFF 3.0.0`)** `.uff` inspection packages.
 
 > **Zero-Clutter Shipped Default:** Most radiation portal deployments operate standalone RPMs and cameras without an NII X-ray scanner on day one. Cargo UFF share integration ships **disabled by default** (`enabled = false`). When disabled, OSCAR renders **zero extra buttons, columns, or banners** across the Dashboard, Event Log, Lane View, Navbar, and Event Details, and runs **zero background threads or network polls**. Operators at any site can still inspect individual `.uff` packages on demand at any time through the existing **Upload Files** button in **Secondary Inspection**.
 
@@ -8,7 +8,7 @@ OSCAR 4.2.0 integrates natively with commercial Cargo Non-Intrusive Inspection (
 
 ## 1. Supported Standards & Commercial Share Topologies
 
-OSCAR 4.2.0 parses both major WCO Unified File Format generations inside a single unified model without external native binaries:
+OSCAR 4.3.0 parses both major WCO Unified File Format generations inside a single unified model without external native binaries:
 
 | Capability | WCO `UFF 2.0` | WCO `UFF 3.0.0` |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ OSCAR connects read-only to either:
 
 ## 2. Random-Access Sharded Indexing & Remote-Link Latency Architecture
 
-Commercial `.uff` archives typically range from `8 MB` to `60 MB+` per cargo scan. Downloading complete archives during directory scans or over remote links would introduce unacceptable disk and network load. OSCAR 4.2.0 eliminates that overhead at three layers:
+Commercial `.uff` archives typically range from `8 MB` to `60 MB+` per cargo scan. Downloading complete archives during directory scans or over remote links would introduce unacceptable disk and network load. OSCAR 4.3.0 eliminates that overhead at three layers:
 
 1. **Trailing-64 KiB ZIP/ZIP64 Reader & Monthly Sharded NDJSON.gz + Bloom Index (`UffZipReader`, `CargoUffManager`, `UffShardIndexStore`, `UffBloomFilter`):**
    - **Minimal SMB reads:** Over SMBv2/SMBv3, OSCAR reads only the final `64 KiB` End-of-Central-Directory (EOCD / ZIP64 EOCD) block of each `.uff` archive and streams only the `~2 KiB` `<uuid>.xml` manifest into an XXE-hardened SAX/DOM parser.

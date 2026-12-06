@@ -799,15 +799,19 @@ do_status() {
     arc_mib=$(zfs_arc_reclaimable_mib)
     eff_mib=$((mem_mib + arc_mib))
 
+    local draining=false drain_reason=""
     if [[ -f "$runtime_dir/sessions.json" && ! -L "$runtime_dir/sessions.json" ]]; then
         active_sessions=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(int(d.get("activeSessions", 0)))' "$runtime_dir/sessions.json" 2>/dev/null || echo 0)
+        draining=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("true" if d.get("draining") else "false")' "$runtime_dir/sessions.json" 2>/dev/null || echo false)
+        drain_reason=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(str(d.get("drainReason", "")))' "$runtime_dir/sessions.json" 2>/dev/null || true)
     fi
 
     if $json_mode; then
-        printf '{"initialized":%s,"agentActive":%s,"proxyRunning":%s,"tunnelRunning":%s,"authMode":"%s","bindHost":"%s","port":%s,"activeSessions":%s,"maxSessions":%s,"idleTtlMinutes":%s,"maxTtlMinutes":%s,"effectiveAvailableRamMib":%s,"memAvailableMib":%s,"zfsArcReclaimableMib":%s}\n' \
+        printf '{"initialized":%s,"agentActive":%s,"proxyRunning":%s,"tunnelRunning":%s,"authMode":"%s","bindHost":"%s","port":%s,"activeSessions":%s,"maxSessions":%s,"idleTtlMinutes":%s,"maxTtlMinutes":%s,"draining":%s,"drainReason":"%s","effectiveAvailableRamMib":%s,"memAvailableMib":%s,"zfsArcReclaimableMib":%s}\n' \
             "$initialized" "$agent_active" "$proxy_running" "$tunnel_running" \
             "$(json_escape "$mode")" "$(json_escape "$bind_host")" "$port" \
             "$active_sessions" "$max_sessions" "$idle_ttl" "$max_ttl" \
+            "$draining" "$(json_escape "$drain_reason")" \
             "$eff_mib" "$mem_mib" "$arc_mib"
         return 0
     fi
@@ -819,6 +823,7 @@ do_status() {
     printf '  Host Agent:      %s\n' "$([[ $agent_active == true ]] && echo RUNNING || echo STOPPED)"
     printf '  Edge Proxy:      %s\n' "$([[ $proxy_running == true ]] && echo RUNNING || echo STOPPED)"
     printf '  Hub Tunnel:      %s\n' "$([[ $tunnel_running == true ]] && echo RUNNING || echo STOPPED)"
+    printf '  Maintenance:     %s%s\n' "$([[ $draining == true ]] && echo DRAINING || echo OPEN)" "$([[ -n $drain_reason ]] && printf ' (%s)' "$drain_reason" || true)"
     printf '  Active Sessions: %s / %s (idle TTL %sm, max TTL %sm)\n' "$active_sessions" "$max_sessions" "$idle_ttl" "$max_ttl"
     printf '  Host RAM:        %s MiB effective (%s MiB MemAvailable + %s MiB reclaimable OpenZFS ARC)\n' "$eff_mib" "$mem_mib" "$arc_mib"
 }
@@ -911,6 +916,83 @@ do_kick() {
     valid_user_hash "$target" || fail "Invalid userHash '$target' (expected 12 lowercase hex characters)."
     rpc_stop_hash "$target"
     printf 'Terminated and wiped Academy session %s.\n' "$target"
+}
+
+rpc_admin_call() {
+    local payload_json=$1
+    local sock="$runtime_dir/control/agent.sock"
+    [[ -S $sock ]] || fail "OSCAR Academy host agent socket is not active at $sock."
+    python3 - "$sock" "$payload_json" <<'PY'
+import json, socket, sys
+sock_path, payload = sys.argv[1], sys.argv[2]
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+    s.settimeout(15.0)
+    s.connect(sock_path)
+    s.sendall((payload + "\n").encode("utf-8"))
+    chunks = []
+    while True:
+        b = s.recv(4096)
+        if not b:
+            break
+        chunks.append(b)
+        if b"\n" in b:
+            break
+text = b"".join(chunks).decode("utf-8").strip()
+resp = json.loads(text)
+if not resp.get("ok"):
+    raise SystemExit(f"Academy admin RPC failed: {resp}")
+print(json.dumps(resp))
+PY
+}
+
+do_drain() {
+    require_root
+    local reason="Scheduled staging validation" wait_empty=false timeout_sec=2700 force_at_timeout=false
+    while (($#)); do
+        case "$1" in
+            --reason) reason=${2:?Missing value for --reason}; shift 2 ;;
+            --wait) wait_empty=true; shift ;;
+            --timeout) timeout_sec=${2:?Missing value for --timeout}; shift 2 ;;
+            --force) force_at_timeout=true; shift ;;
+            *) fail "Unknown academy drain option: $1" ;;
+        esac
+    done
+    [[ $timeout_sec =~ ^[0-9]+$ ]] && ((timeout_sec >= 0 && timeout_sec <= 86400)) || \
+        fail "--timeout must be between 0 and 86400 seconds."
+    local req_json resp active
+    req_json=$(python3 -c 'import json,sys; print(json.dumps({"verb":"drain","reason":sys.argv[1],"timeoutSeconds":int(sys.argv[2])}))' "$reason" "$timeout_sec")
+    resp=$(rpc_admin_call "$req_json")
+    active=$(python3 -c 'import json,sys; print(int(json.loads(sys.argv[1]).get("activeSessions", 0)))' "$resp")
+    printf 'OSCAR Academy entered drain/maintenance mode (activeSessions=%s, reason=%s).\n' "$active" "$reason"
+
+    if ! $wait_empty || ((active == 0)); then
+        return 0
+    fi
+
+    local deadline=$(( $(date +%s) + timeout_sec ))
+    printf 'Waiting for %s active Academy session(s) to finish (timeout=%ss)...\n' "$active" "$timeout_sec"
+    while ((active > 0)); do
+        if ((timeout_sec > 0 && $(date +%s) >= deadline)); then
+            if $force_at_timeout; then
+                printf 'Drain timeout reached; cleanly terminating remaining active session(s)...\n'
+                do_kick --all
+                sleep 2
+            else
+                fail "Drain timeout (${timeout_sec}s) reached with ${active} active session(s) still running."
+            fi
+        fi
+        sleep 2
+        resp=$(rpc_admin_call '{"verb":"pool-status"}')
+        active=$(python3 -c 'import json,sys; print(int(json.loads(sys.argv[1]).get("activeSessions", 0)))' "$resp")
+    done
+    printf 'OSCAR Academy drained to 0 active sessions.\n'
+}
+
+do_resume() {
+    require_root
+    local resp
+    resp=$(rpc_admin_call '{"verb":"resume"}')
+    printf 'OSCAR Academy resumed accepting new trainee sessions (%s).\n' "$resp"
 }
 
 do_enable_tunnel() {
@@ -1010,6 +1092,8 @@ OSCAR Academy — Multi-Tenant Remote Onboarding Sandbox Administration
   sudo ./oscar.sh academy status [--json]
   sudo ./oscar.sh academy sessions [--json]
   sudo ./oscar.sh academy kick <12-hex-userHash|--all>
+  sudo ./oscar.sh academy drain [--reason "..."] [--wait] [--timeout 2700] [--force]
+  sudo ./oscar.sh academy resume
   sudo ./oscar.sh academy enable-tunnel --domain <HUB_DOMAIN> --service <SLUG> --auth-key-file <PATH>
       [--login-url https://vpn.<HUB_DOMAIN>] [--tags tag:oscar-academy]
   sudo ./oscar.sh academy disable-tunnel [--purge-state]
@@ -1038,6 +1122,12 @@ case "$subcmd" in
         ;;
     kick)
         do_kick "$@"
+        ;;
+    drain)
+        do_drain "$@"
+        ;;
+    resume)
+        do_resume "$@"
         ;;
     install-agent)
         do_install_agent "$@"

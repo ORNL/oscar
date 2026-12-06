@@ -527,6 +527,32 @@ assert reaped1 == ["111111111111"], f"Expected only idle-user reaped, got {reape
 # At t0 + 305: max-user expires (>300s max TTL) even though last_touch was only 15s ago
 reaped2 = mgr.reap_expired_once(now=t0 + 305)
 assert reaped2 == ["222222222222"], f"Expected max-user reaped at max TTL, got {reaped2}"
+
+# 3h. Drain / resume / admin-only SO_PEERCRED guard & drain deadline reaper
+# Non-admin UID (e.g. proxy UID 10004) must be denied admin drain/resume verbs
+forbid_res = mgr.handle_request(json.dumps({"verb": "drain", "reason": "spoof"}).encode("utf-8"), peer_uid=10004)
+assert forbid_res["ok"] is False and forbid_res["error"] == "admin_verb_forbidden", f"Proxy UID must not be allowed drain: {forbid_res}"
+
+# Add an active session, then enter drain mode as admin -> active session stays alive, new user blocked with maintenance
+mgr.sessions["333333333333"] = mod.SessionRecord(
+    user_hash="333333333333", username="active-trainee", groups="", auth_mode="hub",
+    generation=3, status="ready", phase="ready", started_at=t0, last_touch=t0, tunnel_secret="c"*64,
+)
+(pathlib.Path(docker_state) / "containers" / "oscar-academy-oscar-333333333333").touch()
+drain_res = rpc({"verb": "drain", "reason": "Scheduled staging run", "timeoutSeconds": 60})
+assert drain_res["ok"] is True and drain_res["draining"] is True
+# Existing live session on daemon (alice) remains ready while new user (dddd) gets maintenance
+alice_during_drain = rpc({"verb": "ensure", "userHash": "aaaa11112222", "username": "alice", "authMode": "hub"})
+assert alice_during_drain["ok"] is True and alice_during_drain["status"] == "ready", f"Active trainee must not be evicted on drain: {alice_during_drain}"
+new_during_drain = rpc({"verb": "ensure", "userHash": "dddd77778888", "username": "dave", "authMode": "hub"})
+assert new_during_drain["ok"] is False and new_during_drain["status"] == "maintenance", f"New trainee must see maintenance during drain: {new_during_drain}"
+resume_res = rpc({"verb": "resume"})
+assert resume_res["ok"] is True and resume_res["draining"] is False
+# Drain deadline reaper cleanly tears down lingering sessions past deadline
+mgr.op_drain("Staging deadline test", timeout_seconds=10)
+mgr.drain_deadline = t0 + 10
+reaped3 = mgr.reap_expired_once(now=t0 + 15)
+assert reaped3 == ["333333333333"], f"Expected lingering session reaped at drain deadline, got {reaped3}"
 PY
 pass "oscar-academy-agent.py 5-verb validation, ZFS-ARC RAM preflight, isolation, cap, reset/stop & idle/max TTL reapers verified"
 
