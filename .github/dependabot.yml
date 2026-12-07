@@ -15,6 +15,9 @@ updates:
       # Keep MediaMTX pinned to 1.12.2: newer gortsplib releases trigger TCP interleaved
       # RTP sequence/FU-A corruption with physical Reolink RTSP cameras.
       - dependency-name: "bluenviron/mediamtx"
+      # Stay pinned to Java 25 LTS; ignore non-LTS major releases (Java 26/27+).
+      - dependency-name: "eclipse-temurin"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "docker"
     directory: "/dist/release/postgis"

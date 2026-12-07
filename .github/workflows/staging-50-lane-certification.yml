@@ -255,7 +255,7 @@ jobs:
           validate_ref "addons_branch" "$INPUT_ADDONS_BRANCH" 1
 
       - name: Checkout ORNL/oscar at requested ref
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.oscar_ref }}
           submodules: recursive
@@ -290,13 +290,13 @@ jobs:
           checkout_ornl_submodule_branch "include/osh-addons" "osh-addons" "$INPUT_ADDONS_BRANCH"
 
       - name: Set up JDK
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           java-version: ${{ env.JAVA_VERSION }}
           distribution: zulu
 
       - name: Set up Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -347,7 +347,7 @@ jobs:
           echo "Built ${zip_name} (SHA-256 ${zip_sha}) — ${resolved}"
 
       - name: Upload branch release ZIP for staging runner
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: oscar-branch-candidate-${{ github.run_id }}
           path: build/distributions/oscar-*.zip
@@ -493,7 +493,7 @@ jobs:
 
       - name: Upload redacted certification report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: oscar-50-lane-staging-report-${{ inputs.suite }}-${{ github.run_number }}
           path: ${{ runner.temp }}/staging-report

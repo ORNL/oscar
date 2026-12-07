@@ -99,8 +99,8 @@ assert "module oscar-academy-proxy" in gomod and "go 1.24" in gomod
 assert "require" not in gomod, "oscar-academy-proxy go.mod must have ZERO external dependencies"
 
 dockerfile = (rel / "docker" / "academy-proxy" / "Dockerfile").read_text(encoding="utf-8")
-assert re.search(r"FROM golang:1\.24-alpine@sha256:[0-9a-f]{64} AS builder", dockerfile), \
-    "academy-proxy Dockerfile must pin golang:1.24-alpine by sha256 digest"
+assert re.search(r"FROM golang:1\.(?:2[4-9]|[3-9]\d)-alpine@sha256:[0-9a-f]{64} AS builder", dockerfile), \
+    "academy-proxy Dockerfile must pin golang:1.24+-alpine by sha256 digest"
 for required in ("CGO_ENABLED=0", "FROM scratch", "ca-certificates.crt", "USER 10004:10004", 'ENTRYPOINT ["/oscar-academy-proxy"]'):
     assert required in dockerfile, f"academy-proxy Dockerfile missing: {required}"
 
@@ -120,7 +120,7 @@ pass "Compose files, Dockerfile digest pin, zero-dep go.mod, and entrypoint.sh i
 # ------------------------------------------------------------------------------
 echo "--- [2] oscar-academy-proxy Go unit test suite ---"
 proxy_src="$repo_root/dist/release/docker/academy-proxy"
-pinned_go_img=$(awk '/^FROM golang:1\.24-alpine@sha256:/ { print $2; exit }' "$proxy_src/Dockerfile")
+pinned_go_img=$(awk '/^FROM golang:1\.[0-9]+-alpine@sha256:/ { print $2; exit }' "$proxy_src/Dockerfile")
 
 run_go_tests_native() {
     (

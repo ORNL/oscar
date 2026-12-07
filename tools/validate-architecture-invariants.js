@@ -741,6 +741,90 @@ function checkRepositorySanitization() {
 }
 
 // =============================================================================
+// Check 6: Cross-Repo Predictive Diagnostics Metric Contract Guard (Java <-> Viewer)
+// =============================================================================
+function checkDiagnosticsMetricContract() {
+    const healthDir = path.join(
+        repositoryRoot,
+        'include/osh-oakridge-modules/services/sensorhub-service-oscar/src/main/java/com/botts/impl/service/oscar/diagnostics/health',
+    );
+    const evaluatorPath = path.join(healthDir, 'SubsystemHealthEvaluator.java');
+    const viewerI18nPath = path.join(repositoryRoot, 'web/oscar-viewer/src/lib/data/oscar/diagnosticsI18n.ts');
+
+    if (!fs.existsSync(evaluatorPath) || !fs.existsSync(viewerI18nPath)) {
+        return { strippedCount: 0, viewerKeyCount: 0, skipped: true };
+    }
+
+    const evaluatorSrc = fs.readFileSync(evaluatorPath, 'utf8');
+    const strippedMatch = evaluatorSrc.match(/INTERNAL_ADVISOR_ONLY_METRIC_KEYS\s*=\s*Set\.of\(([\s\S]*?)\)\s*;/);
+    if (!strippedMatch) {
+        fail('diag-metrics', `Could not parse INTERNAL_ADVISOR_ONLY_METRIC_KEYS in ${rel(evaluatorPath)}.`);
+        return { strippedCount: 0, viewerKeyCount: 0, skipped: false };
+    }
+    const strippedKeys = new Set([...strippedMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]));
+    if (strippedKeys.size === 0) {
+        fail('diag-metrics', `INTERNAL_ADVISOR_ONLY_METRIC_KEYS in ${rel(evaluatorPath)} parsed as empty.`);
+    }
+
+    // Collect every metric key emitted across diagnostics/health/**/*.java (metrics.put + Map.of)
+    const emittedKeys = new Set();
+    const javaFiles = walkFiles(healthDir).filter((f) => f.endsWith('.java'));
+    for (const filePath of javaFiles) {
+        const src = fs.readFileSync(filePath, 'utf8');
+        for (const m of src.matchAll(/metrics\.put\s*\(\s*"([^"]+)"/g)) {
+            emittedKeys.add(m[1]);
+        }
+        for (const m of src.matchAll(/Map\.of\s*\(([\s\S]*?)\)/g)) {
+            const args = m[1].split(',');
+            for (let i = 0; i < args.length; i += 2) {
+                const keyMatch = args[i].match(/"([A-Za-z][A-Za-z0-9_]*)"/);
+                if (keyMatch) {
+                    emittedKeys.add(keyMatch[1]);
+                }
+            }
+        }
+    }
+    for (const stripped of strippedKeys) {
+        emittedKeys.delete(stripped);
+    }
+
+    const tsLines = fs.readFileSync(viewerI18nPath, 'utf8').split(/\r?\n/);
+    const lookupRe = /(triggerActive|numMetric|boolMetric|strMetric)\s*\(\s*metrics\s*,\s*"([^"]+)"/g;
+    const seenKeys = new Set();
+
+    tsLines.forEach((line, idx) => {
+        const lineNo = idx + 1;
+        for (const m of line.matchAll(lookupRe)) {
+            const fnName = m[1];
+            const key = m[2];
+            seenKeys.add(key);
+
+            if (strippedKeys.has(key)) {
+                fail(
+                    'diag-metrics',
+                    `${rel(viewerI18nPath)}:${lineNo} calls ${fnName}(metrics, "${key}"), ` +
+                    `which is stripped from REST responses by SubsystemHealthEvaluator.INTERNAL_ADVISOR_ONLY_METRIC_KEYS.`,
+                );
+                continue;
+            }
+
+            if (fnName === 'triggerActive' && !emittedKeys.has(key)) {
+                // Allow fallback-chained triggerActive only when gated by `!hasSpecificToken` for legacy seasonal payloads
+                if (!line.includes('!hasSpecificToken')) {
+                    fail(
+                        'diag-metrics',
+                        `${rel(viewerI18nPath)}:${lineNo} calls triggerActive(metrics, "${key}"), ` +
+                        `which is not emitted as a serialized REST metric key by diagnostics/health/**/*.java.`,
+                    );
+                }
+            }
+        }
+    });
+
+    return { strippedCount: strippedKeys.size, viewerKeyCount: seenKeys.size, skipped: false };
+}
+
+// =============================================================================
 // Main
 // =============================================================================
 const containerManifestCount = checkZeroDockerSock();
@@ -748,6 +832,7 @@ const ruleStats = checkBuiltinRulesAndDtcParity();
 const cliStats = checkCliSubcommandParity();
 const syncedDocCount = checkVersionToolDocLockstep();
 const sanitizedFileCount = checkRepositorySanitization();
+const diagMetricStats = checkDiagnosticsMetricContract();
 
 if (failures.length > 0) {
     console.error(`OSCAR architectural invariant validation failed (${failures.length} violation(s)):`);
@@ -763,5 +848,8 @@ console.log(
     `${ruleStats.ruleCount} rules / ${ruleStats.paramCount} params / ${ruleStats.unitCount} units / ${ruleStats.dtcCount} DTCs (${ruleStats.viewerLocaleCount}-locale viewer, ${ruleStats.dtcLocaleCount}-locale DTC parity), ` +
     `${cliStats.sharedCount} cross-platform CLI commands (+${cliStats.linuxOnlyCount} Linux-only), ` +
     `${syncedDocCount} versioned docs in lockstep, ` +
-    `${sanitizedFileCount} sanitized release/doc files.`,
+    `${sanitizedFileCount} sanitized release/doc files` +
+    (diagMetricStats.skipped
+        ? '.'
+        : `, ${diagMetricStats.viewerKeyCount} Viewer diagnostic metric lookups (0/${diagMetricStats.strippedCount} stripped keys).`),
 );
