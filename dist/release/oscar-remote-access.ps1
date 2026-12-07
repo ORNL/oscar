@@ -100,6 +100,28 @@ function Ensure-TunnelImage([string]$OscarVersion, [bool]$ForceRebuild = $false)
         try {
             & docker build --build-arg "OSCAR_VERSION=$ver" --tag $tag --file 'docker/tunnel/Dockerfile' .
             if ($LASTEXITCODE -ne 0) {
+                # Non-interactive Windows SSH and SYSTEM Scheduled Task sessions (including the
+                # in-app System Update agent) cannot access Docker Desktop's interactive desktop.exe
+                # credential helper even when pulling public base images. Retry cleanly with an
+                # ephemeral anonymous Docker config and DOCKER_BUILDKIT=0.
+                $anonCfgDir = Join-Path ([System.IO.Path]::GetTempPath()) ("oscar-docker-anon-" + [guid]::NewGuid().ToString('N'))
+                $prevBuildKit = $env:DOCKER_BUILDKIT
+                try {
+                    New-Item -ItemType Directory -Force -Path $anonCfgDir | Out-Null
+                    [System.IO.File]::WriteAllText((Join-Path $anonCfgDir 'config.json'), '{"credsStore":"","auths":{}}', [System.Text.UTF8Encoding]::new($false))
+                    $env:DOCKER_BUILDKIT = '0'
+                    Write-Host "Retrying $tag build without interactive Docker Desktop credential helper..."
+                    & docker --config $anonCfgDir build --build-arg "OSCAR_VERSION=$ver" --tag $tag --file 'docker/tunnel/Dockerfile' .
+                } finally {
+                    if ($null -eq $prevBuildKit) {
+                        Remove-Item Env:DOCKER_BUILDKIT -ErrorAction SilentlyContinue
+                    } else {
+                        $env:DOCKER_BUILDKIT = $prevBuildKit
+                    }
+                    Remove-Item -LiteralPath $anonCfgDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            if ($LASTEXITCODE -ne 0) {
                 if ($exists) {
                     Write-Warning "Could not rebuild $tag (offline or registry unreachable); retaining existing local tunnel image."
                 } else {
