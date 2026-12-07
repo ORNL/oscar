@@ -148,7 +148,8 @@ try {
     Assert-True ($desktopText.Contains('/etc/oscar/install-profile')) 'Desktop rendered user-data is missing /etc/oscar/install-profile marker.'
     Assert-True ($desktopText.Contains('useradd -m -s /bin/bash -c "OSCAR Local Operator" "oscarop"')) 'Desktop rendered user-data did not create non-privileged oscarop user.'
     Assert-True ($desktopText -match 'oscarop:\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}') 'Desktop rendered user-data did not embed SHA-512 hash for oscarop via chpasswd -e.'
-    Assert-True (-not ($desktopText -match 'usermod[^\n]*oscarop|oscarop[^\n]*(sudo|docker|adm)|NOPASSWD:[^\n]*oscarop')) 'Desktop rendered user-data must never grant sudo, adm, or docker privileges to oscarop.'
+    $desktopTextWithoutOpHash = [regex]::Replace($desktopText, 'oscarop:\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}', 'oscarop:<SHA512_HASH>')
+    Assert-True (-not ($desktopTextWithoutOpHash -match 'usermod[^\n]*oscarop|oscarop[^\n]*(sudo|docker|adm)|NOPASSWD:[^\n]*oscarop')) 'Desktop rendered user-data must never grant sudo, adm, or docker privileges to oscarop.'
     Assert-True ($desktopText.Contains('/home/siteadmin/.ssh/authorized_keys')) 'Desktop rendered user-data did not install admin SSH authorized_keys.'
     Assert-True ($desktopText.Contains('/usr/local/bin/oscar-open-console')) 'Desktop rendered user-data is missing oscar-open-console launcher.'
     Assert-True ($desktopText.Contains('/usr/share/applications/oscar-console.desktop') -and $desktopText.Contains('/etc/skel/Desktop/OSCAR-Console.desktop') -and $desktopText.Contains('/home/oscarop/Desktop/OSCAR-Console.desktop') -and $desktopText.Contains('/home/siteadmin/Desktop/OSCAR-First-Boot-Setup.desktop')) 'Desktop rendered user-data is missing required desktop launcher files.'
