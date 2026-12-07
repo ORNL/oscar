@@ -4639,7 +4639,13 @@ try {
         }
         Assert-Administrator; Assert-Configured
         if ($Command -in @('backup', 'backup-verify', 'restore')) { Assert-BackupModeEnabled }
-        Enter-StorageAdminLock
+        $isReadOnlyArchive = ($Command -eq 'archive') -and (
+            ($Action -eq 'status') -or
+            ($Action -eq 'hold' -and ([string]::IsNullOrWhiteSpace($HoldAction) -or $HoldAction -eq 'list'))
+        )
+        if (-not $isReadOnlyArchive) {
+            Enter-StorageAdminLock
+        }
     }
     if ($Command -eq 'backup-verify') {
         Assert-OfflineBackupDirectory
