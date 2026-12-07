@@ -1,4 +1,4 @@
-# OSCAR 4.3.2 Multi-Tenant Academy Remote Onboarding Guide (`oscar.sh academy`)
+# OSCAR 4.3.3 Multi-Tenant Academy Remote Onboarding Guide (`oscar.sh academy`)
 
 OSCAR Academy is an opt-in multi-tenant training launcher for classroom cohorts and remote Federation Hub onboarding. Each authenticated trainee receives an isolated, short-lived OSCAR sandbox backed by private containers, a private zero-egress network, and disposable storage volumes.
 
@@ -112,13 +112,14 @@ Use `hub` mode to publish OSCAR Academy through an `ORNL/oscar-federation-hub` C
    sudo bash oscar.sh academy install-agent
    sudo bash oscar.sh academy start
    ```
-4. Enroll the dedicated Zero-Trust tunnel sidecar (`oscar-tunnel`, `tag:oscar-academy`, serving `tcp://academy-proxy:8445` on WireGuard port `:18445`):
+4. Enroll the dedicated Zero-Trust tunnel sidecar (`oscar-tunnel`, serving `tcp://academy-proxy:8445` on WireGuard port `:18445`; pre-tagged Headscale preauth keys supply `tag:oscar-academy` automatically, so pass `--tags` only if your control plane requires explicit client-advertised tags):
    ```bash
    sudo bash oscar.sh academy enable-tunnel \
      --domain hub.example.org \
      --service academy \
      --auth-key-file /root/academy-headscale-preauth.key
    ```
+   `oscar-academy-agent.service` sets `RuntimeDirectoryPreserve=yes` so restarting the host agent preserves `/run/oscar-academy/control` without orphaning `oscar-academy-proxy`'s socket mount.
 5. Disable the tunnel at any time without removing Academy settings:
    ```bash
    sudo bash oscar.sh academy disable-tunnel

@@ -1,6 +1,27 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.3.3 (Ramen) — 2026-12-07
+
+**OSCAR 4.3.3 (Ramen)** introduces zero-touch **Dual-Stream Adaptive Bitrate (ABR) Live HLS** for mobile and weak-cellular links (backed by hardware IP camera substreams with zero server-side software transcoding and zero idle substream sockets), completes 11-language documentation across all SensorHub Admin READMEs, Operator Manuals, and Viewer Help/Glossary/What's New, and resolves two field operational issues discovered during 50-lane staging and Multi-Tenant Academy deployment (`ORNL/oscar#232`, `ORNL/oscar#233`) — with zero database migrations and full in-place upgrade compatibility from `4.0.0`–`4.3.2`.
+
+### Added & Improved
+
+- **Dual-Stream Adaptive Bitrate (ABR) Live HLS Without Server Transcoding (`ORNL/osh-oakridge-modules#137`, `ORNL/oscar-viewer#122`, `ORNL/Camera-emulator#2`, `ORNL/oscar-regression#102`):**
+  - Added optional per-camera substream configuration (`lowBitrateStreamPath` on `LaneSystem`, `lowBitrateConnectionString` on `FFmpeg` driver, bidirectional `LaneEndpointSync`, optional 7th CSV column `LowBitrateStreamPath0` / `SubstreamPath0`, and 11-language Admin labels). Single-stream cameras preserve existing `live.m3u8` behavior with zero configuration changes.
+  - Opened substream RTSP sessions strictly on demand (`0` idle substream sockets across 50 lanes) using packet-copy-only (`-c:v copy`) H.264 remuxing into `streams/<uid>/low.m3u8` alongside dynamic RFC 8216 multivariant `master.m3u8` (`High` + `Low` variants with probed resolution and bitrate, 3.0 s startup grace window, automatic High-only fallback on substream failure, and unified viewer lease tracking & `Cache-Control: no-store`).
+  - Raised FFmpeg's live HLS sliding playlist window to `hls_list_size=12` / `hls_delete_threshold=6` with `program_date_time` (`#EXT-X-PROGRAM-DATE-TIME`) cross-variant alignment, and tuned `HLSVideoComponent.tsx` for cellular jitter (`liveMaxLatencyDurationCount: 10`, `maxBufferLength: 18`, `maxBufferHole: 1.5`, `nudgeMaxRetry: 8`, `abrBandWidthFactor: 0.85`, `abrBandWidthUpFactor: 0.7`, `startLevel: -1`).
+  - Operators require zero manual interaction: live video opens in **Auto** mode and automatically serves **High** on LAN/Wi-Fi/5G or downgrades smoothly to **Low** on weak cellular (`1.2 Mbps / 180 ms`), while exposing an optional corner **Quality** selector (`Auto / High / Low`) on dual-stream cameras and replacing post-playback startup overlays with a non-blocking translucent **Buffering live video…** badge over the last frame.
+- **Complete 11-Language User & Administrator Documentation (`ORNL/osh-oakridge-modules#137`, `#138`, `ORNL/oscar-viewer#122`):**
+  - Updated `docs/LIVE_VIDEO.md`, `docs/OSCAR_ACADEMY_GUIDE.md`, `docs/STORAGE_OPERATIONS.md`, all 11-language in-UI SensorHub Admin READMEs (`sensorhub-driver-ffmpeg`, `sensorhub-system-lane`), all 11 Operator Manuals, and all 11 OSCAR Viewer `help.json` packs (`WhatsNewCatalog` `4.3.3` + Glossary entry #37).
+
+### Fixed
+
+- **Multi-Tenant Academy Headscale Tunnel Registration & Agent Restart Socket Persistence (`ORNL/oscar#233`):**
+  - Left `ACADEMY_TUNNEL_TAGS` / `TUNNEL_ADVERTISE_TAGS` empty by default so Headscale pre-tagged preauth keys register cleanly without rejected `--advertise-tags` overrides (while keeping explicit `--tags` overrides supported), and added `RuntimeDirectoryPreserve=yes` to `oscar-academy-agent.service` so agent restarts preserve `/run/oscar-academy/control` without orphaning `oscar-academy-proxy`'s bind mount.
+- **Read-Only Archive Inspections Under Active Backups (`ORNL/oscar#232`):**
+  - Exempted strictly read-only `archive status` and `archive hold list` commands from acquiring the exclusive storage-administration lock in both `oscar-storage.sh` and `oscar-storage.ps1` so operators and automated diagnostics never contend with scheduled continual backups, while preserving exclusive locking on all mutating and verification commands.
+
 ## 4.3.2 (Ramen) — 2026-12-07
 
 **OSCAR 4.3.2 (Ramen)** fixes two systemic user-facing regressions affecting live multi-lane map navigation and remote / Zero-Trust Federation Hub live HLS video streaming across `ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`, and `ORNL/oscar-regression` — with zero database migrations and full in-place upgrade compatibility from `4.0.0`–`4.3.1`.

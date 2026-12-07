@@ -2242,6 +2242,23 @@ if OSCAR_STORAGE_TEST_MODE=1 bash -c '
     printf 'Bash storage lock allowed a concurrent command.\n' >&2
     exit 1
 fi
+OSCAR_STORAGE_TEST_MODE=1 bash -c '
+    storage_script=$1
+    set -- help
+    source "$storage_script" >/dev/null
+    storage_command=archive
+    is_readonly_archive_command status || { echo "archive status must be read-only"; exit 1; }
+    is_readonly_archive_command hold || { echo "archive hold default (list) must be read-only"; exit 1; }
+    is_readonly_archive_command hold list || { echo "archive hold list must be read-only"; exit 1; }
+    ! is_readonly_archive_command hold create || { echo "archive hold create must require lock"; exit 1; }
+    ! is_readonly_archive_command hold release || { echo "archive hold release must require lock"; exit 1; }
+    ! is_readonly_archive_command dry-run || { echo "archive dry-run must require lock"; exit 1; }
+    ! is_readonly_archive_command purge || { echo "archive purge must require lock"; exit 1; }
+    ! is_readonly_archive_command verify || { echo "archive verify must require lock"; exit 1; }
+    ! is_readonly_archive_command export || { echo "archive export must require lock"; exit 1; }
+    storage_command=backup
+    ! is_readonly_archive_command status || { echo "backup must require lock"; exit 1; }
+' _ "$shell_script" || exit 1
 
 # Journal confirmation is a separately HMAC-authenticated post-verification
 # audit sidecar. It is excluded from the immutable core manifest; corruption

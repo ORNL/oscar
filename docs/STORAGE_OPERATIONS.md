@@ -1,4 +1,4 @@
-# OSCAR 4.3.2 storage operations
+# OSCAR 4.3.3 storage operations
 
 This is the administrator runbook for OSCAR's PostgreSQL hot store, primary Parquet cold tier,
 direct daily journal, retained media, and optional single coordinated snapshot. Commands assume the extracted `4.0.4`
@@ -27,12 +27,14 @@ fallback.
    do not delete its catalog record to make the error disappear.
 6. Keep the backup encryption key outside the only backup and restrict all archive/export/backup
    copies as sensitive operational records.
-7. Do not start two storage-administration commands concurrently. The launcher enforces one
-   crash-released, nonblocking deployment lock and reports the competing command; investigate a
-   persistent lock-file error rather than deleting or bypassing it. Locks are keyed by
-   `OSCAR_DEPLOYMENT_ID` in `/run/lock/oscar-storage` (Ubuntu) or
-   `%ProgramData%\OSCAR\StorageLocks` (Windows), so a
-   clean-release upgrade cannot evade an older process's lock.
+7. Do not start two mutating or verification storage-administration commands concurrently. The
+   launcher enforces one crash-released, nonblocking deployment lock for backups, restores,
+   verification, exports, purges, and hold mutations (strictly read-only `archive status` and
+   `archive hold list` inspections can run safely alongside an active backup) and reports any
+   competing command; investigate a persistent lock-file error rather than deleting or bypassing it.
+   Locks are keyed by `OSCAR_DEPLOYMENT_ID` in `/run/lock/oscar-storage` (Ubuntu) or
+   `%ProgramData%\OSCAR\StorageLocks` (Windows), so a clean-release upgrade cannot evade an older
+   process's lock.
 
 ## Standard 4.0.4 configuration
 
@@ -87,7 +89,7 @@ crash-reconciliation contract.
 the tiered database owns gamma/neutron lifecycle. It does not disable connection-status maintenance
 or manifest-gated daily-file compatibility cleanup.
 
-`PARQUET_PRIMARY` is the sole supported tiered storage mode in OSCAR 4.3.2 (`StorageMode.HOT_RETENTION`
+`PARQUET_PRIMARY` is the sole supported tiered storage mode in OSCAR 4.3.3 (`StorageMode.HOT_RETENTION`
 is `@Deprecated` and fails closed at startup; `:8444` `oscar-sandbox` runs `PARQUET_PRIMARY` with
 `enabled=false`). PostgreSQL is still the short-lived commit-durable staging layer for the 25
 persisted outputs, and remains the system of record for mutable occupancy/alarm overlays,
@@ -149,7 +151,7 @@ rename, force, ownership, and PostgreSQL semantics.
 
 ### Clean-start `4.0.0` baseline & continual `4.0.0+` upgrades
 
-OSCAR 4.3.2 establishes the clean-start global foundation: native versioned PostgreSQL 19.0 +
+OSCAR 4.3.3 establishes the clean-start global foundation: native versioned PostgreSQL 19.0 +
 PostGIS 3.7.0 (`PGDATA=/var/lib/postgresql/19/docker`, `--data-checksums`, zero anonymous volumes),
 single-pass streaming `PARQUET_PRIMARY` with WGS-84 spatial catalog envelopes, JDK 25 LTS, and
 Dual-LTS Ubuntu 24.04 / 26.04 + Windows 11 support. In-place `oscar upgrade` enforces a fail-closed
@@ -163,7 +165,7 @@ If an early pre-4.0 pilot site has history that local policy requires preserving
 1. freeze retention/deletion changes;
 2. take and verify the existing pilot system's supported export/backup;
 3. retain the old pilot deployment read-only for policy lookup;
-4. initialize OSCAR 4.3.2 on clean state (`oscar init`);
+4. initialize OSCAR 4.3.3 on clean state (`oscar init`);
 5. validate lane configuration, storage workflows, and backups; and
 6. preserve the old pilot system until retention and audit owners accept the cutover.
 
@@ -271,7 +273,7 @@ owner. Unrelated entries and symbolic links are not cleanup targets and should b
 
 ## Archive health inspection
 
-`archive status` reports generation counts, rows, and Parquet bytes grouped by state/profile plus the number of active holds. `archive verify` performs four coordinated integrity checks without mutating archive files:
+`archive status` and `archive hold list` are strictly read-only inspections and do not acquire the exclusive storage-administration lock, so operators and automated diagnostics can run them while a scheduled backup is in progress. `archive status` reports generation counts, rows, and Parquet bytes grouped by state/profile plus the number of active holds. `archive verify` acquires the storage lock and performs four coordinated integrity checks without mutating archive files:
 
 - **Catalog & relational completeness:** Expands every `ACTIVE` or `SEALED` generation against all three required object kinds (`OBSERVATIONS_PARQUET`, `GENERATION_MANIFEST`, `DATASTREAM_SCHEMAS`), requiring matching authoritative paths/SHA-256 digests, one matching `oscar_archive_id_block`, and valid `oscar_archive_stream_set` membership (or `oscar_archive_schema` rows for event/compacted/legacy generations).
 - **`O(N)` batched SHA-256 verification:** Resolves and hashes every required file in batched `xargs -0 sha256sum` passes (`oscar-storage.sh`), verifying **`525,573` 10-year archive files in `~51 s`** (`2,000` generations / `6,000` files in `176 ms`) instead of per-file subprocess forks.
@@ -776,7 +778,7 @@ Track at least:
 
 ## Year-10 50-lane scale & host-script hardening
 
-OSCAR 4.3.2 is certified across all 6 Round-2 torture phases against a 10-year 50-lane operational dataset (`175,191` generations, `9.69M` occupancies, `580k+` alarms, `532,950` permanent adjudications, `563k+` media sets, and `55,000` Cargo UFF archives):
+OSCAR 4.3.3 is certified across all 6 Round-2 torture phases against a 10-year 50-lane operational dataset (`175,191` generations, `9.69M` occupancies, `580k+` alarms, `532,950` permanent adjudications, `563k+` media sets, and `55,000` Cargo UFF archives):
 
 - **`O(N)` Batched `archive_verify` & `audit_archive_filesystem` (`oscar-storage.sh`):** Batched `xargs -0 sha256sum` hashing and single-pass `LC_ALL=C awk` path validation verify **`525,573` 10-year archive files in `~51 s`** (`2,000` generations / `6,000` files in `176 ms`) instead of multi-hour per-file subprocess forks, while validating `archive-generation-ids.txt` in `O(1)` RAM.
 - **`--hard-dereference` Backup Tar Parity & `0`-Hardlink Archive Safety (`oscar-storage.{sh,ps1}`):** Both Linux and Windows backup tar creation pass `--hard-dereference` when packing `oscar-state.tar.gz` and `archive.tar.gz` so host-local hardlinks serialize cleanly as regular files, while `validate-storage-archive.sh` continues rejecting untrusted hardlink (`h`) archives fail-closed before restore extraction.

@@ -329,7 +329,7 @@ academy_compose() {
     local proxy_user_hdr proxy_uid_hdr proxy_groups_hdr proxy_secret_hdr
     local c_tls_cert="" c_tls_key="" c_access="" c_cookie="" c_hub="" c_proxy_sec=""
     local compose_files=("--file" "$script_dir/compose.academy.yaml")
-    local t_domain="" t_service="" t_login="" t_tags="tag:oscar-academy" t_key="" t_state=""
+    local t_domain="" t_service="" t_login="" t_tags="" t_key="" t_state=""
 
     academy_dir=$(resolve_academy_dir)
     cfg_file="$academy_dir/academy.env"
@@ -365,7 +365,7 @@ academy_compose() {
         t_domain=$(env_value ACADEMY_TUNNEL_DOMAIN '' "$tunnel_file")
         t_service=$(env_value ACADEMY_TUNNEL_SERVICE '' "$tunnel_file")
         t_login=$(env_value ACADEMY_TUNNEL_LOGIN_URL "https://vpn.${t_domain}" "$tunnel_file")
-        t_tags=$(env_value ACADEMY_TUNNEL_TAGS 'tag:oscar-academy' "$tunnel_file")
+        t_tags=$(env_value ACADEMY_TUNNEL_TAGS '' "$tunnel_file")
         t_key=$(env_value ACADEMY_TUNNEL_AUTH_KEY_FILE "$academy_dir/tunnel-auth-key.txt" "$tunnel_file")
         t_state=$(env_value ACADEMY_TUNNEL_STATE_DIR "$academy_dir/tunnel-state" "$tunnel_file")
         if [[ -n $t_domain && -n $t_service ]]; then
@@ -666,6 +666,7 @@ Type=simple
 EnvironmentFile=$cfg_file
 RuntimeDirectory=oscar-academy
 RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 UMask=0077
 ExecStart=/usr/bin/env python3 "$script_dir/oscar-academy-agent.py"
 Restart=on-failure
@@ -997,7 +998,7 @@ do_resume() {
 
 do_enable_tunnel() {
     require_root
-    local domain="" service="" src_key="" login_url="" tags="tag:oscar-academy" skip_start=false
+    local domain="" service="" src_key="" login_url="" tags="" skip_start=false
     while (($#)); do
         case "$1" in
             --domain) domain=${2:?Missing value for --domain}; shift 2 ;;
@@ -1049,7 +1050,7 @@ EOF
         academy_compose up --detach --force-recreate --no-build academy-tunnel
     fi
     printf 'OSCAR Academy WireGuard tunnel enabled (%s -> tcp://academy-proxy:8445 on :18445, tags=%s).\n' \
-        "https://${service}.${domain}" "$tags"
+        "https://${service}.${domain}" "${tags:-preauth-key}"
 }
 
 do_disable_tunnel() {

@@ -66,7 +66,7 @@ for required in (
     'TUNNEL_MODE: "academy"',
     'TUNNEL_SERVE_PORT: "18445"',
     'TUNNEL_UPSTREAM: "tcp://academy-proxy:8445"',
-    "tag:oscar-academy",
+    'TUNNEL_ADVERTISE_TAGS: "${ACADEMY_TUNNEL_TAGS:-}"',
     "read_only: true",
     "- ALL",
     "no-new-privileges:true",
@@ -609,6 +609,7 @@ grep -Fxq 'ACADEMY_BIND_HOST=127.0.0.1' "$acad_state/academy.env" || fail "hub m
 run_academy_cli install-agent >/dev/null
 [[ -f "$acad_systemd/oscar-academy-agent.service" ]] || fail "install-agent did not write systemd unit"
 grep -Fq 'oscar-academy-agent.py' "$acad_systemd/oscar-academy-agent.service" || fail "systemd unit missing agent script"
+grep -Fxq 'RuntimeDirectoryPreserve=yes' "$acad_systemd/oscar-academy-agent.service" || fail "systemd unit missing RuntimeDirectoryPreserve=yes (#233)"
 run_academy_cli uninstall-agent >/dev/null
 [[ ! -e "$acad_systemd/oscar-academy-agent.service" ]] || fail "uninstall-agent did not remove systemd unit"
 
@@ -637,7 +638,9 @@ PY
 printf 'tskey-auth-test-1234567890abcdef\n' >"$cli_dir/good-auth-key.txt"
 run_academy_cli enable-tunnel --domain hub.example.org --service academy-east --auth-key-file "$cli_dir/good-auth-key.txt" --skip-start >/dev/null
 grep -Fxq 'ACADEMY_TUNNEL_ENABLED=true' "$acad_state/tunnel.env" || fail "enable-tunnel did not write tunnel.env"
-grep -Fxq 'ACADEMY_TUNNEL_TAGS=tag:oscar-academy' "$acad_state/tunnel.env" || fail "enable-tunnel missing default tag:oscar-academy"
+grep -Fxq 'ACADEMY_TUNNEL_TAGS=' "$acad_state/tunnel.env" || fail "enable-tunnel should default ACADEMY_TUNNEL_TAGS to empty for pre-tagged Headscale preauth keys (#233)"
+run_academy_cli enable-tunnel --domain hub.example.org --service academy-east --auth-key-file "$cli_dir/good-auth-key.txt" --tags tag:custom-academy --skip-start >/dev/null
+grep -Fxq 'ACADEMY_TUNNEL_TAGS=tag:custom-academy' "$acad_state/tunnel.env" || fail "enable-tunnel did not preserve explicit --tags"
 run_academy_cli disable-tunnel --purge-state >/dev/null
 grep -Fxq 'ACADEMY_TUNNEL_ENABLED=false' "$acad_state/tunnel.env" || fail "disable-tunnel did not set ACADEMY_TUNNEL_ENABLED=false"
 [[ ! -e "$acad_state/tunnel-auth-key.txt" ]] || fail "disable-tunnel --purge-state did not remove tunnel-auth-key.txt"

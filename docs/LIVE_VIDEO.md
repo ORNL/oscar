@@ -1,6 +1,6 @@
 # Live Video
 
-OSCAR 4.3.2 starts Lane Details video only after the HLS stream has received a decodable H.264 keyframe. Until that point, the Viewer shows **Preparing live video** instead of presenting an empty player. For smooth playback across remote WAN, VPN, and Zero-Trust Federation Hub tunnels, FFmpeg maintains an RFC 8216-compliant 6-segment sliding playlist (`hls_list_size=6`, `hls_delete_threshold=4`), both `.m3u8` manifests and `.ts` segments are served with `Cache-Control: no-store`, and the Viewer buffers 3 segments behind the live edge (`liveSyncDurationCount=3`, `liveMaxLatencyDurationCount=6`) while debouncing brief transient stalls (`1.5 s`) before displaying a rebuffering overlay. If preparation or playback cannot recover within the bounded retry period, the Viewer shows a localized error and a **Retry** action.
+OSCAR 4.3.3 starts Lane Details video only after the HLS stream has received a decodable H.264 keyframe. Until that point, the Viewer shows **Preparing live video** instead of presenting an empty player. For smooth playback across remote WAN, cellular, VPN, and Zero-Trust Federation Hub tunnels, FFmpeg maintains an RFC 8216-compliant 12-segment sliding playlist (`hls_list_size=12`, `hls_delete_threshold=6`, `program_date_time` for `#EXT-X-PROGRAM-DATE-TIME` cross-variant alignment), both `.m3u8` manifests and `.ts` segments are served with `Cache-Control: no-store`, and the Viewer buffers 3 segments behind the live edge (`liveSyncDurationCount=3`, `liveMaxLatencyDurationCount=10`, `maxBufferLength=18`, `maxBufferHole=1.5`, `nudgeMaxRetry=8`) while debouncing brief transient stalls (`1.5 s`) before displaying a non-blocking **Buffering live video…** badge. When a camera configures an optional hardware low-bitrate RTSP substream, OSCAR automatically serves a dynamic RFC 8216 multivariant `master.m3u8` (`High` + `Low`) with zero server-side software transcoding and zero idle substream sockets so mobile and weak-cellular viewers downgrade smoothly without stalling. If preparation or playback cannot recover within the bounded retry period, the Viewer shows a localized error and a **Retry** action.
 
 > **Companion Video Guides:** Watch [Module 11 — Inspect Live Lane Camera Stream & Gamma/Neutron Waveforms (`11-live-lane-video-and-charts.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/11-live-lane-video-and-charts.mp4) and [Module 13 — Adjudicate Event with 5-Frame Media, Daily File & Report (`13-event-details-adjudication-and-daily-file.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/13-event-details-adjudication-and-daily-file.mp4) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md#11-live-lane-video-and-charts).
 
@@ -10,6 +10,15 @@ OSCAR 4.3.2 starts Lane Details video only after the HLS stream has received a d
 - Camera clocks and packet timestamps must advance continuously.
 - Configure a closed GOP with a keyframe interval of one to two seconds. At 15 frames per second, a one-second interval is `15` frames.
 - Do not depend on a keyframe interval longer than the desired live-video startup time. OSCAR discards packets received before the first keyframe so that the first HLS segment can be decoded independently.
+
+### Dual-stream Adaptive Bitrate (ABR) for weak-cellular & mobile viewers
+
+Field IP cameras (Axis, Bosch, Hikvision, Dahua, Hanwha, Reolink, and `ORNL/Camera-emulator`) encode a secondary low-bitrate H.264 substream in camera hardware (typically `480×360` or `640×360` at `10–15 fps`, `300–450 kbps`, 1-second closed GOP). OSCAR leverages that native substream for Adaptive Bitrate (ABR) HLS without running any server-side software transcoding:
+
+- **Optional per-camera configuration:** Set **Low-Bandwidth Substream Path (Optional)** (`lowBitrateStreamPath` on `LaneSystem`, e.g., `/cam_01_low`, `/Streaming/Channels/102`, or a full `rtsp://` URL) in SensorHub Admin UI, `config.json`, or the optional 7th camera CSV column (`LowBitrateStreamPath0` / `SubstreamPath0`). Leaving the field blank keeps single-stream `live.m3u8` behavior unchanged.
+- **Zero idle overhead & zero transcoding:** Substream RTSP connections are opened **only** while an operator is actively watching live HLS on that camera (`0` idle sockets across 50 lanes when nobody is viewing) and are remuxed strictly via packet copy (`-c:v copy`). Non-H.264 substreams are rejected safely so the server never falls back to CPU-heavy transcoding.
+- **Dynamic RFC 8216 `master.m3u8` & automatic fallback:** When a substream is configured, `HLSControl` opens the primary `live.m3u8` synchronously, starts the substream `low.m3u8` asynchronously in the same `streams/<uid>/` directory, and serves a dynamic `master.m3u8` listing both `High` (`live.m3u8`) and `Low` (`low.m3u8`) variants with probed `RESOLUTION` and `BANDWIDTH`. If the camera's substream is unreachable or fails, OSCAR logs a redacted warning and transparently falls back to `High`-only playback without ever blocking or failing primary live video or alarm MP4 recording.
+- **Client quality control:** Whenever `master.m3u8` exposes multiple tiers, OSCAR Viewer renders an accessible **Quality** selector (`Auto / High / Low`) in the corner of the player (`Auto` adapts continuously via `hls.js` / Safari native ABR; single-stream cameras keep the clean player chrome without a selector).
 
 ### Multi-camera lanes and per-lane camera limits
 
@@ -48,22 +57,23 @@ Run these commands from the Camera-emulator repository root before its first sta
 ```sh
 ./scripts/prepare-assets.sh
 ./scripts/validate-assets.sh
-docker compose up -d --no-deps --force-recreate publisher-rpm-1 publisher-rpm-2
+docker compose up -d --no-deps --force-recreate publisher-rpm-1 publisher-rpm-2 publisher-rpm-1-low publisher-rpm-2-low
 docker compose ps
 ```
 
-`prepare-assets.sh` writes validated, ignored derivatives under `assets/prepared/` atomically; it does not replace the tracked `assets/RPM_1.mp4` and `assets/RPM_2.mp4` sources. `validate-assets.sh` verifies H.264, dimensions, frame rate, the leading random-access frame, every internal keyframe gap, and the loop seam. Recreate only `publisher-rpm-1` and `publisher-rpm-2` so their existing FFmpeg processes open the new derivatives. MediaMTX and OSCAR do not need to be recreated or reset.
+`prepare-assets.sh` writes validated, ignored main (`RPM_1.mp4`, `RPM_2.mp4`) and low-bitrate substream (`RPM_1_low.mp4`, `RPM_2_low.mp4`, `480×360 @ 10 fps`, `~300–360 kbps`) derivatives under `assets/prepared/` atomically; it does not replace the tracked `assets/RPM_1.mp4` and `assets/RPM_2.mp4` sources. `validate-assets.sh` verifies H.264, dimensions, frame rate, bitrate ceilings, the leading random-access frame, every internal keyframe gap, and the loop seam. Recreate only the publisher containers so their existing FFmpeg processes open the new derivatives. MediaMTX and OSCAR do not need to be recreated or reset.
 
-Preserve the emulator's `.env`, configuration, tracked source media, and all OSCAR deployment state. Do not add `--volumes`, delete Docker volumes, re-import lanes, or rerun OSCAR initialization for this media update. To deliberately rebuild otherwise-current derivatives after changing the preparation recipe, use `FORCE_PREPARE_ASSETS=1 ./scripts/prepare-assets.sh`, validate again, and recreate only the two publisher services as shown above.
+Preserve the emulator's `.env`, configuration, tracked source media, and all OSCAR deployment state. Do not add `--volumes`, delete Docker volumes, re-import lanes, or rerun OSCAR initialization for this media update. To deliberately rebuild otherwise-current derivatives after changing the preparation recipe, use `FORCE_PREPARE_ASSETS=1 ./scripts/prepare-assets.sh`, validate again, and recreate only the publisher services as shown above.
 
 ## Viewer behavior
 
-The live-video panel has three explicit states:
+The live-video panel has four explicit states:
 
 | State | Meaning |
 | --- | --- |
 | Preparing live video | The start command succeeded and OSCAR is waiting for the first usable HLS playlist and keyframe. Initial playlist-not-found responses are expected in this state. |
 | Playing | The browser loaded the playlist and is advancing decoded video. |
+| Buffering live video… | Active playback hit a transient WAN or cellular dip exceeding `1.5 s`. Shown as a non-blocking translucent pill over the last video frame without triggering the startup preparation timeout. |
 | Live video could not be played | Preparation or playback exhausted its bounded recovery attempts. Select **Retry** after checking the camera and network. |
 
 - **Viewer recovery & CSP-safe playback:** The Viewer retries transient playlist/media failures without duplicating start commands, runs `hls.js` transmuxing on the main thread (`enableWorker: false`) for static-export CSP compatibility, and schedules automatic recovery retries (`[5 s, 15 s, 30 s, 60 s]`) on terminal playback errors alongside the manual **Retry** button.
@@ -98,7 +108,7 @@ The live-video panel has three explicit states:
 | --- | --- |
 | Preparing lasts longer than expected | Check camera connectivity, confirm the stream is H.264, and measure the source keyframe interval. A long GOP directly increases worst-case startup time. |
 | Live video could not be played | Restore camera/network reachability, inspect FFmpeg reconnect logs, and select **Retry**. |
-| Player remains at `0:00` | Confirm the deployed OSCAR 4.3.2 image includes the keyframe-gated HLS and Viewer recovery fixes; inspect the first segment for a leading keyframe and valid H.264 parameter sets. |
+| Player remains at `0:00` | Confirm the deployed OSCAR 4.3.3 image includes the keyframe-gated HLS and Viewer recovery fixes; inspect the first segment for a leading keyframe and valid H.264 parameter sets. |
 | Emulator playback is slow to start | Run the emulator asset-preparation and validation scripts, then recreate the publisher containers. Runtime publishing should continue to use stream copy rather than live transcoding. |
 | Recordings fail after a live-video change | Treat this as a regression. Live HLS and MP4 share camera input but have separate output rules; run the recording acceptance test before release. |
 | Alarm recording preparation times out | Confirm the camera produces an H.264 keyframe within five seconds and that the packet path has no write failure. OSCAR deliberately rejects the OPEN and removes the hidden partial instead of attaching a zero-packet MP4. |

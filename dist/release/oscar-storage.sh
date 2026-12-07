@@ -4177,6 +4177,16 @@ Restore and archive purge are destructive and require explicit confirmation.
 EOF
 }
 
+is_readonly_archive_command() {
+    local sub=${1:-status} hold_action=${2:-list}
+    [[ $storage_command == archive ]] || return 1
+    case $sub in
+        status) return 0 ;;
+        hold) [[ $hold_action == list ]] && return 0 ;;
+    esac
+    return 1
+}
+
 case $storage_command in
     help|-h|--help) ;;
     backup|backup-verify|restore)
@@ -4185,6 +4195,14 @@ case $storage_command in
         require_configured
         require_single_backup_mode
         acquire_storage_admin_lock
+        ;;
+    archive)
+        require_supported_storage_host
+        require_admin
+        require_configured
+        if ! is_readonly_archive_command "${1:-status}" "${2:-list}"; then
+            acquire_storage_admin_lock
+        fi
         ;;
     *) require_supported_storage_host; require_admin; require_configured; acquire_storage_admin_lock ;;
 esac
