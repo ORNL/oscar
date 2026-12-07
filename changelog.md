@@ -1,6 +1,22 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.3.2 (Ramen) — 2026-12-07
+
+**OSCAR 4.3.2 (Ramen)** fixes two systemic user-facing regressions affecting live multi-lane map navigation and remote / Zero-Trust Federation Hub live HLS video streaming across `ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`, and `ORNL/oscar-regression` — with zero database migrations and full in-place upgrade compatibility from `4.0.0`–`4.3.1`.
+
+### Fixed
+
+- **Live Map Popup `"View Lane"` / `"View Event"` Navigation & 50-Lane DOM Thrashing (`ORNL/oscar-viewer#120`):**
+  - Replaced fragile Leaflet `popupopen` `btn.onclick` handlers in `MapComponent.tsx` with a single capture-phase delegated click listener (`attachMapPopupNavigation` in `MapUtils.ts`) and semantic accessible `<a href>` popup links for both lane (`View Lane`) and mobile alarm (`View Event`) popups, surviving continuous `marker.setPopupContent(...)` DOM refreshes while preserving Ctrl/Cmd/Shift/middle-click new-tab navigation.
+  - Cached per-lane marker render state (`markerRenderCacheRef`) so unchanged markers skip redundant `setLatLng()`/`setIcon()`/`setPopupContent()` DOM mutations on 50-lane status updates, aligned `LaneStatus.tsx` to include `?name=<lane>`, and upgraded `.popup-button` minimum target height (`min-block-size: 32px`, `44px` on coarse pointers) and `:focus-visible` outlines.
+- **Live HLS Playback Stability Over Remote WAN & Zero-Trust Federation Hub Tunnels (`ORNL/osh-oakridge-modules#135`, `ORNL/oscar-viewer#120`):**
+  - Raised FFmpeg's live HLS sliding playlist depth in `FileOutput.java` from `hls_list_size=2` (below RFC 8216 §6.2.2's `>= 3` minimum) to `hls_list_size=6` with `hls_delete_threshold=4` alongside `delete_segments`, eliminating ~1-in-3 remote segment skips over WAN/VPN/Zero-Trust tunnels.
+  - Added `Cache-Control: no-store` to `.ts` transport segment responses in `HlsStreamHandler.java` (matching `.m3u8`) to prevent stale `live0.ts` timestamp collisions across stream restarts.
+  - Raised `HLSVideoComponent.tsx` live jitter tolerance (`liveSyncDurationCount: 3`, `liveMaxLatencyDurationCount: 6`, `maxBufferLength: 12`, `maxBufferHole: 0.5`, `nudgeMaxRetry: 5`), debounced post-playback `waiting` overlays by `1.5 s` so brief WAN micro-stalls never flash `"waiting for a keyframe"`, and cleared stall/preparation timers on advancing `timeupdate` in addition to `playing`.
+- **End-to-End Regression Coverage (`ORNL/oscar-regression#100`, `ORNL/oscar-viewer#120`, `ORNL/osh-oakridge-modules#135`):**
+  - Added `FileOutputHlsOptionsTest`, `HlsStreamHandlerTest.setsNoStoreCacheControlOnBothManifestsAndSegments`, `MapPopupNavigation.cy.tsx`, post-playback debounce/`timeupdate` cases in `HLSVideoComponent.cy.tsx`, and live Playwright E2E checks in `map-national-servers` and `lane-video`.
+
 ## 4.3.1 (Ramen) — 2026-12-07
 
 **OSCAR 4.3.1 (Ramen)** is a holistic quality, mobile accessibility, and 10-year scale performance patch release resolving all known post-4.3.0 issues across `ORNL/oscar`, `ORNL/osh-addons`, `ORNL/osh-oakridge-modules`, and `ORNL/oscar-viewer` — with **zero PostgreSQL DDL/index migrations, DuckDB's 2-session OOM cap preserved unchanged, and strong new unit, Cypress, cross-repo CI, and Playwright E2E regression tests**. Existing `4.0.0`–`4.3.0` deployments upgrade cleanly in place via 1-Click Browser GUI System Update (`Users & Access -> System Update`), `sudo bash oscar.sh update apply`, or clean-directory `oscar upgrade`.
