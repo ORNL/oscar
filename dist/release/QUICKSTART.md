@@ -1,5 +1,8 @@
 # OSCAR Quick Start
 
+> [!IMPORTANT]
+> **Active Development Notice:** OSCAR is an open-source research and development project from Oak Ridge National Laboratory (ORNL) that is **still under active development**. Features, APIs, workflows, and configuration defaults may evolve between releases, and sites should evaluate releases in a non-operational test environment and validate them against local operational requirements before field use. Please report bugs or share feedback via [GitHub Issues](https://github.com/ORNL/oscar/issues).
+
 OSCAR 4.3.0 deployment and storage operation are supported only on Windows 11 x86-64 with Docker
 Desktop/WSL 2 and Ubuntu Server 24.04 LTS or 26.04 LTS x86-64 with Docker Engine/Compose. macOS is limited to source
 inspection and non-deployment development; initialization, start, restart, upgrade, and storage
@@ -16,7 +19,7 @@ federation hub VMs), review *Recommended hardware and capacity sizing* in
 | **2. Supported Alternative** | **Existing Ubuntu Server or Ubuntu Desktop 24.04 / 26.04 LTS Host** (`oscar.sh`) | Deploying onto an already-provisioned Ubuntu Server or Desktop host (`prepare-host` + `init`). |
 | **3. Supported Alternative** | **Windows 11 x86-64 + Docker Desktop / WSL 2** (`oscar.bat`) | Windows-standardized sites, single all-in-one Windows workstations, or evaluation laptops (`1–8` lanes with OCR; bare-metal Ubuntu strongly recommended for `9–50` lanes). |
 
-> **Companion Video Guides:** Watch [Module 31 — Build an Air-Gapped Ubuntu Bare-Metal Autoinstall USB (`31-bare-metal-autoinstall-usb-creator.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/31-bare-metal-autoinstall-usb-creator.mp4) and [Module 01 — Initialize OSCAR Deployment, Admin Credentials & TLS (`01-deployment-init-and-credentials.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/01-deployment-init-and-credentials.mp4), or browse all 37 captioned workflow guides (`en`, `es`, `fr`, `el`) in [`docs/VIDEO_GUIDES.md`](https://github.com/ORNL/oscar/blob/main/docs/VIDEO_GUIDES.md).
+> **Companion Video Guides:** Watch [Module 31 — Build an Air-Gapped Ubuntu Bare-Metal Autoinstall USB (`31-bare-metal-autoinstall-usb-creator.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/31-bare-metal-autoinstall-usb-creator.mp4) and [Module 01 — Initialize OSCAR Deployment, Admin Credentials & TLS (`01-deployment-init-and-credentials.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/01-deployment-init-and-credentials.mp4), or browse all 40 captioned workflow guides across 11 languages (`en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`) in [`docs/VIDEO_GUIDES.md`](https://github.com/ORNL/oscar/blob/main/docs/VIDEO_GUIDES.md).
 >
 > **Try Everything Safely First (`oscar-sandbox`):** After initialization, click **Guided Walkthrough** (*graduation-cap icon*) or **Help (`?`)** to highlight console icons or launch the isolated **Hands-On Training Sandbox** on `:8444` (`sudo bash oscar.sh sandbox start` / `.\oscar.bat sandbox start`) with zero writes to production PostgreSQL or Parquet archives, then wipe all practice data with `sandbox stop`. See [`TRAINING_SANDBOX_GUIDE.md`](../../docs/TRAINING_SANDBOX_GUIDE.md).
 >
