@@ -1,6 +1,9 @@
 # OSCAR 4.3.0 (Ramen) Release Overview, Architectural Rationale, and User Guide
 
-**OSCAR 4.3.0 (Ramen)** builds on the permanent **`4.0.0+` (`Latest`) general-availability baseline**, engineered for continuous 24/7 radiation portal monitoring (RPM) and mobile radiation detection across 10-year retention windows (up to `50` fixed RPM/camera lanes plus mobile `RS-350` / `Kromek D5` walkers per server) on **Ubuntu Server 24.04 & 26.04 LTS x86-64** and **Windows 11 x86-64**.
+> [!IMPORTANT]
+> **Active Development Notice:** OSCAR is an open-source research and development project from Oak Ridge National Laboratory (ORNL) that is **still under active development**. Features, APIs, workflows, and configuration defaults may evolve between releases, and sites should evaluate releases in a non-operational test environment and validate them against local operational requirements before field use. Please report bugs or share feedback via [GitHub Issues](https://github.com/ORNL/oscar/issues).
+
+**OSCAR 4.3.0 (Ramen)** builds on the permanent **`4.0.0+` (`Latest`) continual-upgrade baseline**, engineered for continuous 24/7 radiation portal monitoring (RPM) and mobile radiation detection across 10-year retention windows (up to `50` fixed RPM/camera lanes plus mobile `RS-350` / `Kromek D5` walkers per server) on **Ubuntu Server 24.04 & 26.04 LTS x86-64** and **Windows 11 x86-64**.
 
 This guide gives site administrators, supervisors, and architects:
 - What is new in **OSCAR 4.3.0 (Ramen)** and across the `4.x` platform since `3.8` / `3.9`

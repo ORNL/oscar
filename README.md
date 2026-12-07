@@ -1,5 +1,8 @@
 # OSCAR
 
+> [!IMPORTANT]
+> **Active Development Notice:** OSCAR is an open-source research and development project from Oak Ridge National Laboratory (ORNL) that is **still under active development**. Features, APIs, workflows, and configuration defaults may evolve between releases, and sites should evaluate releases in a non-operational test environment and validate them against local operational requirements before field use. Please report bugs or share feedback via [GitHub Issues](https://github.com/ORNL/oscar/issues).
+
 OSCAR (Open Source Central Alarm Monitoring) is a radiation portal monitoring and central alarm station platform ([`ORNL/oscar`](https://github.com/ORNL/oscar)), developed on OpenSensorHub. It combines OpenSensorHub modules, the OSCAR viewer, PostgreSQL/PostGIS, and a TLS gateway into a hardened Docker Compose deployment.
 
 The configured HTTPS port and a port 80 HTTPS redirect are published. PostgreSQL and the OSCAR application port remain on private Compose networks. Java 25 LTS is included in the OSCAR container image and is not required on deployment hosts.
@@ -10,7 +13,7 @@ The configured HTTPS port and a port 80 HTTPS redirect are published. PostgreSQL
 | --- | --- |
 | [`ORNL/oscar`](https://github.com/ORNL/oscar) | Top-level release packaging, Docker Compose runtime, storage/backup tooling, documentation, and CI/release pipelines |
 | [`ORNL/osh-oakridge-modules`](https://github.com/ORNL/osh-oakridge-modules) | OSCAR OpenSensorHub drivers, services, storage/media lifecycle modules, and localized operator manuals |
-| [`ORNL/oscar-viewer`](https://github.com/ORNL/oscar-viewer) | Next.js / React OSCAR web client (`en`, `es`, `fr`, `el`) |
+| [`ORNL/oscar-viewer`](https://github.com/ORNL/oscar-viewer) | Next.js / React OSCAR web client (`11` in-software languages, built-in RTL) |
 | [`ORNL/osh-core`](https://github.com/ORNL/osh-core) | OpenSensorHub core fork (`OSCAR` branch) |
 | [`ORNL/osh-addons`](https://github.com/ORNL/osh-addons) | OpenSensorHub addons & tiered PostGIS/Parquet storage (`OSCAR` branch) |
 | [`ORNL/osh-js`](https://github.com/ORNL/osh-js) | OpenSensorHub JavaScript ConSys/MQTT client (`add-consys` branch) |
@@ -50,7 +53,7 @@ There is no default administrator password. The administrator supplies it during
 | **Site, Sizing & Administration** | [Administrator Guide](dist/release/DEPLOYMENT.md) — hardware/camera sizing (`5`-lane vs. `50`-lane), `prepare-host`/`host-check`, TLS trust, offline installs, lifecycle CLI, security verification, and upgrades |
 | **Localized Operator Manuals** | [English](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README.md) · [Español](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_es.md) · [Français](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_fr.md) · [Ελληνικά](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_el.md) (also published as release PDFs) |
 | **Guided Walkthrough & Training Sandbox** | [Guided Walkthrough & Training Sandbox Guide](docs/TRAINING_SANDBOX_GUIDE.md) — read-only live console refresher (`:443`, 23 localized labs) and 1-click disposable `:8444` sandbox with loopback RPM/camera/WebRelay/RS-350 emulators |
-| **40 Captioned How-To Video Guides** | [How-To Video Guides Catalog](docs/VIDEO_GUIDES.md) ([`ORNL/oscar-video-guides`](https://github.com/ORNL/oscar-video-guides)) — `< 2 min` `1080p` recordings with 4-language captions (`en`, `es`, `fr`, `el`), also bundled offline inside `/video-guides/` |
+| **40 Captioned How-To Video Guides** | [How-To Video Guides Catalog](docs/VIDEO_GUIDES.md) ([`ORNL/oscar-video-guides`](https://github.com/ORNL/oscar-video-guides)) — `< 2 min` `1080p` recordings with 11-language captions (`en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`), also bundled offline inside `/video-guides/` |
 | **Multi-Site Remote Access & SSO** | [Identity & Federation Guide](docs/IDENTITY_AND_FEDERATION_GUIDE.md) and [`ORNL/oscar-federation-hub`](https://github.com/ORNL/oscar-federation-hub) — offline Passkeys, bulk QR invites, `oscar_fed_*` tokens, OIDC, and turnkey Headscale + Caddy + Authentik Zero-Trust access |
 | **Optional Hardware & Port Integrations** | [NMT Maintenance Handoff & Service Receipt Integration](docs/NMT_INTEGRATION_GUIDE.md) ([SDK](tools/nmt-handoff-sdk/README.md)) · [CAS Rapiscan RPM Edge Proxy](docs/RPM_EDGE_PROXY_GUIDE.md) (`oscar-rpm-proxy`) · [Per-Lane RPM Lights & Sound (`WebRelay-Quad`)](docs/LANE_WEBRELAY_GUIDE.md) · [Native UPS Monitoring & Controlled Shutdown](docs/UPS_MONITORING_GUIDE.md) · [Cargo NII (`WCO UFF 2.0` & `3.0.0`)](docs/CARGO_UFF_INTEGRATION.md) |
 | **Roadmap & Contributor Guardrails** | [`AGENTS.md`](https://github.com/ORNL/oscar/blob/main/AGENTS.md) · [Architectural Roadmap](https://github.com/ORNL/oscar/blob/main/docs/ARCHITECTURAL_ROADMAP.md) · [GitHub Milestones](https://github.com/ORNL/oscar/milestones) |

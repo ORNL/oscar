@@ -259,18 +259,28 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           notes_file="$RUNNER_TEMP/release-notes.md"
+          changelog_notes="$RUNNER_TEMP/changelog-release-notes.md"
 
           awk -v version="$version" '
             $1 == "##" && $2 == version { found = 1; next }
             found && $1 == "##" && $2 ~ /^[0-9]/ { exit }
             found { print }
             END { if (!found) exit 1 }
-          ' changelog.md > "$notes_file"
+          ' changelog.md > "$changelog_notes"
 
-          if [ ! -s "$notes_file" ]; then
+          if [ ! -s "$changelog_notes" ]; then
             echo "::error::No release notes found for version $version in changelog.md"
             exit 1
           fi
+
+          {
+            cat <<'EOF'
+          > [!IMPORTANT]
+          > **Active Development Notice:** OSCAR is an open-source research and development project from Oak Ridge National Laboratory (ORNL) that is **still under active development**. Features, APIs, workflows, and configuration defaults may evolve between releases, and sites should evaluate releases in a non-operational test environment and validate them against local operational requirements before field use. Please report bugs or share feedback via [GitHub Issues](https://github.com/ORNL/oscar/issues).
+
+          EOF
+            cat "$changelog_notes"
+          } > "$notes_file"
 
           GH_TOKEN="${{ github.token }}" node tools/collect-release-contributors.js \
             --tag="${GITHUB_REF_NAME}" \
