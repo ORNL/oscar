@@ -1,6 +1,6 @@
-# OSCAR 4.3.1 Native UPS Monitoring & Graceful Controlled Shutdown Guide
+# OSCAR 4.3.2 Native UPS Monitoring & Graceful Controlled Shutdown Guide
 
-OSCAR 4.3.1 includes a native host **Uninterruptible Power Supply (UPS)** monitoring and database-safe controlled shutdown subsystem for both **Ubuntu Server 24.04 / 26.04 LTS** and **Windows 11 + WSL 2**. It monitors utility power transitions, battery charge, estimated runtime, load, and input voltage directly on the deployment host, surfaces live power alerts inside **OSCAR Viewer**, and executes an ordered **PostgreSQL `CHECKPOINT;`-protected shutdown** before battery exhaustion.
+OSCAR 4.3.2 includes a native host **Uninterruptible Power Supply (UPS)** monitoring and database-safe controlled shutdown subsystem for both **Ubuntu Server 24.04 / 26.04 LTS** and **Windows 11 + WSL 2**. It monitors utility power transitions, battery charge, estimated runtime, load, and input voltage directly on the deployment host, surfaces live power alerts inside **OSCAR Viewer**, and executes an ordered **PostgreSQL `CHECKPOINT;`-protected shutdown** before battery exhaustion.
 
 > **Companion Video Guide:** Watch [Module 36 — Configure Native UPS Monitoring, Power-Loss Alerts & Graceful Controlled Shutdown (`36-ups-monitoring-and-controlled-shutdown.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/36-ups-monitoring-and-controlled-shutdown.mp4) ([WebVTT captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/36-ups-monitoring-and-controlled-shutdown.vtt)) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md#36-ups-monitoring-and-controlled-shutdown).
 >
