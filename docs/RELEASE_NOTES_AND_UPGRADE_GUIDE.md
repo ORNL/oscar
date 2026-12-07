@@ -1,15 +1,20 @@
-# OSCAR 4.3.3 (Ramen) Release Overview, Architectural Rationale, and User Guide
+# OSCAR 4.3.4 (Ramen) Release Overview, Architectural Rationale, and User Guide
 
 > [!IMPORTANT]
 > **Active Development Notice:** OSCAR is an open-source research and development project from Oak Ridge National Laboratory (ORNL) that is **still under active development**. Features, APIs, workflows, and configuration defaults may evolve between releases, and sites should evaluate releases in a non-operational test environment and validate them against local operational requirements before field use. Please report bugs or share feedback via [GitHub Issues](https://github.com/ORNL/oscar/issues).
 
-**OSCAR 4.3.3 (Ramen)** builds on the permanent **`4.0.0+` (`Latest`) continual-upgrade baseline**, engineered for continuous 24/7 radiation portal monitoring (RPM) and mobile radiation detection across 10-year retention windows (up to `50` fixed RPM/camera lanes plus mobile `RS-350` / `Kromek D5` walkers per server) on **Ubuntu Server 24.04 & 26.04 LTS x86-64** and **Windows 11 x86-64**.
+**OSCAR 4.3.4 (Ramen)** builds on the permanent **`4.0.0+` (`Latest`) continual-upgrade baseline**, engineered for continuous 24/7 radiation portal monitoring (RPM) and mobile radiation detection across 10-year retention windows (up to `50` fixed RPM/camera lanes plus mobile `RS-350` / `Kromek D5` walkers per server) on **Ubuntu Server 24.04 & 26.04 LTS x86-64** and **Windows 11 x86-64**.
 
 This guide gives site administrators, supervisors, and architects:
-- What is new in **OSCAR 4.3.3 (Ramen)** and across the `4.x` platform since `3.8` / `3.9`
+- What is new in **OSCAR 4.3.4 (Ramen)** and across the `4.x` platform since `3.8` / `3.9`
 - Step-by-step **new installation** (`Path A`) and **continual `4.0.0+` in-place upgrade** (`Path B`) workflows, plus Ed25519 release signing and key rotation
 - Concise subsystem rationale with direct links to each authoritative topic guide
 - Updated **1-year through 10-year hardware, storage, and certified latency projections** (`5`-lane vs. `50`-lane)
+
+> **What's New in 4.3.4 (Ramen) *(2026-12-07 — Instant GOP-Seeded Live HLS Startup, Slow-GOP Hardware Substream Support & Windows Tunnel Upgrade Resilience)*:**
+> - **Instant GOP-Seeded Live Video Startup & Slow-GOP Substream Support (`osh-oakridge-modules#139`, `oscar-viewer#123`, `oscar-regression#103`):** Eliminates the `3.0 s` `404` holdback on `master.m3u8`, adds a bounded `6.5 s` `low.m3u8` readiness wait (aborting immediately on failure) so 4-second GOP physical camera substreams reliably connect on weak cellular without delaying fast links, restores `liveSyncDurationCount=1` (keeping `liveMaxLatencyDurationCount=10` and deep cellular buffering), tightens initial retry polling (`750 ms -> 200 ms`), preloads `hls.js` on Lane View mount, seeds `abrEwmaDefaultEstimate` from `sessionStorage` + `navigator.connection`, and locks in `<= 5 s` LAN / `<= 6 s` WAN / `<= 2` `master.m3u8` `404` regression gates.
+> - **Windows Non-Interactive `oscar-tunnel` Build Fallback:** Automatically retries `oscar-tunnel` image builds with an ephemeral anonymous Docker config and `DOCKER_BUILDKIT=0` on Windows when non-interactive SSH or `SYSTEM` in-app System Update runs hit Docker Desktop's interactive `credsStore: desktop.exe` logon error.
+> - **Seamless Zero-Migration Upgrade (`4.0.0+` / `4.3.3` -> `4.3.4`):** Zero PostgreSQL DDL changes or index rebuilds; upgrade cleanly in place via **Users & Access -> System Update**, `oscar update apply`, or clean-directory `oscar upgrade`.
 
 > **What's New in 4.3.3 (Ramen) *(2026-12-07 — Dual-Stream Adaptive Bitrate Live HLS for Mobile/Weak Cellular, 11-Language Docs & Operational Hardening)*:**
 > - **Zero-Touch Dual-Stream Adaptive Bitrate (ABR) Live HLS (`osh-oakridge-modules#137`, `oscar-viewer#122`, `Camera-emulator#2`, `oscar-regression#102`):** Adds optional hardware substream configuration (`lowBitrateStreamPath` / CSV `LowBitrateStreamPath0`) with zero idle substream sockets, zero server-side software transcoding (`-c:v copy`), dynamic RFC 8216 `master.m3u8` (`High` + `Low` with automatic High-only fallback), deeper 12-segment cellular playlists (`hls_list_size=12`, `hls_delete_threshold=6`, `program_date_time`), automatic weak-cellular downgrade (`Auto` default plus optional `Auto / High / Low` corner quality control), and a non-blocking mid-stream **Buffering live video…** badge.

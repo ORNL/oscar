@@ -1,6 +1,20 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.3.4 (Ramen) — 2026-12-07
+
+**OSCAR 4.3.4 (Ramen)** restores instantaneous GOP-seeded live HLS video startup on LAN, Wi-Fi, and 5G while adding reliable slow-GOP hardware substream support (such as 4-second GOP Reolink substreams) on weak cellular links, hardens the automated regression suite with strict live video startup-latency and `master.m3u8` `404` ceilings, and makes Windows `oscar-tunnel` upgrades immune to Docker Desktop's non-interactive credential-store error — with zero database migrations and full in-place upgrade compatibility from `4.0.0`–`4.3.3`.
+
+### Fixed & Improved
+
+- **Instant GOP-Seeded Live HLS Startup & Slow-GOP Hardware Substream Support (`ORNL/osh-oakridge-modules#139`, `ORNL/oscar-viewer#123`, `ORNL/oscar-regression#103`):**
+  - Removed the `3.0 s` `HTTP 404` holdback on `master.m3u8` in `HLSControl.renderMasterPlaylistState(...)`: once the GOP-seeded primary `live.m3u8` is ready (`< 50 ms`), `master.m3u8` immediately advertises both `High` (`live.m3u8`) and `Low` (`low.m3u8`) variants (or `High`-only immediately on failure/unconfigured substreams).
+  - Added a bounded `low.m3u8` readiness wait (`SUBSTREAM_PLAYLIST_WAIT_MS = 6,500 ms`, aborting immediately on failure or stop) in `HlsStreamHandler` so weak-cellular viewers on slow-GOP hardware cameras (e.g., 4.05 s Reolink `/h264Preview_01_sub`) cleanly receive the low-bitrate substream without delaying fast-link startup.
+  - Restored `hls.js` `liveSyncDurationCount: 1` (while keeping `liveMaxLatencyDurationCount: 10`, `maxBufferLength: 18`, `maxBufferHole: 1.5`, `nudgeMaxRetry: 8`, and `10 s` manifest/level loading timeouts), tightened initial startup retry polling (`750 ms -> 200 ms`), preloaded `hls.js` eagerly on Lane View mount (`VideoMedia.tsx`), and seeded `abrEwmaDefaultEstimate` from `sessionStorage` + `navigator.connection` (defaulting to `3.5 Mbps`) so fast networks play GOP-seeded `High` immediately while weak cellular starts straight on `Low`.
+  - Hardened `ORNL/oscar-regression` (`lane-video` `<= 5,000 ms`, `operator-journey-wan` `<= 6,000 ms`, and `master404Count <= 2`) so startup-latency regressions cannot pass silently.
+- **Windows Non-Interactive `oscar-tunnel` Build Resilience (`dist/release/oscar-remote-access.ps1`):**
+  - Added an automatic retry in `Ensure-TunnelImage` using an ephemeral anonymous `--config` (`{"credsStore":"","auths":{}}`) and `DOCKER_BUILDKIT=0` whenever the initial `docker build` fails, preventing Docker Desktop's interactive `desktop.exe` credential helper from failing tunnel image rebuilds during Windows SSH or `SYSTEM` in-app System Update runs.
+
 ## 4.3.3 (Ramen) — 2026-12-07
 
 **OSCAR 4.3.3 (Ramen)** introduces zero-touch **Dual-Stream Adaptive Bitrate (ABR) Live HLS** for mobile and weak-cellular links (backed by hardware IP camera substreams with zero server-side software transcoding and zero idle substream sockets), completes 11-language documentation across all SensorHub Admin READMEs, Operator Manuals, and Viewer Help/Glossary/What's New, and resolves two field operational issues discovered during 50-lane staging and Multi-Tenant Academy deployment (`ORNL/oscar#232`, `ORNL/oscar#233`) — with zero database migrations and full in-place upgrade compatibility from `4.0.0`–`4.3.2`.

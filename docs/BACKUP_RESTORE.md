@@ -1,6 +1,6 @@
-# OSCAR 4.3.3 backup, restore, and recovery
+# OSCAR 4.3.4 backup, restore, and recovery
 
-OSCAR 4.3.3 can create one coordinated recovery snapshot of the PostgreSQL cluster, application
+OSCAR 4.3.4 can create one coordinated recovery snapshot of the PostgreSQL cluster, application
 state, primary Parquet cold tier, release configuration, and encrypted deployment credentials.
 Fresh installations default to `OSCAR_BACKUP_MODE=disabled`; backup creation, verification, restore,
 and the retired prune command remain unavailable until an administrator explicitly changes the
@@ -130,7 +130,7 @@ bypass a busy lock.
 
 The outage duration depends mostly on application-state and archive size. Measure it at production
 scale. To minimize backup and verification windows on multi-year deployments without weakening
-fail-closed checks, OSCAR 4.3.3 bundles `pigz` inside `oscar:4.3.3` with bounded `1..8` threads
+fail-closed checks, OSCAR 4.3.4 bundles `pigz` inside `oscar:4.3.4` with bounded `1..8` threads
 (`pigz -1` on text-heavy `oscar-state.tar.gz`, media-aware RFC 1952 store-mode `pigz -0` when
 `>= 64` retained `.jpg` files exist and on already-compressed `archive.tar.gz`, with `gzip -1`
 fallback). Verification runs single-pass `pigz -dc` -> FIFO -> `tee` archive validation, excludes
@@ -142,7 +142,7 @@ captured files/configuration.
 
 Compose enables PostgreSQL data checksums for **new** clusters and WAL compression, but explicitly
 runs PostgreSQL with `archive_mode=off`. It sets no external archive command or timeout and mounts no
-host WAL directory. OSCAR 4.3.3 supports restore only to the consistency endpoint carried by the
+host WAL directory. OSCAR 4.3.4 supports restore only to the consistency endpoint carried by the
 selected base backup; it does not provide point-in-time recovery to an arbitrary timestamp or LSN.
 The restore promotes the recovered cluster onto a fresh timeline without consulting an external WAL
 archive.
@@ -387,7 +387,7 @@ that payload because streamed `postgres/pg_wal` is sufficient. Before
 stopping or replacing anything,
 the command requires the same valid backup ID twice, authenticates/verifies the backup, validates the
 release-configuration archive, and proves that the current `.env`, backup epoch, and backed-up
-`.env.example` all identify exactly OSCAR 4.3.3. It also requires every exact image resolved by the
+`.env.example` all identify exactly OSCAR 4.3.4. It also requires every exact image resolved by the
 current Compose configuration to exist locally; restore never substitutes or pulls a different tag.
 
 A restore attempt does not change the recovery point's lifecycle state. An accepted recovery point
@@ -581,7 +581,7 @@ and approver.
 
 ## Recovery boundary: no PITR
 
-OSCAR 4.3.3 does not continuously archive PostgreSQL WAL and does not support point-in-time recovery.
+OSCAR 4.3.4 does not continuously archive PostgreSQL WAL and does not support point-in-time recovery.
 The supported target is the consistency endpoint inside one verified coordinated snapshot. Physical
 PostgreSQL base backups (`pg_basebackup`) are bound to their PostgreSQL major version (`PG_VERSION`)
 and restore directly into native `/var/lib/postgresql/<major>/docker` inside `oscar_postgres_data`;
@@ -599,7 +599,7 @@ operator review or off-host archival. This order prevents a failed backup or cra
 authenticated recovery points.
 
 Manual snapshot pruning is unnecessary under this one-snapshot `CURRENT` model; legacy multi-snapshot retention
-settings are not part of OSCAR 4.3.3.
+settings are not part of OSCAR 4.3.4.
 Never hand-edit `CURRENT` or delete a pointed-to snapshot.
 
 Define a policy that retains enough **verified, off-host** snapshot copies to meet recovery
