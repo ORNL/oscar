@@ -1,6 +1,24 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.3.8 (Ramen) — 2026-12-08
+
+**OSCAR 4.3.8 (Ramen)** eliminates Windows `oscar.bat stop` transient container flashing across all four host-agent Scheduled Tasks (`#234`), repairs dark/light WCAG AAA contrast regressions discovered by the newly expanded RTL + Dark Mode + Mobile regression matrix (`oscar-viewer#131`), and ships four major automated WAN and host-lifecycle regression oracles (`oscar-regression#107`) — with zero database migrations and full in-place upgrade compatibility from `4.0.0`–`4.3.7`.
+
+### Fixed & Improved
+
+- **Windows `oscar.bat stop` Host-Agent Quiescence & Backup Lifecycle Hardening (`ORNL/oscar#244`, closes `#234`):**
+  - Updated all four Windows `SYSTEM` host bridge agents (`oscar-usb-backup.ps1`, `oscar-sandbox.ps1`, `oscar-update.ps1`, and `oscar-host-admin.ps1`) to check a fast, running-only `Get-RunningOscarContainerId` (`docker ps --quiet --filter label=com.docker.compose.project=oscar --filter label=com.docker.compose.service=oscar --filter status=running`) and skip idle polling cleanly when `oscar` is stopped instead of spawning ephemeral `docker run --rm` bridge containers every 2–5 seconds.
+  - Preserved sandbox TTL expiry (`sandbox.meta` + `-TargetSandbox` `docker exec`), explicit CLI `oscar-update.ps1 apply`/`upgrade` offline status writes, and `oscar-host-admin.ps1` local-directory test mode.
+  - Fixed `oscar-usb-backup.ps1` `Invoke-InstallAgent` repointing `OSCAR-ContinualBackup` to `sync -IfAttached -Scheduled` (instead of nonexistent `continual-run`), skipped scheduled `sync -IfAttached -Scheduled` cleanly when PostgreSQL is stopped (keeping manual `sync` fail-closed), updated `oscar-remote-access.ps1 stop-if-enabled` to stop any running `oscar` tunnel container even without `tunnel.env`, and added a final project-container sweep in `oscar-setup.ps1` `Stop-DeploymentOrdered`.
+  - Added compiled mock-`docker.exe` Windows PowerShell 5.1 subprocess tests in `tools/test-storage-powershell.ps1` and `tools/test-usb-backup-powershell.ps1`.
+- **Dark/Light WCAG AAA Contrast & RTL Placement Remediation (`ORNL/oscar-viewer#131`, `#132`):**
+  - Replaced hardcoded `#000` (`Scan`/`Background`, previously `1.52:1` in dark mode) and `#FFFFFF` (`Alarm`/`Tamper`, previously `1.60:1` in light mode) text overrides in `LaneItem.tsx` with `color="text.primary"` (`10.52:1`–`18.73:1` WCAG AAA across all statuses in both light and dark modes) plus logical RTL spacing (`gap={2}`).
+  - Styled `.leaflet-popup-close-button` (`17.85:1` light / `13.35:1` dark, `24x24px` target, logical RTL `inset-inline-end`), `.leaflet-control-attribution`, `.leaflet-bar a`, and `@media (forced-colors: active)` fallbacks in `map.css` / `MapComponent.tsx`.
+  - Fixed sibling contrast ratios in `EventPreview` snackbars, `UsbBackupManager` `.usb-copy-status`, and `CargoUffViewerDialog` organic-band chips, verified by `DarkModeContrast.cy.tsx` (`7/7` PASS).
+- **Expanded WAN, RTL + Dark + Mobile, Cellular Reconnect, SWR & Windows Stop Regression Coverage (`ORNL/oscar-regression#107`, closes `oscar-regression#106`):**
+  - Added `rtl-dark-mobile-matrix` (`ar`/`ur` + Dark Mode + `412x915`), `cellular-reconnect-storm` (`offline: true` for `5 s` -> `4 Mbps / 80 ms` cellular recovery without page reload), `swr-discovery-cache-invalidation` (stale fingerprint SWR overwrite + `401` + isolated logout purge), opt-in `windows-stop-quiescence` (`#234` guard), and `MOCK_WEBRELAY_HOST` bridge override.
+
 ## 4.3.7 (Ramen) — 2026-12-08
 
 **OSCAR 4.3.7 (Ramen)** closes every production finding uncovered during live multi-host `4.3.6` rollouts and real 5G / weak-LTE WAN testing: resolves OpenSensorHub ConSys `Content-Type: auto` responses to valid RFC 9110 MIME types so Nginx gzip-compresses 100+ `/schema` fetches, adds RFC 8216 `application/vnd.apple.mpegurl` MIME enforcement and resolution-aware initial `BANDWIDTH` floors for high-resolution physical cameras, accelerates cellular `/lane-view` loads via active-lane stream prioritization + short-TTL `sessionStorage` SWR discovery caching + idle `hls.js` chunk prefetch + mid-startup ABR switch playback resume, adds a native Windows PowerShell 5.1 / C# RFC 8032 Ed25519 release verifier (eliminating WSL 2 `9p` `ENOMEM` on 558 MiB archives), fixes Linux `Type=oneshot` backup waiting, and expands automated regression coverage for dark-mode WCAG contrast, HTTP MIME/gzip hygiene, and mid-startup ABR continuity — with zero database migrations and full in-place upgrade compatibility from `4.0.0`–`4.3.6`.

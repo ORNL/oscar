@@ -353,12 +353,21 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 129, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 130, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-regression', kind: 'pr', number: 104, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 105, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'issue', number: 231, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 241, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 242, targetColumn: 'Done' },
 
-    // Open Backlog / Planned
-    { repo: 'ORNL/oscar', kind: 'issue', number: 234, targetColumn: 'Todo' },
+    // Incorporated (v4.3.8 Ramen — Windows oscar.bat stop Quiescence #234, Dark/Light WCAG AAA Contrast Fixes, RTL+Dark+Mobile / Reconnect / SWR Regression & Local Certifier Parity)
+    { repo: 'ORNL/oscar', kind: 'issue', number: 234, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 243, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 244, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 131, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 132, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'issue', number: 106, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 107, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 146, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 245, targetColumn: 'Done' },
 ];
 
 function ghGraphql(query, variables = {}) {
