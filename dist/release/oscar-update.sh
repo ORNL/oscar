@@ -12,6 +12,7 @@ script_dir=$(CDPATH= cd -P -- "$script_parent" && pwd -P)
 
 prod_state_volume=${OSCAR_STATE_VOLUME:-oscar_oscar_state}
 systemd_dir=${OSCAR_UPDATE_SYSTEMD_DIR:-/etc/systemd/system}
+systemd_runtime_dir=${OSCAR_UPDATE_SYSTEMD_RUNTIME_DIR:-/run/systemd/system}
 min_free_gib=${OSCAR_UPDATE_MIN_DISK_GIB:-4}
 
 default_github_base="https://github.com/ORNL/oscar"
@@ -1070,20 +1071,31 @@ perform_upgrade() {
             systemctl --no-ask-password start oscar-continual-backup.timer >>"$log_file" 2>&1 </dev/null || true
         fi
     }
-    if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d $systemd_runtime_dir ]]; then
         if systemctl --no-ask-password is-active --quiet oscar-continual-backup.timer 2>/dev/null; then
             systemctl --no-ask-password stop oscar-continual-backup.timer >>"$log_file" 2>&1 </dev/null || true
             paused_continual_timer=1
         fi
         # Wait cleanly for any already-running continual USB backup sync before modifying
         # containers or running a pre-upgrade sync so backup and upgrade never collide.
-        local wait_ticks=0
-        while systemctl --no-ask-password is-active --quiet oscar-continual-backup.service 2>/dev/null && ((wait_ticks < 150)); do
-            if ((wait_ticks == 0)); then
-                printf 'Waiting for in-flight oscar-continual-backup.service to finish before upgrading...\n' >>"$log_file"
-            fi
-            sleep 2
-            ((wait_ticks += 1))
+        # oscar-continual-backup.service is Type=oneshot: while running, systemd reports
+        # ActiveState=activating and `systemctl is-active` returns exit code 3 (false),
+        # so poll ActiveState explicitly up to 180 x 2s (6 minutes).
+        local wait_ticks=0 backup_state=""
+        while ((wait_ticks < 180)); do
+            backup_state=$(systemctl --no-ask-password show -p ActiveState --value oscar-continual-backup.service 2>/dev/null || true)
+            case "$backup_state" in
+                active|activating|deactivating)
+                    if ((wait_ticks == 0)); then
+                        printf 'Waiting for in-flight oscar-continual-backup.service (state=%s) to finish before upgrading...\n' "$backup_state" >>"$log_file"
+                    fi
+                    sleep 2
+                    ((wait_ticks += 1))
+                    ;;
+                *)
+                    break
+                    ;;
+            esac
         done
     fi
 
@@ -1205,7 +1217,7 @@ perform_upgrade() {
             write_bridge_status "COMPLETED" "COMPLETED" 100 "$target_ver" "$req_id" "$action_name" "Successfully upgraded OSCAR to ${target_ver}." "$log_file"
         fi
         printf 'OSCAR successfully upgraded to %s in %s\n' "$target_ver" "$target_dir"
-        if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+        if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d $systemd_runtime_dir ]]; then
             if systemctl --no-ask-password is-active --quiet oscar-academy-agent.service 2>/dev/null || \
                systemctl --no-ask-password is-enabled --quiet oscar-academy-agent.service 2>/dev/null; then
                 printf 'Note: Multi-Tenant OSCAR Academy is installed on this host. When no trainee sessions are active, refresh Academy onto %s:\n  sudo bash "%s/oscar.sh" academy drain && sudo bash "%s/oscar.sh" academy stop && sudo bash "%s/oscar.sh" academy install-agent && sudo bash "%s/oscar.sh" academy start && sudo bash "%s/oscar.sh" academy resume\n' \
@@ -1406,7 +1418,7 @@ install_agent() {
         write_bridge_status "IDLE" "IDLE" 0 || true
         return 0
     fi
-    if [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null 2>&1; then
+    if [[ -d $systemd_runtime_dir ]] && command -v systemctl >/dev/null 2>&1; then
         enable_ui_bridge >/dev/null 2>&1 || true
     else
         write_bridge_status "IDLE" "IDLE" 0 || true

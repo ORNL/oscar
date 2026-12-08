@@ -35,6 +35,9 @@ cat >"$pkg_stage/oscar-setup.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 dir=$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+if [[ -n ${OSCAR_TEST_EVENT_LOG:-} ]]; then
+    printf 'setup:%s\n' "${1:-}" >>"$OSCAR_TEST_EVENT_LOG"
+fi
 if [[ ${1:-} == simulated-upgrade ]]; then
     # Drain stdin to simulate docker/ssh child commands; oscar-update.sh must isolate child stdin via </dev/null.
     cat >/dev/null || true
@@ -264,4 +267,73 @@ printf 'STDIN_SURVIVED\n' >"$piped_marker"
 EOF
 [[ -f "$piped_marker" ]] && [[ $(cat "$piped_marker") == "STDIN_SURVIVED" ]]
 
-printf 'PASS: oscar-update.sh zero-login discovery, >=4.0.0 floor, SHA-256 verification, USB-NVMe backup precedence, sibling upgrade, stdin preservation, and fail-safe rollback verified.\n'
+# 8. Verify oscar-update.sh waits for a running Type=oneshot oscar-continual-backup.service
+# (where `systemctl is-active` returns exit 3 while ActiveState=activating) before invoking oscar-setup.sh.
+rm -rf "$tmp_root/deploy/oscar-4.0.1"
+mock_bin="$tmp_root/mock-bin"
+fake_systemd_run="$tmp_root/fake-systemd-run"
+oneshot_log="$tmp_root/oneshot-events.log"
+oneshot_count="$tmp_root/oneshot-show-count.txt"
+mkdir -p "$mock_bin" "$fake_systemd_run"
+: >"$oneshot_log"
+printf '0\n' >"$oneshot_count"
+cat >"$mock_bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+args=()
+for arg in "$@"; do
+    [[ $arg == "--no-ask-password" ]] && continue
+    args+=("$arg")
+done
+joined="${args[*]}"
+case "$joined" in
+    "is-active --quiet oscar-continual-backup.timer")
+        exit 0
+        ;;
+    "stop oscar-continual-backup.timer")
+        printf 'systemctl:stop:timer\n' >>"$OSCAR_TEST_EVENT_LOG"
+        exit 0
+        ;;
+    "start oscar-continual-backup.timer")
+        printf 'systemctl:start:timer\n' >>"$OSCAR_TEST_EVENT_LOG"
+        exit 0
+        ;;
+    "is-active --quiet oscar-continual-backup.service")
+        printf 'systemctl:is-active:service\n' >>"$OSCAR_TEST_EVENT_LOG"
+        # Type=oneshot services return exit code 3 while ActiveState=activating.
+        exit 3
+        ;;
+    "show -p ActiveState --value oscar-continual-backup.service")
+        n=$(cat "$OSCAR_TEST_SHOW_COUNT")
+        n=$((n + 1))
+        printf '%s\n' "$n" >"$OSCAR_TEST_SHOW_COUNT"
+        if ((n <= 2)); then
+            printf 'systemctl:show:activating\n' >>"$OSCAR_TEST_EVENT_LOG"
+            printf 'activating\n'
+        else
+            printf 'systemctl:show:inactive\n' >>"$OSCAR_TEST_EVENT_LOG"
+            printf 'inactive\n'
+        fi
+        exit 0
+        ;;
+    *)
+        exit 3
+        ;;
+esac
+EOF
+chmod +x "$mock_bin/systemctl"
+OSCAR_UPDATE_SKIP_SYSTEMD=0 \
+OSCAR_UPDATE_SYSTEMD_RUNTIME_DIR="$fake_systemd_run" \
+OSCAR_TEST_EVENT_LOG="$oneshot_log" \
+OSCAR_TEST_SHOW_COUNT="$oneshot_count" \
+PATH="$mock_bin:$PATH" \
+    bash "$active_dir/oscar-update.sh" apply --version 4.0.1 >/dev/null
+expected_oneshot_events=$'systemctl:stop:timer\nsystemctl:show:activating\nsystemctl:show:activating\nsystemctl:show:inactive\nsetup:simulated-upgrade\nsystemctl:start:timer'
+actual_oneshot_events=$(cat "$oneshot_log")
+if [[ $actual_oneshot_events != "$expected_oneshot_events" ]]; then
+    printf 'Unexpected Type=oneshot backup wait event order:\nExpected:\n%s\nActual:\n%s\n' \
+        "$expected_oneshot_events" "$actual_oneshot_events" >&2
+    exit 1
+fi
+
+printf 'PASS: oscar-update.sh zero-login discovery, >=4.0.0 floor, SHA-256 verification, USB-NVMe backup precedence, Type=oneshot backup wait, sibling upgrade, stdin preservation, and fail-safe rollback verified.\n'

@@ -2313,6 +2313,170 @@ public static class OscarLongPathTestHelper {
         }
     }
 
+    # Verify native PowerShell 5.1 / C# RFC 8032 Ed25519 verifier (OscarEd25519Verifier,
+    # Test-NativeEd25519FileSignature, and Assert-ReleaseSignature) with official RFC 8032
+    # Section 7.1 test vectors, multi-chunk (> 1 MiB) streaming, tamper rejection, strict
+    # S < L non-malleability, canonical point decoding, and multi-key rotation bundles.
+    & {
+        $prevTestMode = $env:OSCAR_UPDATE_TEST_MODE
+        $prevSkipSsl = $env:OSCAR_UPDATE_SKIP_HOST_OPENSSL
+        $prevPubKey = $env:OSCAR_RELEASE_SIGNING_PUBKEY
+        $prevReqSigned = $env:OSCAR_REQUIRE_SIGNED_UPDATES
+        $env:OSCAR_UPDATE_TEST_MODE = '1'
+        $env:OSCAR_UPDATE_SKIP_HOST_OPENSSL = '1'
+        $env:OSCAR_REQUIRE_SIGNED_UPDATES = 'true'
+        try {
+            . $updateScript -Action help
+            function ConvertFrom-TestHex([string]$Hex) {
+                $clean = ($Hex -replace '\s+', '')
+                $bytes = New-Object byte[] ($clean.Length / 2)
+                for ($hi = 0; $hi -lt $bytes.Length; $hi++) {
+                    $bytes[$hi] = [Convert]::ToByte($clean.Substring($hi * 2, 2), 16)
+                }
+                return ,$bytes
+            }
+
+            $edDir = Join-Path $temporaryRoot 'ed25519-rfc8032-suite'
+            $edWork = Join-Path $edDir 'work'
+            New-Item -ItemType Directory -Path $edDir, $edWork -Force | Out-Null
+
+            $pemKey1 = "-----BEGIN PUBLIC KEY-----`nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=`n-----END PUBLIC KEY-----`n"
+            $pemKey2 = "-----BEGIN PUBLIC KEY-----`nMCowBQYDK2VwAyEAPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=`n-----END PUBLIC KEY-----`n"
+            $pemKey3 = "-----BEGIN PUBLIC KEY-----`nMCowBQYDK2VwAyEA/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=`n-----END PUBLIC KEY-----`n"
+
+            $sig1 = ConvertFrom-TestHex 'e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b'
+            $sig2 = ConvertFrom-TestHex '92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00'
+            $sig3 = ConvertFrom-TestHex '6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a'
+            $sigBig = ConvertFrom-TestHex '9261b4d4a131685e6a9f77c843f49d10aa1b0e84a526ca63b1a798ce790a7193be08ede489c8baaa0c92401ce50e23733ea15591d746d53d23003076254d5b04'
+            # Malleable TEST 2 signature with S' = S + L >= L (satisfies group equation without S < L bound)
+            $sig2Malleable = ConvertFrom-TestHex '92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69daf52db7415978abc61b2c2eb6aeebfca0387b2eaeb4302aeeb00d291612bb0c10'
+
+            $msg1Path = Join-Path $edDir 'rfc8032-test1.bin'
+            $msg2Path = Join-Path $edDir 'rfc8032-test2.bin'
+            $msg3Path = Join-Path $edDir 'rfc8032-test3.bin'
+            $msgBigPath = Join-Path $edDir 'multi-chunk-1mib.bin'
+
+            [IO.File]::WriteAllBytes($msg1Path, [byte[]]@())
+            [IO.File]::WriteAllBytes($msg2Path, [byte[]]@(0x72))
+            [IO.File]::WriteAllBytes($msg3Path, [byte[]]@(0xAF, 0x82))
+
+            $bigLen = 1048576 + 12345
+            $bigBytes = New-Object byte[] $bigLen
+            $pat = New-Object byte[] 251
+            for ($pi = 0; $pi -lt 251; $pi++) { $pat[$pi] = [byte]$pi }
+            $pos = 0
+            while ($pos -lt $bigLen) {
+                $chunk = [Math]::Min(251, $bigLen - $pos)
+                [Buffer]::BlockCopy($pat, 0, $bigBytes, $pos, $chunk)
+                $pos += $chunk
+            }
+            [IO.File]::WriteAllBytes($msgBigPath, $bigBytes)
+
+            # 1. RFC 8032 Section 7.1 TEST 1, TEST 2, TEST 3 + >1 MiB streaming chunk boundary
+            Assert-True (Test-NativeEd25519FileSignature -FilePath $msg1Path -SignatureBytes $sig1 -PublicKeyPems @($pemKey1)) `
+                'Native Ed25519 verifier failed RFC 8032 TEST 1 (empty message).'
+            Assert-True (Test-NativeEd25519FileSignature -FilePath $msg2Path -SignatureBytes $sig2 -PublicKeyPems @($pemKey2)) `
+                'Native Ed25519 verifier failed RFC 8032 TEST 2 (0x72).'
+            Assert-True (Test-NativeEd25519FileSignature -FilePath $msg3Path -SignatureBytes $sig3 -PublicKeyPems @($pemKey3)) `
+                'Native Ed25519 verifier failed RFC 8032 TEST 3 (0xaf82).'
+            Assert-True (Test-NativeEd25519FileSignature -FilePath $msgBigPath -SignatureBytes $sigBig -PublicKeyPems @($pemKey1)) `
+                'Native Ed25519 verifier failed >1 MiB multi-chunk streaming payload.'
+
+            # 2. Tampered payload (1 bit flipped) MUST fail
+            $tamperedMsg3Path = Join-Path $edDir 'rfc8032-test3-tampered.bin'
+            [IO.File]::WriteAllBytes($tamperedMsg3Path, [byte[]]@(0xAF, 0x83))
+            Assert-True (-not (Test-NativeEd25519FileSignature -FilePath $tamperedMsg3Path -SignatureBytes $sig3 -PublicKeyPems @($pemKey3))) `
+                'Native Ed25519 verifier accepted 1-bit tampered payload.'
+
+            $tamperedBigPath = Join-Path $edDir 'multi-chunk-1mib-tampered.bin'
+            $bigBytes[$bigLen - 1] = [byte]($bigBytes[$bigLen - 1] -bxor 1)
+            [IO.File]::WriteAllBytes($tamperedBigPath, $bigBytes)
+            Assert-True (-not (Test-NativeEd25519FileSignature -FilePath $tamperedBigPath -SignatureBytes $sigBig -PublicKeyPems @($pemKey1))) `
+                'Native Ed25519 verifier accepted >1 MiB payload with 1 bit flipped in final chunk.'
+
+            # 3. Tampered signature (1 bit flipped) MUST fail
+            $badSig2 = [byte[]]$sig2.Clone()
+            $badSig2[0] = [byte]($badSig2[0] -bxor 1)
+            Assert-True (-not (Test-NativeEd25519FileSignature -FilePath $msg2Path -SignatureBytes $badSig2 -PublicKeyPems @($pemKey2))) `
+                'Native Ed25519 verifier accepted 1-bit tampered signature.'
+
+            # 4. Wrong public key MUST fail
+            Assert-True (-not (Test-NativeEd25519FileSignature -FilePath $msg2Path -SignatureBytes $sig2 -PublicKeyPems @($pemKey1))) `
+                'Native Ed25519 verifier accepted wrong public key.'
+
+            # 5. Non-canonical malleable signature (S >= L) MUST fail
+            Assert-True (-not (Test-NativeEd25519FileSignature -FilePath $msg2Path -SignatureBytes $sig2Malleable -PublicKeyPems @($pemKey2))) `
+                'Native Ed25519 verifier accepted non-canonical malleable signature (S >= L).'
+
+            # 6. Non-canonical point encodings (y >= P, and x == 0 with sign == 1) MUST fail
+            $nonCanonY = ConvertFrom-TestHex 'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000'
+            $nonCanonXZeroSign1 = ConvertFrom-TestHex '01000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000000'
+            Assert-True (-not (Test-NativeEd25519FileSignature -FilePath $msg1Path -SignatureBytes $nonCanonY -PublicKeyPems @($pemKey1))) `
+                'Native Ed25519 verifier accepted non-canonical y >= P point encoding.'
+            Assert-True (-not (Test-NativeEd25519FileSignature -FilePath $msg1Path -SignatureBytes $nonCanonXZeroSign1 -PublicKeyPems @($pemKey1))) `
+                'Native Ed25519 verifier accepted non-canonical x == 0 with sign == 1 point encoding.'
+
+            # 7. Multi-key rotation PEM bundle (valid key as key #2) MUST pass
+            Assert-True (Test-NativeEd25519FileSignature -FilePath $msg3Path -SignatureBytes $sig3 -PublicKeyPems @($pemKey1, $pemKey3)) `
+                'Native Ed25519 verifier failed multi-key rotation array with valid key as key #2.'
+
+            # 8. End-to-end Assert-ReleaseSignature through Tier 2 native verifier (raw + Base64 .sig,
+            #    multi-key rotation bundle, tampered payload/sig, wrong key, and malleable S >= L)
+            $pubSinglePath = Join-Path $edDir 'pub-key1.pem'
+            $pubKey2Path = Join-Path $edDir 'pub-key2.pem'
+            $pubRotPath = Join-Path $edDir 'pub-rotation.pem'
+            [IO.File]::WriteAllText($pubSinglePath, $pemKey1, $Utf8NoBom)
+            [IO.File]::WriteAllText($pubKey2Path, $pemKey2, $Utf8NoBom)
+            [IO.File]::WriteAllText($pubRotPath, ($pemKey1 + "`n" + $pemKey3), $Utf8NoBom)
+
+            # Raw binary .sig on >1 MiB payload
+            [IO.File]::WriteAllBytes("$msgBigPath.sig", $sigBig)
+            $env:OSCAR_RELEASE_SIGNING_PUBKEY = $pubSinglePath
+            Assert-ReleaseSignature -ZipPath $msgBigPath -WorkTmp $edWork
+
+            # Base64-encoded .sig on empty TEST 1 payload
+            [IO.File]::WriteAllText("$msg1Path.sig", ([Convert]::ToBase64String($sig1) + "`n"), $Utf8NoBom)
+            Assert-ReleaseSignature -ZipPath $msg1Path -WorkTmp $edWork
+
+            # Multi-key rotation PEM bundle (valid key is key #2)
+            [IO.File]::WriteAllBytes("$msg3Path.sig", $sig3)
+            $env:OSCAR_RELEASE_SIGNING_PUBKEY = $pubRotPath
+            Assert-ReleaseSignature -ZipPath $msg3Path -WorkTmp $edWork
+
+            # Assert-ReleaseSignature MUST throw on tampered payload
+            [IO.File]::WriteAllBytes("$tamperedMsg3Path.sig", $sig3)
+            $tamperThrew = $false
+            try { Assert-ReleaseSignature -ZipPath $tamperedMsg3Path -WorkTmp $edWork } catch { $tamperThrew = $_.Exception.Message.Contains('native RFC 8032 verifier') }
+            Assert-True $tamperThrew 'Assert-ReleaseSignature did not reject tampered payload via native RFC 8032 verifier.'
+
+            # Assert-ReleaseSignature MUST throw on tampered signature
+            [IO.File]::WriteAllBytes("$msg2Path.sig", $badSig2)
+            $env:OSCAR_RELEASE_SIGNING_PUBKEY = $pubKey2Path
+            $badSigThrew = $false
+            try { Assert-ReleaseSignature -ZipPath $msg2Path -WorkTmp $edWork } catch { $badSigThrew = $_.Exception.Message.Contains('native RFC 8032 verifier') }
+            Assert-True $badSigThrew 'Assert-ReleaseSignature did not reject 1-bit tampered signature.'
+
+            # Assert-ReleaseSignature MUST throw on wrong public key
+            [IO.File]::WriteAllBytes("$msg2Path.sig", $sig2)
+            $env:OSCAR_RELEASE_SIGNING_PUBKEY = $pubSinglePath
+            $wrongKeyThrew = $false
+            try { Assert-ReleaseSignature -ZipPath $msg2Path -WorkTmp $edWork } catch { $wrongKeyThrew = $_.Exception.Message.Contains('native RFC 8032 verifier') }
+            Assert-True $wrongKeyThrew 'Assert-ReleaseSignature did not reject wrong public key.'
+
+            # Assert-ReleaseSignature MUST throw on malleable S >= L signature
+            [IO.File]::WriteAllBytes("$msg2Path.sig", $sig2Malleable)
+            $env:OSCAR_RELEASE_SIGNING_PUBKEY = $pubKey2Path
+            $malThrew = $false
+            try { Assert-ReleaseSignature -ZipPath $msg2Path -WorkTmp $edWork } catch { $malThrew = $_.Exception.Message.Contains('native RFC 8032 verifier') }
+            Assert-True $malThrew 'Assert-ReleaseSignature did not reject malleable S >= L signature.'
+        } finally {
+            if ($null -eq $prevTestMode) { Remove-Item Env:OSCAR_UPDATE_TEST_MODE -ErrorAction SilentlyContinue } else { $env:OSCAR_UPDATE_TEST_MODE = $prevTestMode }
+            if ($null -eq $prevSkipSsl) { Remove-Item Env:OSCAR_UPDATE_SKIP_HOST_OPENSSL -ErrorAction SilentlyContinue } else { $env:OSCAR_UPDATE_SKIP_HOST_OPENSSL = $prevSkipSsl }
+            if ($null -eq $prevPubKey) { Remove-Item Env:OSCAR_RELEASE_SIGNING_PUBKEY -ErrorAction SilentlyContinue } else { $env:OSCAR_RELEASE_SIGNING_PUBKEY = $prevPubKey }
+            if ($null -eq $prevReqSigned) { Remove-Item Env:OSCAR_REQUIRE_SIGNED_UPDATES -ErrorAction SilentlyContinue } else { $env:OSCAR_REQUIRE_SIGNED_UPDATES = $prevReqSigned }
+        }
+    }
+
     # Regression checks for PR #120 (multi-SSH-key preservation in Read-SshKeysFromFiles
     # and rotate-key validating non-empty key before deleting tunnel state)
     $autoinstallPs1 = Join-Path $repoRoot 'dist\release\ubuntu\create-autoinstall-usb.ps1'
