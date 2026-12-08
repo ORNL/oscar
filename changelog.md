@@ -1,6 +1,24 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.3.5 (Ramen) — 2026-12-07
+
+**OSCAR 4.3.5 (Ramen)** eliminates `hls.js`'s default cold-substream startup probe on fast LAN, Wi-Fi, and 5G links (delivering true `< 1 s` GOP-seeded High startup even on 5 MP physical cameras while preserving direct Low startup on weak cellular), hardens in-app System Updates and Multi-Tenant Academy upgrades across Ubuntu and Windows 11, and adds the Host OS Patching & Major OS Upgrades runbook — with zero database migrations and full in-place upgrade compatibility from `4.0.0`–`4.3.4`.
+
+### Fixed & Improved
+
+- **Zero-Probe Instant Fast-Link Live HLS Startup (`ORNL/oscar-viewer#124`):**
+  - Disabled `hls.js`'s default `testBandwidth: true` startup probe (`testBandwidth: false`) and raised `DEFAULT_ABR_BANDWIDTH_ESTIMATE_BPS` to `8.0 Mbps` in `HLSVideoComponent.tsx`. Fast LAN, Wi-Fi, and 5G viewers now start immediately on the already-hot GOP-seeded `live.m3u8` without spinning up cold on-demand substreams, while weak cellular links continue starting directly on `low.m3u8`.
+- **In-App System Update & Multi-Tenant Academy Upgrade Hardening (`ORNL/oscar-viewer#124`, `ORNL/oscar#237`):**
+  - Filtered polled `SystemUpdateCard.tsx` `status.json` responses by submitted `requestId` so a prior run's `FAILED` banner never flashes while waiting for Windows' 1-minute `OSCAR-UpdateAgent` schedule to pick up a newly queued upgrade.
+  - Updated `dist/release/oscar-update.sh` to pause `oscar-continual-backup.timer` around pre-upgrade USB NVMe sync (always restoring it immediately after) and wait cleanly for any in-flight `oscar-continual-backup.service` instead of aborting on a storage-lock collision.
+  - Updated `dist/release/oscar-academy.sh` (`do_start`) to build `oscar-tunnel:<ver>` automatically when `ACADEMY_TUNNEL_ENABLED=true`.
+  - Updated `dist/release/oscar-usb-backup.ps1` to lazily backfill `.tree` sidecars for unmodified legacy committed `archive-YYYY-MM-DD.tar` packs (avoiding multi-hour re-tars during sync) and to repoint `OSCAR-ContinualBackup` to the active release directory during `install-agent`.
+- **Host Operating System Patching & Live HLS Developer Invariants (`ORNL/oscar#237`):**
+  - Added routine Ubuntu 24.04/26.04 LTS and Windows 11 + WSL 2 OS patching, LUKS2+TPM2 recovery-passphrase, air-gapped Mode 1 patching, and clean Autoinstall + USB restore LTS upgrade runbooks to `dist/release/DEPLOYMENT.md` and `docs/UBUNTU_FIELD_SETUP_GUIDE.md`, plus Live HLS startup Invariant #11 in `AGENTS.md`.
+- **Dark-Mode Surface & WCAG AA Contrast Parity (`ORNL/oscar-viewer#126`):**
+  - Declared `color-scheme: light dark` globally (`<meta name="color-scheme">` and `:root`), migrated `TrainingCoachDock` surfaces/chips/cards/accordions/role guides/code chips from hardcoded light backgrounds to theme-synchronized dark/light CSS tokens, made `theme.palette.successHighlight` translucent in dark mode (`#2E7D324D`) so lane status chips stay legible, and themed `LaneWebRelayDialog`, `SystemUpdateDialog`, Leaflet map popups, Cargo UFF radiograph viewport, and inline adjudication links across light, dark, and Forced Colors modes.
+
 ## 4.3.4 (Ramen) — 2026-12-07
 
 **OSCAR 4.3.4 (Ramen)** restores instantaneous GOP-seeded live HLS video startup on LAN, Wi-Fi, and 5G while adding reliable slow-GOP hardware substream support (such as 4-second GOP Reolink substreams) on weak cellular links, hardens the automated regression suite with strict live video startup-latency and `master.m3u8` `404` ceilings, and makes Windows `oscar-tunnel` upgrades immune to Docker Desktop's non-interactive credential-store error — with zero database migrations and full in-place upgrade compatibility from `4.0.0`–`4.3.3`.
