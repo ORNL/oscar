@@ -1231,6 +1231,11 @@ function Invoke-Sync([string[]]$Tokens) {
         Fail "USB backup drive is not attached at $($cfg.targetPath). Plug in the drive (or run .\oscar.bat usb-backup attach)."
     }
 
+    if ($scheduled -and $ifAttached -and [string]::IsNullOrWhiteSpace((Get-RunningPostgresContainerId))) {
+        Write-Host 'PostgreSQL container is stopped; skipping scheduled USB backup until OSCAR is started.'
+        return
+    }
+
     $lockStream = Acquire-StorageLock
     $pgStageVol = $null
     $stateStageVol = $null
@@ -1269,6 +1274,15 @@ function Invoke-Sync([string[]]$Tokens) {
         $randHex = ($randBytes | ForEach-Object { $_.ToString('x2') }) -join ''
         $snapId = "$ts-$randHex"
 
+        $pgCid = Get-RunningPostgresContainerId
+        if ([string]::IsNullOrWhiteSpace($pgCid)) {
+            if ($scheduled -and $ifAttached) {
+                Write-Host 'PostgreSQL container is stopped; skipping scheduled USB backup until OSCAR is started.'
+                return
+            }
+            Fail 'PostgreSQL container must be running to capture an online backup.'
+        }
+
         $targetRoot = [string]$cfg.targetPath
         $backupRoot = Join-Path $targetRoot 'OSCAR-Backup'
         $archivePacksDir = Join-Path $backupRoot 'packs\archive'
@@ -1284,8 +1298,14 @@ function Invoke-Sync([string[]]$Tokens) {
 
         try {
             Write-Heading "Syncing incremental backup snapshot $snapId (quiesce=$quiesce)"
-            $pgCid = ([string](& docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file (Join-Path $ScriptRoot 'compose.yaml') ps --quiet postgres)).Trim()
-            if ([string]::IsNullOrWhiteSpace($pgCid)) { Fail 'PostgreSQL container must be running to capture an online backup.' }
+            $pgCid = Get-RunningPostgresContainerId
+            if ([string]::IsNullOrWhiteSpace($pgCid)) {
+                if ($scheduled -and $ifAttached) {
+                    Write-Host 'PostgreSQL container is stopped; skipping scheduled USB backup until OSCAR is started.'
+                    return
+                }
+                Fail 'PostgreSQL container must be running to capture an online backup.'
+            }
 
             $pgPassFile = Join-Path $ScriptRoot 'secrets\postgres-bootstrap-password.txt'
             $metaRes = Invoke-FileToProcess $pgPassFile 'docker' @(
@@ -2654,16 +2674,42 @@ psql -h 127.0.0.1 -p 5432 -U oscar_bootstrap -d gis -q -c 'CHECKPOINT; SELECT pg
     }
 }
 
-function Invoke-ControlDirSh([string]$ShCmd, [string]$StdinText = '') {
-    $envFile = Join-Path $ScriptRoot '.env'
-    $composeFile = Join-Path $ScriptRoot 'compose.yaml'
-    $oscarCid = ''
-    if (Test-Path -LiteralPath $envFile) {
-        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        try {
-            $oscarCid = ([string](& docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile ps --quiet oscar 2>$null)).Trim()
-        } catch {} finally { $ErrorActionPreference = $prev }
+function Get-RunningOscarContainerId {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $global:LASTEXITCODE = 0
+        $lines = @(& docker ps --quiet --filter 'label=com.docker.compose.project=oscar' --filter 'label=com.docker.compose.service=oscar' --filter 'status=running' 2>$null)
+        if ($LASTEXITCODE -ne 0) { return '' }
+        $first = $lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1
+        if ($null -eq $first) { return '' }
+        return [string]$first
+    } catch {
+        return ''
+    } finally {
+        $ErrorActionPreference = $prev
     }
+}
+
+function Get-RunningPostgresContainerId {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $global:LASTEXITCODE = 0
+        $lines = @(& docker ps --quiet --filter 'label=com.docker.compose.project=oscar' --filter 'label=com.docker.compose.service=postgres' --filter 'status=running' 2>$null)
+        if ($LASTEXITCODE -ne 0) { return '' }
+        $first = $lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1
+        if ($null -eq $first) { return '' }
+        return [string]$first
+    } catch {
+        return ''
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Invoke-ControlDirSh([string]$ShCmd, [string]$StdinText = '') {
+    $oscarCid = Get-RunningOscarContainerId
     $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
         if (-not [string]::IsNullOrWhiteSpace($oscarCid)) {
@@ -2820,6 +2866,9 @@ function Write-AgentStatusJson($OverrideJob) {
 
 function Invoke-AgentTick([switch]$StatusOnly) {
     Assert-Administrator
+    if ([string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
+        return
+    }
     Invoke-ControlDirSh 'mkdir -p /var/lib/oscar/.moduledata/usb-backup-control && find /var/lib/oscar/.moduledata/usb-backup-control -maxdepth 1 -type f -name "escrow-*.key" -mmin +1 -delete 2>/dev/null || true' | Out-Null
 
     $reqRaw = Invoke-ControlDirSh 'if [ -f /var/lib/oscar/.moduledata/usb-backup-control/request.json ]; then mv -f /var/lib/oscar/.moduledata/usb-backup-control/request.json /var/lib/oscar/.moduledata/usb-backup-control/.processing.json && cat /var/lib/oscar/.moduledata/usb-backup-control/.processing.json && rm -f /var/lib/oscar/.moduledata/usb-backup-control/.processing.json; fi'
@@ -2930,11 +2979,13 @@ function Invoke-AgentWatch {
     Assert-Administrator
     $lastStatusAt = [DateTime]::MinValue
     while ($true) {
-        $doStatus = (((Get-Date) - $lastStatusAt).TotalSeconds -ge 15)
-        try {
-            Invoke-AgentTick -StatusOnly:$doStatus
-            if ($doStatus) { $lastStatusAt = Get-Date }
-        } catch {}
+        if (-not [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
+            $doStatus = (((Get-Date) - $lastStatusAt).TotalSeconds -ge 15)
+            try {
+                Invoke-AgentTick -StatusOnly:$doStatus
+                if ($doStatus) { $lastStatusAt = Get-Date }
+            } catch {}
+        }
         Start-Sleep -Seconds 2
     }
 }
@@ -2965,7 +3016,7 @@ function Invoke-InstallAgent {
         # so upgrades do not leave OSCAR-ContinualBackup invoking a retired release path.
         $existingContinual = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
         if ($existingContinual) {
-            $continualAction = New-ScheduledTaskAction -Execute $psExe -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$selfScript`" continual-run" -WorkingDirectory $ScriptRoot
+            $continualAction = New-ScheduledTaskAction -Execute $psExe -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$selfScript`" sync -IfAttached -Scheduled" -WorkingDirectory $ScriptRoot
             Set-ScheduledTask -TaskName $TaskName -Action $continualAction | Out-Null
         }
     }

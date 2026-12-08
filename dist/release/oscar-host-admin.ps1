@@ -390,13 +390,15 @@ function Get-LocalControlDir {
 }
 
 function Get-RunningOscarContainerId {
-    $envFile = Join-Path $ScriptRoot '.env'
-    $composeFile = Join-Path $ScriptRoot 'compose.yaml'
-    if (-not (Test-Path -LiteralPath $envFile -PathType Leaf)) { return '' }
-    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try {
-        $cid = ([string](& docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile ps --quiet oscar 2>$null)).Trim()
-        return $cid
+        $global:LASTEXITCODE = 0
+        $lines = @(& docker ps --quiet --filter 'label=com.docker.compose.project=oscar' --filter 'label=com.docker.compose.service=oscar' --filter 'status=running' 2>$null)
+        if ($LASTEXITCODE -ne 0) { return '' }
+        $first = $lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1
+        if ($null -eq $first) { return '' }
+        return [string]$first
     } catch {
         return ''
     } finally {
@@ -1422,8 +1424,12 @@ function Publish-RejectedRequest {
 function Invoke-BridgeTick {
     param(
         [bool]$HeartbeatOnly = $false,
-        [bool]$AgentActive = $true
+        [bool]$AgentActive = $true,
+        [switch]$AllowOfflineStatusWrite
     )
+    if (-not (Test-LocalControlDirMode) -and (-not $AllowOfflineStatusWrite) -and [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
+        return
+    }
     $mutexName = if (Test-LocalControlDirMode) {
         'Local\OSCAR-HostAdminAgent-Test'
     } elseif (Test-Administrator) {
@@ -1738,7 +1744,7 @@ function Invoke-UninstallAgent {
         } catch {}
     }
 
-    try { Invoke-BridgeTick -HeartbeatOnly:$true -AgentActive:$false } catch {}
+    try { Invoke-BridgeTick -HeartbeatOnly:$true -AgentActive:$false -AllowOfflineStatusWrite } catch {}
     Write-Host "Removed OSCAR Detached Host-Agent Admin Bridge task '$AgentTaskName'." -ForegroundColor Yellow
 }
 

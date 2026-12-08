@@ -407,16 +407,18 @@ OSCAR Remote Access Administration (Headscale / WireGuard Zero-Trust Sidecar)
         }
     }
     'stop-if-enabled' {
-        $raDir = Get-RemoteAccessDir
-        $cfgFile = Join-Path $raDir 'tunnel.env'
-        if (-not (Test-Path -LiteralPath $cfgFile)) {
-            exit 0
-        }
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            $running = (& docker ps -q --filter 'name=^/oscar-tunnel-1$' 2>$null)
-            if ($running) { & docker stop oscar-tunnel-1 *> $null }
+            $global:LASTEXITCODE = 0
+            $rawIds = @(& docker ps --quiet --filter 'label=com.docker.compose.project=oscar' --filter 'label=com.docker.compose.service=tunnel' --filter 'status=running' 2>$null)
+            $psExit = $LASTEXITCODE
+            if ($psExit -eq 0) {
+                $runningIds = @($rawIds | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' })
+                if ($runningIds.Count -gt 0) {
+                    & docker stop @runningIds *> $null
+                }
+            }
             $global:LASTEXITCODE = 0
         } finally {
             $ErrorActionPreference = $prevEap

@@ -61,6 +61,7 @@ function Invoke-DockerSafe {
     $prevOutputEncoding = $OutputEncoding
     try {
         $ErrorActionPreference = 'Continue'
+        $global:LASTEXITCODE = 0
         if ($StdinScript) {
             $OutputEncoding = $Utf8NoBom
             $out = (ConvertTo-ShellStdin $StdinScript) | & docker @DockerArgs 2>$null
@@ -105,8 +106,20 @@ function Get-AvailableRamMib {
     }
 }
 
+function Get-RunningOscarContainerId {
+    try {
+        $res = Invoke-DockerSafe @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'label=com.docker.compose.service=oscar', '--filter', 'status=running')
+        if ($res.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($res.Output)) { return '' }
+        $first = ($res.Output -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 } | Select-Object -First 1)
+        if ($null -eq $first) { return '' }
+        return [string]$first
+    } catch {
+        return ''
+    }
+}
+
 function Test-SandboxRunning {
-    $res = Invoke-DockerSafe @('ps', '--filter', "label=com.docker.compose.project=$SandboxProject", '--filter', 'label=com.docker.compose.service=gateway', '--format', '{{.ID}}')
+    $res = Invoke-DockerSafe @('ps', '--filter', "label=com.docker.compose.project=$SandboxProject", '--filter', 'label=com.docker.compose.service=gateway', '--filter', 'status=running', '--format', '{{.ID}}')
     return [bool]($res.ExitCode -eq 0 -and $res.Output -and $res.Output.Trim().Length -gt 0)
 }
 
@@ -222,7 +235,7 @@ function Invoke-SandboxControlSh {
     param([string]$ShCmd, [string]$StdinText = '', [switch]$TargetSandbox)
     $oscarCid = ''
     if ($TargetSandbox) {
-        $cidRes = Invoke-DockerSafe @('ps', '--filter', "label=com.docker.compose.project=$SandboxProject", '--filter', 'label=com.docker.compose.service=oscar', '--format', '{{.ID}}')
+        $cidRes = Invoke-DockerSafe @('ps', '--filter', "label=com.docker.compose.project=$SandboxProject", '--filter', 'label=com.docker.compose.service=oscar', '--filter', 'status=running', '--format', '{{.ID}}')
         if ($cidRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($cidRes.Output)) {
             $oscarCid = ($cidRes.Output -split '\r?\n' | Where-Object { $_.Trim().Length -gt 0 } | Select-Object -First 1).Trim()
         }
@@ -230,14 +243,7 @@ function Invoke-SandboxControlSh {
             return ''
         }
     } else {
-        $envFile = Join-Path $ScriptRoot '.env'
-        $composeFile = Join-Path $ScriptRoot 'compose.yaml'
-        if (Test-Path -LiteralPath $envFile) {
-            $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-            try {
-                $oscarCid = ([string](& docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile ps --quiet oscar 2>$null)).Trim()
-            } catch {} finally { $ErrorActionPreference = $prev }
-        }
+        $oscarCid = Get-RunningOscarContainerId
     }
     $tmpIn = $null
     try {
@@ -315,7 +321,9 @@ function Write-BridgeStatusJson {
         }
         $json = $statusObj | ConvertTo-Json -Depth 5
         $writeSh = 'mkdir -p /var/lib/oscar/.moduledata/sandbox-control && chmod 0700 /var/lib/oscar/.moduledata/sandbox-control && cat >/var/lib/oscar/.moduledata/sandbox-control/.status.tmp && mv -f /var/lib/oscar/.moduledata/sandbox-control/.status.tmp /var/lib/oscar/.moduledata/sandbox-control/status.json'
-        Invoke-SandboxControlSh $writeSh $json | Out-Null
+        if (-not [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
+            Invoke-SandboxControlSh $writeSh $json | Out-Null
+        }
         if ($running) {
             Invoke-SandboxControlSh $writeSh $json -TargetSandbox | Out-Null
         }
@@ -395,10 +403,18 @@ function Invoke-EnforceSandboxExpiry {
 
 function Invoke-BridgeTick {
     param([switch]$StatusOnly)
+    $prodRunning = -not [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))
+    $sandboxRunning = Test-SandboxRunning
+    if (-not $prodRunning -and -not $sandboxRunning) {
+        return
+    }
     $popReqSh = 'if [ -f /var/lib/oscar/.moduledata/sandbox-control/request.json ]; then mv -f /var/lib/oscar/.moduledata/sandbox-control/request.json /var/lib/oscar/.moduledata/sandbox-control/.processing.json && touch /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock && cat /var/lib/oscar/.moduledata/sandbox-control/.processing.json && rm -f /var/lib/oscar/.moduledata/sandbox-control/.processing.json; fi'
     $reqSource = 'prod'
-    $reqRaw = Invoke-SandboxControlSh $popReqSh
-    if ([string]::IsNullOrWhiteSpace($reqRaw) -and (Test-SandboxRunning)) {
+    $reqRaw = ''
+    if ($prodRunning) {
+        $reqRaw = Invoke-SandboxControlSh $popReqSh
+    }
+    if ([string]::IsNullOrWhiteSpace($reqRaw) -and $sandboxRunning) {
         $sbReqRaw = Invoke-SandboxControlSh $popReqSh -TargetSandbox
         if (-not [string]::IsNullOrWhiteSpace($sbReqRaw)) {
             $reqRaw = $sbReqRaw
@@ -407,7 +423,10 @@ function Invoke-BridgeTick {
     }
     if ([string]::IsNullOrWhiteSpace($reqRaw)) {
         if ($StatusOnly) {
-            $locked = Invoke-SandboxControlSh 'if [ -f /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock ]; then age=$(( $(date +%s) - $(stat -c %Y /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock 2>/dev/null || echo 0) )); if [ "$age" -ge 0 ] && [ "$age" -lt 180 ]; then printf LOCKED; else rm -f /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock; fi; fi'
+            $locked = ''
+            if ($prodRunning) {
+                $locked = Invoke-SandboxControlSh 'if [ -f /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock ]; then age=$(( $(date +%s) - $(stat -c %Y /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock 2>/dev/null || echo 0) )); if [ "$age" -ge 0 ] && [ "$age" -lt 180 ]; then printf LOCKED; else rm -f /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock; fi; fi'
+            }
             if ($locked -ne 'LOCKED') {
                 if (-not (Invoke-EnforceSandboxExpiry)) {
                     Write-BridgeStatusJson $null
@@ -488,7 +507,9 @@ function Invoke-BridgeTick {
             }
         }
     } finally {
-        Invoke-SandboxControlSh 'rm -f /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock' | Out-Null
+        if ($reqSource -eq 'prod' -and -not [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
+            Invoke-SandboxControlSh 'rm -f /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock' | Out-Null
+        }
         if ($reqSource -eq 'sandbox') {
             Invoke-SandboxControlSh 'rm -f /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock' -TargetSandbox | Out-Null
         }
@@ -498,11 +519,13 @@ function Invoke-BridgeTick {
 function Invoke-BridgeWatch {
     $lastStatusAt = [DateTime]::MinValue
     while ($true) {
-        $doStatus = (((Get-Date) - $lastStatusAt).TotalSeconds -ge 20)
-        try {
-            Invoke-BridgeTick -StatusOnly:$doStatus
-            if ($doStatus) { $lastStatusAt = Get-Date }
-        } catch {}
+        if (-not [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId)) -or (Test-SandboxRunning)) {
+            $doStatus = (((Get-Date) - $lastStatusAt).TotalSeconds -ge 20)
+            try {
+                Invoke-BridgeTick -StatusOnly:$doStatus
+                if ($doStatus) { $lastStatusAt = Get-Date }
+            } catch {}
+        }
         Start-Sleep -Seconds 3
     }
 }

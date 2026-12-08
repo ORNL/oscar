@@ -1408,9 +1408,34 @@ function Stop-ApplicationTierOrdered {
     Invoke-Compose @('stop', 'oscar')
 }
 
+function Stop-RemainingProjectContainers {
+    if ($env:OSCAR_STORAGE_TEST_MODE -eq '1' -and $env:OSCAR_STOP_PROJECT_SWEEP_TEST_ALLOW -ne '1') {
+        return
+    }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $global:LASTEXITCODE = 0
+        $rawIds = @(& docker ps --quiet --filter 'label=com.docker.compose.project=oscar' --filter 'status=running' 2>$null)
+        $psExit = $LASTEXITCODE
+        if ($psExit -eq 0) {
+            $remaining = @($rawIds | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' })
+            if ($remaining.Count -gt 0) {
+                & docker stop @remaining *> $null
+            }
+        }
+        $global:LASTEXITCODE = 0
+    } catch {
+        # Best-effort sweep after ordered Compose shutdown.
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
 function Stop-DeploymentOrdered {
     Stop-ApplicationTierOrdered
     Invoke-Compose @('stop', 'postgres')
+    Stop-RemainingProjectContainers
 }
 
 function Get-ComposeOutput([string[]]$Arguments) {
