@@ -355,6 +355,7 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar-regression', kind: 'pr', number: 104, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'issue', number: 231, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 241, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 242, targetColumn: 'Done' },
 
     // Open Backlog / Planned
     { repo: 'ORNL/oscar', kind: 'issue', number: 234, targetColumn: 'Todo' },
