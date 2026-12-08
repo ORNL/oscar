@@ -349,6 +349,7 @@ const BOARD_ITEMS = [
     // Incorporated (v4.3.7 — ConSys RFC 9110 Content-Type Gzip Unlock, Cellular WAN Speedups, Native Win PS5.1 Ed25519 Verifier, Linux Oneshot Backup Wait & Expanded WAN/Dark-Mode Regression)
     { repo: 'ORNL/osh-core', kind: 'pr', number: 20, targetColumn: 'Done' },
     { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 143, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 145, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 129, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 130, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-regression', kind: 'pr', number: 104, targetColumn: 'Done' },
