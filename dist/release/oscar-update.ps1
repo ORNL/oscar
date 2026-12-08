@@ -522,6 +522,457 @@ function Resolve-ReleaseSigningPubKey {
     return ''
 }
 
+function Initialize-OscarEd25519Verifier {
+    if ('OscarEd25519Verifier' -as [type]) { return }
+    Add-Type -ReferencedAssemblies 'System.Numerics', 'System.Core' -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Globalization;
+using System.IO;
+using System.Numerics;
+using System.Security.Cryptography;
+using System.Text;
+
+public static class OscarEd25519Verifier
+{
+    private static readonly BigInteger P = BigInteger.Parse(
+        "57896044618658097711785492504343953926634992332820282019728792003956564819949",
+        CultureInfo.InvariantCulture);
+    private static readonly BigInteger L = BigInteger.Parse(
+        "7237005577332262213973186563042994240857116359379907606001950938285454250989",
+        CultureInfo.InvariantCulture);
+    private static readonly BigInteger D = BigInteger.Parse(
+        "37095705934669439343138083508754565189542113879843219016388785533085940283555",
+        CultureInfo.InvariantCulture);
+    private static readonly BigInteger TwoD = BigInteger.Parse(
+        "16295367250680780974490674513165176452449235426866156013048779062215315747161",
+        CultureInfo.InvariantCulture);
+    private static readonly BigInteger SqrtM1 = BigInteger.Parse(
+        "19681161376707505956807079304988542015446066515923890162744021073123829784752",
+        CultureInfo.InvariantCulture);
+    private static readonly BigInteger PMinus5Div8 = (P - new BigInteger(5)) / new BigInteger(8);
+    private static readonly BigInteger BaseX = BigInteger.Parse(
+        "15112221349535400772501151409588531511454012693041857206046113283949847762202",
+        CultureInfo.InvariantCulture);
+    private static readonly BigInteger BaseY = BigInteger.Parse(
+        "46316835694926478169428394003475163141307993866256225615783033603165251855960",
+        CultureInfo.InvariantCulture);
+    private static readonly ExtPoint BasePoint = new ExtPoint(BaseX, BaseY, BigInteger.One, ModP(BaseX * BaseY));
+    private static readonly ExtPoint IdentityPoint = new ExtPoint(BigInteger.Zero, BigInteger.One, BigInteger.One, BigInteger.Zero);
+    private static readonly byte[] SpkiPrefix = new byte[] {
+        0x30, 0x2A, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x03, 0x21, 0x00
+    };
+
+    private struct ExtPoint
+    {
+        public readonly BigInteger X;
+        public readonly BigInteger Y;
+        public readonly BigInteger Z;
+        public readonly BigInteger T;
+
+        public ExtPoint(BigInteger x, BigInteger y, BigInteger z, BigInteger t)
+        {
+            X = x;
+            Y = y;
+            Z = z;
+            T = t;
+        }
+    }
+
+    private static BigInteger ModP(BigInteger v)
+    {
+        BigInteger r = v % P;
+        return r.Sign < 0 ? r + P : r;
+    }
+
+    private static BigInteger FromUnsignedLittleEndian(byte[] data, int offset, int count)
+    {
+        byte[] buf = new byte[count + 1];
+        Buffer.BlockCopy(data, offset, buf, 0, count);
+        buf[count] = 0;
+        return new BigInteger(buf);
+    }
+
+    private static bool TryDecodePoint(byte[] enc, out ExtPoint point)
+    {
+        point = IdentityPoint;
+        if (enc == null || enc.Length != 32)
+        {
+            return false;
+        }
+        int sign = (enc[31] >> 7) & 1;
+        byte[] yBytes = new byte[33];
+        Buffer.BlockCopy(enc, 0, yBytes, 0, 32);
+        yBytes[31] &= 0x7F;
+        yBytes[32] = 0;
+        BigInteger y = new BigInteger(yBytes);
+        if (y.Sign < 0 || y >= P)
+        {
+            return false;
+        }
+
+        BigInteger y2 = ModP(y * y);
+        BigInteger u = ModP(y2 - BigInteger.One);
+        BigInteger v = ModP(D * y2 + BigInteger.One);
+        if (v.IsZero)
+        {
+            return false;
+        }
+
+        BigInteger v3 = ModP(ModP(v * v) * v);
+        BigInteger v7 = ModP(ModP(v3 * v3) * v);
+        BigInteger uv7 = ModP(u * v7);
+        BigInteger x = ModP(ModP(u * v3) * BigInteger.ModPow(uv7, PMinus5Div8, P));
+
+        BigInteger x2 = ModP(x * x);
+        BigInteger vx2 = ModP(v * x2);
+        if (vx2 != u)
+        {
+            if (vx2 == ModP(-u))
+            {
+                x = ModP(x * SqrtM1);
+                x2 = ModP(x * x);
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        // Explicitly confirm twisted Edwards curve equation: -x^2 + y^2 == 1 + d*x^2*y^2 (mod p).
+        if (ModP(y2 - x2) != ModP(BigInteger.One + ModP(ModP(D * x2) * y2)))
+        {
+            return false;
+        }
+
+        // Strict RFC 8032 Section 5.1.3 canonical check: reject x == 0 with sign bit == 1.
+        if (x.IsZero && sign == 1)
+        {
+            return false;
+        }
+
+        int xParity = x.IsEven ? 0 : 1;
+        if (xParity != sign)
+        {
+            x = P - x;
+        }
+
+        point = new ExtPoint(x, y, BigInteger.One, ModP(x * y));
+        return true;
+    }
+
+    private static ExtPoint Add(ExtPoint p1, ExtPoint p2)
+    {
+        BigInteger a = ModP((p1.Y - p1.X) * (p2.Y - p2.X));
+        BigInteger b = ModP((p1.Y + p1.X) * (p2.Y + p2.X));
+        BigInteger c = ModP(ModP(p1.T * TwoD) * p2.T);
+        BigInteger d = ModP(ModP(p1.Z * 2) * p2.Z);
+        BigInteger e = ModP(b - a);
+        BigInteger f = ModP(d - c);
+        BigInteger g = ModP(d + c);
+        BigInteger h = ModP(b + a);
+        return new ExtPoint(ModP(e * f), ModP(g * h), ModP(f * g), ModP(e * h));
+    }
+
+    private static ExtPoint Double(ExtPoint p1)
+    {
+        BigInteger a = ModP(p1.X * p1.X);
+        BigInteger b = ModP(p1.Y * p1.Y);
+        BigInteger c = ModP(2 * ModP(p1.Z * p1.Z));
+        BigInteger h = ModP(a + b);
+        BigInteger xy = ModP(p1.X + p1.Y);
+        BigInteger e = ModP(h - ModP(xy * xy));
+        BigInteger g = ModP(a - b);
+        BigInteger f = ModP(c + g);
+        return new ExtPoint(ModP(e * f), ModP(g * h), ModP(f * g), ModP(e * h));
+    }
+
+    private static ExtPoint Mul8(ExtPoint p)
+    {
+        return Double(Double(Double(p)));
+    }
+
+    private static ExtPoint ScalarMul(ExtPoint point, BigInteger scalar)
+    {
+        ExtPoint result = IdentityPoint;
+        if (scalar.IsZero)
+        {
+            return result;
+        }
+        ExtPoint addend = point;
+        byte[] bytes = scalar.ToByteArray();
+        int top = bytes.Length - 1;
+        while (top > 0 && bytes[top] == 0)
+        {
+            top--;
+        }
+        for (int i = 0; i <= top; i++)
+        {
+            byte b = bytes[i];
+            for (int bit = 0; bit < 8; bit++)
+            {
+                if ((b & (1 << bit)) != 0)
+                {
+                    result = Add(result, addend);
+                }
+                if (i < top || (b >> (bit + 1)) != 0)
+                {
+                    addend = Double(addend);
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }
+        return result;
+    }
+
+    private static bool PointsEqual(ExtPoint p1, ExtPoint p2)
+    {
+        if (p1.Z.IsZero || p2.Z.IsZero)
+        {
+            return false;
+        }
+        return ModP(p1.X * p2.Z) == ModP(p2.X * p1.Z)
+            && ModP(p1.Y * p2.Z) == ModP(p2.Y * p1.Z);
+    }
+
+    public static bool TryParseSpkiPublicKeyPem(string pemBlock, out byte[] rawPublicKey)
+    {
+        rawPublicKey = null;
+        if (string.IsNullOrWhiteSpace(pemBlock))
+        {
+            return false;
+        }
+        const string beginHeader = "-----BEGIN PUBLIC KEY-----";
+        const string endFooter = "-----END PUBLIC KEY-----";
+        int start = pemBlock.IndexOf(beginHeader, StringComparison.Ordinal);
+        if (start < 0)
+        {
+            return false;
+        }
+        start += beginHeader.Length;
+        int end = pemBlock.IndexOf(endFooter, start, StringComparison.Ordinal);
+        if (end < 0)
+        {
+            return false;
+        }
+        StringBuilder sb = new StringBuilder(end - start);
+        for (int i = start; i < end; i++)
+        {
+            char ch = pemBlock[i];
+            if (!char.IsWhiteSpace(ch))
+            {
+                sb.Append(ch);
+            }
+        }
+        byte[] der;
+        try
+        {
+            der = Convert.FromBase64String(sb.ToString());
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+        if (der.Length != 44)
+        {
+            return false;
+        }
+        for (int i = 0; i < SpkiPrefix.Length; i++)
+        {
+            if (der[i] != SpkiPrefix[i])
+            {
+                return false;
+            }
+        }
+        rawPublicKey = new byte[32];
+        Buffer.BlockCopy(der, 12, rawPublicKey, 0, 32);
+        return true;
+    }
+
+    public static bool VerifyFileWithPem(string filePath, byte[] signature, string pemBlock)
+    {
+        byte[] rawPublicKey;
+        if (!TryParseSpkiPublicKeyPem(pemBlock, out rawPublicKey))
+        {
+            return false;
+        }
+        return VerifyFile(filePath, signature, rawPublicKey);
+    }
+
+    private static SHA512 CreateSha512()
+    {
+        try
+        {
+            return new SHA512Cng();
+        }
+        catch (PlatformNotSupportedException)
+        {
+            return SHA512.Create();
+        }
+    }
+
+    public static bool VerifyFile(string filePath, byte[] signature, byte[] publicKeyRaw)
+    {
+        if (string.IsNullOrEmpty(filePath) || signature == null || publicKeyRaw == null)
+        {
+            return false;
+        }
+        if (signature.Length != 64 || publicKeyRaw.Length != 32 || !File.Exists(filePath))
+        {
+            return false;
+        }
+
+        // Strict RFC 8032 Section 5.1.7 scalar bound: 0 <= S < L (rejects malleable signatures).
+        BigInteger s = FromUnsignedLittleEndian(signature, 32, 32);
+        if (s.Sign < 0 || s >= L)
+        {
+            return false;
+        }
+
+        byte[] rBytes = new byte[32];
+        Buffer.BlockCopy(signature, 0, rBytes, 0, 32);
+
+        ExtPoint aPoint;
+        if (!TryDecodePoint(publicKeyRaw, out aPoint))
+        {
+            return false;
+        }
+        ExtPoint rPoint;
+        if (!TryDecodePoint(rBytes, out rPoint))
+        {
+            return false;
+        }
+
+        byte[] digest;
+        using (SHA512 sha = CreateSha512())
+        {
+            sha.TransformBlock(rBytes, 0, 32, null, 0);
+            sha.TransformBlock(publicKeyRaw, 0, 32, null, 0);
+            byte[] buffer = new byte[1048576];
+            using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1048576, FileOptions.SequentialScan))
+            {
+                int read;
+                while ((read = fs.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    sha.TransformBlock(buffer, 0, read, null, 0);
+                }
+            }
+            sha.TransformFinalBlock(new byte[0], 0, 0);
+            digest = sha.Hash;
+        }
+
+        if (digest == null || digest.Length != 64)
+        {
+            return false;
+        }
+
+        BigInteger k = FromUnsignedLittleEndian(digest, 0, 64) % L;
+        ExtPoint lhs = Mul8(ScalarMul(BasePoint, s));
+        ExtPoint rhs = Add(Mul8(rPoint), Mul8(ScalarMul(aPoint, k)));
+        return PointsEqual(lhs, rhs);
+    }
+}
+'@
+}
+
+function Test-NativeEd25519FileSignature {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][byte[]]$SignatureBytes,
+        [Parameter(Mandatory = $true)][string[]]$PublicKeyPems
+    )
+    if ($null -eq $SignatureBytes -or $SignatureBytes.Length -ne 64) {
+        return $false
+    }
+    Initialize-OscarEd25519Verifier
+    foreach ($entry in $PublicKeyPems) {
+        if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+        $blocks = [regex]::Matches($entry, '-----BEGIN PUBLIC KEY-----\r?\n[\s\S]*?-----END PUBLIC KEY-----')
+        foreach ($m in $blocks) {
+            if ([OscarEd25519Verifier]::VerifyFileWithPem($FilePath, $SignatureBytes, $m.Value)) {
+                return $true
+            }
+        }
+    }
+    return $false
+}
+
+function Invoke-ContainerOpensslVerifyStdin {
+    param(
+        [Parameter(Mandatory = $true)][string]$OscarVersion,
+        [Parameter(Mandatory = $true)][string]$ZipPath,
+        [Parameter(Mandatory = $true)][string]$PublicKeyPemB64,
+        [Parameter(Mandatory = $true)][string]$SignatureB64
+    )
+    if ($OscarVersion -notmatch '^[0-9A-Za-z._-]+$' -or
+        $PublicKeyPemB64 -notmatch '^[A-Za-z0-9+/=]+$' -or
+        $SignatureB64 -notmatch '^[A-Za-z0-9+/=]+$') {
+        return @{ ExitCode = -1; Diag = 'Invalid container stdin verification parameters.' }
+    }
+    $shCmd = 'printf %s $OSCAR_PUB_B64 | base64 -d > /tmp/pub.pem && printf %s $OSCAR_SIG_B64 | base64 -d > /tmp/sig.bin && cat > /tmp/bundle.zip && exec openssl pkeyutl -verify -pubin -inkey /tmp/pub.pem -rawin -in /tmp/bundle.zip -sigfile /tmp/sig.bin'
+    $prevPub = $env:OSCAR_PUB_B64
+    $prevSig = $env:OSCAR_SIG_B64
+    try {
+        try {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = 'docker'
+            $psi.Arguments = "run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev --workdir / --user 10001:10001 -e OSCAR_PUB_B64 -e OSCAR_SIG_B64 --entrypoint sh `"oscar:$OscarVersion`" -eu -c `"$shCmd`""
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardInput = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.EnvironmentVariables['OSCAR_PUB_B64'] = $PublicKeyPemB64
+            $psi.EnvironmentVariables['OSCAR_SIG_B64'] = $SignatureB64
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo = $psi
+            try {
+                [void]$proc.Start()
+                $outTask = $proc.StandardOutput.ReadToEndAsync()
+                $errTask = $proc.StandardError.ReadToEndAsync()
+                $inFs = [IO.File]::Open($ZipPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+                try {
+                    try {
+                        $inFs.CopyTo($proc.StandardInput.BaseStream, 1048576)
+                        $proc.StandardInput.BaseStream.Flush()
+                    } catch [IO.IOException] {}
+                } finally {
+                    $inFs.Dispose()
+                    try { $proc.StandardInput.Close() } catch {}
+                }
+                $proc.WaitForExit()
+                [void]$outTask.Wait(10000)
+                [void]$errTask.Wait(10000)
+                $combined = ((@(
+                    if ($outTask.IsCompleted) { $outTask.Result }
+                    if ($errTask.IsCompleted) { $errTask.Result }
+                ) -join ' ') -replace '\s+', ' ').Trim()
+                if ($combined.Length -gt 240) { $combined = $combined.Substring(0, 240) }
+                return @{ ExitCode = $proc.ExitCode; Diag = $combined }
+            } finally {
+                $proc.Dispose()
+            }
+        } catch {
+            if ($ZipPath -match '["%!^&|<>]') {
+                return @{ ExitCode = -1; Diag = "Zero-9p stdin fallback skipped unsafe path characters ($($_.Exception.Message))" }
+            }
+            $env:OSCAR_PUB_B64 = $PublicKeyPemB64
+            $env:OSCAR_SIG_B64 = $SignatureB64
+            $cmdLine = "docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev --workdir / --user 10001:10001 -e OSCAR_PUB_B64 -e OSCAR_SIG_B64 --entrypoint sh `"oscar:$OscarVersion`" -eu -c `"$shCmd`" < `"$ZipPath`""
+            $out = & cmd.exe /c $cmdLine 2>&1
+            $rc = $LASTEXITCODE
+            $diag = (($out | ForEach-Object { [string]$_ }) -join ' ').Trim()
+            if ($diag.Length -gt 240) { $diag = $diag.Substring(0, 240) }
+            return @{ ExitCode = $rc; Diag = $diag }
+        }
+    } finally {
+        if ($null -eq $prevPub) { Remove-Item Env:OSCAR_PUB_B64 -ErrorAction SilentlyContinue } else { $env:OSCAR_PUB_B64 = $prevPub }
+        if ($null -eq $prevSig) { Remove-Item Env:OSCAR_SIG_B64 -ErrorAction SilentlyContinue } else { $env:OSCAR_SIG_B64 = $prevSig }
+    }
+}
+
 function Assert-ReleaseSignature {
     param(
         [Parameter(Mandatory = $true)][string]$ZipPath,
@@ -605,14 +1056,6 @@ function Assert-ReleaseSignature {
             throw "Invalid Ed25519 signature length ($($sigRaw.Length) bytes; expected 64)."
         }
     }
-    $verifyDir = Join-Path $WorkTmp 'sig-verify'
-    if (Test-Path -LiteralPath $verifyDir) {
-        Remove-Item -LiteralPath $verifyDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    New-Item -ItemType Directory -Path $verifyDir -Force | Out-Null
-    Protect-OscarSecretPath -Path $verifyDir -DockerUsersAccess 'RX'
-    $rawSigFile = Join-Path $verifyDir 'release.sig.bin'
-    [IO.File]::WriteAllBytes($rawSigFile, $sigRaw)
 
     # Extract 1..16 PEM PUBLIC KEY blocks to support zero-downtime key rotation.
     $pubText = [IO.File]::ReadAllText($pubKey)
@@ -624,17 +1067,31 @@ function Assert-ReleaseSignature {
         throw "Refused release signing key bundle with $($pemMatches.Count) keys (max 16): $pubKey."
     }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    $keyFiles = @()
+    $pemBlocks = New-Object 'System.Collections.Generic.List[string]'
     for ($idx = 0; $idx -lt $pemMatches.Count; $idx++) {
-        $keyLeaf = ('key-{0:D2}.pem' -f ($idx + 1))
-        $keyPath = Join-Path $verifyDir $keyLeaf
         $normalizedPem = (($pemMatches[$idx].Value -replace "`r`n", "`n").Trim()) + "`n"
-        [IO.File]::WriteAllText($keyPath, $normalizedPem, $utf8NoBom)
-        $keyFiles += $keyPath
+        $pemBlocks.Add($normalizedPem)
     }
 
-    $opensslCmd = Get-Command 'openssl' -ErrorAction SilentlyContinue
+    # Tier 1: Host OpenSSL (if installed on PATH).
+    $skipHostOpenssl = ($env:OSCAR_UPDATE_TEST_MODE -eq '1' -and $env:OSCAR_UPDATE_SKIP_HOST_OPENSSL -eq '1')
+    $opensslCmd = if ($skipHostOpenssl) { $null } else { Get-Command 'openssl' -ErrorAction SilentlyContinue }
     if ($opensslCmd) {
+        $verifyDir = Join-Path $WorkTmp 'sig-verify'
+        if (Test-Path -LiteralPath $verifyDir) {
+            Remove-Item -LiteralPath $verifyDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        New-Item -ItemType Directory -Path $verifyDir -Force | Out-Null
+        Protect-OscarSecretPath -Path $verifyDir -DockerUsersAccess 'None'
+        $rawSigFile = Join-Path $verifyDir 'release.sig.bin'
+        [IO.File]::WriteAllBytes($rawSigFile, $sigRaw)
+        $keyFiles = @()
+        for ($idx = 0; $idx -lt $pemBlocks.Count; $idx++) {
+            $keyLeaf = ('key-{0:D2}.pem' -f ($idx + 1))
+            $keyPath = Join-Path $verifyDir $keyLeaf
+            [IO.File]::WriteAllText($keyPath, $pemBlocks[$idx], $utf8NoBom)
+            $keyFiles += $keyPath
+        }
         $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
         try {
             foreach ($keyPath in $keyFiles) {
@@ -647,6 +1104,43 @@ function Assert-ReleaseSignature {
         } finally { $ErrorActionPreference = $prev }
     }
 
+    # Tier 2: Native PowerShell 5.1 / C# RFC 8032 Ed25519 verifier (zero Docker, zero WSL 2 9p,
+    # zero docker-users ACLs, constant 1 MiB streaming SHA-512 buffer).
+    $nativeCompiled = $false
+    $nativeCompileErr = ''
+    try {
+        Initialize-OscarEd25519Verifier
+        $nativeCompiled = $true
+    } catch {
+        $nativeCompileErr = $_.Exception.Message
+    }
+    if ($nativeCompiled) {
+        if (Test-NativeEd25519FileSignature -FilePath $ZipPath -SignatureBytes $sigRaw -PublicKeyPems ($pemBlocks.ToArray())) {
+            return
+        }
+        throw "Detached Ed25519 release signature verification failed for $ZipPath against all $($pemBlocks.Count) pinned key(s) in $pubKey (native RFC 8032 verifier)."
+    }
+
+    # Tier 3: Containerized OpenSSL fallback ONLY if native C# compilation fails
+    # (e.g., Constrained Language Mode). Retries via zero-9p stdin pipe if WSL 2 9p
+    # returns ENOMEM ("Cannot allocate memory").
+    Write-Warning "Native C# Ed25519 verifier unavailable ($nativeCompileErr); falling back to containerized OpenSSL."
+    $verifyDir = Join-Path $WorkTmp 'sig-verify'
+    if (Test-Path -LiteralPath $verifyDir) {
+        Remove-Item -LiteralPath $verifyDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    New-Item -ItemType Directory -Path $verifyDir -Force | Out-Null
+    Protect-OscarSecretPath -Path $verifyDir -DockerUsersAccess 'RX'
+    $rawSigFile = Join-Path $verifyDir 'release.sig.bin'
+    [IO.File]::WriteAllBytes($rawSigFile, $sigRaw)
+    $keyFiles = @()
+    for ($idx = 0; $idx -lt $pemBlocks.Count; $idx++) {
+        $keyLeaf = ('key-{0:D2}.pem' -f ($idx + 1))
+        $keyPath = Join-Path $verifyDir $keyLeaf
+        [IO.File]::WriteAllText($keyPath, $pemBlocks[$idx], $utf8NoBom)
+        $keyFiles += $keyPath
+    }
+
     $ver = Get-OscarVersion
     $zipDir = Split-Path -Parent $ZipPath
     $zipLeaf = Split-Path -Leaf $ZipPath
@@ -655,6 +1149,7 @@ function Assert-ReleaseSignature {
     $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     $lastExit = -1
     $lastDiag = ''
+    $hit9pEnomem = $false
     try {
         foreach ($keyPath in $keyFiles) {
             $keyLeaf = Split-Path -Leaf $keyPath
@@ -668,9 +1163,26 @@ function Assert-ReleaseSignature {
                 return
             }
             $diagText = (($verifyOut | ForEach-Object { [string]$_ }) -join ' ').Trim()
+            if ($diagText -match 'Cannot allocate memory') {
+                $hit9pEnomem = $true
+            }
             if ($diagText.Length -gt 240) { $diagText = $diagText.Substring(0, 240) }
             if (-not [string]::IsNullOrWhiteSpace($diagText)) {
                 $lastDiag = $diagText
+            }
+        }
+        if ($hit9pEnomem) {
+            $sigB64 = [Convert]::ToBase64String($sigRaw)
+            foreach ($pemBlock in $pemBlocks) {
+                $pubB64 = [Convert]::ToBase64String($utf8NoBom.GetBytes($pemBlock))
+                $pipeRes = Invoke-ContainerOpensslVerifyStdin -OscarVersion $ver -ZipPath $ZipPath -PublicKeyPemB64 $pubB64 -SignatureB64 $sigB64
+                $lastExit = $pipeRes.ExitCode
+                if ($lastExit -eq 0) {
+                    return
+                }
+                if (-not [string]::IsNullOrWhiteSpace($pipeRes.Diag)) {
+                    $lastDiag = $pipeRes.Diag
+                }
             }
         }
         $diagSuffix = if ($lastDiag) { " (openssl exit $lastExit`: $lastDiag)" } else { " (openssl exit $lastExit)" }
