@@ -1,6 +1,6 @@
-# OSCAR 4.3.6 Continual & Occasional USB NVMe Incremental Backup Guide
+# OSCAR 4.3.7 Continual & Occasional USB NVMe Incremental Backup Guide
 
-OSCAR 4.3.6 provides a zero-downtime, incremental **USB NVMe Backup & Field Offload** workflow (`usb-backup` / `continual-backup`) designed specifically for **multi-year (`1–10` year, `40–900+ GiB`) deployments**, external **USB 3.2 Gen 2 NVMe SSDs**, **seamless mode switching** between continual and occasional schedules, **laptop-based field data offloads**, and **fast bare-metal server migration** across Ubuntu Server 24.04/26.04 LTS and Windows 11. Bare-metal restore (`usb-backup restore`) extracts PostgreSQL directly into native versioned `/var/lib/postgresql/<major>/docker` inside `oscar_postgres_data` with strict `PG_VERSION` parity validation and timeline promotion verification.
+OSCAR 4.3.7 provides a zero-downtime, incremental **USB NVMe Backup & Field Offload** workflow (`usb-backup` / `continual-backup`) designed specifically for **multi-year (`1–10` year, `40–900+ GiB`) deployments**, external **USB 3.2 Gen 2 NVMe SSDs**, **seamless mode switching** between continual and occasional schedules, **laptop-based field data offloads**, and **fast bare-metal server migration** across Ubuntu Server 24.04/26.04 LTS and Windows 11. Bare-metal restore (`usb-backup restore`) extracts PostgreSQL directly into native versioned `/var/lib/postgresql/<major>/docker` inside `oscar_postgres_data` with strict `PG_VERSION` parity validation and timeline promotion verification.
 
 For the single-snapshot quiesced recovery workflow (`OSCAR_BACKUP_MODE=single` via `oscar backup`), see [Backup, Restore, and Recovery](BACKUP_RESTORE.md) and [Administrator Guide](../dist/release/DEPLOYMENT.md).
 
@@ -200,7 +200,7 @@ Plug the OSCAR USB NVMe SSD AND your second archive SSD into your field laptop:
 
 Whether a server fails after 5 years or you are upgrading hardware, you can restore either **directly from the site USB NVMe SSD** or **from the copy you made onto your second SSD**—even onto a **brand-new, uninitialized replacement machine** (Ubuntu ↔ Windows cross-OS migration is also supported because all packs use a platform-neutral POSIX `.tar` + `pg_basebackup` format):
 
-1. **Prepare the replacement host** (extract the matching OSCAR 4.3.6 release or air-gapped offline bundle and run `prepare-host` — **do not** run `oscar init`, because `usb-backup restore` restores the original deployment ID, users, Passkeys, TLS certificates, and secrets automatically!).
+1. **Prepare the replacement host** (extract the matching OSCAR 4.3.7 release or air-gapped offline bundle and run `prepare-host` — **do not** run `oscar init`, because `usb-backup restore` restores the original deployment ID, users, Passkeys, TLS certificates, and secrets automatically!).
 2. **Plug in the USB SSD** and provide the separately escrowed `backup-key.txt`:
 
 **Ubuntu Server 24.04 Replacement Machine:**
