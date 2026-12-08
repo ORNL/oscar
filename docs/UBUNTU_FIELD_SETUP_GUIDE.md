@@ -328,3 +328,30 @@ All declarative templates are packaged in [`ubuntu/`](../dist/release/ubuntu/REA
 | `sudo bash oscar.sh refresh-tls --tls-san <NEW_IP>` | Re-issues `tls/server.crt` + reloads `gateway` in 3 seconds if the site changes your server IP after arrival. |
 | `sudo bash oscar.sh rollback-network` | Immediately restores your pre-cutover DHCP `/etc/netplan` backup if a static IP had a typo. |
 | `sudo bash oscar.sh support-bundle` | Exports a redacted `.zip` diagnostic bundle from the terminal even if the browser UI is unreachable. |
+
+---
+
+## 8. Routine Host OS Patching & Major Ubuntu LTS Upgrades
+
+OSCAR's in-app System Update upgrades OSCAR containers, but site administrators still apply Ubuntu kernel, security, and Docker Engine patches on a planned maintenance schedule:
+
+1. **Monthly / scheduled Ubuntu security patching:**
+   ```bash
+   # 1. Confirm or refresh the attached USB NVMe backup (optional but recommended)
+   sudo bash oscar.sh usb-backup sync
+
+   # 2. Stop OSCAR cleanly before kernel or Docker restarts
+   sudo bash oscar.sh stop
+
+   # 3. Apply Ubuntu security patches (connected sites; air-gapped sites use local apt mirror / offline .deb media)
+   sudo apt-get update && sudo apt-get upgrade -y
+   sudo reboot
+   ```
+   After reboot, verify that Docker and OSCAR came back healthy:
+   ```bash
+   sudo bash oscar.sh status
+   sudo bash oscar.sh host-check
+   ```
+   Keep unattended automatic reboots disabled on 24/7 operational portals so kernel updates never interrupt live vehicle screening unexpectedly.
+2. **TPM2 / LUKS2 firmware update reminder:** If the host uses LUKS2 full-disk encryption with TPM2 auto-unlock, keep the printed recovery passphrase on hand before applying BIOS/UEFI firmware, Secure Boot DBX, or bootloader updates. If PCR 0/7 changes, enter the recovery passphrase once at boot and re-enroll TPM2.
+3. **Major Ubuntu LTS upgrades (`24.04 LTS -> 26.04 LTS`):** Avoid in-place `do-release-upgrade` on operational portals. Instead, run `sudo bash oscar.sh usb-backup sync && sudo bash oscar.sh usb-backup verify`, perform a clean Ubuntu 26.04 LTS installation using the OSCAR Autoinstall USB, and restore full state and archives with `sudo bash oscar.sh usb-backup restore --from <USB_MOUNT> --backup-key <KEY_FILE> --confirm RESTORE` (see [`CONTINUAL_AND_USB_BACKUP_GUIDE.md`](CONTINUAL_AND_USB_BACKUP_GUIDE.md) and [`../dist/release/DEPLOYMENT.md`](../dist/release/DEPLOYMENT.md#host-operating-system-patching--major-os-upgrades)).

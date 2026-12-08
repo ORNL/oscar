@@ -1066,7 +1066,30 @@ perform_upgrade() {
     if [[ $backup_first == true ]]; then
         if is_usb_backup_attached && [[ -f "$script_dir/oscar-usb-backup.sh" ]]; then
             write_bridge_status "RUNNING" "BACKING_UP" 22 "$target_ver" "$req_id" "$action_name" "Running zero-downtime incremental pre-upgrade sync to attached USB NVMe backup drive..." "$log_file"
-            if ! bash "$script_dir/oscar-usb-backup.sh" sync >>"$log_file" 2>&1; then
+            local paused_continual_timer=0
+            if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+                if systemctl --no-ask-password is-active --quiet oscar-continual-backup.timer 2>/dev/null; then
+                    systemctl --no-ask-password stop oscar-continual-backup.timer >>"$log_file" 2>&1 || true
+                    paused_continual_timer=1
+                fi
+                # If a scheduled continual USB sync is already mid-flight, wait cleanly for it
+                # to release the deployment storage lock instead of failing immediately on collision.
+                local wait_ticks=0
+                while systemctl --no-ask-password is-active --quiet oscar-continual-backup.service 2>/dev/null && ((wait_ticks < 150)); do
+                    if ((wait_ticks == 0)); then
+                        printf 'Waiting for in-flight oscar-continual-backup.service to finish before pre-upgrade sync...\n' >>"$log_file"
+                    fi
+                    sleep 2
+                    ((wait_ticks += 1))
+                done
+            fi
+            local usb_sync_rc=0
+            OSCAR_USB_LOCK_WAIT_SECONDS="${OSCAR_USB_LOCK_WAIT_SECONDS:-300}" \
+                bash "$script_dir/oscar-usb-backup.sh" sync >>"$log_file" 2>&1 || usb_sync_rc=$?
+            if ((paused_continual_timer == 1)); then
+                systemctl --no-ask-password start oscar-continual-backup.timer >>"$log_file" 2>&1 || true
+            fi
+            if ((usb_sync_rc != 0)); then
                 write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Pre-upgrade USB NVMe backup sync failed; aborting upgrade." "$log_file"
                 rm -rf -- "$work_tmp"
                 fail 'Pre-upgrade USB backup sync failed; deployment was left untouched.'
