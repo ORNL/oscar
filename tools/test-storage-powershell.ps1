@@ -3889,7 +3889,7 @@ public static class Program {
                     '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
                     '-File', (Join-Path $qRel $ac.Name)) + $ac.Args) -Wait -PassThru -WindowStyle Hidden
                 Assert-True ($proc.ExitCode -eq 0) "$($ac.Name) ($($ac.Args -join ' ')) exited $($proc.ExitCode) while oscar was stopped."
-                $lines = if (Test-Path -LiteralPath $qLog) { @([IO.File]::ReadAllLines($qLog)) } else { @() }
+                $lines = @(if (Test-Path -LiteralPath $qLog) { [IO.File]::ReadAllLines($qLog) })
                 Assert-True ($lines.Count -ge 1 -and (@($lines | Where-Object { $_ -match '^ps --quiet --filter label=com\.docker\.compose\.project=oscar --filter label=com\.docker\.compose\.service=oscar --filter status=running$' }).Count -ge 1)) `
                     "$($ac.Name) did not probe running oscar container via exact docker ps label/status filters: $($lines -join '; ')"
                 Assert-True (@($lines | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
@@ -3909,7 +3909,7 @@ public static class Program {
                 '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
                 '-File', (Join-Path $qRel 'oscar-sandbox.ps1'), 'poll-bridge') -Wait -PassThru -WindowStyle Hidden
             Assert-True ($sbActiveProc.ExitCode -eq 0) "oscar-sandbox.ps1 poll-bridge exited $($sbActiveProc.ExitCode) with sandbox active and prod oscar stopped."
-            $sbActiveLines = if (Test-Path -LiteralPath $qLog) { @([IO.File]::ReadAllLines($qLog)) } else { @() }
+            $sbActiveLines = @(if (Test-Path -LiteralPath $qLog) { [IO.File]::ReadAllLines($qLog) })
             Assert-True (@($sbActiveLines | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
                 "oscar-sandbox.ps1 spawned docker run while prod oscar was stopped and sandbox was active: $($sbActiveLines -join '; ')"
             Assert-True (@($sbActiveLines | Where-Object { $_ -match '^exec .*sb-oscar-1' }).Count -ge 1) `
@@ -3922,7 +3922,7 @@ public static class Program {
                 '-File', (Join-Path $qRel 'oscar-sandbox.ps1'), 'poll-bridge') -Wait -PassThru -WindowStyle Hidden
             Assert-True ($sbExpProc.ExitCode -eq 0) "oscar-sandbox.ps1 expired poll-bridge exited $($sbExpProc.ExitCode)."
             Assert-True (-not (Test-Path -LiteralPath $sbMetaFile)) 'oscar-sandbox.ps1 did not enforce TTL expiry when production oscar was stopped.'
-            $sbExpLines = if (Test-Path -LiteralPath $qLog) { @([IO.File]::ReadAllLines($qLog)) } else { @() }
+            $sbExpLines = @(if (Test-Path -LiteralPath $qLog) { [IO.File]::ReadAllLines($qLog) })
             Assert-True (@($sbExpLines | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
                 "oscar-sandbox.ps1 spawned docker run while enforcing sandbox expiry with prod oscar stopped: $($sbExpLines -join '; ')"
 
@@ -3936,7 +3936,7 @@ public static class Program {
                 '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
                 '-File', (Join-Path $qRel 'oscar-remote-access.ps1'), 'stop-if-enabled') -Wait -PassThru -WindowStyle Hidden
             Assert-True ($raStopProc.ExitCode -eq 0) "oscar-remote-access.ps1 stop-if-enabled exited $($raStopProc.ExitCode)."
-            $raLines = if (Test-Path -LiteralPath $qLog) { @([IO.File]::ReadAllLines($qLog)) } else { @() }
+            $raLines = @(if (Test-Path -LiteralPath $qLog) { [IO.File]::ReadAllLines($qLog) })
             Assert-True (@($raLines | Where-Object { $_ -ceq 'stop cid-tunnel-no-env' }).Count -eq 1) `
                 "oscar-remote-access.ps1 stop-if-enabled did not stop running tunnel container when tunnel.env was absent: $($raLines -join '; ')"
 
@@ -3955,7 +3955,7 @@ public static class Program {
                 [string]::Join(';', $captured)
             }
             Assert-True ($sweepOrder -ceq 'stop gateway;stop oscar;stop postgres') "Stop-DeploymentOrdered altered compose stop order: $sweepOrder"
-            $sweepLines = if (Test-Path -LiteralPath $qLog) { @([IO.File]::ReadAllLines($qLog)) } else { @() }
+            $sweepLines = @(if (Test-Path -LiteralPath $qLog) { [IO.File]::ReadAllLines($qLog) })
             Assert-True (@($sweepLines | Where-Object { $_ -ceq 'stop cid-tunnel-ordered' }).Count -eq 1) `
                 "Stop-DeploymentOrdered did not stop tunnel container via remote-access stop-if-enabled: $($sweepLines -join '; ')"
             Assert-True (@($sweepLines | Where-Object { $_ -ceq 'stop cid-leftover-a cid-leftover-b' }).Count -eq 1) `

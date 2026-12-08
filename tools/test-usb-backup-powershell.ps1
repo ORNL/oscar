@@ -465,7 +465,7 @@ public static class Program {
         & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
             -File (Join-Path $mock234Rel 'oscar-usb-backup.ps1') agent-tick -StatusOnly | Out-Null
         Assert-True ($LASTEXITCODE -eq 0) "oscar-usb-backup.ps1 agent-tick -StatusOnly exited $LASTEXITCODE when oscar was stopped."
-        $tickLogLines = if (Test-Path -LiteralPath $mock234Log) { @([IO.File]::ReadAllLines($mock234Log)) } else { @() }
+        $tickLogLines = @(if (Test-Path -LiteralPath $mock234Log) { [IO.File]::ReadAllLines($mock234Log) })
         Assert-True ($tickLogLines.Count -ge 1 -and (@($tickLogLines | Where-Object { $_ -match '^ps .*label=com\.docker\.compose\.service=oscar.*status=running' }).Count -ge 1)) `
             "oscar-usb-backup.ps1 agent-tick did not probe running oscar container: $($tickLogLines -join '; ')"
         Assert-True (@($tickLogLines | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
@@ -479,9 +479,9 @@ public static class Program {
         Assert-True ($schedOut.Contains('PostgreSQL container is stopped; skipping scheduled USB backup until OSCAR is started.')) `
             "Scheduled sync skip message missing: $schedOut"
         $schedSnapDir = Join-Path $mock234Usb 'OSCAR-Backup\snapshots'
-        $partialDirs = if (Test-Path -LiteralPath $schedSnapDir) { @(Get-ChildItem -LiteralPath $schedSnapDir -Directory -Filter '*.partial') } else { @() }
+        $partialDirs = @(if (Test-Path -LiteralPath $schedSnapDir) { Get-ChildItem -LiteralPath $schedSnapDir -Directory -Filter '*.partial' })
         Assert-True ($partialDirs.Count -eq 0) 'Scheduled sync created a partial snapshot directory when postgres was stopped.'
-        $schedLogLines = if (Test-Path -LiteralPath $mock234Log) { @([IO.File]::ReadAllLines($mock234Log)) } else { @() }
+        $schedLogLines = @(if (Test-Path -LiteralPath $mock234Log) { [IO.File]::ReadAllLines($mock234Log) })
         Assert-True (@($schedLogLines | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
             "Scheduled sync spawned docker run when postgres was stopped: $($schedLogLines -join '; ')"
 
@@ -494,9 +494,9 @@ public static class Program {
         $manualErrText = if (Test-Path -LiteralPath $manualErrFile) { [IO.File]::ReadAllText($manualErrFile) } else { '' }
         Assert-True ($manualProc.ExitCode -ne 0 -and $manualErrText.Contains('PostgreSQL container must be running to capture an online backup.')) `
             "Manual oscar-usb-backup.ps1 sync did not fail closed on stopped postgres (rc=$($manualProc.ExitCode), err=$manualErrText)."
-        $manualPartials = if (Test-Path -LiteralPath $schedSnapDir) { @(Get-ChildItem -LiteralPath $schedSnapDir -Directory -Filter '*.partial') } else { @() }
+        $manualPartials = @(if (Test-Path -LiteralPath $schedSnapDir) { Get-ChildItem -LiteralPath $schedSnapDir -Directory -Filter '*.partial' })
         Assert-True ($manualPartials.Count -eq 0) 'Manual sync left behind a partial snapshot directory when postgres was stopped.'
-        $manualLogLines = if (Test-Path -LiteralPath $mock234Log) { @([IO.File]::ReadAllLines($mock234Log)) } else { @() }
+        $manualLogLines = @(if (Test-Path -LiteralPath $mock234Log) { [IO.File]::ReadAllLines($mock234Log) })
         Assert-True (@($manualLogLines | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
             "Manual sync spawned docker run when postgres was stopped: $($manualLogLines -join '; ')"
     } finally {
