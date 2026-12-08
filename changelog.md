@@ -1,6 +1,27 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.3.7 (Ramen) — 2026-12-08
+
+**OSCAR 4.3.7 (Ramen)** closes every production finding uncovered during live multi-host `4.3.6` rollouts and real 5G / weak-LTE WAN testing: resolves OpenSensorHub ConSys `Content-Type: auto` responses to valid RFC 9110 MIME types so Nginx gzip-compresses 100+ `/schema` fetches, adds RFC 8216 `application/vnd.apple.mpegurl` MIME enforcement and resolution-aware initial `BANDWIDTH` floors for high-resolution physical cameras, accelerates cellular `/lane-view` loads via active-lane stream prioritization + short-TTL `sessionStorage` SWR discovery caching + idle `hls.js` chunk prefetch + mid-startup ABR switch playback resume, adds a native Windows PowerShell 5.1 / C# RFC 8032 Ed25519 release verifier (eliminating WSL 2 `9p` `ENOMEM` on 558 MiB archives), fixes Linux `Type=oneshot` backup waiting, and expands automated regression coverage for dark-mode WCAG contrast, HTTP MIME/gzip hygiene, and mid-startup ABR continuity — with zero database migrations and full in-place upgrade compatibility from `4.0.0`–`4.3.6`.
+
+### Fixed & Improved
+
+- **RFC 9110 ConSys `Content-Type` Negotiation & Gateway Gzip Unlock (`ORNL/osh-core#20`):**
+  - Resolved `ResourceFormat.AUTO` to concrete RFC 9110 MIME types (`application/json` for `ResourceBindingJson`, `text/html` for `ResourceBindingHtml`, `application/xml` for `ResourceBindingXml`) across `BaseResourceHandler`, `AbstractFeatureHistoryHandler`, `ConformanceHandler`, `ObsHandler`, `ObsStatsHandler`, `RequestContext`, `BaseHandler` paging links, and `RestApiServlet` errors so single-resource ConSys GET endpoints (including `/datastreams/{id}/schema`) never emit literal `Content-Type: auto` and are gzip-compressed by the Nginx gateway.
+- **RFC 8216 `.m3u8` MIME Consistency & Resolution-Aware HLS `BANDWIDTH` Floors (`ORNL/osh-oakridge-modules#143`):**
+  - Enforced `Content-Type: application/vnd.apple.mpegurl` across `master.m3u8`, `live.m3u8`, and `low.m3u8` in both `HlsStreamHandler` and `FileSystemBucketStore` (never `application/octet-stream`).
+  - Added pixel-area-tiered minimum High `BANDWIDTH` floors (`>= 720p -> 1.2 Mbps`, `>= 1080p -> 2.0 Mbps`, `>= 1440p/5 MP -> 3.0 Mbps`) and strict `High > Low` ordering in `HLSControl.formatMasterPlaylist()` so slow-GOP 5 MP physical cameras never under-report initial bitrate on cold start.
+- **Cellular WAN Startup Speed & Mid-Startup HLS ABR Resume (`ORNL/oscar-viewer#129`):**
+  - Re-triggered `startPlayback()` on `hls.js` `LEVEL_SWITCHED` and `<video>` `canplay` before first frame when `!hasPlayed && !awaitingUserPlayback && video.paused`, preventing cold-start pauses across High -> Low ABR transitions.
+  - Prioritized the selected `/lane-view` lane immediately while deferring non-selected background lane realtime/schema subscriptions (`2,000 ms` + `requestIdleCallback`) and scoping `EventTable` `lanelog` subscriptions strictly to `currentLane`.
+  - Added a fail-open, short-TTL (`5 min`) `sessionStorage` stale-while-revalidate discovery metadata cache (keyed by origin, node endpoint, view, auth fingerprint, and `appVersion`, bounded size, silent `3 s` background refresh, explicit invalidation on node edits, manual refresh, `401`/`403`, and logout) and idle `hls.js` chunk prefetch from Dashboard and Map.
+- **Linux `Type=oneshot` Backup Wait & Native Windows PowerShell 5.1 Ed25519 Verifier (`ORNL/oscar#241`, closes `#231`):**
+  - Updated `dist/release/oscar-update.sh` to poll `systemctl show -p ActiveState --value oscar-continual-backup.service` (`active|activating|deactivating`) rather than `systemctl is-active --quiet` (which returns exit code `3` while `Type=oneshot` is `activating`).
+  - Added a self-contained, zero-dependency, FIPS-140 `SHA512Cng` streaming C# RFC 8032 Ed25519 verifier in `dist/release/oscar-update.ps1` ahead of any Docker fallback (verifying 557 MiB release zips natively in ~3.4 s with zero Docker/WSL 2 `9p` `ENOMEM`), plus a zero-9p stdin-piped tertiary fallback and full RFC 8032 §7.1 tests in Windows PowerShell 5.1 CI.
+- **Expanded WAN, Dark-Mode WCAG Contrast, HTTP Hygiene & ABR Regression Coverage (`ORNL/oscar-regression#104`):**
+  - Extended `operator-journey-wan` with `dark-mode-contrast` (desktop + mobile `412×915` WCAG AA contrast and horizontal overflow sweep), `wan-http-hygiene` (RFC 9110 MIME, `.m3u8` MIME, gateway gzip on `/schema` and `/trends`, `<= 1` `/trends` fetch, and clean session reload), and `mid-startup-abr-stepdown` (10 Mbps -> 1.2 Mbps / 180 ms mid-startup continuity).
+
 ## 4.3.6 (Ramen) — 2026-12-08
 
 **OSCAR 4.3.6 (Ramen)** resolves live-upgrade and WAN/cellular issues discovered during multi-host `4.3.5` validation across Ubuntu 24.04, Windows 11 + WSL 2, and Multi-Tenant OSCAR Academy: auto-syncs `OSCAR_VERSION` inside `academy.env`, hardens Linux and Windows System Updates (`oscar-continual-backup` pause/restore, piped-stdin isolation, Docker Desktop bind-mount staging under the OSCAR deployment root, and sanitized Ed25519 verification diagnostics), compresses ConSys `application/swe+json` schemas and `.m3u8` playlists in the Nginx gateway, eliminates a redundant `362 KB` `/lane-view` trends fetch, and restores WCAG AAA dark-mode contrast on Leaflet map popup buttons — with zero database migrations and full in-place upgrade compatibility from `4.0.0`–`4.3.5`.
