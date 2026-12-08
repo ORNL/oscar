@@ -308,4 +308,4 @@ Run this checklist on your first week to verify you hold every capability needed
 - [ ] Confirmed read access to the ORNL shared secret vault backup of `OSCAR_RELEASE_SIGNING_PRIVATE_KEY` (without copying it onto a laptop).
 - [ ] Triggered a manual `smoke` run on `.github/workflows/staging-50-lane-certification.yml` and inspected the downloaded redacted report bundle.
 - [ ] Executed `node tools/validate-release-metadata.js`, `node tools/validate-architecture-invariants.js`, and `./tools/test-academy.sh` locally with zero failures.
-- [ ] Read [`STORAGE_INTERNALS.md`](STORAGE_INTERNALS.md) and [`../AGENTS.md`](../AGENTS.md) so the 10-year `PARQUET_PRIMARY`, 2-session DuckDB, zero-`docker.sock`, and 4-locale invariants are second nature.
+- [ ] Read [`STORAGE_INTERNALS.md`](STORAGE_INTERNALS.md), [`LIVE_VIDEO.md`](LIVE_VIDEO.md), and [`../AGENTS.md`](../AGENTS.md) so the 10-year `PARQUET_PRIMARY`, 2-session DuckDB, instant GOP-seeded HLS / zero-transcode ABR, zero-`docker.sock`, and 11-language invariants are second nature.

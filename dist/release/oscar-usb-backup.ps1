@@ -1497,15 +1497,36 @@ function Invoke-Sync([string[]]$Tokens) {
                             $sha = ''
                             if (-not [string]::IsNullOrWhiteSpace($curPackPath) `
                                 -and (Test-Path -LiteralPath $curPackPath -PathType Leaf) `
-                                -and (Test-Path -LiteralPath "$curPackPath.sha256" -PathType Leaf) `
-                                -and (Test-Path -LiteralPath "$curPackPath.tree" -PathType Leaf)) {
-                                $existingTree = ([System.IO.File]::ReadAllText("$curPackPath.tree")).Trim()
-                                if ($existingTree -ceq $treeSig) {
-                                    $existingSha = ([System.IO.File]::ReadAllText("$curPackPath.sha256").Split(' ')[0]).Trim()
-                                    if ($existingSha -match '^[0-9a-f]{64}$') {
-                                        $packName = $curPackName
-                                        $sha = $existingSha
-                                        $reuseCur = $true
+                                -and (Test-Path -LiteralPath "$curPackPath.sha256" -PathType Leaf)) {
+                                $existingSha = ([System.IO.File]::ReadAllText("$curPackPath.sha256").Split(' ')[0]).Trim()
+                                if ($existingSha -match '^[0-9a-f]{64}$') {
+                                    if (Test-Path -LiteralPath "$curPackPath.tree" -PathType Leaf) {
+                                        $existingTree = ([System.IO.File]::ReadAllText("$curPackPath.tree")).Trim()
+                                        if ($existingTree -ceq $treeSig) {
+                                            $packName = $curPackName
+                                            $sha = $existingSha
+                                            $reuseCur = $true
+                                        }
+                                    } else {
+                                        # Legacy committed packs created before .tree sidecars were introduced:
+                                        # if no file under the historical date directory is newer than the committed
+                                        # pack, backfill the .tree sidecar lazily instead of re-tarring multi-year history.
+                                        $packUtc = (Get-Item -LiteralPath $curPackPath).LastWriteTimeUtc
+                                        $legacyDirty = ($dir.LastWriteTimeUtc -gt $packUtc)
+                                        if (-not $legacyDirty) {
+                                            foreach ($legacyFile in @(Get-ChildItem -LiteralPath $dir.FullName -Recurse -File -ErrorAction SilentlyContinue)) {
+                                                if ($legacyFile.LastWriteTimeUtc -gt $packUtc) {
+                                                    $legacyDirty = $true
+                                                    break
+                                                }
+                                            }
+                                        }
+                                        if (-not $legacyDirty) {
+                                            [System.IO.File]::WriteAllText("$curPackPath.tree", "$treeSig`n", $Utf8NoBom)
+                                            $packName = $curPackName
+                                            $sha = $existingSha
+                                            $reuseCur = $true
+                                        }
                                     }
                                 }
                             }
@@ -2940,6 +2961,13 @@ function Invoke-InstallAgent {
         $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
         Register-ScheduledTask -TaskName $agentTaskName -Action $action -Trigger @($triggerBoot, $triggerKeepAlive) -Settings $settings -Principal $principal -Force | Out-Null
         Start-ScheduledTask -TaskName $agentTaskName -ErrorAction SilentlyContinue
+        # Also repoint an existing continual-backup scheduled task to the active release directory
+        # so upgrades do not leave OSCAR-ContinualBackup invoking a retired release path.
+        $existingContinual = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        if ($existingContinual) {
+            $continualAction = New-ScheduledTaskAction -Execute $psExe -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$selfScript`" continual-run" -WorkingDirectory $ScriptRoot
+            Set-ScheduledTask -TaskName $TaskName -Action $continualAction | Out-Null
+        }
     }
     Invoke-AgentTick -StatusOnly
     Write-Host 'Installed OSCAR Windows USB backup host control agent.' -ForegroundColor Green

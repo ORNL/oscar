@@ -720,6 +720,9 @@ do_start() {
 
     if ! $skip_build; then
         ensure_proxy_image false
+        if [[ -f "$academy_dir/tunnel.env" && $(env_value ACADEMY_TUNNEL_ENABLED 'false' "$academy_dir/tunnel.env") == "true" ]]; then
+            ensure_tunnel_image false
+        fi
     fi
 
     stage_proxy_runtime_secrets

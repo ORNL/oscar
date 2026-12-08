@@ -674,6 +674,25 @@ The OSCAR container keeps `/var/lib/oscar/config.json` readable and writable onl
 
 On Windows, OSCAR grants the local `docker-users` group read-only access to the protected `secrets` and `tls` directories so Docker Desktop can mount them. This is required when setup is elevated with a different administrator account than the signed-in account running Docker Desktop. The group receives temporary write access only while `init` generates or imports the certificate.
 
+### Host operating system patching & major OS upgrades
+
+In-app OSCAR System Updates upgrade the OSCAR application, PostgreSQL/PostGIS container, gateway, and tunnel images, but **do not patch the underlying host operating system, kernel, or Docker Engine**. Maintain the host OS on a scheduled maintenance cadence:
+
+1. **Routine security patches (Ubuntu 24.04 / 26.04 LTS & Windows 11 + WSL 2):**
+   - **Pre-patch backup check:** Verify the latest backup snapshot is current (`sudo bash oscar.sh usb-backup sync` / `.\oscar.bat usb-backup sync` when an external USB NVMe backup drive is attached, or `oscar backup` under `single` mode).
+   - **Clean ordered stop before reboot:** Stop OSCAR before kernel, Docker, or WSL 2 updates (`sudo bash oscar.sh stop` on Ubuntu; `.\oscar.bat stop` on Windows) so PostgreSQL completes a clean checkpoint and active occupancy recordings finalize cleanly.
+   - **Apply OS updates & reboot:**
+     - *Ubuntu Server 24.04 / 26.04 LTS (connected):* Run `sudo apt-get update && sudo apt-get upgrade -y`, then `sudo reboot` whenever `/var/run/reboot-required` is present or Docker Engine was updated. Keep automatic unattended reboots disabled on 24/7 RPM portals so kernel reboots happen only during planned maintenance windows.
+     - *Ubuntu air-gapped / Mode 1:* Apply signed `.deb` security bundles staged from an approved internal `apt` mirror or offline patch media during the scheduled window, then reboot.
+     - *Windows 11 + WSL 2 / Docker Desktop:* Apply Windows Cumulative Updates, `wsl --update`, and Docker Desktop updates, reboot, confirm Docker Desktop reaches **Running**, and confirm OSCAR containers start automatically (or run `.\oscar.bat start`).
+   - **Post-reboot verification:** Run `sudo bash oscar.sh status` (or `.\oscar.bat status`) and `sudo bash oscar.sh host-check` (or open **Health -> Infrastructure**) to confirm all containers report `healthy` and background backup/UPS/update agents remain active.
+2. **LUKS2 + TPM2 full-disk encryption notice (Ubuntu bare metal):** Keep the site's printed LUKS2 recovery passphrase available before applying UEFI/BIOS firmware, Secure Boot DBX, or shim/GRUB updates. Changes to TPM2 PCR 0 or PCR 7 measurements can prompt once for the recovery passphrase on the next reboot until TPM2 auto-unlock is re-enrolled.
+3. **Major OS version upgrades (for example, Ubuntu 24.04 LTS -> 26.04 LTS):**
+   - Do **not** run an in-place `do-release-upgrade` on a production portal. Instead:
+     1. Run a final verified USB NVMe backup (`sudo bash oscar.sh usb-backup sync && sudo bash oscar.sh usb-backup verify`) and confirm the offline backup key is stored safely.
+     2. Re-image the server cleanly using the OSCAR Bare-Metal Autoinstall USB targeting the new Ubuntu LTS release (see [`../../docs/UBUNTU_FIELD_SETUP_GUIDE.md`](../../docs/UBUNTU_FIELD_SETUP_GUIDE.md)).
+     3. Restore full state and 10-year archives in one command (`sudo bash oscar.sh usb-backup restore --from <USB_MOUNT> --backup-key <KEY_FILE> --confirm RESTORE`).
+
 ## Storage administration
 
 OSCAR 4.3.4 runs exclusively in `PARQUET_PRIMARY` mode (`StorageMode.HOT_RETENTION` is retired fail-closed) across **25** persisted streams (`dailyFile` is live-only via `archive.liveOnlyOutputNames` + `DailyFileJournalService`), with opt-in `single`-snapshot backups (`OSCAR_BACKUP_MODE=disabled` by default) and zero-downtime continual/occasional USB NVMe backups. Full runbooks and invariants live in the dedicated storage guides (packaged under `documentation/`):
