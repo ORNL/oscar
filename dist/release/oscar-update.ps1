@@ -211,17 +211,26 @@ function Get-AvailableDiskGib {
     }
 }
 
+function Get-RunningOscarContainerId {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $global:LASTEXITCODE = 0
+        $lines = @(& docker ps --quiet --filter 'label=com.docker.compose.project=oscar' --filter 'label=com.docker.compose.service=oscar' --filter 'status=running' 2>$null)
+        if ($LASTEXITCODE -ne 0) { return '' }
+        $first = $lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1
+        if ($null -eq $first) { return '' }
+        return [string]$first
+    } catch {
+        return ''
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 function Invoke-UpdateControlSh {
     param([string]$ShCmd, [string]$StdinText = '')
-    $envFile = Join-Path $ScriptRoot '.env'
-    $composeFile = Join-Path $ScriptRoot 'compose.yaml'
-    $oscarCid = ''
-    if (Test-Path -LiteralPath $envFile) {
-        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        try {
-            $oscarCid = ([string](& docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile ps --quiet oscar 2>$null)).Trim()
-        } catch {} finally { $ErrorActionPreference = $prev }
-    }
+    $oscarCid = Get-RunningOscarContainerId
     $tmpIn = $null
     try {
         if (-not [string]::IsNullOrEmpty($StdinText)) {
@@ -1670,6 +1679,9 @@ function Disable-UiBridge {
 
 function Invoke-PollBridge {
     Assert-Administrator
+    if ([string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
+        return
+    }
     $raw = Invoke-UpdateControlSh 'if [ -f /var/lib/oscar/.moduledata/update-control/request.json ]; then mv -f /var/lib/oscar/.moduledata/update-control/request.json /var/lib/oscar/.moduledata/update-control/request.processing && cat /var/lib/oscar/.moduledata/update-control/request.processing && rm -f /var/lib/oscar/.moduledata/update-control/request.processing; fi'
     if ([string]::IsNullOrWhiteSpace($raw)) {
         $hasStatus = Invoke-UpdateControlSh 'if [ -f /var/lib/oscar/.moduledata/update-control/status.json ]; then echo yes; fi'

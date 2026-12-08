@@ -185,9 +185,17 @@ filesystem access; the image tags, release version argument, and PostgreSQL
 platform remain identical to `compose.yaml`.
 
 Use the launchers for a complete stop or restart rather than issuing an unscoped multi-service
-`docker compose stop` or `docker compose restart`. The supported launchers stop the gateway first,
-wait for OSCAR to finish its bounded journal/module shutdown while PostgreSQL remains available,
-and stop PostgreSQL last. Restore uses the same dependency-safe order before replacing state.
+`docker compose stop` or `docker compose restart`. The supported launchers stop the tunnel and
+gateway first, wait for OSCAR to finish its bounded journal and module shutdown while PostgreSQL
+remains available, stop PostgreSQL last, and sweep any remaining running `oscar` project containers.
+Restore uses the same dependency-safe order before replacing state.
+
+On Windows 11, background `SYSTEM` Scheduled Tasks (`OSCAR-UsbBackupAgent`, `OSCAR-SandboxAgent`,
+`OSCAR-UpdateAgent`, and `OSCAR-HostAdminAgent`) stay quiescent while `oscar` is stopped. They
+probe for a running `oscar` container with `docker ps` and never spawn ephemeral `docker run --rm`
+containers while the stack is down. Scheduled `OSCAR-ContinualBackup` ticks (`sync -IfAttached -Scheduled`)
+skip cleanly with exit `0` while PostgreSQL is stopped and resume automatically once `oscar.bat start`
+brings the stack back online.
 
 Offline releases are published in two Windows x86-64 profiles:
 

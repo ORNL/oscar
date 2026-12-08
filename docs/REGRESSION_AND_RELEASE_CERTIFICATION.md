@@ -136,6 +136,16 @@ npm run test:full -- --scenario rpm-faults,vehicle-ocr,adjudication
 | Full | `ten-year-scale` | Multi-year Year-1..Year-10 scale queries, sharded Cargo UFF index/search, cold Parquet adjudication, multi-year report parity, and Bulk Adjudication cancel/progress integrity |
 | Full | `storage-lifecycle` | Natural `30`-min staging partition -> `5`-min delay -> ZSTD Parquet parity proof -> whole-child retirement |
 
+### Expanded WAN, Mobile RTL & Windows Lifecycle Certification Checks
+
+Release certification also covers WAN resilience, mobile responsive layouts, Windows lifecycle quiescence, and isolated local certification parity:
+
+- **RTL, Dark Mode & Mobile Viewport Sweep:** Verifies Arabic (`ar`) and Urdu (`ur`) right-to-left (`dir="rtl"`) layouts alongside Dark Mode and mobile viewports across core Viewer routes, confirming clean overflow handling and zero horizontal clipping.
+- **Cellular Drop & Reconnect Storm Recovery:** Simulates abrupt WAN packet drops and repeated reconnect bursts over live MQTT/WebSocket and HLS streams, verifying clean stream recovery, bounded retries, and zero duplicate listeners or leaked sessions.
+- **SWR Cache Invalidation Integrity:** Confirms stale-while-revalidate client caches invalidate immediately on explicit adjudications, filter or sort changes, and reconnects without issuing redundant background full-archive scans.
+- **Windows Stopped-Stack Agent Quiescence:** Verifies via Windows PowerShell 5.1 CI (`tools/test-storage-powershell.ps1` and `tools/test-usb-backup-powershell.ps1`) that `oscar.bat stop` leaves zero running `oscar` project containers. All four Windows `SYSTEM` host-agent pollers (`OSCAR-UsbBackupAgent`, `OSCAR-SandboxAgent`, `OSCAR-UpdateAgent`, `OSCAR-HostAdminAgent`) must spawn zero `docker run --rm` containers while `oscar` is stopped, and scheduled `OSCAR-ContinualBackup` must skip cleanly while PostgreSQL is stopped.
+- **Local 50-Lane 10-Year Certifier Parity:** Keeps local Btrfs 10-year 50-lane certification runs aligned with staging and dual-host lab gates (`0` incorrect checks, `0` restarts, `0` OOMs, and identical storage, UI, and federation assertions) so releases can be certified offline without interrupting live test portals.
+
 ---
 
 ## 4. Interpreting Regression Output Artifacts (`results/<run-id>/`)

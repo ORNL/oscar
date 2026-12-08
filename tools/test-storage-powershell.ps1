@@ -2238,6 +2238,7 @@ public static class OscarLongPathTestHelper {
             $script:mockBridgeStatuses = New-Object System.Collections.ArrayList
             $script:mockUpgradeCalls = New-Object System.Collections.ArrayList
             function Assert-Administrator { }
+            function Get-RunningOscarContainerId { return 'mock-oscar-cid' }
             function Invoke-UpdateControlSh {
                 param([string]$ShCmd, [string]$StdinText = '')
                 if ($ShCmd -like '*request.json*') { return $script:mockBridgeRaw }
@@ -3757,6 +3758,214 @@ Write-Output "UPS monitoring: ONLINE ($Sub)"
                     Remove-Item "Env:$ek" -ErrorAction SilentlyContinue
                 } else {
                     Set-Item "Env:$ek" -Value $savedHaEnv[$ek]
+                }
+            }
+        }
+    }
+
+    # Verify Issue #234: Windows stopped-stack host-agent quiescence (ZERO docker run
+    # across usb-backup, sandbox, update, and host-admin pollers when oscar is stopped),
+    # sandbox TTL expiry + -TargetSandbox handling while production oscar is stopped,
+    # tunnel stop-if-enabled without tunnel.env, and Stop-DeploymentOrdered sweep.
+    & {
+        $qWork = Join-Path $temporaryRoot 'stop-quiescence-234'
+        $qBin = Join-Path $qWork 'bin'
+        $qRel = Join-Path $qWork 'release'
+        $qArch = Join-Path $qWork 'oscar-storage\archive'
+        $qSbRt = Join-Path $qWork 'sandbox-runtime'
+        $qLog = Join-Path $qWork 'docker-invocations.log'
+        New-Item -ItemType Directory -Path $qBin, $qRel, $qArch, $qSbRt -Force | Out-Null
+
+        foreach ($scriptSrcPath in @($usbBackupScript, $sandboxScript, $updateScript, $hostAdminScript, $remoteAccessScript, $setupScript)) {
+            Copy-Item -LiteralPath $scriptSrcPath -Destination (Join-Path $qRel (Split-Path -Leaf $scriptSrcPath)) -Force
+        }
+        [IO.File]::WriteAllText((Join-Path $qRel '.env'), "OSCAR_VERSION=4.3.7`nOSCAR_ARCHIVE_DIR=$qArch`n", $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $qRel '.env.example'), "OSCAR_VERSION=4.3.7`n", $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $qRel 'compose.yaml'), "services:`n  oscar:`n    image: oscar:4.3.7`n", $Utf8NoBom)
+
+        $qDockerExe = Join-Path $qBin 'docker.exe'
+        Add-Type -OutputAssembly $qDockerExe -OutputType ConsoleApplication -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+public static class Program {
+    public static int Main(string[] args) {
+        string logPath = Environment.GetEnvironmentVariable("OSCAR_MOCK_DOCKER_LOG");
+        if (!string.IsNullOrEmpty(logPath)) {
+            File.AppendAllText(logPath, string.Join(" ", args) + Environment.NewLine);
+        }
+        if (args.Length == 0) {
+            return 0;
+        }
+        string cmd = args[0];
+        if (cmd == "run") {
+            return 99;
+        }
+        if (cmd == "ps") {
+            var filters = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 1; i < args.Length - 1; i++) {
+                if (args[i] == "--filter" || args[i] == "-f") {
+                    filters.Add(args[i + 1]);
+                }
+            }
+            if (filters.Contains("label=com.docker.compose.project=oscar") && filters.Contains("label=com.docker.compose.service=oscar")) {
+                string cid = Environment.GetEnvironmentVariable("OSCAR_MOCK_OSCAR_CID");
+                if (!string.IsNullOrEmpty(cid)) { Console.WriteLine(cid); }
+                return 0;
+            }
+            if (filters.Contains("label=com.docker.compose.project=oscar") && filters.Contains("label=com.docker.compose.service=tunnel")) {
+                string cid = Environment.GetEnvironmentVariable("OSCAR_MOCK_TUNNEL_CID");
+                if (!string.IsNullOrEmpty(cid)) { Console.WriteLine(cid); }
+                return 0;
+            }
+            if (filters.Contains("label=com.docker.compose.project=oscar-sandbox") && filters.Contains("label=com.docker.compose.service=gateway")) {
+                string cid = Environment.GetEnvironmentVariable("OSCAR_MOCK_SANDBOX_GW_CID");
+                if (!string.IsNullOrEmpty(cid)) { Console.WriteLine(cid); }
+                return 0;
+            }
+            if (filters.Contains("label=com.docker.compose.project=oscar-sandbox") && filters.Contains("label=com.docker.compose.service=oscar")) {
+                string cid = Environment.GetEnvironmentVariable("OSCAR_MOCK_SANDBOX_OSCAR_CID");
+                if (!string.IsNullOrEmpty(cid)) { Console.WriteLine(cid); }
+                return 0;
+            }
+            if (filters.Contains("label=com.docker.compose.project=oscar") && filters.Contains("status=running")) {
+                string raw = Environment.GetEnvironmentVariable("OSCAR_MOCK_PROJECT_CIDS");
+                if (!string.IsNullOrEmpty(raw)) {
+                    foreach (string part in raw.Split(',')) {
+                        string trimmed = part.Trim();
+                        if (trimmed.Length > 0) { Console.WriteLine(trimmed); }
+                    }
+                }
+                return 0;
+            }
+            return 0;
+        }
+        return 0;
+    }
+}
+'@
+
+        $savedQEnv = @{
+            PATH                                 = $env:PATH
+            OSCAR_MOCK_DOCKER_LOG                = $env:OSCAR_MOCK_DOCKER_LOG
+            OSCAR_MOCK_OSCAR_CID                 = $env:OSCAR_MOCK_OSCAR_CID
+            OSCAR_MOCK_TUNNEL_CID                = $env:OSCAR_MOCK_TUNNEL_CID
+            OSCAR_MOCK_SANDBOX_GW_CID            = $env:OSCAR_MOCK_SANDBOX_GW_CID
+            OSCAR_MOCK_SANDBOX_OSCAR_CID         = $env:OSCAR_MOCK_SANDBOX_OSCAR_CID
+            OSCAR_MOCK_PROJECT_CIDS              = $env:OSCAR_MOCK_PROJECT_CIDS
+            OSCAR_USB_BACKUP_ALLOW_NONADMIN      = $env:OSCAR_USB_BACKUP_ALLOW_NONADMIN
+            OSCAR_UPDATE_ALLOW_NONADMIN          = $env:OSCAR_UPDATE_ALLOW_NONADMIN
+            OSCAR_HOST_ADMIN_ALLOW_NONADMIN      = $env:OSCAR_HOST_ADMIN_ALLOW_NONADMIN
+            OSCAR_HOST_ADMIN_CONTROL_DIR         = $env:OSCAR_HOST_ADMIN_CONTROL_DIR
+            OSCAR_SANDBOX_RUNTIME_DIR            = $env:OSCAR_SANDBOX_RUNTIME_DIR
+            OSCAR_SANDBOX_NOW_EPOCH              = $env:OSCAR_SANDBOX_NOW_EPOCH
+            OSCAR_REMOTE_ACCESS_TEST_ALLOW       = $env:OSCAR_REMOTE_ACCESS_TEST_ALLOW
+            OSCAR_STOP_PROJECT_SWEEP_TEST_ALLOW  = $env:OSCAR_STOP_PROJECT_SWEEP_TEST_ALLOW
+        }
+        try {
+            $env:PATH = "$qBin;$($savedQEnv.PATH)"
+            $env:OSCAR_MOCK_DOCKER_LOG = $qLog
+            $env:OSCAR_MOCK_OSCAR_CID = ''
+            $env:OSCAR_MOCK_TUNNEL_CID = ''
+            $env:OSCAR_MOCK_SANDBOX_GW_CID = ''
+            $env:OSCAR_MOCK_SANDBOX_OSCAR_CID = ''
+            $env:OSCAR_MOCK_PROJECT_CIDS = ''
+            $env:OSCAR_USB_BACKUP_ALLOW_NONADMIN = '1'
+            $env:OSCAR_UPDATE_ALLOW_NONADMIN = '1'
+            $env:OSCAR_HOST_ADMIN_ALLOW_NONADMIN = '1'
+            Remove-Item Env:OSCAR_HOST_ADMIN_CONTROL_DIR -ErrorAction SilentlyContinue
+            $env:OSCAR_SANDBOX_RUNTIME_DIR = $qSbRt
+
+            $agentChecks = @(
+                @{ Name = 'oscar-usb-backup.ps1'; Args = @('agent-tick', '-StatusOnly') },
+                @{ Name = 'oscar-sandbox.ps1';    Args = @('poll-bridge') },
+                @{ Name = 'oscar-update.ps1';     Args = @('poll-bridge') },
+                @{ Name = 'oscar-host-admin.ps1'; Args = @('process-once') }
+            )
+            foreach ($ac in $agentChecks) {
+                if (Test-Path -LiteralPath $qLog) { Remove-Item -LiteralPath $qLog -Force }
+                $proc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList (@(
+                    '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                    '-File', (Join-Path $qRel $ac.Name)) + $ac.Args) -Wait -PassThru -WindowStyle Hidden
+                Assert-True ($proc.ExitCode -eq 0) "$($ac.Name) ($($ac.Args -join ' ')) exited $($proc.ExitCode) while oscar was stopped."
+                $lines = @(if (Test-Path -LiteralPath $qLog) { [IO.File]::ReadAllLines($qLog) })
+                Assert-True ($lines.Count -ge 1 -and (@($lines | Where-Object { $_ -match '^ps --quiet --filter label=com\.docker\.compose\.project=oscar --filter label=com\.docker\.compose\.service=oscar --filter status=running$' }).Count -ge 1)) `
+                    "$($ac.Name) did not probe running oscar container via exact docker ps label/status filters: $($lines -join '; ')"
+                Assert-True (@($lines | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
+                    "$($ac.Name) spawned an ephemeral docker run container while oscar was stopped: $($lines -join '; ')"
+                Assert-True (@($lines | Where-Object { $_ -match '^compose(\s|$)' }).Count -eq 0) `
+                    "$($ac.Name) invoked docker compose during idle stopped-stack poll: $($lines -join '; ')"
+            }
+
+            # Sandbox running while production oscar is stopped: -TargetSandbox exec works, expiry triggers, ZERO docker run
+            $sbMetaFile = Join-Path $qSbRt 'sandbox.meta'
+            [IO.File]::WriteAllText($sbMetaFile, "HTTPS_PORT=8444`nTTL_MINUTES=120`nSTARTED_EPOCH=1999990000`nEXPIRES_EPOCH=2000000000`nEXPIRES_AT=2033-05-18T03:33:20Z`n", $Utf8NoBom)
+            $env:OSCAR_MOCK_SANDBOX_GW_CID = 'sb-gw-1'
+            $env:OSCAR_MOCK_SANDBOX_OSCAR_CID = 'sb-oscar-1'
+            $env:OSCAR_SANDBOX_NOW_EPOCH = '1999995000'
+            if (Test-Path -LiteralPath $qLog) { Remove-Item -LiteralPath $qLog -Force }
+            $sbActiveProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', (Join-Path $qRel 'oscar-sandbox.ps1'), 'poll-bridge') -Wait -PassThru -WindowStyle Hidden
+            Assert-True ($sbActiveProc.ExitCode -eq 0) "oscar-sandbox.ps1 poll-bridge exited $($sbActiveProc.ExitCode) with sandbox active and prod oscar stopped."
+            $sbActiveLines = @(if (Test-Path -LiteralPath $qLog) { [IO.File]::ReadAllLines($qLog) })
+            Assert-True (@($sbActiveLines | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
+                "oscar-sandbox.ps1 spawned docker run while prod oscar was stopped and sandbox was active: $($sbActiveLines -join '; ')"
+            Assert-True (@($sbActiveLines | Where-Object { $_ -match '^exec .*sb-oscar-1' }).Count -ge 1) `
+                "oscar-sandbox.ps1 did not exec into active sandbox container (-TargetSandbox): $($sbActiveLines -join '; ')"
+
+            $env:OSCAR_SANDBOX_NOW_EPOCH = '2000000100'
+            if (Test-Path -LiteralPath $qLog) { Remove-Item -LiteralPath $qLog -Force }
+            $sbExpProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', (Join-Path $qRel 'oscar-sandbox.ps1'), 'poll-bridge') -Wait -PassThru -WindowStyle Hidden
+            Assert-True ($sbExpProc.ExitCode -eq 0) "oscar-sandbox.ps1 expired poll-bridge exited $($sbExpProc.ExitCode)."
+            Assert-True (-not (Test-Path -LiteralPath $sbMetaFile)) 'oscar-sandbox.ps1 did not enforce TTL expiry when production oscar was stopped.'
+            $sbExpLines = @(if (Test-Path -LiteralPath $qLog) { [IO.File]::ReadAllLines($qLog) })
+            Assert-True (@($sbExpLines | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
+                "oscar-sandbox.ps1 spawned docker run while enforcing sandbox expiry with prod oscar stopped: $($sbExpLines -join '; ')"
+
+            # oscar-remote-access.ps1 stop-if-enabled must stop running tunnel container even when tunnel.env is absent
+            $env:OSCAR_MOCK_SANDBOX_GW_CID = ''
+            $env:OSCAR_MOCK_SANDBOX_OSCAR_CID = ''
+            $env:OSCAR_REMOTE_ACCESS_TEST_ALLOW = '1'
+            $env:OSCAR_MOCK_TUNNEL_CID = 'cid-tunnel-no-env'
+            if (Test-Path -LiteralPath $qLog) { Remove-Item -LiteralPath $qLog -Force }
+            $raStopProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', (Join-Path $qRel 'oscar-remote-access.ps1'), 'stop-if-enabled') -Wait -PassThru -WindowStyle Hidden
+            Assert-True ($raStopProc.ExitCode -eq 0) "oscar-remote-access.ps1 stop-if-enabled exited $($raStopProc.ExitCode)."
+            $raLines = @(if (Test-Path -LiteralPath $qLog) { [IO.File]::ReadAllLines($qLog) })
+            Assert-True (@($raLines | Where-Object { $_ -ceq 'stop cid-tunnel-no-env' }).Count -eq 1) `
+                "oscar-remote-access.ps1 stop-if-enabled did not stop running tunnel container when tunnel.env was absent: $($raLines -join '; ')"
+
+            # Stop-DeploymentOrdered must sweep any remaining running com.docker.compose.project=oscar containers
+            $env:OSCAR_STOP_PROJECT_SWEEP_TEST_ALLOW = '1'
+            $env:OSCAR_MOCK_TUNNEL_CID = 'cid-tunnel-ordered'
+            $env:OSCAR_MOCK_PROJECT_CIDS = 'cid-leftover-a,cid-leftover-b'
+            if (Test-Path -LiteralPath $qLog) { Remove-Item -LiteralPath $qLog -Force }
+            $sweepOrder = & {
+                . (Join-Path $qRel 'oscar-setup.ps1') -Command help | Out-Null
+                $captured = New-Object System.Collections.Generic.List[string]
+                function Invoke-Compose([string[]]$Arguments) {
+                    [void]$captured.Add([string]::Join(' ', $Arguments))
+                }
+                Stop-DeploymentOrdered
+                [string]::Join(';', $captured)
+            }
+            Assert-True ($sweepOrder -ceq 'stop gateway;stop oscar;stop postgres') "Stop-DeploymentOrdered altered compose stop order: $sweepOrder"
+            $sweepLines = @(if (Test-Path -LiteralPath $qLog) { [IO.File]::ReadAllLines($qLog) })
+            Assert-True (@($sweepLines | Where-Object { $_ -ceq 'stop cid-tunnel-ordered' }).Count -eq 1) `
+                "Stop-DeploymentOrdered did not stop tunnel container via remote-access stop-if-enabled: $($sweepLines -join '; ')"
+            Assert-True (@($sweepLines | Where-Object { $_ -ceq 'stop cid-leftover-a cid-leftover-b' }).Count -eq 1) `
+                "Stop-DeploymentOrdered did not sweep leftover running com.docker.compose.project=oscar containers: $($sweepLines -join '; ')"
+        } finally {
+            foreach ($ek in $savedQEnv.Keys) {
+                if ($null -eq $savedQEnv[$ek]) {
+                    Remove-Item "Env:$ek" -ErrorAction SilentlyContinue
+                } else {
+                    Set-Item "Env:$ek" -Value $savedQEnv[$ek]
                 }
             }
         }

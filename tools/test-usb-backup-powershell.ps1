@@ -338,8 +338,176 @@ try {
         $global:LASTEXITCODE = 0
     }
 
+    # --------------------------------------------------------------------------
+    # 6. Issue #234: Stopped-stack agent quiescence, continual-task repointing,
+    #    and clean scheduled-sync skip when PostgreSQL is stopped
+    # --------------------------------------------------------------------------
+    $installAgentSrc = Get-FunctionSource $usbAst 'Invoke-InstallAgent'
+    $agentTickSrc = Get-FunctionSource $usbAst 'Invoke-AgentTick'
+    $agentWatchSrc = Get-FunctionSource $usbAst 'Invoke-AgentWatch'
+    Assert-True (-not $installAgentSrc.Contains('continual-run')) 'Invoke-InstallAgent must never repoint OSCAR-ContinualBackup to nonexistent continual-run.'
+    Assert-True ($installAgentSrc.Contains('sync -IfAttached -Scheduled')) 'Invoke-InstallAgent must repoint OSCAR-ContinualBackup to sync -IfAttached -Scheduled.'
+    Assert-True ($agentTickSrc.Contains('Get-RunningOscarContainerId') -and $agentWatchSrc.Contains('Get-RunningOscarContainerId')) `
+        'Invoke-AgentTick and Invoke-AgentWatch must check Get-RunningOscarContainerId before touching the control directory.'
+
+    # Behavioral test: Invoke-InstallAgent repoints existing OSCAR-ContinualBackup and spawns zero docker run when oscar is stopped
+    $installHelpersSrc = @(
+        (Get-FunctionSource $usbAst 'Get-RunningOscarContainerId'),
+        $agentTickSrc,
+        $installAgentSrc
+    ) -join "`n"
+    & {
+        $ScriptRoot = Join-Path $temporaryRoot 'install-234-script'
+        New-Item -ItemType Directory -Path $ScriptRoot -Force | Out-Null
+        $TaskName = 'OSCAR-ContinualBackup'
+        $prevSkip = $env:OSCAR_USB_BACKUP_SKIP_TASK
+        $env:OSCAR_USB_BACKUP_SKIP_TASK = '0'
+        try {
+            $script:CapturedContinualArg = ''
+            $script:MockDockerCalls = New-Object 'System.Collections.Generic.List[string]'
+            function Assert-Administrator {}
+            function Get-ScheduledTask([string]$TaskName, $ErrorAction = $null) {
+                if ($TaskName -ceq 'OSCAR-ContinualBackup') { return [pscustomobject]@{ TaskName = $TaskName; State = 'Ready' } }
+                return $null
+            }
+            function Stop-ScheduledTask { param($TaskName, $ErrorAction) }
+            function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) }
+            function Get-CimInstance { return @() }
+            function New-ScheduledTaskAction { param($Execute, $Argument, $WorkingDirectory) [pscustomobject]@{ Execute = $Execute; Argument = $Argument; WorkingDirectory = $WorkingDirectory } }
+            function New-ScheduledTaskTrigger { return [pscustomobject]@{} }
+            function New-ScheduledTaskSettingsSet { return [pscustomobject]@{} }
+            function New-ScheduledTaskPrincipal { return [pscustomobject]@{} }
+            function Register-ScheduledTask { return [pscustomobject]@{} }
+            function Start-ScheduledTask { param($TaskName, $ErrorAction) }
+            function Set-ScheduledTask {
+                param($TaskName, $Action)
+                if ($TaskName -ceq 'OSCAR-ContinualBackup') {
+                    $script:CapturedContinualArg = [string]$Action.Argument
+                }
+                return [pscustomobject]@{}
+            }
+            function Invoke-ControlDirSh { throw 'Invoke-ControlDirSh must not be called when oscar is stopped.' }
+            function docker {
+                [void]$script:MockDockerCalls.Add(($args -join ' '))
+                $global:LASTEXITCODE = 0
+                return @()
+            }
+            Invoke-Expression $installHelpersSrc
+            Invoke-InstallAgent | Out-Null
+            Assert-True ($script:CapturedContinualArg.Contains('sync -IfAttached -Scheduled') -and (-not $script:CapturedContinualArg.Contains('continual-run'))) `
+                "Invoke-InstallAgent repointed OSCAR-ContinualBackup with unexpected arguments: $($script:CapturedContinualArg)"
+            Assert-True (@($script:MockDockerCalls | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
+                "Invoke-InstallAgent invoked docker run while oscar was stopped: $($script:MockDockerCalls -join '; ')"
+        } finally {
+            if ($null -eq $prevSkip) { Remove-Item Env:OSCAR_USB_BACKUP_SKIP_TASK -ErrorAction SilentlyContinue }
+            else { $env:OSCAR_USB_BACKUP_SKIP_TASK = $prevSkip }
+        }
+    }
+
+    # Subprocess tests with compiled mock docker.exe: stopped oscar & stopped postgres
+    $mock234Root = Join-Path $temporaryRoot 'usb-234-subproc'
+    $mock234Bin = Join-Path $mock234Root 'bin'
+    $mock234Rel = Join-Path $mock234Root 'release'
+    $mock234Usb = Join-Path $mock234Root 'usb-drive'
+    $mock234Arch = Join-Path $mock234Root 'archive'
+    $mock234Locks = Join-Path $mock234Root 'locks'
+    $mock234Log = Join-Path $mock234Root 'docker.log'
+    New-Item -ItemType Directory -Path $mock234Bin, $mock234Rel, (Join-Path $mock234Rel 'secrets'), (Join-Path $mock234Usb 'OSCAR-Backup'), $mock234Arch, $mock234Locks -Force | Out-Null
+    Copy-Item -LiteralPath $usbBackupScript -Destination (Join-Path $mock234Rel 'oscar-usb-backup.ps1') -Force
+    $utf8NoBom234 = New-Object System.Text.UTF8Encoding($false)
+    $depId234 = '11111111-2222-4333-8444-555555555555'
+    [IO.File]::WriteAllText((Join-Path $mock234Rel '.env'), "OSCAR_VERSION=4.3.7`nOSCAR_DEPLOYMENT_ID=$depId234`nOSCAR_ARCHIVE_DIR=$mock234Arch`n", $utf8NoBom234)
+    [IO.File]::WriteAllText((Join-Path $mock234Rel 'compose.yaml'), "services:`n  oscar:`n    image: oscar:4.3.7`n", $utf8NoBom234)
+    [IO.File]::WriteAllText((Join-Path $mock234Rel 'secrets\backup-key.txt'), "0123456789abcdef0123456789abcdef`n", $utf8NoBom234)
+    [IO.File]::WriteAllText((Join-Path $mock234Usb 'OSCAR-Backup\.oscar-usb-backup-root'), "deployment_id=$depId234`n", $utf8NoBom234)
+    $mock234Cfg = Join-Path $mock234Root 'usb-backup.json'
+    [IO.File]::WriteAllText($mock234Cfg, (@{
+        targetPath = $mock234Usb
+        mode = 'continual'
+        intervalMinutes = 15
+        driveLetter = ''
+        diskNumber = -1
+    } | ConvertTo-Json -Compress), $utf8NoBom234)
+
+    $mockDockerExe234 = Join-Path $mock234Bin 'docker.exe'
+    Add-Type -OutputAssembly $mockDockerExe234 -OutputType ConsoleApplication -TypeDefinition @'
+using System;
+using System.IO;
+public static class Program {
+    public static int Main(string[] args) {
+        string logPath = Environment.GetEnvironmentVariable("OSCAR_MOCK_DOCKER_LOG");
+        if (!string.IsNullOrEmpty(logPath)) {
+            File.AppendAllText(logPath, string.Join(" ", args) + Environment.NewLine);
+        }
+        if (args.Length > 0 && args[0] == "run") {
+            return 99;
+        }
+        return 0;
+    }
+}
+'@
+    $saved234Env = @{
+        PATH                          = $env:PATH
+        OSCAR_MOCK_DOCKER_LOG         = $env:OSCAR_MOCK_DOCKER_LOG
+        OSCAR_USB_BACKUP_ALLOW_NONADMIN = $env:OSCAR_USB_BACKUP_ALLOW_NONADMIN
+        OSCAR_USB_BACKUP_CONFIG       = $env:OSCAR_USB_BACKUP_CONFIG
+        OSCAR_STORAGE_LOCK_DIR        = $env:OSCAR_STORAGE_LOCK_DIR
+    }
+    try {
+        $env:PATH = "$mock234Bin;$($saved234Env.PATH)"
+        $env:OSCAR_MOCK_DOCKER_LOG = $mock234Log
+        $env:OSCAR_USB_BACKUP_ALLOW_NONADMIN = '1'
+        $env:OSCAR_USB_BACKUP_CONFIG = $mock234Cfg
+        $env:OSCAR_STORAGE_LOCK_DIR = $mock234Locks
+
+        # 6a. agent-tick -StatusOnly when oscar is stopped -> exit 0, zero docker run
+        if (Test-Path -LiteralPath $mock234Log) { Remove-Item -LiteralPath $mock234Log -Force }
+        & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+            -File (Join-Path $mock234Rel 'oscar-usb-backup.ps1') agent-tick -StatusOnly | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) "oscar-usb-backup.ps1 agent-tick -StatusOnly exited $LASTEXITCODE when oscar was stopped."
+        $tickLogLines = @(if (Test-Path -LiteralPath $mock234Log) { [IO.File]::ReadAllLines($mock234Log) })
+        Assert-True ($tickLogLines.Count -ge 1 -and (@($tickLogLines | Where-Object { $_ -match '^ps .*label=com\.docker\.compose\.service=oscar.*status=running' }).Count -ge 1)) `
+            "oscar-usb-backup.ps1 agent-tick did not probe running oscar container: $($tickLogLines -join '; ')"
+        Assert-True (@($tickLogLines | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
+            "oscar-usb-backup.ps1 agent-tick spawned docker run while oscar was stopped: $($tickLogLines -join '; ')"
+
+        # 6b. sync -IfAttached -Scheduled when postgres is stopped -> exit 0, informational skip, zero .partial dirs, zero docker run
+        if (Test-Path -LiteralPath $mock234Log) { Remove-Item -LiteralPath $mock234Log -Force }
+        $schedOut = (& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+            -File (Join-Path $mock234Rel 'oscar-usb-backup.ps1') sync -IfAttached -Scheduled 2>&1) -join "`n"
+        Assert-True ($LASTEXITCODE -eq 0) "oscar-usb-backup.ps1 sync -IfAttached -Scheduled exited $LASTEXITCODE when postgres was stopped: $schedOut"
+        Assert-True ($schedOut.Contains('PostgreSQL container is stopped; skipping scheduled USB backup until OSCAR is started.')) `
+            "Scheduled sync skip message missing: $schedOut"
+        $schedSnapDir = Join-Path $mock234Usb 'OSCAR-Backup\snapshots'
+        $partialDirs = @(if (Test-Path -LiteralPath $schedSnapDir) { Get-ChildItem -LiteralPath $schedSnapDir -Directory -Filter '*.partial' })
+        Assert-True ($partialDirs.Count -eq 0) 'Scheduled sync created a partial snapshot directory when postgres was stopped.'
+        $schedLogLines = @(if (Test-Path -LiteralPath $mock234Log) { [IO.File]::ReadAllLines($mock234Log) })
+        Assert-True (@($schedLogLines | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
+            "Scheduled sync spawned docker run when postgres was stopped: $($schedLogLines -join '; ')"
+
+        # 6c. Manual sync (without -IfAttached -Scheduled) still fails closed when postgres is stopped
+        if (Test-Path -LiteralPath $mock234Log) { Remove-Item -LiteralPath $mock234Log -Force }
+        $manualErrFile = Join-Path $mock234Root 'manual-sync.err'
+        $manualProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+            '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+            '-File', (Join-Path $mock234Rel 'oscar-usb-backup.ps1'), 'sync') -RedirectStandardError $manualErrFile -Wait -PassThru -WindowStyle Hidden
+        $manualErrText = if (Test-Path -LiteralPath $manualErrFile) { [IO.File]::ReadAllText($manualErrFile) } else { '' }
+        Assert-True ($manualProc.ExitCode -ne 0 -and $manualErrText.Contains('PostgreSQL container must be running to capture an online backup.')) `
+            "Manual oscar-usb-backup.ps1 sync did not fail closed on stopped postgres (rc=$($manualProc.ExitCode), err=$manualErrText)."
+        $manualPartials = @(if (Test-Path -LiteralPath $schedSnapDir) { Get-ChildItem -LiteralPath $schedSnapDir -Directory -Filter '*.partial' })
+        Assert-True ($manualPartials.Count -eq 0) 'Manual sync left behind a partial snapshot directory when postgres was stopped.'
+        $manualLogLines = @(if (Test-Path -LiteralPath $mock234Log) { [IO.File]::ReadAllLines($mock234Log) })
+        Assert-True (@($manualLogLines | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
+            "Manual sync spawned docker run when postgres was stopped: $($manualLogLines -join '; ')"
+    } finally {
+        foreach ($ek in $saved234Env.Keys) {
+            if ($null -eq $saved234Env[$ek]) { Remove-Item "Env:$ek" -ErrorAction SilentlyContinue }
+            else { Set-Item "Env:$ek" -Value $saved234Env[$ek] }
+        }
+    }
+
     $global:LASTEXITCODE = 0
-    Write-Host 'ALL WINDOWS POWERSHELL 5.1 USB BACKUP HARDENING CHECKS (#131, #132, #133, #134) PASSED!' -ForegroundColor Green
+    Write-Host 'ALL WINDOWS POWERSHELL 5.1 USB BACKUP HARDENING CHECKS (#131, #132, #133, #134, #234) PASSED!' -ForegroundColor Green
 } finally {
     if (Test-Path -LiteralPath $temporaryRoot) {
         Remove-Item -LiteralPath $temporaryRoot -Recurse -Force -ErrorAction SilentlyContinue
