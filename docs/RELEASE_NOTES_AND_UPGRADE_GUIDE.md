@@ -1,15 +1,21 @@
-# OSCAR 4.3.5 (Ramen) Release Overview, Architectural Rationale, and User Guide
+# OSCAR 4.3.6 (Ramen) Release Overview, Architectural Rationale, and User Guide
 
 > [!IMPORTANT]
 > **Active Development Notice:** OSCAR is an open-source research and development project from Oak Ridge National Laboratory (ORNL) that is **still under active development**. Features, APIs, workflows, and configuration defaults may evolve between releases, and sites should evaluate releases in a non-operational test environment and validate them against local operational requirements before field use. Please report bugs or share feedback via [GitHub Issues](https://github.com/ORNL/oscar/issues).
 
-**OSCAR 4.3.5 (Ramen)** builds on the permanent **`4.0.0+` (`Latest`) continual-upgrade baseline**, engineered for continuous 24/7 radiation portal monitoring (RPM) and mobile radiation detection across 10-year retention windows (up to `50` fixed RPM/camera lanes plus mobile `RS-350` / `Kromek D5` walkers per server) on **Ubuntu Server 24.04 & 26.04 LTS x86-64** and **Windows 11 x86-64**.
+**OSCAR 4.3.6 (Ramen)** builds on the permanent **`4.0.0+` (`Latest`) continual-upgrade baseline**, engineered for continuous 24/7 radiation portal monitoring (RPM) and mobile radiation detection across 10-year retention windows (up to `50` fixed RPM/camera lanes plus mobile `RS-350` / `Kromek D5` walkers per server) on **Ubuntu Server 24.04 & 26.04 LTS x86-64** and **Windows 11 x86-64**.
 
 This guide gives site administrators, supervisors, and architects:
-- What is new in **OSCAR 4.3.5 (Ramen)** and across the `4.x` platform since `3.8` / `3.9`
+- What is new in **OSCAR 4.3.6 (Ramen)** and across the `4.x` platform since `3.8` / `3.9`
 - Step-by-step **new installation** (`Path A`) and **continual `4.0.0+` in-place upgrade** (`Path B`) workflows, plus Ed25519 release signing and key rotation
 - Concise subsystem rationale with direct links to each authoritative topic guide
 - Updated **1-year through 10-year hardware, storage, and certified latency projections** (`5`-lane vs. `50`-lane)
+
+> **What's New in 4.3.6 (Ramen) *(2026-12-08 — Live-Upgrade Hardening, Academy Version Sync, WAN SWE-Schema Gzip & Dark-Mode Popup Contrast)*:**
+> - **Automatic Academy `OSCAR_VERSION` Sync (`#239`):** `oscar-academy.sh` (`install-agent` and `start`) now atomically updates `OSCAR_VERSION` inside `academy.env` (preserving `0600` permissions and all operator settings) and surfaces `Trainee Image` / `traineeVersion` in `oscar academy status`, preventing stale prior-version trainee containers after host upgrades.
+> - **Linux & Windows Updater Hardening (`#239`):** Pauses and restores `oscar-continual-backup.timer` (Linux) and `OSCAR-ContinualBackup` (Windows) across the entire upgrade apply (even without `--backup`), isolates child `stdin` (`</dev/null`) in `oscar-update.sh` for piped SSH automation, stages Windows `oscar-update.ps1` Ed25519 verification under a non-dot `oscar-update-work` directory beneath the OSCAR deployment root (reliable under Docker Desktop WSL 2 bind mounts), and captures sanitized OpenSSL diagnostics on verification failure.
+> - **WAN / Cellular Efficiency & Dark-Mode Leaflet Contrast (`#239`, `oscar-viewer#127`):** Adds `application/swe+json` and `application/vnd.apple.mpegurl` to Nginx gateway `gzip_types` (compressing 100+ ConSys `/schema` payloads during 50-lane WAN loads), deduplicates `/diagnostics/lanes/.../trends` fetches in `LaneLongTermHealthSection.tsx` across label-to-URN hydration (saving ~362 KB on direct `/lane-view` loads), and raises dark-mode Leaflet `View Lane` / `View Event` popup button contrast from `3.5:1` to `10.8:1` (WCAG AAA).
+> - **Seamless Zero-Migration Upgrade (`4.0.0+` / `4.3.5` -> `4.3.6`):** Zero PostgreSQL DDL changes or index rebuilds; upgrade cleanly in place via **Users & Access -> System Update**, `oscar update apply`, or clean-directory `oscar upgrade`.
 
 > **What's New in 4.3.5 (Ramen) *(2026-12-07 — Zero-Probe Instant Fast-Link HLS Startup, In-App Updater & Academy Hardening, and Host OS Patching Runbook)*:**
 > - **True `< 1 s` Fast-Link GOP-Seeded HLS Startup (`oscar-viewer#124`):** Disables `hls.js`'s default `testBandwidth: true` startup probe (`testBandwidth: false`) and raises the desktop fallback bandwidth estimate to `8.0 Mbps`. Fast LAN, Wi-Fi, and 5G clients now open the already-hot GOP-seeded `live.m3u8` immediately with zero cold substream spin-up (including 5 MP physical cameras), while weak cellular links continue starting directly on `low.m3u8`.
@@ -85,7 +91,7 @@ This guide gives site administrators, supervisors, and architects:
 
 ### Path A — New Deployments & Pre-4.0 Pilot Clean Installs
 
-Pre-4.0 pilot deployments (`3.5`–`3.12`) perform a one-time clean `oscar init` installation onto **OSCAR 4.3.5** so PostgreSQL 19.0 + PostGIS 3.7.0 initializes with native versioned `PGDATA=/var/lib/postgresql/19/docker`, `--data-checksums`, zero anonymous volumes, and the `PARQUET_PRIMARY` profile. Every subsequent `4.x` and `5.x` release — including future PostgreSQL major versions — upgrades cleanly in place.
+Pre-4.0 pilot deployments (`3.5`–`3.12`) perform a one-time clean `oscar init` installation onto **OSCAR 4.3.6** so PostgreSQL 19.0 + PostGIS 3.7.0 initializes with native versioned `PGDATA=/var/lib/postgresql/19/docker`, `--data-checksums`, zero anonymous volumes, and the `PARQUET_PRIMARY` profile. Every subsequent `4.x` and `5.x` release — including future PostgreSQL major versions — upgrades cleanly in place.
 
 1. **Choose your deployment method & release package** from [GitHub Releases](https://github.com/ORNL/oscar/releases):
    - **Preferred Production — Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB:** Download `oscar-4.3.0-autoinstall-usb-creator.zip` + `oscar-4.3.0-ubuntu-x86_64-offline-full.zip` (+ Ubuntu Server LTS ISO for default headless **`server`** portals, or Ubuntu Desktop LTS ISO with `-InstallProfile desktop` / `--profile desktop` for single-PC standalone workstations with non-`sudo`/non-`docker` `oscarop`, 1-click **OSCAR Console** launcher, GNOME AC no-sleep, and automatic Firefox TLS trust; see [Ubuntu Bare-Metal & Field Setup Guide](UBUNTU_FIELD_SETUP_GUIDE.md)).
@@ -96,7 +102,7 @@ Pre-4.0 pilot deployments (`3.5`–`3.12`) perform a one-time clean `oscar init`
    - Follow the localized Operator & Administrator Manuals ([English](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README.md) · [Español](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_es.md) · [Français](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_fr.md) · [Ελληνικά](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_el.md), published as release PDFs, plus in-software Markdown manuals for `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, and `ur`).
    - Watch the **40** single-task (`< 2 min`) captioned screen recordings (`880` subtitle tracks across `11` languages: `en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`) in [How-To Video Guides](VIDEO_GUIDES.md) or offline inside `/video-guides/`.
    - Use **Guided Walkthrough** (`:443` read-only refresher across 23 localized labs) or 1-click **Practice Sandbox (`:8444`)** before live cutover; see [Training Sandbox Guide](TRAINING_SANDBOX_GUIDE.md).
-   - When replacing a pre-4.0 pilot site, preserve any required historical export separately, initialize OSCAR 4.3.5 cleanly, re-import your lane CSV (with optional `OperationalViews`; see [Operational Views](OPERATIONAL_VIEWS.md)), click **Apply** and **Save**, and verify clean reload across `oscar restart`.
+   - When replacing a pre-4.0 pilot site, preserve any required historical export separately, initialize OSCAR 4.3.6 cleanly, re-import your lane CSV (with optional `OperationalViews`; see [Operational Views](OPERATIONAL_VIEWS.md)), click **Apply** and **Save**, and verify clean reload across `oscar restart`.
 
 ### Path B — Continual In-Place Upgrades (`4.0.0 -> 4.x -> 5.x`)
 
@@ -175,7 +181,7 @@ Every connected and offline release archive (`.zip.sig`) and checksum manifest (
 
 ---
 
-## 2.6 End-to-End Data Lifecycle Summary (`OSCAR 4.3.5`)
+## 2.6 End-to-End Data Lifecycle Summary (`OSCAR 4.3.6`)
 
 | Data Category | Hot Tier Landing | Transition / Aging | Long-Term Retention & Cleanup | Operator / Query Access |
 | :--- | :--- | :--- | :--- | :--- |
@@ -192,7 +198,7 @@ Every connected and offline release archive (`.zip.sig`) and checksum manifest (
 
 ## 3. Multi-Year System Resources & Performance Projections (5-Lane & 50-Lane Reference Deployments)
 
-The projections below are anchored directly to empirical measurements from **OSCAR 4.3.5 (Ramen)** and the `4.0.4`–`4.1.3` 10-year 50-lane torture baseline across live 50-lane Ubuntu 24.04 LTS, 10-year 50-lane OpenZFS/Btrfs torture staging, 34-day `236.1M`-row bare-metal staging, and 6-lane Windows 11 WSL 2 systems.
+The projections below are anchored directly to empirical measurements from **OSCAR 4.3.6 (Ramen)** and the `4.0.4`–`4.1.3` 10-year 50-lane torture baseline across live 50-lane Ubuntu 24.04 LTS, 10-year 50-lane OpenZFS/Btrfs torture staging, 34-day `236.1M`-row bare-metal staging, and 6-lane Windows 11 WSL 2 systems.
 
 ### 3.1 Reference Hardware, OCR Camera Profile & Workload Assumptions
 
@@ -205,7 +211,7 @@ The projections below are anchored directly to empirical measurements from **OSC
   - **Mobile detectors (`RS-350` / `Kromek D5`):** Add `~1.5–4.4 GiB/yr` (`8 h/d` patrol) or `~4.4–13 GiB/yr` (`24/7`) in write-once `RAW_TELEMETRY`, `< 20 MiB` JVM heap.
   - **Hybrid OCR:** `< 0.02–0.12 GiB/yr` Parquet (`alarmsOnly=true`) + `~0.05–0.5 GiB` steady OCR crops (`365 d` retention).
 
-### 3.2 Subsystem Comparison (`Legacy v3.8 / v3.9` vs. `OSCAR 4.3.5 (Ramen)`)
+### 3.2 Subsystem Comparison (`Legacy v3.8 / v3.9` vs. `OSCAR 4.3.6 (Ramen)`)
 
 | Dimension | Legacy `v3.8` / `v3.9` | Current `v4.3.0 (Ramen)` | Operational Impact |
 | :--- | :--- | :--- | :--- |

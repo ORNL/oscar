@@ -1,4 +1,4 @@
-# OSCAR 4.3.5 data lifecycle and retention policy
+# OSCAR 4.3.6 data lifecycle and retention policy
 
 This document defines when OSCAR data changes form, when it may be removed, and which safety gates
 apply. It complements the [storage architecture](STORAGE_ARCHITECTURE.md) and the operational
