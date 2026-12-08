@@ -1,6 +1,23 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.3.6 (Ramen) — 2026-12-08
+
+**OSCAR 4.3.6 (Ramen)** resolves live-upgrade and WAN/cellular issues discovered during multi-host `4.3.5` validation across Ubuntu 24.04, Windows 11 + WSL 2, and Multi-Tenant OSCAR Academy: auto-syncs `OSCAR_VERSION` inside `academy.env`, hardens Linux and Windows System Updates (`oscar-continual-backup` pause/restore, piped-stdin isolation, Docker Desktop bind-mount staging under the OSCAR deployment root, and sanitized Ed25519 verification diagnostics), compresses ConSys `application/swe+json` schemas and `.m3u8` playlists in the Nginx gateway, eliminates a redundant `362 KB` `/lane-view` trends fetch, and restores WCAG AAA dark-mode contrast on Leaflet map popup buttons — with zero database migrations and full in-place upgrade compatibility from `4.0.0`–`4.3.5`.
+
+### Fixed & Improved
+
+- **Multi-Tenant Academy Upgrade Sync (`ORNL/oscar#239`):**
+  - Added `sync_academy_env_version()` in `dist/release/oscar-academy.sh` so both `academy install-agent` and `academy start` automatically update `OSCAR_VERSION` in `academy.env` (preserving `0600` mode and all operator settings) instead of leaving trainee containers pinned to an older image tag after host upgrades.
+  - Surfaced `Trainee Image` (with mismatch warning) in `oscar academy status` and `traineeVersion` / `releaseVersion` in `oscar academy status --json`.
+- **Cross-Platform System Update Hardening (`ORNL/oscar#239`):**
+  - Updated `dist/release/oscar-update.sh` to pause `oscar-continual-backup.timer` and wait for any in-flight `oscar-continual-backup.service` across the entire upgrade apply (even without `--backup`), unconditionally restoring the timer on success, failure, or rollback; redirected child stdin (`</dev/null`) so piped SSH scripts never lose remaining commands; and added a non-disruptive post-upgrade Academy refresh notice when `oscar-academy-agent.service` is installed.
+  - Updated `dist/release/oscar-update.ps1` with `Resolve-UpdateWorkRoot` to stage temporary archives and Ed25519 verification bundles under a clean non-dot `oscar-update-work` directory beneath the OSCAR deployment root (avoiding Docker Desktop WSL 2 bind-mount failures on interactive `%TEMP%`), granted `docker-users:RX` on the archive file itself, captured sanitized `openssl` stderr on verification failure, and paused/drained/restored `OSCAR-ContinualBackup` across Windows upgrades.
+- **WAN / Cellular Compression, `/lane-view` Deduplication & Dark-Mode Popup Contrast (`ORNL/oscar#239`, `ORNL/oscar-viewer#127`):**
+  - Added `application/swe+json` and `application/vnd.apple.mpegurl` to `gzip_types` in `dist/release/docker/gateway/default.conf` so the 100+ ConSys datastream `/schema` fetches during 50-lane WAN loads and HLS playlists are gzip-compressed over cellular links.
+  - Deduplicated `/diagnostics/lanes/.../trends` fetches in `LaneLongTermHealthSection.tsx` when `laneUid` resolves from the URL label (`Lane05`) to its canonical URN after Redux hydration, removing a redundant ~362 KB concurrent request during direct `/lane-view` startup.
+  - Increased `.popup-button` selector specificity in `map.css` (`.leaflet-container a.popup-button, .popup-button`) so Leaflet's default `#0078A8` link rule no longer overrides dark-mode `#90caf9` text on `#0f172a` (`3.5:1 -> 10.8:1` WCAG AAA contrast).
+
 ## 4.3.5 (Ramen) — 2026-12-07
 
 **OSCAR 4.3.5 (Ramen)** eliminates `hls.js`'s default cold-substream startup probe on fast LAN, Wi-Fi, and 5G links (delivering true `< 1 s` GOP-seeded High startup even on 5 MP physical cameras while preserving direct Low startup on weak cellular), hardens in-app System Updates and Multi-Tenant Academy upgrades across Ubuntu and Windows 11, and adds the Host OS Patching & Major OS Upgrades runbook — with zero database migrations and full in-place upgrade compatibility from `4.0.0`–`4.3.4`.
