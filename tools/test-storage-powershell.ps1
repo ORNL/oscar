@@ -2238,6 +2238,7 @@ public static class OscarLongPathTestHelper {
             $script:mockBridgeStatuses = New-Object System.Collections.ArrayList
             $script:mockUpgradeCalls = New-Object System.Collections.ArrayList
             function Assert-Administrator { }
+            function Get-RunningOscarContainerId { return 'mock-oscar-cid' }
             function Invoke-UpdateControlSh {
                 param([string]$ShCmd, [string]$StdinText = '')
                 if ($ShCmd -like '*request.json*') { return $script:mockBridgeRaw }
