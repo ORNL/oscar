@@ -370,6 +370,13 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar', kind: 'pr', number: 245, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 133, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 246, targetColumn: 'Done' },
+
+    // Open Backlog / Planned (Milestone #15 — v4.3.9 / v4.4.0)
+    { repo: 'ORNL/oscar', kind: 'pr', number: 227, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 228, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 229, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 247, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 248, targetColumn: 'Todo' },
 ];
 
 function ghGraphql(query, variables = {}) {
