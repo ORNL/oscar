@@ -420,6 +420,28 @@ function Resolve-SiblingTargetDir {
     return $candidate
 }
 
+function Resolve-UpdateWorkRoot {
+    # Stage temporary update archives and Ed25519 verification bundles under a non-dot
+    # directory beneath the OSCAR deployment root rather than %TEMP% (AppData\Local\Temp),
+    # because Docker Desktop WSL 2 bind mounts reliably share the OSCAR deployment tree
+    # whereas interactive user %TEMP% paths can mount empty or fail container verification.
+    $parentDir = Split-Path -Parent $ScriptRoot
+    $parentLeaf = Split-Path -Leaf $parentDir
+    $baseRoot = if ($parentLeaf -match '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+        Split-Path -Parent $parentDir
+    } else {
+        $parentDir
+    }
+    if (-not [string]::IsNullOrWhiteSpace($baseRoot) -and (Test-Path -LiteralPath $baseRoot -PathType Container)) {
+        $candidate = Join-Path $baseRoot 'oscar-update-work'
+        try {
+            New-Item -ItemType Directory -Path $candidate -Force | Out-Null
+            return $candidate
+        } catch {}
+    }
+    return $env:TEMP
+}
+
 function Protect-OscarSecretPath {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -629,20 +651,30 @@ function Assert-ReleaseSignature {
     $zipDir = Split-Path -Parent $ZipPath
     $zipLeaf = Split-Path -Leaf $ZipPath
     Protect-OscarSecretPath -Path $zipDir -DockerUsersAccess 'RX'
+    Protect-OscarSecretPath -Path $ZipPath -DockerUsersAccess 'RX'
     $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $lastExit = -1
+    $lastDiag = ''
     try {
         foreach ($keyPath in $keyFiles) {
             $keyLeaf = Split-Path -Leaf $keyPath
-            & docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges `
+            $verifyOut = & docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges `
                 --tmpfs /tmp:rw,noexec,nosuid,nodev --workdir / --user 10001:10001 `
                 -v "${verifyDir}:/verify:ro" -v "${zipDir}:/bundle:ro" `
                 --entrypoint openssl "oscar:$ver" `
-                pkeyutl -verify -pubin -inkey "/verify/$keyLeaf" -rawin -in "/bundle/$zipLeaf" -sigfile /verify/release.sig.bin *> $null
-            if ($LASTEXITCODE -eq 0) {
+                pkeyutl -verify -pubin -inkey "/verify/$keyLeaf" -rawin -in "/bundle/$zipLeaf" -sigfile /verify/release.sig.bin 2>&1
+            $lastExit = $LASTEXITCODE
+            if ($lastExit -eq 0) {
                 return
             }
+            $diagText = (($verifyOut | ForEach-Object { [string]$_ }) -join ' ').Trim()
+            if ($diagText.Length -gt 240) { $diagText = $diagText.Substring(0, 240) }
+            if (-not [string]::IsNullOrWhiteSpace($diagText)) {
+                $lastDiag = $diagText
+            }
         }
-        throw "Detached Ed25519 release signature verification failed for $ZipPath against all $($keyFiles.Count) pinned key(s) in $pubKey."
+        $diagSuffix = if ($lastDiag) { " (openssl exit $lastExit`: $lastDiag)" } else { " (openssl exit $lastExit)" }
+        throw "Detached Ed25519 release signature verification failed for $ZipPath against all $($keyFiles.Count) pinned key(s) in $pubKey$diagSuffix."
     } finally { $ErrorActionPreference = $prev }
 }
 
@@ -878,7 +910,9 @@ function Invoke-SystemUpgrade {
         [string]$TargetChannel = ''
     )
     Assert-Administrator
+    $workRoot = $null
     $workTmp = $null
+    $pausedContinualBackup = $false
     $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $dlUrl = ''
 
@@ -890,9 +924,27 @@ function Invoke-SystemUpgrade {
             throw "Insufficient free disk space ($(Get-AvailableDiskGib) GiB available; >= $MinFreeDiskGib GiB required)."
         }
 
-        $workTmp = Join-Path $env:TEMP "oscar-update-$([Guid]::NewGuid().ToString('N'))"
+        $workRoot = Resolve-UpdateWorkRoot
+        $workTmp = Join-Path $workRoot "oscar-update-$([Guid]::NewGuid().ToString('N'))"
         New-Item -ItemType Directory -Path $workTmp -Force | Out-Null
         Protect-OscarSecretPath -Path $workTmp -DockerUsersAccess 'None'
+
+        # Pause any scheduled OSCAR-ContinualBackup task and wait cleanly for an in-flight sync
+        # to finish so periodic USB NVMe backups never collide with pre-upgrade sync or restart.
+        try {
+            $cbTask = Get-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue
+            if ($null -ne $cbTask -and $cbTask.State -ne 'Disabled') {
+                Disable-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue | Out-Null
+                $pausedContinualBackup = $true
+                $waitTicks = 0
+                while ($waitTicks -lt 150) {
+                    $curTask = Get-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue
+                    if ($null -eq $curTask -or $curTask.State -ne 'Running') { break }
+                    Start-Sleep -Seconds 2
+                    $waitTicks++
+                }
+            }
+        } catch {}
 
         if (-not $ZipSource) {
             Write-BridgeStatusJson -State 'RUNNING' -Stage 'CHECKING' -Pct 10 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message 'Checking GitHub Releases (no login required)...'
@@ -1051,8 +1103,19 @@ function Invoke-SystemUpgrade {
         }
         throw
     } finally {
+        if ($pausedContinualBackup) {
+            try {
+                Enable-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue | Out-Null
+            } catch {}
+        }
         if ($workTmp) {
             Remove-Item -LiteralPath $workTmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if ($workRoot -and ($workRoot -ne $env:TEMP) -and (Test-Path -LiteralPath $workRoot -PathType Container)) {
+            $remaining = @(Get-ChildItem -LiteralPath $workRoot -Force -ErrorAction SilentlyContinue)
+            if ($remaining.Count -eq 0) {
+                Remove-Item -LiteralPath $workRoot -Force -ErrorAction SilentlyContinue
+            }
         }
     }
 }

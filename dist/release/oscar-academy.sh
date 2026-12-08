@@ -46,6 +46,38 @@ oscar_version() {
     printf '%s' "$v"
 }
 
+sync_academy_env_version() {
+    local academy_dir=$1 target_ver=$2
+    local cfg_file="$academy_dir/academy.env"
+    [[ -f $cfg_file && ! -L $cfg_file ]] || return 0
+    local current_ver
+    current_ver=$(env_value OSCAR_VERSION '' "$cfg_file")
+    if [[ $current_ver == "$target_ver" ]]; then
+        return 0
+    fi
+    python3 - "$cfg_file" "$target_ver" <<'PY' | academy_safe_helper write-stdin "$academy_dir" academy.env 0750 0600
+import sys
+
+cfg_path, target_ver = sys.argv[1], sys.argv[2]
+with open(cfg_path, "r", encoding="utf-8") as fh:
+    lines = fh.read().splitlines()
+
+replaced = False
+out = []
+for line in lines:
+    if line.startswith("OSCAR_VERSION="):
+        out.append(f"OSCAR_VERSION={target_ver}")
+        replaced = True
+    else:
+        out.append(line)
+if not replaced:
+    out.insert(0, f"OSCAR_VERSION={target_ver}")
+sys.stdout.write("\n".join(out) + "\n")
+PY
+    printf 'Updated OSCAR Academy trainee image tag in %s: %s -> %s\n' \
+        "$cfg_file" "${current_ver:-unset}" "$target_ver"
+}
+
 resolve_academy_dir() {
     if [[ -n ${OSCAR_ACADEMY_DIR:-} ]]; then
         printf '%s' "$OSCAR_ACADEMY_DIR"
@@ -646,12 +678,15 @@ EOF
 
 do_install_agent() {
     require_root
-    local academy_dir cfg_file unit_path
+    local academy_dir cfg_file unit_path ver
     academy_dir=$(resolve_academy_dir)
     cfg_file="$academy_dir/academy.env"
     [[ -f $cfg_file && ! -L $cfg_file ]] || fail "Run 'sudo bash oscar.sh academy init' before install-agent."
     [[ -f "$script_dir/oscar-academy-agent.py" && ! -L "$script_dir/oscar-academy-agent.py" ]] || \
         fail "Missing oscar-academy-agent.py in $script_dir"
+
+    ver=$(oscar_version)
+    sync_academy_env_version "$academy_dir" "$ver"
 
     academy_safe_helper ensure-dir "$systemd_dir" 0755 -1
     unit_path="$systemd_dir/oscar-academy-agent.service"
@@ -713,6 +748,7 @@ do_start() {
     [[ -f $cfg_file && ! -L $cfg_file ]] || fail "Run 'sudo bash oscar.sh academy init' before start."
 
     ver=$(oscar_version)
+    sync_academy_env_version "$academy_dir" "$ver"
     docker image inspect "oscar:${ver}" >/dev/null 2>&1 || \
         fail "Docker image oscar:${ver} is not loaded yet. Run 'sudo bash oscar.sh init' or load offline images first."
     docker image inspect "oscar-postgis:${ver}" >/dev/null 2>&1 || \
@@ -782,13 +818,16 @@ do_status() {
     [[ ${1:-} == "--json" ]] && json_mode=true
     local academy_dir cfg_file tunnel_file initialized=false agent_active=false proxy_running=false tunnel_running=false
     local mode="" port=8445 bind_host="" max_sessions=4 idle_ttl=30 max_ttl=240 active_sessions=0
+    local trainee_ver="" release_ver
     local mem_mib arc_mib eff_mib
 
     academy_dir=$(resolve_academy_dir)
     cfg_file="$academy_dir/academy.env"
     tunnel_file="$academy_dir/tunnel.env"
+    release_ver=$(oscar_version)
     if [[ -f $cfg_file && ! -L $cfg_file ]]; then
         initialized=true
+        trainee_ver=$(env_value OSCAR_VERSION '' "$cfg_file")
         mode=$(env_value ACADEMY_AUTH_MODE 'standalone' "$cfg_file")
         port=$(env_value ACADEMY_PORT '8445' "$cfg_file")
         bind_host=$(env_value ACADEMY_BIND_HOST '0.0.0.0' "$cfg_file")
@@ -811,9 +850,10 @@ do_status() {
     fi
 
     if $json_mode; then
-        printf '{"initialized":%s,"agentActive":%s,"proxyRunning":%s,"tunnelRunning":%s,"authMode":"%s","bindHost":"%s","port":%s,"activeSessions":%s,"maxSessions":%s,"idleTtlMinutes":%s,"maxTtlMinutes":%s,"draining":%s,"drainReason":"%s","effectiveAvailableRamMib":%s,"memAvailableMib":%s,"zfsArcReclaimableMib":%s}\n' \
+        printf '{"initialized":%s,"agentActive":%s,"proxyRunning":%s,"tunnelRunning":%s,"authMode":"%s","bindHost":"%s","port":%s,"traineeVersion":"%s","releaseVersion":"%s","activeSessions":%s,"maxSessions":%s,"idleTtlMinutes":%s,"maxTtlMinutes":%s,"draining":%s,"drainReason":"%s","effectiveAvailableRamMib":%s,"memAvailableMib":%s,"zfsArcReclaimableMib":%s}\n' \
             "$initialized" "$agent_active" "$proxy_running" "$tunnel_running" \
             "$(json_escape "$mode")" "$(json_escape "$bind_host")" "$port" \
+            "$(json_escape "$trainee_ver")" "$(json_escape "$release_ver")" \
             "$active_sessions" "$max_sessions" "$idle_ttl" "$max_ttl" \
             "$draining" "$(json_escape "$drain_reason")" \
             "$eff_mib" "$mem_mib" "$arc_mib"
@@ -824,6 +864,13 @@ do_status() {
     printf '  Initialized:     %s\n' "$initialized"
     printf '  Auth Mode:       %s\n' "${mode:-not configured}"
     printf '  Listen:          %s:%s\n' "${bind_host:-n/a}" "$port"
+    if [[ $initialized == true ]]; then
+        local ver_note=""
+        if [[ -n $trainee_ver && $trainee_ver != "$release_ver" ]]; then
+            ver_note=" (differs from release ${release_ver} — run 'academy install-agent && academy start')"
+        fi
+        printf '  Trainee Image:   oscar:%s%s\n' "${trainee_ver:-unknown}" "$ver_note"
+    fi
     printf '  Host Agent:      %s\n' "$([[ $agent_active == true ]] && echo RUNNING || echo STOPPED)"
     printf '  Edge Proxy:      %s\n' "$([[ $proxy_running == true ]] && echo RUNNING || echo STOPPED)"
     printf '  Hub Tunnel:      %s\n' "$([[ $tunnel_running == true ]] && echo RUNNING || echo STOPPED)"
