@@ -36,6 +36,8 @@ cat >"$pkg_stage/oscar-setup.sh" <<'EOF'
 set -euo pipefail
 dir=$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 if [[ ${1:-} == simulated-upgrade ]]; then
+    # Drain stdin to simulate docker/ssh child commands; oscar-update.sh must isolate child stdin via </dev/null.
+    cat >/dev/null || true
     if [[ -f "$dir/.force-fail" ]]; then
         echo "Simulated container healthcheck failure" >&2
         exit 1
@@ -252,4 +254,14 @@ grep -Fq '"state": "COMPLETED"' "$ctrl_dir/status.json"
 [[ -f "$active_dir/.usb-sync-invoked" ]]
 [[ ! -f "$active_dir/.cold-backup-invoked" ]]
 
-printf 'PASS: oscar-update.sh zero-login discovery, >=4.0.0 floor, SHA-256 verification, USB-NVMe backup precedence, sibling upgrade, and fail-safe rollback verified.\n'
+# 7. Verify oscar-update.sh does not consume caller stdin when invoked from a piped shell (e.g. ssh 'bash -s' <<'EOF')
+rm -rf "$tmp_root/deploy/oscar-4.0.1"
+piped_marker="$tmp_root/piped-stdin-survived.txt"
+bash -s <<EOF
+set -euo pipefail
+bash "$active_dir/oscar-update.sh" apply --version 4.0.1 >/dev/null
+printf 'STDIN_SURVIVED\n' >"$piped_marker"
+EOF
+[[ -f "$piped_marker" ]] && [[ $(cat "$piped_marker") == "STDIN_SURVIVED" ]]
+
+printf 'PASS: oscar-update.sh zero-login discovery, >=4.0.0 floor, SHA-256 verification, USB-NVMe backup precedence, sibling upgrade, stdin preservation, and fail-safe rollback verified.\n'

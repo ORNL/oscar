@@ -1063,40 +1063,46 @@ perform_upgrade() {
 
     assert_free_disk "$script_dir"
 
+    local paused_continual_timer=0
+    resume_continual_backup_timer() {
+        if ((paused_continual_timer == 1)); then
+            paused_continual_timer=0
+            systemctl --no-ask-password start oscar-continual-backup.timer >>"$log_file" 2>&1 </dev/null || true
+        fi
+    }
+    if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+        if systemctl --no-ask-password is-active --quiet oscar-continual-backup.timer 2>/dev/null; then
+            systemctl --no-ask-password stop oscar-continual-backup.timer >>"$log_file" 2>&1 </dev/null || true
+            paused_continual_timer=1
+        fi
+        # Wait cleanly for any already-running continual USB backup sync before modifying
+        # containers or running a pre-upgrade sync so backup and upgrade never collide.
+        local wait_ticks=0
+        while systemctl --no-ask-password is-active --quiet oscar-continual-backup.service 2>/dev/null && ((wait_ticks < 150)); do
+            if ((wait_ticks == 0)); then
+                printf 'Waiting for in-flight oscar-continual-backup.service to finish before upgrading...\n' >>"$log_file"
+            fi
+            sleep 2
+            ((wait_ticks += 1))
+        done
+    fi
+
     if [[ $backup_first == true ]]; then
         if is_usb_backup_attached && [[ -f "$script_dir/oscar-usb-backup.sh" ]]; then
             write_bridge_status "RUNNING" "BACKING_UP" 22 "$target_ver" "$req_id" "$action_name" "Running zero-downtime incremental pre-upgrade sync to attached USB NVMe backup drive..." "$log_file"
-            local paused_continual_timer=0
-            if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
-                if systemctl --no-ask-password is-active --quiet oscar-continual-backup.timer 2>/dev/null; then
-                    systemctl --no-ask-password stop oscar-continual-backup.timer >>"$log_file" 2>&1 || true
-                    paused_continual_timer=1
-                fi
-                # If a scheduled continual USB sync is already mid-flight, wait cleanly for it
-                # to release the deployment storage lock instead of failing immediately on collision.
-                local wait_ticks=0
-                while systemctl --no-ask-password is-active --quiet oscar-continual-backup.service 2>/dev/null && ((wait_ticks < 150)); do
-                    if ((wait_ticks == 0)); then
-                        printf 'Waiting for in-flight oscar-continual-backup.service to finish before pre-upgrade sync...\n' >>"$log_file"
-                    fi
-                    sleep 2
-                    ((wait_ticks += 1))
-                done
-            fi
             local usb_sync_rc=0
             OSCAR_USB_LOCK_WAIT_SECONDS="${OSCAR_USB_LOCK_WAIT_SECONDS:-300}" \
-                bash "$script_dir/oscar-usb-backup.sh" sync >>"$log_file" 2>&1 || usb_sync_rc=$?
-            if ((paused_continual_timer == 1)); then
-                systemctl --no-ask-password start oscar-continual-backup.timer >>"$log_file" 2>&1 || true
-            fi
+                bash "$script_dir/oscar-usb-backup.sh" sync >>"$log_file" 2>&1 </dev/null || usb_sync_rc=$?
             if ((usb_sync_rc != 0)); then
+                resume_continual_backup_timer
                 write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Pre-upgrade USB NVMe backup sync failed; aborting upgrade." "$log_file"
                 rm -rf -- "$work_tmp"
                 fail 'Pre-upgrade USB backup sync failed; deployment was left untouched.'
             fi
         elif [[ $(env_value OSCAR_BACKUP_MODE 'disabled') == single ]]; then
             write_bridge_status "RUNNING" "BACKING_UP" 22 "$target_ver" "$req_id" "$action_name" "Creating pre-upgrade encrypted backup snapshot..." "$log_file"
-            if ! bash "$script_dir/oscar-setup.sh" backup >>"$log_file" 2>&1; then
+            if ! bash "$script_dir/oscar-setup.sh" backup >>"$log_file" 2>&1 </dev/null; then
+                resume_continual_backup_timer
                 write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Pre-upgrade backup failed; aborting before modifying containers." "$log_file"
                 rm -rf -- "$work_tmp"
                 fail 'Pre-upgrade backup failed; deployment was left untouched.'
@@ -1108,7 +1114,8 @@ perform_upgrade() {
         dl_url="${github_base}/releases/download/v${target_ver}/oscar-${target_ver}.zip"
         downloaded_zip="$work_tmp/oscar-${target_ver}.zip"
         write_bridge_status "RUNNING" "DOWNLOADING" 38 "$target_ver" "$req_id" "$action_name" "Downloading oscar-${target_ver}.zip from GitHub Releases..." "$log_file"
-        if ! curl -fL --retry 2 --connect-timeout 15 -A "OSCAR-SystemUpdater/4.0" -o "$downloaded_zip" "$dl_url" >>"$log_file" 2>&1; then
+        if ! curl -fL --retry 2 --connect-timeout 15 -A "OSCAR-SystemUpdater/4.0" -o "$downloaded_zip" "$dl_url" >>"$log_file" 2>&1 </dev/null; then
+            resume_continual_backup_timer
             write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Failed downloading oscar-${target_ver}.zip from GitHub Releases." "$log_file"
             rm -rf -- "$work_tmp"
             fail "Download failed for $dl_url"
@@ -1120,12 +1127,14 @@ perform_upgrade() {
     local actual_sha
     actual_sha=$(sha256sum "$zip_source" | awk '{print tolower($1)}')
     if ! is_valid_sha256_hex "$expected_sha" || [[ ${expected_sha,,} != "$actual_sha" ]]; then
+        resume_continual_backup_timer
         write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "SHA-256 verification failed (expected ${expected_sha:-<missing>}, got ${actual_sha})." "$log_file"
         rm -rf -- "$work_tmp"
         fail "SHA-256 verification failed on $zip_source (expected ${expected_sha:-<missing>}, computed $actual_sha)."
     fi
 
     if ! verify_release_signature "$zip_source" "$work_tmp" "$dl_url" "$log_file"; then
+        resume_continual_backup_timer
         write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Cryptographic release signature verification failed for oscar-${target_ver}.zip." "$log_file"
         rm -rf -- "$work_tmp"
         fail "Cryptographic release signature verification failed for $zip_source."
@@ -1135,11 +1144,13 @@ perform_upgrade() {
     local extract_stage="$work_tmp/expanded"
     mkdir -p "$extract_stage"
     if ! validate_and_extract_release_zip "$zip_source" "$extract_stage" "$log_file"; then
+        resume_continual_backup_timer
         write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Rejected or failed extracting release zip archive (pre-extraction path/symlink check)." "$log_file"
         rm -rf -- "$work_tmp"
         fail 'Failed pre-extraction validation or extraction of release archive.'
     fi
     if find "$extract_stage" -type l -print -quit | grep -q .; then
+        resume_continual_backup_timer
         write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Rejected release archive containing symbolic links." "$log_file"
         rm -rf -- "$work_tmp"
         fail 'Rejected release archive containing symbolic links.'
@@ -1148,6 +1159,7 @@ perform_upgrade() {
     local extracted_root
     extracted_root=$(find "$extract_stage" -mindepth 1 -maxdepth 1 -type d | head -n 1)
     [[ -n $extracted_root && -f "$extracted_root/oscar-setup.sh" && -f "$extracted_root/compose.yaml" ]] || {
+        resume_continual_backup_timer
         write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Extracted archive is missing oscar-setup.sh or compose.yaml." "$log_file"
         rm -rf -- "$work_tmp"
         fail 'Extracted archive is not a valid OSCAR release directory.'
@@ -1170,9 +1182,9 @@ perform_upgrade() {
 
     local upgrade_ok=false
     if [[ ${OSCAR_UPDATE_DRY_RUN_UPGRADE:-0} == 1 ]]; then
-        bash "$target_dir/oscar-setup.sh" simulated-upgrade >>"$log_file" 2>&1 && upgrade_ok=true || upgrade_ok=false
+        bash "$target_dir/oscar-setup.sh" simulated-upgrade >>"$log_file" 2>&1 </dev/null && upgrade_ok=true || upgrade_ok=false
     else
-        if bash "$target_dir/oscar-setup.sh" upgrade >>"$log_file" 2>&1; then
+        if bash "$target_dir/oscar-setup.sh" upgrade >>"$log_file" 2>&1 </dev/null; then
             write_bridge_status "RUNNING" "WAITING_HEALTHY" 92 "$target_ver" "$req_id" "$action_name" "Verifying HTTPS gateway readiness on OSCAR ${target_ver}..." "$log_file"
             if verify_local_https_ready "$target_dir"; then
                 upgrade_ok=true
@@ -1185,13 +1197,21 @@ perform_upgrade() {
 
     if $upgrade_ok; then
         [[ -z $prev_existing_backup ]] || rm -rf -- "$prev_existing_backup"
+        resume_continual_backup_timer
         # Delegate final status write to the newly activated target_dir script so releaseDir & currentVersion reflect target_ver!
         if [[ -f "$target_dir/oscar-update.sh" ]]; then
-            bash "$target_dir/oscar-update.sh" write-completed-status "$target_ver" "$req_id" "$action_name" "$log_file" || true
+            bash "$target_dir/oscar-update.sh" write-completed-status "$target_ver" "$req_id" "$action_name" "$log_file" </dev/null || true
         else
             write_bridge_status "COMPLETED" "COMPLETED" 100 "$target_ver" "$req_id" "$action_name" "Successfully upgraded OSCAR to ${target_ver}." "$log_file"
         fi
         printf 'OSCAR successfully upgraded to %s in %s\n' "$target_ver" "$target_dir"
+        if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+            if systemctl --no-ask-password is-active --quiet oscar-academy-agent.service 2>/dev/null || \
+               systemctl --no-ask-password is-enabled --quiet oscar-academy-agent.service 2>/dev/null; then
+                printf 'Note: Multi-Tenant OSCAR Academy is installed on this host. When no trainee sessions are active, refresh Academy onto %s:\n  sudo bash "%s/oscar.sh" academy drain && sudo bash "%s/oscar.sh" academy stop && sudo bash "%s/oscar.sh" academy install-agent && sudo bash "%s/oscar.sh" academy start && sudo bash "%s/oscar.sh" academy resume\n' \
+                    "$target_ver" "$target_dir" "$target_dir" "$target_dir" "$target_dir" "$target_dir"
+            fi
+        fi
         rm -rf -- "$work_tmp"
         return 0
     fi
@@ -1199,14 +1219,15 @@ perform_upgrade() {
     # Fail-safe rollback to the untouched previous release directory!
     write_bridge_status "RUNNING" "ROLLING_BACK" 88 "$target_ver" "$req_id" "$action_name" "Upgrade failed; automatically rolling back to previous OSCAR $(oscar_version) release..." "$log_file"
     if [[ ${OSCAR_UPDATE_DRY_RUN_UPGRADE:-0} == 1 ]]; then
-        bash "$script_dir/oscar-setup.sh" simulated-rollback >>"$log_file" 2>&1 || true
+        bash "$script_dir/oscar-setup.sh" simulated-rollback >>"$log_file" 2>&1 </dev/null || true
     else
-        bash "$script_dir/oscar-setup.sh" upgrade >>"$log_file" 2>&1 || bash "$script_dir/oscar-setup.sh" start >>"$log_file" 2>&1 || true
+        bash "$script_dir/oscar-setup.sh" upgrade >>"$log_file" 2>&1 </dev/null || bash "$script_dir/oscar-setup.sh" start >>"$log_file" 2>&1 </dev/null || true
     fi
     rm -rf -- "$target_dir" 2>/dev/null || true
     if [[ -n $prev_existing_backup && -d $prev_existing_backup ]]; then
         mv -f -- "$prev_existing_backup" "$target_dir" 2>/dev/null || true
     fi
+    resume_continual_backup_timer
     write_bridge_status "ROLLED_BACK" "ROLLED_BACK" 0 "$target_ver" "$req_id" "$action_name" "Upgrade to ${target_ver} failed; automatically restored previous OSCAR $(oscar_version) deployment." "$log_file"
     rm -rf -- "$work_tmp"
     fail "Upgrade to ${target_ver} failed; rolled back to $(oscar_version)."

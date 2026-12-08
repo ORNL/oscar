@@ -605,8 +605,14 @@ run_academy_cli init --mode hub --max-sessions 6 --skip-build >/dev/null
 grep -Fxq 'ACADEMY_BIND_HOST=127.0.0.1' "$acad_state/academy.env" || fail "hub mode must default ACADEMY_BIND_HOST=127.0.0.1"
 [[ -s "$acad_state/secrets/hub-secret.txt" ]] || fail "hub init did not create hub-secret.txt"
 
-# 4d. install-agent & uninstall-agent write clean systemd unit
+# 4d. install-agent syncs stale OSCAR_VERSION in academy.env to release version & writes clean systemd unit
+expected_ver=$(awk -F= '$1 == "OSCAR_VERSION" { print $2 }' "$repo_root/dist/release/.env.example" | tail -n 1 | tr -d '\r')
+sed -i.bak 's/^OSCAR_VERSION=.*/OSCAR_VERSION=4.3.2/' "$acad_state/academy.env" && rm -f "$acad_state/academy.env.bak"
+grep -Fxq 'OSCAR_VERSION=4.3.2' "$acad_state/academy.env" || fail "failed seeding stale OSCAR_VERSION=4.3.2"
 run_academy_cli install-agent >/dev/null
+[[ $(stat -c '%a' "$acad_state/academy.env") == "600" ]] || fail "academy.env must remain mode 600 after version sync"
+grep -Fxq "OSCAR_VERSION=${expected_ver}" "$acad_state/academy.env" || fail "install-agent did not sync stale OSCAR_VERSION to ${expected_ver}"
+grep -Fxq 'ACADEMY_MAX_SESSIONS=6' "$acad_state/academy.env" || fail "install-agent version sync lost operator settings in academy.env"
 [[ -f "$acad_systemd/oscar-academy-agent.service" ]] || fail "install-agent did not write systemd unit"
 grep -Fq 'oscar-academy-agent.py' "$acad_systemd/oscar-academy-agent.service" || fail "systemd unit missing agent script"
 grep -Fxq 'RuntimeDirectoryPreserve=yes' "$acad_systemd/oscar-academy-agent.service" || fail "systemd unit missing RuntimeDirectoryPreserve=yes (#233)"
@@ -615,10 +621,13 @@ run_academy_cli uninstall-agent >/dev/null
 
 # 4e. status --json, sessions --json & kick against live mocked agent
 status_json=$(run_academy_cli status --json)
-python3 - "$status_json" <<'PY'
+python3 - "$status_json" "$expected_ver" <<'PY'
 import json, sys
 d = json.loads(sys.argv[1])
+expected_ver = sys.argv[2]
 assert d["initialized"] is True and d["authMode"] == "hub" and d["maxSessions"] == 6
+assert d["traineeVersion"] == expected_ver, f"Expected traineeVersion={expected_ver}, got {d}"
+assert d["releaseVersion"] == expected_ver, f"Expected releaseVersion={expected_ver}, got {d}"
 assert d["activeSessions"] == 1
 assert d["zfsArcReclaimableMib"] == 5120
 assert d["effectiveAvailableRamMib"] == 7168
