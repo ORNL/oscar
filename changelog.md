@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
   - Updated `dist/release/oscar-usb-backup.ps1` to lazily backfill `.tree` sidecars for unmodified legacy committed `archive-YYYY-MM-DD.tar` packs (avoiding multi-hour re-tars during sync) and to repoint `OSCAR-ContinualBackup` to the active release directory during `install-agent`.
 - **Host Operating System Patching & Live HLS Developer Invariants (`ORNL/oscar#237`):**
   - Added routine Ubuntu 24.04/26.04 LTS and Windows 11 + WSL 2 OS patching, LUKS2+TPM2 recovery-passphrase, air-gapped Mode 1 patching, and clean Autoinstall + USB restore LTS upgrade runbooks to `dist/release/DEPLOYMENT.md` and `docs/UBUNTU_FIELD_SETUP_GUIDE.md`, plus Live HLS startup Invariant #11 in `AGENTS.md`.
+- **Dark-Mode Surface & WCAG AA Contrast Parity (`ORNL/oscar-viewer#126`):**
+  - Declared `color-scheme: light dark` globally (`<meta name="color-scheme">` and `:root`), migrated `TrainingCoachDock` surfaces/chips/cards/accordions/role guides/code chips from hardcoded light backgrounds to theme-synchronized dark/light CSS tokens, made `theme.palette.successHighlight` translucent in dark mode (`#2E7D324D`) so lane status chips stay legible, and themed `LaneWebRelayDialog`, `SystemUpdateDialog`, Leaflet map popups, Cargo UFF radiograph viewport, and inline adjudication links across light, dark, and Forced Colors modes.
 
 ## 4.3.4 (Ramen) — 2026-12-07
 
