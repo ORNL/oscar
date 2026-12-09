@@ -1627,7 +1627,11 @@ function Get-ComposeInputOutput([string]$InputText, [string[]]$Arguments) {
             'compose', '--project-name', 'oscar', '--env-file', (Join-Path $ScriptRoot '.env'),
             '--file', (Join-Path $ScriptRoot 'compose.yaml')) + $Arguments
         $cmd = Resolve-SetupDockerCommand $pinned
-        $output = @($InputText | & $cmd.FilePath @($cmd.Arguments))
+        $output = if ($cmd.IsWslNative) {
+            @($InputText | & $cmd.FilePath @($cmd.Arguments))
+        } else {
+            @($InputText | & docker @pinned)
+        }
         if ($LASTEXITCODE -ne 0) { throw "docker compose exited with code $LASTEXITCODE." }
         return $output
     } finally {
