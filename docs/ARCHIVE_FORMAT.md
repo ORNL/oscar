@@ -1,4 +1,4 @@
-# OSCAR 4.3.8 cold archive format
+# OSCAR 4.3.9 cold archive format
 
 OSCAR's cold observation tier is a portable set of ZSTD-compressed Apache Parquet files, JSON
 manifests, gzip-compressed datastream schema snapshots, and a PostgreSQL catalog. OSCAR uses the
