@@ -119,7 +119,7 @@ const expected = [
     'compose.rpm-proxy.yaml', 'oscar-rpm-proxy.sh', 'oscar-rpm-proxy.ps1',
     'docker/rpm-proxy/Dockerfile', 'docker/rpm-proxy/oscar_rpm_proxy/main.py',
     'oscar-storage.sh', 'oscar-storage.ps1', 'oscar-usb-backup.sh', 'oscar-usb-backup.ps1', 'oscar-usb-backup-engine.sh',
-    'configure-ubuntu-host.sh', 'configure-windows-host.ps1', 'validate-storage-archive.sh',
+    'configure-ubuntu-host.sh', 'configure-windows-host.ps1', 'oscar-windows-runtime.ps1', 'oscar-migrate-wsl.ps1', 'validate-storage-archive.sh',
     'ubuntu/README.md', 'ubuntu/site-network.example.env', 'ubuntu/ansible-site-hosts.yml',
     'ubuntu/create-autoinstall-usb.bat', 'ubuntu/create-autoinstall-usb.sh', 'ubuntu/create-autoinstall-usb.ps1', 'ubuntu/oscar-firstboot-wizard.sh',
     'ubuntu/autoinstall/user-data.yaml', 'ubuntu/autoinstall/meta-data',

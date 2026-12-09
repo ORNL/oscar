@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.3.9'
-  RELEASE_CODENAME: 'Ramen'
+  RELEASE_VERSION: '4.4.0'
+  RELEASE_CODENAME: 'Gelato'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
   OSCAR_DIR: 'web/oscar-viewer'
