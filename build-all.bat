@@ -16,9 +16,10 @@ node tools\validate-architecture-invariants.js || exit /b 1
 node --test tools\update-version.test.js tools\collect-release-contributors.test.js tools\build-all-parity.test.js || exit /b 1
 
 pushd "web\oscar-viewer" || exit /b 1
-call npm ci || goto viewer_build_failed
+call npm ci --include=dev || goto viewer_build_failed
 call npm run audit:dependencies || goto viewer_build_failed
 call npm run lint || goto viewer_build_failed
+if not defined CYPRESS_BROWSER set "CYPRESS_BROWSER=electron"
 call npm run test:component || goto viewer_build_failed
 call npm run build || goto viewer_build_failed
 popd

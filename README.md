@@ -84,6 +84,8 @@ Both scripts use the locked Node.js dependency set, reject any npm advisory, tes
 build/distributions/oscar-<version>.zip
 ```
 
+The Windows build uses Cypress's bundled headless Electron for component tests. Set `CYPRESS_BROWSER` before running the build to choose another browser.
+
 Hardware-dependent tests remain outside these packaging scripts and must be run in an appropriately equipped test environment. The Unix build also runs `tools/test-storage-scripts.sh` (portable Bash/PowerShell storage safety guards). CI and tagged release builds additionally run `tools/test-live-deployment-regression.sh` (validating [`ORNL/oscar-regression`](https://github.com/ORNL/oscar-regression), TLS routing, ConSys auth, headless Chromium, and live archive/backup integrity) and `tools/test-storage-powershell.ps1` under native Windows PowerShell 5.1.
 
 ### Test a source-built release
