@@ -22,7 +22,7 @@ if (Test-Path -LiteralPath $RuntimeHelperPath -PathType Leaf) {
     . $RuntimeHelperPath
 }
 
-$ProgramDataOscarDir = Join-Path $(if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }) 'OSCAR'
+$ProgramDataOscarDir = [System.IO.Path]::Combine($(if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }), 'OSCAR')
 $MigrationStatePath = if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_WSL_MIGRATION_STATE_PATH)) {
     [IO.Path]::GetFullPath($env:OSCAR_WSL_MIGRATION_STATE_PATH)
 } else {

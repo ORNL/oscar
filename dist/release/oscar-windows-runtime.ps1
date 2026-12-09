@@ -181,8 +181,11 @@ function Get-OscarRuntimeManifestPath {
     if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_RUNTIME_MANIFEST_PATH)) {
         return [System.IO.Path]::GetFullPath($env:OSCAR_RUNTIME_MANIFEST_PATH)
     }
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+        return ''
+    }
     $progData = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
-    return (Join-Path $progData 'OSCAR\runtime.json')
+    return [System.IO.Path]::Combine($progData, 'OSCAR', 'runtime.json')
 }
 
 function Get-OscarWindowsRuntime {
@@ -198,6 +201,7 @@ function Get-OscarWindowsRuntime {
         ManifestPath    = $path
         ManifestPresent = $false
     }
+    if ([string]::IsNullOrWhiteSpace($path)) { return $defaultObj }
     $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
     if (-not $item) { return $defaultObj }
     if ($item.PSIsContainer -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
@@ -790,7 +794,7 @@ function Get-OscarActiveVhdxInfo {
             [void]$candidates.Add((Join-Path $rt.InstallDir 'ext4.vhdx'))
         }
         $progData = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
-        [void]$candidates.Add((Join-Path $progData ("OSCAR\wsl\" + $effDistro + '\ext4.vhdx')))
+        [void]$candidates.Add([System.IO.Path]::Combine($progData, 'OSCAR', 'wsl', $effDistro, 'ext4.vhdx'))
         foreach ($prof in $profiles) {
             [void]$candidates.Add((Join-Path $prof ("AppData\Local\OSCAR\wsl\" + $effDistro + '\ext4.vhdx')))
         }
@@ -911,7 +915,7 @@ function Enter-OscarAgentPidLock {
         [System.IO.Path]::GetFullPath($env:OSCAR_AGENT_LOCK_DIR)
     } else {
         $progData = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
-        Join-Path $progData 'OSCAR\locks'
+        [System.IO.Path]::Combine($progData, 'OSCAR', 'locks')
     }
     Assert-OscarRuntimeNoReparse $lockDir
     if (-not (Test-Path -LiteralPath $lockDir -PathType Container)) {
