@@ -37,6 +37,8 @@ SAFE_LABEL_RE = re.compile(r"[^A-Za-z0-9._@ -]+")
 SAFE_ROLE_VALUES = frozenset({"admin", "operator", "viewer"})
 SAFE_TRACK_VALUES = frozenset({"operator", "supervisor", "administrator"})
 MAX_REQUEST_BYTES = 4096
+MAX_ORG_SOP_BYTES = 262144  # 256 KiB (matches SopPackManager.MAX_SOP_BYTES)
+CONTAINER_ORG_SOP_PATH = "/var/lib/oscar/extensions/sop/organization-sop.json"
 OSCAR_UID = 10001
 OSCAR_GID = 10001
 DEFAULT_JAVA_OPTS = (
@@ -269,6 +271,135 @@ def effective_available_ram_mib(meminfo_file: str, arcstats_file: str) -> tuple[
     return mem_mib + arc_mib, mem_mib, arc_mib
 
 
+def resolve_org_sop_mount(raw_path: Optional[str], *, log_warnings: bool = True) -> Optional[str]:
+    """Validate an optional host Organization SOP JSON pack for read-only trainee mount.
+
+    Returns the canonical resolved host path when valid (regular `.json` file,
+    readable, 1..262144 bytes, strict UTF-8 JSON object without NUL bytes), or
+    None when unset or invalid. Never raises so a misconfigured SOP never blocks
+    Academy trainee boot.
+    """
+    if not raw_path or not isinstance(raw_path, str):
+        return None
+    trimmed = raw_path.strip()
+    if not trimmed:
+        return None
+
+    def _warn(msg: str, *args: Any) -> None:
+        if log_warnings:
+            LOG.warning(msg, *args)
+
+    if "\x00" in trimmed or "\n" in trimmed or "\r" in trimmed:
+        _warn("Skipping ACADEMY_ORG_SOP_FILE: path contains disallowed control characters")
+        return None
+    if not trimmed.lower().endswith(".json"):
+        _warn("Skipping ACADEMY_ORG_SOP_FILE %r: file must end with .json", trimmed)
+        return None
+
+    resolved = os.path.realpath(trimmed)
+    if not resolved.lower().endswith(".json"):
+        _warn("Skipping ACADEMY_ORG_SOP_FILE %r: resolved target must end with .json", trimmed)
+        return None
+    if ":" in resolved:
+        _warn("Skipping ACADEMY_ORG_SOP_FILE %r: resolved path must not contain ':'", trimmed)
+        return None
+
+    try:
+        lst = os.lstat(resolved)
+    except OSError as exc:
+        _warn("Skipping ACADEMY_ORG_SOP_FILE %r: cannot stat file (%s)", trimmed, exc)
+        return None
+    if not stat.S_ISREG(lst.st_mode):
+        _warn("Skipping ACADEMY_ORG_SOP_FILE %r: target is not a regular file", trimmed)
+        return None
+
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(resolved, open_flags)
+    except OSError as exc:
+        _warn("Skipping ACADEMY_ORG_SOP_FILE %r: cannot open file (%s)", trimmed, exc)
+        return None
+
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            _warn("Skipping ACADEMY_ORG_SOP_FILE %r: opened target is not a regular file", trimmed)
+            return None
+        if st.st_size <= 0:
+            _warn("Skipping ACADEMY_ORG_SOP_FILE %r: file is empty", trimmed)
+            return None
+        if st.st_size > MAX_ORG_SOP_BYTES:
+            _warn(
+                "Skipping ACADEMY_ORG_SOP_FILE %r: file size %d exceeds %d-byte (256 KiB) limit",
+                trimmed,
+                st.st_size,
+                MAX_ORG_SOP_BYTES,
+            )
+            return None
+
+        chunks: list[bytes] = []
+        total = 0
+        while total <= MAX_ORG_SOP_BYTES:
+            chunk = os.read(fd, min(65536, MAX_ORG_SOP_BYTES + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total <= 0 or total > MAX_ORG_SOP_BYTES:
+            _warn(
+                "Skipping ACADEMY_ORG_SOP_FILE %r: payload size %d outside valid 1..%d byte range",
+                trimmed,
+                total,
+                MAX_ORG_SOP_BYTES,
+            )
+            return None
+        raw_bytes = b"".join(chunks)
+        file_mode = st.st_mode
+        file_uid = st.st_uid
+        file_gid = st.st_gid
+    except OSError as exc:
+        _warn("Skipping ACADEMY_ORG_SOP_FILE %r: read error (%s)", trimmed, exc)
+        return None
+    finally:
+        os.close(fd)
+
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        _warn("Skipping ACADEMY_ORG_SOP_FILE %r: invalid UTF-8 (%s)", trimmed, exc)
+        return None
+    if "\x00" in text:
+        _warn("Skipping ACADEMY_ORG_SOP_FILE %r: contains NUL byte", trimmed)
+        return None
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        _warn("Skipping ACADEMY_ORG_SOP_FILE %r: invalid JSON (%s)", trimmed, exc)
+        return None
+    if not isinstance(parsed, dict):
+        _warn("Skipping ACADEMY_ORG_SOP_FILE %r: top-level JSON value must be an object", trimmed)
+        return None
+
+    if log_warnings and os.geteuid() == 0:
+        container_readable = (
+            bool(file_mode & stat.S_IROTH)
+            or (file_uid == OSCAR_UID and bool(file_mode & stat.S_IRUSR))
+            or (file_gid == OSCAR_GID and bool(file_mode & stat.S_IRGRP))
+        )
+        if not container_readable:
+            LOG.warning(
+                "ACADEMY_ORG_SOP_FILE %r may not be readable by non-root OSCAR container UID %d "
+                "(mode=%#o); consider chmod 0644 or chown %d:%d",
+                resolved,
+                OSCAR_UID,
+                stat.S_IMODE(file_mode),
+                OSCAR_UID,
+                OSCAR_GID,
+            )
+
+    return resolved
+
+
 @dataclasses.dataclass
 class AgentConfig:
     socket_path: str = "/run/oscar-academy/control/agent.sock"
@@ -294,6 +425,7 @@ class AgentConfig:
     boot_timeout_seconds: float = 180.0
     pg_timeout_seconds: float = 60.0
     socket_gid: int = 10004
+    org_sop_file: str = ""
 
 
 @dataclasses.dataclass
@@ -325,6 +457,31 @@ class AcademyManager:
         self.drain_deadline: float = 0.0
         self._stop_event = threading.Event()
         self._reaper_thread: Optional[threading.Thread] = None
+        self._org_sop_cache_lock = threading.Lock()
+        self._org_sop_cache_key: Optional[tuple[str, int, int, int]] = None
+        self._org_sop_cache_valid: bool = False
+
+    def _is_org_sop_configured(self) -> bool:
+        raw = (self.cfg.org_sop_file or "").strip()
+        if not raw:
+            return False
+        try:
+            resolved = os.path.realpath(raw)
+            st = os.lstat(resolved)
+            key = (resolved, st.st_ino, st.st_mtime_ns, st.st_size)
+        except OSError:
+            with self._org_sop_cache_lock:
+                self._org_sop_cache_key = None
+                self._org_sop_cache_valid = False
+            return False
+        with self._org_sop_cache_lock:
+            if self._org_sop_cache_key == key:
+                return self._org_sop_cache_valid
+        valid = resolve_org_sop_mount(raw, log_warnings=False) is not None
+        with self._org_sop_cache_lock:
+            self._org_sop_cache_key = key
+            self._org_sop_cache_valid = valid
+        return valid
 
     def _get_user_lock(self, user_hash: str) -> threading.Lock:
         with self.lock:
@@ -371,12 +528,20 @@ class AcademyManager:
         return cleaned[:max_len].strip()
 
     def _session_response(self, rec: SessionRecord, *, include_secret: bool = True) -> dict[str, Any]:
+        org_sop_configured = self._is_org_sop_configured()
         with self.lock:
             active_count = len(self.sessions)
-        return self._format_response_unlocked(rec, active_count, include_secret=include_secret)
+        return self._format_response_unlocked(
+            rec, active_count, include_secret=include_secret, org_sop_configured=org_sop_configured
+        )
 
     def _format_response_unlocked(
-        self, rec: SessionRecord, active_count: int, *, include_secret: bool = True
+        self,
+        rec: SessionRecord,
+        active_count: int,
+        *,
+        include_secret: bool = True,
+        org_sop_configured: bool = False,
     ) -> dict[str, Any]:
         resp: dict[str, Any] = {
             "ok": rec.status in ("ready", "starting"),
@@ -398,6 +563,7 @@ class AcademyManager:
             "draining": self.draining,
             "drainReason": self.drain_reason,
             "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
+            "orgSopConfigured": org_sop_configured,
             "error": rec.error,
         }
         return resp
@@ -405,6 +571,7 @@ class AcademyManager:
     def persist_sessions_snapshot(self) -> None:
         """Write root-only 0600 snapshot of active sessions (never containing secrets)."""
         now = time.time()
+        org_sop_configured = self._is_org_sop_configured()
         with self.lock:
             draining = self.draining
             drain_reason = self.drain_reason
@@ -436,6 +603,7 @@ class AcademyManager:
             "draining": draining,
             "drainReason": drain_reason,
             "drainDeadlineEpoch": drain_deadline_epoch,
+            "orgSopConfigured": org_sop_configured,
             "effectiveAvailableRamMib": eff_mib,
             "memAvailableMib": mem_mib,
             "zfsArcReclaimableMib": arc_mib,
@@ -507,6 +675,7 @@ class AcademyManager:
         return {"ok": False, "status": "error", "error": "unsupported_verb"}
 
     def op_pool_status(self) -> dict[str, Any]:
+        org_sop_configured = self._is_org_sop_configured()
         with self.lock:
             return {
                 "ok": True,
@@ -515,6 +684,7 @@ class AcademyManager:
                 "draining": self.draining,
                 "drainReason": self.drain_reason,
                 "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
+                "orgSopConfigured": org_sop_configured,
                 "activeSessions": len(self.sessions),
                 "maxSessions": self.cfg.max_sessions,
             }
@@ -559,6 +729,7 @@ class AcademyManager:
         return resp
 
     def op_status(self, user_hash: str) -> dict[str, Any]:
+        org_sop_configured = self._is_org_sop_configured()
         with self.lock:
             rec = self.sessions.get(user_hash)
             active = len(self.sessions)
@@ -576,6 +747,7 @@ class AcademyManager:
                         "draining": True,
                         "drainReason": self.drain_reason,
                         "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
+                        "orgSopConfigured": org_sop_configured,
                         "retryAfterSeconds": 30,
                         "error": self.drain_reason or "OSCAR Academy is temporarily paused for maintenance.",
                     }
@@ -591,12 +763,16 @@ class AcademyManager:
                     "draining": False,
                     "drainReason": "",
                     "drainDeadlineEpoch": 0,
+                    "orgSopConfigured": org_sop_configured,
                     "retryAfterSeconds": 2,
                 }
-            return self._format_response_unlocked(rec, active, include_secret=True)
+            return self._format_response_unlocked(
+                rec, active, include_secret=True, org_sop_configured=org_sop_configured
+            )
 
     def op_touch(self, user_hash: str) -> dict[str, Any]:
         now = time.time()
+        org_sop_configured = self._is_org_sop_configured()
         with self.lock:
             rec = self.sessions.get(user_hash)
             active = len(self.sessions)
@@ -610,18 +786,23 @@ class AcademyManager:
                     "maxSessions": self.cfg.max_sessions,
                 }
             rec.last_touch = now
-            resp = self._format_response_unlocked(rec, active, include_secret=True)
+            resp = self._format_response_unlocked(
+                rec, active, include_secret=True, org_sop_configured=org_sop_configured
+            )
         self.persist_sessions_snapshot()
         return resp
 
     def op_ensure(self, user_hash: str, username: str, groups: str, auth_mode: str) -> dict[str, Any]:
         now = time.time()
+        org_sop_configured = self._is_org_sop_configured()
         spawn_rec: Optional[SessionRecord] = None
         with self.lock:
             existing = self.sessions.get(user_hash)
             if existing is not None and existing.status in ("ready", "starting"):
                 existing.last_touch = now
-                resp = self._format_response_unlocked(existing, len(self.sessions), include_secret=True)
+                resp = self._format_response_unlocked(
+                    existing, len(self.sessions), include_secret=True, org_sop_configured=org_sop_configured
+                )
                 return resp
 
             # Block new sessions while pool is draining for maintenance or staging tasks.
@@ -688,7 +869,9 @@ class AcademyManager:
                 tunnel_secret=secrets.token_hex(32),
             )
             self.sessions[user_hash] = spawn_rec
-            resp = self._format_response_unlocked(spawn_rec, len(self.sessions), include_secret=True)
+            resp = self._format_response_unlocked(
+                spawn_rec, len(self.sessions), include_secret=True, org_sop_configured=org_sop_configured
+            )
 
         self.persist_sessions_snapshot()
         worker = threading.Thread(
@@ -730,6 +913,7 @@ class AcademyManager:
 
     def op_reset(self, user_hash: str, username: str, groups: str, auth_mode: str) -> dict[str, Any]:
         now = time.time()
+        org_sop_configured = self._is_org_sop_configured()
         with self.lock:
             if self.draining:
                 return {
@@ -795,7 +979,9 @@ class AcademyManager:
                 tunnel_secret=secrets.token_hex(32),
             )
             self.sessions[user_hash] = spawn_rec
-            resp = self._format_response_unlocked(spawn_rec, len(self.sessions), include_secret=True)
+            resp = self._format_response_unlocked(
+                spawn_rec, len(self.sessions), include_secret=True, org_sop_configured=org_sop_configured
+            )
 
         self.persist_sessions_snapshot()
         worker = threading.Thread(
@@ -929,6 +1115,12 @@ class AcademyManager:
             self._docker(["network", "create", "--internal", *labels, net])
             self._docker(["volume", "create", *labels, s_vol])
             self._docker(["volume", "create", *labels, p_vol])
+            org_sop_host_path = resolve_org_sop_mount(self.cfg.org_sop_file, log_warnings=True)
+            vol_init_cmd = (
+                "mkdir -p /sb/extensions/sop && chown -R 10001:10001 /sb && chmod 0700 /sb /sb/extensions /sb/extensions/sop"
+                if org_sop_host_path
+                else "chown 10001:10001 /sb && chmod 0700 /sb"
+            )
             self._docker(
                 [
                     "run",
@@ -943,7 +1135,7 @@ class AcademyManager:
                     "/bin/sh",
                     f"oscar:{self.cfg.oscar_version}",
                     "-c",
-                    "chown 10001:10001 /sb && chmod 0700 /sb",
+                    vol_init_cmd,
                 ]
             )
 
@@ -1062,6 +1254,12 @@ class AcademyManager:
 
             ttl_min = max(15, self.cfg.max_ttl_seconds // 60)
             idle_ttl_min = max(5, self.cfg.idle_ttl_seconds // 60)
+            org_sop_mount_args: list[str] = []
+            if org_sop_host_path:
+                org_sop_mount_args = [
+                    "-v",
+                    f"{org_sop_host_path}:{CONTAINER_ORG_SOP_PATH}:ro",
+                ]
             oscar_cmd = [
                 "run",
                 "-d",
@@ -1097,6 +1295,7 @@ class AcademyManager:
                 f"{os.path.join(secrets_dir, 'oscar-db-password.txt')}:/run/secrets/oscar_db_password:ro",
                 "-v",
                 f"{os.path.join(secrets_dir, 'academy-tunnel-secret.txt')}:/run/secrets/academy_tunnel_secret:ro",
+                *org_sop_mount_args,
                 "-e",
                 f"TZ={self.cfg.timezone}",
                 "-e",
@@ -1398,12 +1597,20 @@ def serve_agent(cfg: AgentConfig) -> int:
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
+    resolved_sop = resolve_org_sop_mount(cfg.org_sop_file, log_warnings=True)
+    if resolved_sop is not None:
+        LOG.info(
+            "Organization SOP mount enabled -> %s (read-only)",
+            CONTAINER_ORG_SOP_PATH,
+        )
+
     LOG.info(
-        "OSCAR Academy host agent listening on %s (max_sessions=%d, idle_ttl=%ds, max_ttl=%ds)",
+        "OSCAR Academy host agent listening on %s (max_sessions=%d, idle_ttl=%ds, max_ttl=%ds, org_sop_configured=%s)",
         cfg.socket_path,
         cfg.max_sessions,
         cfg.idle_ttl_seconds,
         cfg.max_ttl_seconds,
+        resolved_sop is not None,
     )
     try:
         server.serve_forever(poll_interval=0.5)
@@ -1462,6 +1669,7 @@ def parse_args(argv: list[str]) -> tuple[AgentConfig, bool]:
         default=float(os.environ.get("ACADEMY_PG_TIMEOUT_SECONDS", "60")),
     )
     parser.add_argument("--socket-gid", type=int, default=int(os.environ.get("ACADEMY_PROXY_GID", "10004")))
+    parser.add_argument("--org-sop-file", default=os.environ.get("ACADEMY_ORG_SOP_FILE", ""))
     parser.add_argument("--cleanup-orphans", action="store_true", help="Remove orphaned Academy resources and exit")
 
     ns = parser.parse_args(argv)
@@ -1496,6 +1704,7 @@ def parse_args(argv: list[str]) -> tuple[AgentConfig, bool]:
         boot_timeout_seconds=max(5.0, ns.boot_timeout_seconds),
         pg_timeout_seconds=max(5.0, ns.pg_timeout_seconds),
         socket_gid=ns.socket_gid,
+        org_sop_file=ns.org_sop_file,
     )
     return cfg, ns.cleanup_orphans
 
