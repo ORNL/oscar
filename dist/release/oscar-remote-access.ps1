@@ -11,6 +11,21 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RuntimeHelperPath = Join-Path $ScriptRoot 'oscar-windows-runtime.ps1'
+if (Test-Path -LiteralPath $RuntimeHelperPath -PathType Leaf) {
+    . $RuntimeHelperPath
+}
+
+function Resolve-RemoteAccessDockerCommand([string[]]$DockerArgs) {
+    if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) {
+        return (Resolve-OscarDockerCommand -DockerArgs $DockerArgs)
+    }
+    return [pscustomobject]@{
+        FilePath    = 'docker'
+        Arguments   = @($DockerArgs)
+        IsWslNative = $false
+    }
+}
 
 function Fail([string]$Message) {
     [Console]::Error.WriteLine("ERROR: $Message")
@@ -88,7 +103,9 @@ function Ensure-TunnelImage([string]$OscarVersion, [bool]$ForceRebuild = $false)
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        & docker image inspect $tag 2>&1 | Out-Null
+        $inspectCmd = Resolve-RemoteAccessDockerCommand @('image', 'inspect', $tag)
+        $inspectArgs = @($inspectCmd.Arguments)
+        & $inspectCmd.FilePath @inspectArgs 2>&1 | Out-Null
         $exists = ($LASTEXITCODE -eq 0)
     } finally {
         $ErrorActionPreference = $prevEap
@@ -98,8 +115,11 @@ function Ensure-TunnelImage([string]$OscarVersion, [bool]$ForceRebuild = $false)
         Push-Location $ScriptRoot
         $ErrorActionPreference = 'Continue'
         try {
-            & docker build --build-arg "OSCAR_VERSION=$ver" --tag $tag --file 'docker/tunnel/Dockerfile' .
-            if ($LASTEXITCODE -ne 0) {
+            $dockerfilePath = Join-Path $ScriptRoot 'docker\tunnel\Dockerfile'
+            $buildCmd = Resolve-RemoteAccessDockerCommand @('build', '--build-arg', "OSCAR_VERSION=$ver", '--tag', $tag, '--file', $dockerfilePath, $ScriptRoot)
+            $buildArgs = @($buildCmd.Arguments)
+            & $buildCmd.FilePath @buildArgs
+            if ($LASTEXITCODE -ne 0 -and (-not $buildCmd.IsWslNative)) {
                 # Non-interactive Windows SSH and SYSTEM Scheduled Task sessions (including the
                 # in-app System Update agent) cannot access Docker Desktop's interactive desktop.exe
                 # credential helper even when pulling public base images. Retry cleanly with an
@@ -182,12 +202,15 @@ function Invoke-TunnelCompose([string[]]$ComposeArgs) {
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        & docker (@(
+        $composeCmd = Resolve-RemoteAccessDockerCommand (@(
             'compose', '--project-name', 'oscar',
+            '--project-directory', $ScriptRoot,
             '--env-file', (Join-Path $ScriptRoot '.env'),
             '--file', (Join-Path $ScriptRoot 'compose.yaml'),
             '--file', (Join-Path $ScriptRoot 'compose.tunnel.yaml')
         ) + $ComposeArgs)
+        $composeSplatArgs = @($composeCmd.Arguments)
+        & $composeCmd.FilePath @composeSplatArgs
         if ($LASTEXITCODE -ne 0) { Fail "Docker Compose tunnel command failed ($LASTEXITCODE)." }
     } finally {
         $ErrorActionPreference = $prevEap
@@ -271,8 +294,14 @@ OSCAR Remote Access Administration (Headscale / WireGuard Zero-Trust Sidecar)
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            $existingId = (& docker ps -a -q --filter 'name=^/oscar-tunnel-1$' 2>$null)
-            if ($existingId) { & docker rm -f oscar-tunnel-1 *> $null }
+            $psCmd = Resolve-RemoteAccessDockerCommand @('ps', '-a', '-q', '--filter', 'name=^/oscar-tunnel-1$')
+            $psSplat = @($psCmd.Arguments)
+            $existingId = (& $psCmd.FilePath @psSplat 2>$null)
+            if ($existingId) {
+                $rmCmd = Resolve-RemoteAccessDockerCommand @('rm', '-f', 'oscar-tunnel-1')
+                $rmSplat = @($rmCmd.Arguments)
+                & $rmCmd.FilePath @rmSplat *> $null
+            }
             $global:LASTEXITCODE = 0
         } finally {
             $ErrorActionPreference = $prevEap
@@ -324,8 +353,14 @@ OSCAR Remote Access Administration (Headscale / WireGuard Zero-Trust Sidecar)
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            $existingId = (& docker ps -a -q --filter 'name=^/oscar-tunnel-1$' 2>$null)
-            if ($existingId) { & docker rm -f oscar-tunnel-1 *> $null }
+            $psCmd = Resolve-RemoteAccessDockerCommand @('ps', '-a', '-q', '--filter', 'name=^/oscar-tunnel-1$')
+            $psSplat = @($psCmd.Arguments)
+            $existingId = (& $psCmd.FilePath @psSplat 2>$null)
+            if ($existingId) {
+                $rmCmd = Resolve-RemoteAccessDockerCommand @('rm', '-f', 'oscar-tunnel-1')
+                $rmSplat = @($rmCmd.Arguments)
+                & $rmCmd.FilePath @rmSplat *> $null
+            }
             $global:LASTEXITCODE = 0
         } finally {
             $ErrorActionPreference = $prevEap
@@ -365,11 +400,17 @@ OSCAR Remote Access Administration (Headscale / WireGuard Zero-Trust Sidecar)
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            & docker ps --filter 'name=^/oscar-tunnel-1$' --format 'Tunnel Container:                    {{.Names}} ({{.Status}})'
-            $runningId = (& docker ps -q --filter 'name=^/oscar-tunnel-1$' 2>$null)
+            $fmtCmd = Resolve-RemoteAccessDockerCommand @('ps', '--filter', 'name=^/oscar-tunnel-1$', '--format', 'Tunnel Container:                    {{.Names}} ({{.Status}})')
+            $fmtSplat = @($fmtCmd.Arguments)
+            & $fmtCmd.FilePath @fmtSplat
+            $idCmd = Resolve-RemoteAccessDockerCommand @('ps', '-q', '--filter', 'name=^/oscar-tunnel-1$')
+            $idSplat = @($idCmd.Arguments)
+            $runningId = (& $idCmd.FilePath @idSplat 2>$null)
             if ($runningId) {
                 Write-Host 'WireGuard Mesh Status:'
-                & docker exec oscar-tunnel-1 tailscale --socket=/tmp/tunnel/tailscaled.sock status 2>$null
+                $execCmd = Resolve-RemoteAccessDockerCommand @('exec', 'oscar-tunnel-1', 'tailscale', '--socket=/tmp/tunnel/tailscaled.sock', 'status')
+                $execSplat = @($execCmd.Arguments)
+                & $execCmd.FilePath @execSplat 2>$null
             }
             $global:LASTEXITCODE = 0
         } finally {
@@ -411,12 +452,16 @@ OSCAR Remote Access Administration (Headscale / WireGuard Zero-Trust Sidecar)
         $ErrorActionPreference = 'Continue'
         try {
             $global:LASTEXITCODE = 0
-            $rawIds = @(& docker ps --quiet --filter 'label=com.docker.compose.project=oscar' --filter 'label=com.docker.compose.service=tunnel' --filter 'status=running' 2>$null)
+            $psCmd = Resolve-RemoteAccessDockerCommand @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'label=com.docker.compose.service=tunnel', '--filter', 'status=running')
+            $psSplat = @($psCmd.Arguments)
+            $rawIds = @(& $psCmd.FilePath @psSplat 2>$null)
             $psExit = $LASTEXITCODE
             if ($psExit -eq 0) {
                 $runningIds = @($rawIds | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' })
                 if ($runningIds.Count -gt 0) {
-                    & docker stop @runningIds *> $null
+                    $stopCmd = Resolve-RemoteAccessDockerCommand (@('stop') + $runningIds)
+                    $stopSplat = @($stopCmd.Arguments)
+                    & $stopCmd.FilePath @stopSplat *> $null
                 }
             }
             $global:LASTEXITCODE = 0

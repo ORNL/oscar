@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.4.0'
+  RELEASE_VERSION: '4.4.1'
   RELEASE_CODENAME: 'Gelato'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'

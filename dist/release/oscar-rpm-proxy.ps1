@@ -11,7 +11,22 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RuntimeHelperPath = Join-Path $ScriptRoot 'oscar-windows-runtime.ps1'
+if (Test-Path -LiteralPath $RuntimeHelperPath -PathType Leaf) {
+    . $RuntimeHelperPath
+}
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+function Resolve-RpmProxyDockerCommand([string[]]$DockerArgs) {
+    if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) {
+        return (Resolve-OscarDockerCommand -DockerArgs $DockerArgs)
+    }
+    return [pscustomobject]@{
+        FilePath    = 'docker'
+        Arguments   = @($DockerArgs)
+        IsWslNative = $false
+    }
+}
 
 function Fail([string]$Message) {
     [Console]::Error.WriteLine("ERROR: $Message")
@@ -60,7 +75,9 @@ function Ensure-ProxyImage([bool]$ForceRebuild = $false) {
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        & docker image inspect $tag 2>&1 | Out-Null
+        $inspectCmd = Resolve-RpmProxyDockerCommand @('image', 'inspect', $tag)
+        $inspectSplat = @($inspectCmd.Arguments)
+        & $inspectCmd.FilePath @inspectSplat 2>&1 | Out-Null
         $exists = ($LASTEXITCODE -eq 0)
     } finally {
         $ErrorActionPreference = $prevEap
@@ -71,8 +88,12 @@ function Ensure-ProxyImage([bool]$ForceRebuild = $false) {
             Write-Host "Importing $tag from offline-images.tar..."
             $ErrorActionPreference = 'Continue'
             try {
-                & docker load --input $offlineTar | Out-Null
-                & docker image inspect $tag 2>&1 | Out-Null
+                $loadCmd = Resolve-RpmProxyDockerCommand @('load', '--input', $offlineTar)
+                $loadSplat = @($loadCmd.Arguments)
+                & $loadCmd.FilePath @loadSplat | Out-Null
+                $inspect2Cmd = Resolve-RpmProxyDockerCommand @('image', 'inspect', $tag)
+                $inspect2Splat = @($inspect2Cmd.Arguments)
+                & $inspect2Cmd.FilePath @inspect2Splat 2>&1 | Out-Null
                 if ($LASTEXITCODE -eq 0) { return }
             } finally {
                 $ErrorActionPreference = $prevEap
@@ -82,7 +103,10 @@ function Ensure-ProxyImage([bool]$ForceRebuild = $false) {
         Push-Location $ScriptRoot
         $ErrorActionPreference = 'Continue'
         try {
-            & docker build --build-arg "OSCAR_VERSION=$ver" --tag $tag --file 'docker/rpm-proxy/Dockerfile' .
+            $dockerfilePath = Join-Path $ScriptRoot 'docker\rpm-proxy\Dockerfile'
+            $buildCmd = Resolve-RpmProxyDockerCommand @('build', '--build-arg', "OSCAR_VERSION=$ver", '--tag', $tag, '--file', $dockerfilePath, $ScriptRoot)
+            $buildSplat = @($buildCmd.Arguments)
+            & $buildCmd.FilePath @buildSplat
             if ($LASTEXITCODE -ne 0) {
                 if ($exists) {
                     Write-Warning "Could not rebuild $tag (offline or registry unreachable); retaining existing local image."
@@ -187,6 +211,8 @@ function Invoke-ProxyCompose([string[]]$ComposeArgs) {
     $dockerArgs.Add('compose')
     $dockerArgs.Add('--project-name')
     $dockerArgs.Add('oscar-rpm-proxy')
+    $dockerArgs.Add('--project-directory')
+    $dockerArgs.Add($ScriptRoot)
     if (Test-Path -LiteralPath $envFile) {
         $dockerArgs.Add('--env-file')
         $dockerArgs.Add($envFile)
@@ -201,7 +227,9 @@ function Invoke-ProxyCompose([string[]]$ComposeArgs) {
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        & docker $dockerArgs.ToArray()
+        $composeCmd = Resolve-RpmProxyDockerCommand $dockerArgs.ToArray()
+        $composeSplat = @($composeCmd.Arguments)
+        & $composeCmd.FilePath @composeSplat
         if ($LASTEXITCODE -ne 0) { Fail "Docker Compose rpm-proxy command failed ($LASTEXITCODE)." }
     } finally {
         $ErrorActionPreference = $prevEap
@@ -380,7 +408,9 @@ small 1..12 lane sites.)
                 )
                 foreach ($c in $allowedClients) { $dkArgs += @('--allowed-client', $c) }
                 foreach ($w in $primaryWriters) { $dkArgs += @('--primary-write-client', $w) }
-                & docker @dkArgs
+                $genCmd = Resolve-RpmProxyDockerCommand $dkArgs
+                $genSplat = @($genCmd.Arguments)
+                & $genCmd.FilePath @genSplat
                 if ($LASTEXITCODE -ne 0) { Fail "Failed to generate RPM proxy configuration ($LASTEXITCODE)." }
             }
             Write-Host "Generated proxy configuration: $configOut"
@@ -413,7 +443,9 @@ small 1..12 lane sites.)
         if (-not (Test-Path -LiteralPath $configFile)) { Fail "RPM Edge Proxy config not found: $configFile" }
         Ensure-ProxyImage $false
         $ver = Get-OscarVersion
-        & docker run --rm -v "$($configFile -replace '\\','/'):/config/config.json:ro" "oscar-rpm-proxy:$ver" --config /config/config.json --validate
+        $valCmd = Resolve-RpmProxyDockerCommand @('run', '--rm', '-v', "$($configFile -replace '\\','/'):/config/config.json:ro", "oscar-rpm-proxy:$ver", '--config', '/config/config.json', '--validate')
+        $valSplat = @($valCmd.Arguments)
+        & $valCmd.FilePath @valSplat
         exit $LASTEXITCODE
     }
     { $_ -in @('start', 'enable') } {

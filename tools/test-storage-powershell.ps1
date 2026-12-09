@@ -4139,6 +4139,73 @@ public static class Program {
             ($wslSpec.Arguments -contains 'oscar_postgres_data:/var/lib/postgresql')) `
             "Resolve-OscarDockerCommand failed wsl-native path translation: $($wslSpec.Arguments -join ' ')"
 
+        # B2. Translate Windows drive-letter paths inside .env and forward caller-set Compose env vars into WSL
+        $wslEnvFile = Join-Path $temporaryRoot 'v441-wsl.env'
+        [IO.File]::WriteAllText($wslEnvFile, "OSCAR_VERSION=4.4.1`nOSCAR_ARCHIVE_DIR=C:\oscar\oscar-storage\archive`nOSCAR_BACKUP_DIR=..\oscar-storage\backups`n", $utf8NoBomV440)
+        $savedWslEnv = @{
+            TUNNEL_DOMAIN = $env:TUNNEL_DOMAIN
+            TUNNEL_STATE_DIR = $env:TUNNEL_STATE_DIR
+            TUNNEL_AUTH_KEY_FILE = $env:TUNNEL_AUTH_KEY_FILE
+            OSCAR_SANDBOX_RUNTIME_DIR = $env:OSCAR_SANDBOX_RUNTIME_DIR
+            OSCAR_SANDBOX_INITIAL_TRACK = $env:OSCAR_SANDBOX_INITIAL_TRACK
+            OSCAR_SANDBOX_TTL_MINUTES = $env:OSCAR_SANDBOX_TTL_MINUTES
+            OSCAR_RPM_PROXY_WATCHDOG_SECONDS = $env:OSCAR_RPM_PROXY_WATCHDOG_SECONDS
+        }
+        try {
+            $env:TUNNEL_DOMAIN = 'hub.example.test'
+            $env:TUNNEL_STATE_DIR = 'C:\oscar\oscar-storage\remote-access\state'
+            $env:TUNNEL_AUTH_KEY_FILE = 'C:\oscar\oscar-storage\remote-access\tunnel-auth-key.txt'
+            $env:OSCAR_SANDBOX_RUNTIME_DIR = 'C:\ProgramData\OSCAR\sandbox-runtime'
+            $env:OSCAR_SANDBOX_INITIAL_TRACK = 'operator'
+            $env:OSCAR_SANDBOX_TTL_MINUTES = '90'
+            $env:OSCAR_RPM_PROXY_WATCHDOG_SECONDS = '45'
+            $wslComposeEnvSpec = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--env-file', $wslEnvFile, '--file', 'C:\oscar\compose.yaml', 'up', '-d') -ManifestPath $rtManifestTest
+            Assert-True ($wslComposeEnvSpec.IsWslNative -and
+                ($wslComposeEnvSpec.Arguments -contains 'env') -and
+                ($wslComposeEnvSpec.Arguments -contains 'OSCAR_ARCHIVE_DIR=/mnt/c/oscar/oscar-storage/archive') -and
+                ($wslComposeEnvSpec.Arguments -contains 'OSCAR_BACKUP_DIR=../oscar-storage/backups') -and
+                ($wslComposeEnvSpec.Arguments -contains 'TUNNEL_DOMAIN=hub.example.test') -and
+                ($wslComposeEnvSpec.Arguments -contains 'TUNNEL_STATE_DIR=/mnt/c/oscar/oscar-storage/remote-access/state') -and
+                ($wslComposeEnvSpec.Arguments -contains 'TUNNEL_AUTH_KEY_FILE=/mnt/c/oscar/oscar-storage/remote-access/tunnel-auth-key.txt') -and
+                ($wslComposeEnvSpec.Arguments -contains 'OSCAR_SANDBOX_RUNTIME_DIR=/mnt/c/ProgramData/OSCAR/sandbox-runtime') -and
+                ($wslComposeEnvSpec.Arguments -contains 'OSCAR_SANDBOX_INITIAL_TRACK=operator') -and
+                ($wslComposeEnvSpec.Arguments -contains 'OSCAR_SANDBOX_TTL_MINUTES=90') -and
+                ($wslComposeEnvSpec.Arguments -contains 'OSCAR_RPM_PROXY_WATCHDOG_SECONDS=45')) `
+                "Resolve-OscarDockerCommand failed WSL compose env translation/forwarding: $($wslComposeEnvSpec.Arguments -join ' ')"
+        } finally {
+            foreach ($k in $savedWslEnv.Keys) {
+                if ($null -eq $savedWslEnv[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+                else { Set-Item "Env:$k" -Value $savedWslEnv[$k] }
+            }
+        }
+
+        # B3. Runtime-aware Scheduled Task principal selection: docker-desktop -> SYSTEM; wsl-native -> owning Admin S4U
+        $ddPrincipalSpec = Resolve-OscarAgentTaskPrincipalSpec -ManifestPath (Join-Path $temporaryRoot 'absent-rt-manifest.json')
+        Assert-True ($ddPrincipalSpec.Runtime -ceq 'docker-desktop' -and $ddPrincipalSpec.UserId -ceq 'SYSTEM' -and $ddPrincipalSpec.LogonType -ceq 'ServiceAccount') 'docker-desktop agent principal must stay SYSTEM ServiceAccount.'
+        $wslPrincipalSpec = Resolve-OscarAgentTaskPrincipalSpec -ManifestPath $rtManifestTest
+        Assert-True ($wslPrincipalSpec.Runtime -ceq 'wsl-native' -and $wslPrincipalSpec.LogonType -ceq 'S4U' -and $wslPrincipalSpec.RunLevel -ceq 'Highest' -and (-not [string]::IsNullOrWhiteSpace($wslPrincipalSpec.UserId)) -and $wslPrincipalSpec.UserId -cne 'SYSTEM') "wsl-native agent principal must resolve to owning non-SYSTEM Admin S4U: $($wslPrincipalSpec | ConvertTo-Json -Compress)"
+
+        foreach ($agentTaskScript in @($hostAdminScript, $hostHealthScript, $sandboxScript, $updateScript, (Join-Path $repoRoot 'dist\release\oscar-ups.ps1'), (Join-Path $repoRoot 'dist\release\oscar-usb-backup.ps1'))) {
+            $atTxt = [IO.File]::ReadAllText($agentTaskScript)
+            Assert-True ($atTxt.Contains('Get-OscarAgentTaskPrincipal')) "$agentTaskScript must use Get-OscarAgentTaskPrincipal so Scheduled Tasks work under wsl-native."
+        }
+
+        $wslBuildSpec = Resolve-OscarDockerCommand -DockerArgs @('build', '--tag', 'oscar:4.4.1', '--file', 'C:\oscar\docker\oscar\Dockerfile', 'C:\oscar') -ManifestPath $rtManifestTest
+        Assert-True (($wslBuildSpec.Arguments -contains '/mnt/c/oscar/docker/oscar/Dockerfile') -and ($wslBuildSpec.Arguments -contains '/mnt/c/oscar')) `
+            "Resolve-OscarDockerCommand failed WSL docker build context path translation: $($wslBuildSpec.Arguments -join ' ')"
+
+        foreach ($wiredScript in @(
+            (Join-Path $repoRoot 'dist\release\oscar-remote-access.ps1'),
+            (Join-Path $repoRoot 'dist\release\oscar-ups.ps1'),
+            (Join-Path $repoRoot 'dist\release\oscar-rpm-proxy.ps1')
+        )) {
+            $wBytes = [IO.File]::ReadAllBytes($wiredScript)
+            foreach ($wb in $wBytes) { Assert-True ($wb -lt 128) "$wiredScript must be pure 7-bit ASCII." }
+            $wTxt = [IO.File]::ReadAllText($wiredScript)
+            Assert-True ($wTxt.Contains('oscar-windows-runtime.ps1') -and $wTxt.Contains('Resolve-OscarDockerCommand')) "$wiredScript must route Docker calls via oscar-windows-runtime.ps1."
+            Assert-True (-not $wTxt.Contains('cmd.exe /c')) "$wiredScript must never invoke cmd.exe /c."
+        }
+
         $pidLockDir = Join-Path $temporaryRoot 'v440-locks'
         $prevAgentLockDir = $env:OSCAR_AGENT_LOCK_DIR
         $env:OSCAR_AGENT_LOCK_DIR = $pidLockDir
@@ -4305,7 +4372,12 @@ public static class ZeroPollMockDocker {
         Assert-True (-not $badPlan.Passed -and $badPlan.Warnings.Count -ge 1) 'Test-WslMigrationPreFlight accepted insufficient free space or missed user-distro warning.'
 
         $goodPlan = Test-WslMigrationPreFlight -DistroName 'OSCAR-Linux' -TargetInstallDir (Join-Path $temporaryRoot 'wsl-plan') -LiveVolumeBytes 2GB -AvailableFreeBytes 100GB -WslVersionOverride ([pscustomobject]@{ Available = $true; VersionString = '2.4.0'; Major = 2; Minor = 4; MeetsMinimum = $true }) -InventoryOverride $invTest
-        Assert-True ($goodPlan.Passed) "Test-WslMigrationPreFlight rejected valid plan: $($goodPlan.Issues -join '; ')"
+        Assert-True ($goodPlan.Passed -and $goodPlan.LiveVolumeSizeMethod -ceq 'exact-du') "Test-WslMigrationPreFlight rejected valid plan: $($goodPlan.Issues -join '; ')"
+
+        $dfUpperPlan = Test-WslMigrationPreFlight -DistroName 'OSCAR-Linux' -TargetInstallDir (Join-Path $temporaryRoot 'wsl-plan') -LiveVolumeBytes 180GB -LiveVolumeSizeMethod 'df-upper-bound' -AvailableFreeBytes 300GB -WslVersionOverride ([pscustomobject]@{ Available = $true; VersionString = '2.4.0'; Major = 2; Minor = 4; MeetsMinimum = $true }) -InventoryOverride $invTest
+        Assert-True ($dfUpperPlan.Passed -and $dfUpperPlan.LiveVolumeSizeMethod -ceq 'df-upper-bound' -and $dfUpperPlan.RequiredFreeBytes -lt 250GB) "Test-WslMigrationPreFlight df-upper-bound check failed: req=$($dfUpperPlan.RequiredFreeBytes)"
+        $dfUpperTight = Test-WslMigrationPreFlight -DistroName 'OSCAR-Linux' -TargetInstallDir (Join-Path $temporaryRoot 'wsl-plan') -LiveVolumeBytes 180GB -LiveVolumeSizeMethod 'df-upper-bound' -AvailableFreeBytes 100GB -WslVersionOverride ([pscustomobject]@{ Available = $true; VersionString = '2.4.0'; Major = 2; Minor = 4; MeetsMinimum = $true }) -InventoryOverride $invTest
+        Assert-True (-not $dfUpperTight.Passed) 'Test-WslMigrationPreFlight df-upper-bound must fail closed when free space is below upper bound.'
 
         $verifiedState = [pscustomobject]@{ verified = $true }
         $unverifiedState = [pscustomobject]@{ verified = $false }
@@ -4323,6 +4395,8 @@ public static class ZeroPollMockDocker {
         foreach ($secToken in @(
             "enabled=false",
             "appendWindowsPath=false",
+            '[automount]',
+            'options="metadata,dmask=000,fmask=111"',
             '9DC858229FC7DD38854AE2D88D81803C0EBFCD88',
             'gpg --show-keys --with-colons',
             '"icc": false',

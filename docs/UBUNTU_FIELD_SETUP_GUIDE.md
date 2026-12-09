@@ -1,6 +1,6 @@
 # Ubuntu 24.04 & 26.04 LTS Bare-Metal Autoinstall, Field Setup & Air-Gapped Staging Guide
 
-**Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB** (`oscar-4.4.0-autoinstall-usb-creator.zip` / `create-autoinstall-usb`) is the **preferred production deployment method** for **OSCAR 4.4.0**. It supports two unattended install profiles:
+**Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB** (`oscar-4.4.0-autoinstall-usb-creator.zip` / `create-autoinstall-usb`) is the **preferred production deployment method** for **OSCAR 4.4.1**. It supports two unattended install profiles:
 
 1. **`server` (Default — Preferred Production for Dedicated Portals):** Installs headless Ubuntu Server 24.04 / 26.04 LTS (`ubuntu-*-live-server-amd64.iso`) with minimal CPU/RAM overhead, accessed from separate operator client workstations or tablets over HTTPS.
 2. **`desktop` (Standalone All-in-One Workstation — Single-PC Sites):** Installs lightweight Ubuntu Desktop 24.04 / 26.04 LTS (`ubuntu-*-desktop-amd64.iso`, `ubuntu-desktop-minimal`) with a dedicated non-`sudo`/non-`docker` local browser user (`oscarop`), 1-click **OSCAR Console** desktop launcher, GNOME AC no-sleep policy, and automatic local Firefox Snap TLS trust (`/etc/firefox/policies/policies.json`).
@@ -34,14 +34,14 @@ Before traveling to a hotel or air-gapped site, prepare a compact **two-drive fi
 | **Rufus** *(Alternative single-ISO USB flasher for Windows)* | [https://rufus.ie/](https://rufus.ie/) | Download `rufus-<version>p.exe` (Portable). Writes one `.iso` to one USB stick; put the OSCAR `.zip` on a second USB stick. |
 | **balenaEtcher** *(Alternative USB flasher for macOS / Windows)* | [https://etcher.balena.io/](https://etcher.balena.io/) | Simple 3-click `.iso` USB writer (use a second USB stick for the OSCAR `.zip`). |
 
-### 1.2 Which OSCAR 4.4.0 Release File Should You Put on the USB Stick?
+### 1.2 Which OSCAR 4.4.1 Release File Should You Put on the USB Stick?
 
 Download from **[GitHub Releases — `ORNL/oscar`](https://github.com/ORNL/oscar/releases)**:
 
 | OSCAR Release Asset | Size | When to Use |
 | --- | --- | --- |
 | **`oscar-4.4.0-autoinstall-usb-creator.zip`** *(Standalone USB Builder — GUI + TUI + CLI)* | `~53 KB` | **Builds a zero-touch Ubuntu 24.04 + OSCAR Autoinstall USB directly on Windows 11 (`create-autoinstall-usb.bat` GUI/TUI/CLI) or Ubuntu (`create-autoinstall-usb.sh` GUI/TUI/CLI)** using `ubuntu-24.04.x-live-server-amd64.iso` and `oscar-4.4.0-ubuntu-x86_64-offline-full.zip` without unpacking the offline bundle first—including optional PBKDF2-hashed initial OSCAR web `admin` password, `lanes.csv` / `config.json` lane pre-configuration, and unattended first-boot OSCAR initialization. |
-| **`oscar-4.4.0-ubuntu-x86_64-offline-full.zip`** *(Best all-around field choice)* | `~1.1 GB` | **Works BOTH completely offline on-site AND in a hotel room.** Includes OSCAR 4.4.0, pre-built `oscar`, `oscar-postgis`, and `nginx` Docker images (`offline-images.tar`), *plus* official Ubuntu 24.04 `.deb` installers for Docker Engine, Compose v2, `chrony`, `ethtool`, `nmap`, and `arp-scan`. **Zero hotel Wi-Fi downloads needed!** |
+| **`oscar-4.4.0-ubuntu-x86_64-offline-full.zip`** *(Best all-around field choice)* | `~1.1 GB` | **Works BOTH completely offline on-site AND in a hotel room.** Includes OSCAR 4.4.1, pre-built `oscar`, `oscar-postgis`, and `nginx` Docker images (`offline-images.tar`), *plus* official Ubuntu 24.04 `.deb` installers for Docker Engine, Compose v2, `chrony`, `ethtool`, `nmap`, and `arp-scan`. **Zero hotel Wi-Fi downloads needed!** |
 | **`oscar-4.4.0.zip`** *(Connected release)* | `~476 MiB` | Smaller native-pruned download when you know you will run `prepare-host` and `init` over fast internet (for example, in the office or hotel room). |
 
 Also download **`OSCAR-4.0.4-Administrator-Operator-Manual-en.pdf`** and **`OSCAR-4.0.4-SHA256SUMS.txt`** onto the USB stick so you have offline manuals and checksum verification on-site.

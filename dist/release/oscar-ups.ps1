@@ -16,7 +16,22 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $ScriptRoot = [System.IO.Path]::GetFullPath((Split-Path -Parent $MyInvocation.MyCommand.Path))
+$RuntimeHelperPath = Join-Path $ScriptRoot 'oscar-windows-runtime.ps1'
+if (Test-Path -LiteralPath $RuntimeHelperPath -PathType Leaf) {
+    . $RuntimeHelperPath
+}
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+function Resolve-UpsDockerCommand([string[]]$DockerArgs) {
+    if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) {
+        return (Resolve-OscarDockerCommand -DockerArgs $DockerArgs)
+    }
+    return [pscustomobject]@{
+        FilePath    = 'docker'
+        Arguments   = @($DockerArgs)
+        IsWslNative = $false
+    }
+}
 $UpsDir = Join-Path $ScriptRoot 'ups'
 $StatusFile = Join-Path $UpsDir 'status.json'
 $ProgramDataRoot = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
@@ -603,11 +618,12 @@ function Test-ComposeServiceRunning([string]$ServiceName) {
     if (-not (Test-Path -LiteralPath $envFile -PathType Leaf) -or -not (Test-Path -LiteralPath $composeFile -PathType Leaf)) {
         return $false
     }
-    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { return $false }
-    $res = Invoke-ProcessWithTimeout -FileName 'docker' -Arguments @(
-        'compose', '--project-name', 'oscar', '--env-file', $envFile, '--file', $composeFile,
+    $cmd = Resolve-UpsDockerCommand @(
+        'compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile,
         'ps', '--status', 'running', '--services'
-    ) -TimeoutMs 10000
+    )
+    if (-not $cmd.IsWslNative -and (-not (Get-Command docker -ErrorAction SilentlyContinue))) { return $false }
+    $res = Invoke-ProcessWithTimeout -FileName $cmd.FilePath -Arguments $cmd.Arguments -TimeoutMs 10000
     if ($res.ExitCode -ne 0) { return $false }
     foreach ($line in ($res.StdOut -split "`r?`n")) {
         if ($line.Trim() -ceq $ServiceName) { return $true }
@@ -621,10 +637,11 @@ function Invoke-UpsComposeStop([string]$ServiceName, [int]$TimeoutMs) {
     if (-not (Test-Path -LiteralPath $envFile -PathType Leaf) -or -not (Test-Path -LiteralPath $composeFile -PathType Leaf)) {
         return
     }
-    $res = Invoke-ProcessWithTimeout -FileName 'docker' -Arguments @(
-        'compose', '--project-name', 'oscar', '--env-file', $envFile, '--file', $composeFile,
+    $cmd = Resolve-UpsDockerCommand @(
+        'compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile,
         'stop', $ServiceName
-    ) -TimeoutMs $TimeoutMs
+    )
+    $res = Invoke-ProcessWithTimeout -FileName $cmd.FilePath -Arguments $cmd.Arguments -TimeoutMs $TimeoutMs
     if ($res.ExitCode -ne 0) {
         Write-Warning "docker compose stop $ServiceName exited $($res.ExitCode); continuing shutdown."
     }
@@ -638,10 +655,11 @@ function Invoke-PostgresCheckpointBounded {
     }
     # Read secret via POSIX IFS= read -r stdin redirection inside the container.
     $checkpointScript = "IFS= read -r PGPASSWORD </run/secrets/postgres_bootstrap_password || true`nexport PGPASSWORD`nexec psql --set=ON_ERROR_STOP=1 --username oscar_bootstrap --dbname gis -c 'CHECKPOINT;'`n# oscar-powershell-stdin-terminator`n"
-    $res = Invoke-ProcessWithTimeout -FileName 'docker' -Arguments @(
-        'compose', '--project-name', 'oscar', '--env-file', $envFile, '--file', $composeFile,
+    $cmd = Resolve-UpsDockerCommand @(
+        'compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile,
         'exec', '-T', 'postgres', 'sh', '-seu'
-    ) -TimeoutMs 30000 -StdinText $checkpointScript
+    )
+    $res = Invoke-ProcessWithTimeout -FileName $cmd.FilePath -Arguments $cmd.Arguments -TimeoutMs 30000 -StdinText $checkpointScript
     if ($res.ExitCode -ne 0) {
         Write-Warning "PostgreSQL CHECKPOINT timed out or failed (exit $($res.ExitCode)); proceeding to stop postgres."
     }
@@ -761,8 +779,9 @@ function Invoke-ControlledShutdown([string[]]$Tokens) {
         Write-Host "  [check] compose.yaml present: $(Test-Path -LiteralPath (Join-Path $ScriptRoot 'compose.yaml') -PathType Leaf)"
         Write-Host "  [check] .env present: $(Test-Path -LiteralPath (Join-Path $ScriptRoot '.env') -PathType Leaf)"
         $dockerOk = $false
-        if (Get-Command docker -ErrorAction SilentlyContinue) {
-            $dRes = Invoke-ProcessWithTimeout -FileName 'docker' -Arguments @('info') -TimeoutMs 5000
+        $infoCmd = Resolve-UpsDockerCommand @('info')
+        if ($infoCmd.IsWslNative -or (Get-Command docker -ErrorAction SilentlyContinue)) {
+            $dRes = Invoke-ProcessWithTimeout -FileName $infoCmd.FilePath -Arguments $infoCmd.Arguments -TimeoutMs 5000
             $dockerOk = ($dRes.ExitCode -eq 0)
         }
         Write-Host "  [check] Docker daemon reachable: $dockerOk"
@@ -841,7 +860,8 @@ function Invoke-ControlledShutdown([string[]]$Tokens) {
         Write-Host '[2/6] Stopping oscar-sandbox, remote-access, and gateway...'
         $sandboxScript = Join-Path $ScriptRoot 'oscar-sandbox.ps1'
         if (Test-Path -LiteralPath $sandboxScript -PathType Leaf) {
-            $sbCheck = Invoke-ProcessWithTimeout -FileName 'docker' -Arguments @('ps', '-q', '--filter', 'label=com.docker.compose.project=oscar-sandbox') -TimeoutMs 5000
+            $sbCmd = Resolve-UpsDockerCommand @('ps', '-q', '--filter', 'label=com.docker.compose.project=oscar-sandbox')
+            $sbCheck = Invoke-ProcessWithTimeout -FileName $sbCmd.FilePath -Arguments $sbCmd.Arguments -TimeoutMs 5000
             if ($sbCheck.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($sbCheck.StdOut)) {
                 [void](Invoke-ProcessWithTimeout -FileName 'powershell.exe' -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $sandboxScript, 'stop') -TimeoutMs 30000)
             }
@@ -929,7 +949,7 @@ function Invoke-InstallAgent {
         $triggerBoot = New-ScheduledTaskTrigger -AtStartup
         $triggerKeepAlive = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 6
-        $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $principal = if (Get-Command Get-OscarAgentTaskPrincipal -ErrorAction SilentlyContinue) { Get-OscarAgentTaskPrincipal } else { New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest }
         Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($triggerBoot, $triggerKeepAlive) -Settings $settings -Principal $principal -Force | Out-Null
         Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
         Write-Host "Installed and started Scheduled Task '$TaskName' (10s polling loop)." -ForegroundColor Green
