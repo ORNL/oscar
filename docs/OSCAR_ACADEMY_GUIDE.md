@@ -1,4 +1,4 @@
-# OSCAR 4.3.9 Multi-Tenant Academy Remote Onboarding Guide (`oscar.sh academy`)
+# OSCAR 4.4.0 Multi-Tenant Academy Remote Onboarding Guide (`oscar.sh academy`)
 
 OSCAR Academy is an opt-in multi-tenant training launcher for classroom cohorts and remote Federation Hub onboarding. Each authenticated trainee receives an isolated, short-lived OSCAR sandbox backed by private containers, a private zero-egress network, and disposable storage volumes.
 

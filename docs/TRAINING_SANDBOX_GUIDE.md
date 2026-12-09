@@ -1,6 +1,6 @@
-# OSCAR 4.3.9 Guided Walkthrough Refresher (`:443`) & Ephemeral Hands-On Training Sandbox (`oscar-sandbox` `:8444`)
+# OSCAR 4.4.0 Guided Walkthrough Refresher (`:443`) & Ephemeral Hands-On Training Sandbox (`oscar-sandbox` `:8444`)
 
-OSCAR 4.3.9 provides two complementary, built-in training and refresher experiences for gatehouse operators, shift supervisors, and system administrators:
+OSCAR 4.4.0 provides two complementary, built-in training and refresher experiences for gatehouse operators, shift supervisors, and system administrators:
 
 1. **Anytime Live Console Guided Walkthrough (`:443` — Read-Only Refresher Mode):** Click **Guided Walkthrough** (*graduation-cap icon* in the top navigation bar, or inside **Help (`?`)** — *circled question-mark icon* — `-> Manual & Video Guides`) at any time during a live shift to open the side-by-side coach (`READ-ONLY REFRESHER` badge). Designed as a complete, self-contained primary learning path for operators, supervisors, and administrators, users can browse all **23 role-based labs** (100% localized across `en`, `es`, `fr`, `el` with per-lab **Plain-Language Key Terms** glossaries, **Watch Out / Common Pitfalls** callouts, role permission summaries, and track progress bars), watch offline `1080p` 4-language captioned videos, view annotated `1920×1080` reference screenshots, read inline visual symbol introductions for every navigation icon, navigate to pages, and click **Highlight [Page / Tool] Icon** with **zero** simulated alarm injections, **zero** `/stage-track` server mutations, and **zero** background polling when closed.
 2. **Isolated Ephemeral Hands-On Practice Sandbox (`oscar-sandbox` on `:8444`):** Launch a completely isolated disposable practice stack (`1-click` from inside **Guided Walkthrough** or **Help (`?`)** when `enable-ui-bridge` is active on Ubuntu, or via `oscar.sh` / `oscar.bat sandbox start`) to inject simulated radiation alarms and detector faults, upload practice `.n42` / `.uff` / `.csv` / `.pmtiles` files, and practice **Split-Pane SensorHub Admin** edits with 100% zero impact on live PostgreSQL, Parquet archives, `config.json`, or physical RPM relays.
@@ -34,7 +34,7 @@ A core requirement of radiation portal operations is that training data, practic
 | Dimension | Operational OSCAR (`compose.yaml`, `:443`) | Ephemeral Training Sandbox (`compose.sandbox.yaml`, `:8444`) |
 | :--- | :--- | :--- |
 | **Docker Compose Project** | `oscar` | `oscar-sandbox` |
-| **Container Images** | `oscar:4.3.9`, `oscar-postgis:4.3.9`, `nginx-unprivileged:1.30.8-alpine` | Reuses the exact already-installed `4.2.0` images (`0 B` extra image download) |
+| **Container Images** | `oscar:4.4.0`, `oscar-postgis:4.4.0`, `nginx-unprivileged:1.30.8-alpine` | Reuses the exact already-installed `4.2.0` images (`0 B` extra image download) |
 | **PostgreSQL Volume** | `oscar_postgres_data:/var/lib/postgresql` (persistent PG 19.0 native versioned `PGDATA=/var/lib/postgresql/19/docker`, checksummed, `0` anonymous volumes) | `oscar_sandbox_pg:/var/lib/postgresql` (disposable PG 19.0 native versioned `PGDATA`, `0` anonymous volumes, wiped on `stop`/`reset`/TTL) |
 | **Application State Volume** | `oscar_oscar_state` (persistent `config.json`, Passkeys, journals) | `oscar_sandbox_state` (disposable, wiped on `stop`/`reset`/TTL) |
 | **Parquet Cold Archive** | Host bind-mount `OSCAR_ARCHIVE_DIR` (`"storageMode": "PARQUET_PRIMARY"`, `"enabled": true`) | **Zero host bind-mounts**; `tmpfs` `/var/lib/oscar/archive` + `"storageMode": "PARQUET_PRIMARY"` with `"enabled": false` (no `HOT_RETENTION` rewrite in `entrypoint.sh`, full ephemeral CRUD, `0` `.parquet` files, `0` `osg_*` stage partitions, `0` legacy GIN indexes) |
@@ -49,7 +49,7 @@ A core requirement of radiation portal operations is that training data, practic
 
 ### 2.1 Ubuntu Server 24.04 & 26.04 LTS CLI
 
-From the extracted OSCAR 4.3.9 release directory:
+From the extracted OSCAR 4.4.0 release directory:
 
 ```bash
 # Launch the isolated sandbox on HTTPS port 8444 (default 120-minute auto-expiry TTL)
@@ -73,7 +73,7 @@ sudo bash oscar.sh sandbox stop
 
 ### 2.2 Windows 11 + Docker Desktop (WSL 2) CLI
 
-From an Administrator PowerShell or Command Prompt in the OSCAR 4.3.9 release directory:
+From an Administrator PowerShell or Command Prompt in the OSCAR 4.4.0 release directory:
 
 ```powershell
 # Launch the isolated sandbox on HTTPS port 8444
@@ -128,7 +128,7 @@ When `OSCAR_SANDBOX_MODE=true`, `TrainingSandboxManager` starts a zero-hardware 
 
 ## 4. Multi-Modal Guided Academy Curriculum (Welcome Primer · Core Role Tracks · Optional Specialty Modules · 11 Languages)
 
-Inside `:8444`, Multi-Tenant OSCAR Academy (`:8445` / Hub), and Read-Only Refresher Mode via **Guided Walkthrough** on `:443`, the collapsible **Training Coach** dock (localized across all `11` languages — `en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` with RTL layout for `ar` and `ur`) opens with a **30-second Welcome Primer** and organizes its **23 guided labs** into focused **Core Role Tracks** (**Operator Core**, **Supervisor Core**, and **Admin Core**) plus **Optional Specialty Modules** (for site-specific capabilities such as Cargo X-Ray WCO UFF, Mobile Detectors, Per-Lane `WebRelay-Quad`, Custom Widget Dashboards, Multi-Node Federation, NMT Handoff, and USB NVMe DR). Trainees can also open the site's active **Organization SOP & Triage Playbook** (managed under **`/extensions?tab=sop`** and persisted at `/var/lib/oscar/extensions/sop/organization-sop.json`) directly from **Help (`?`)** and Academy practice labs. Every lab combines **five learning scaffolds** (`Do · Decode · Watch · Read · Auto-Verify`):
+Inside `:8444`, Multi-Tenant OSCAR Academy (`:8445` / Hub), and Read-Only Refresher Mode via **Guided Walkthrough** on `:443`, the collapsible **Training Coach** dock supports all `11` languages (`en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`, with RTL layout for `ar` and `ur`). It opens with a **30-second Welcome Primer** and organizes its **23 guided labs** into focused **Core Role Tracks** (**Operator Core**, **Supervisor Core**, and **Admin Core**) plus **Optional Specialty Modules** (Cargo X-Ray WCO UFF, Mobile Detectors, Per-Lane `WebRelay-Quad`, Custom Widget Dashboards, Multi-Node Federation, NMT Handoff, and USB NVMe DR). Trainees can also open the site's active **Organization SOP & Triage Playbook** (managed under **`/extensions?tab=sop`** and persisted at `/var/lib/oscar/extensions/sop/organization-sop.json`) directly from **Help (`?`)** and Academy practice labs. Every lab combines **five learning scaffolds** (`Do · Decode · Watch · Read · Auto-Verify`):
 
 1. **Do & Troubleshoot:** Numbered step-by-step actions paired with 1-click **Inject Practice Event**, **Download Practice File**, **Copy Endpoint**, **Highlight Control on Screen**, **Split-Pane SensorHub Admin**, and per-lab **Watch Out / Common Pitfalls** tips.
 2. **Decode (Key Terms Cheat Sheet):** Expandable plain-language glossary (`<dl>`) defining radiation portal and OSCAR terminology right where learners encounter it (`NSIGMA`, `NORM`, `EML`, `HEMD`, `Z_eff`, `PARQUET_PRIMARY`, `PGDATA`, `oscar_fed_...`, `SAFE_TO_UNPLUG`, etc.).

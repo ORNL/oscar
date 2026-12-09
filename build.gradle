@@ -2,7 +2,7 @@ apply from: gradle.oshCoreDir + '/common.gradle'
 description = ''
 
 allprojects {
-    version = "4.3.9"
+    version = "4.4.0"
 }
 
 subprojects {
@@ -319,6 +319,8 @@ distributions{
                 include 'compose.academy-tunnel.yaml'
                 include 'configure-ubuntu-host.sh'
                 include 'configure-windows-host.ps1'
+                include 'oscar-windows-runtime.ps1'
+                include 'oscar-migrate-wsl.ps1'
                 include 'docker/gateway/default.conf'
                 include 'docker/academy-proxy/**'
                 include 'docker/rpm-proxy/**'

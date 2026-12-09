@@ -1,15 +1,23 @@
-# OSCAR 4.3.9 (Ramen) Release Overview, Architectural Rationale, and User Guide
+# OSCAR 4.4.0 (Gelato) Release Overview, Architectural Rationale, and User Guide
 
 > [!IMPORTANT]
 > **Active Development Notice:** OSCAR is an open-source research and development project from Oak Ridge National Laboratory (ORNL) that is **still under active development**. Features, APIs, workflows, and configuration defaults may evolve between releases, and sites should evaluate releases in a non-operational test environment and validate them against local operational requirements before field use. Please report bugs or share feedback via [GitHub Issues](https://github.com/ORNL/oscar/issues).
 
-**OSCAR 4.3.9 (Ramen)** builds on the permanent **`4.0.0+` (`Latest`) continual-upgrade baseline**, engineered for continuous 24/7 radiation portal monitoring (RPM) and mobile radiation detection across 10-year retention windows (up to `50` fixed RPM/camera lanes plus mobile `RS-350` / `Kromek D5` walkers per server) on **Ubuntu Server 24.04 & 26.04 LTS x86-64** and **Windows 11 x86-64**.
+**OSCAR 4.4.0 (Gelato)** builds on the permanent **`4.0.0+` (`Latest`) continual-upgrade baseline**, engineered for continuous 24/7 radiation portal monitoring (RPM) and mobile radiation detection across 10-year retention windows (up to `50` fixed RPM/camera lanes plus mobile `RS-350` / `Kromek D5` walkers per server) on **Ubuntu Server 24.04 & 26.04 LTS x86-64** and **Windows 11 x86-64**.
 
 This guide gives site administrators, supervisors, and architects:
-- What is new in **OSCAR 4.3.9 (Ramen)** and across the `4.x` platform since `3.8` / `3.9`
+- What is new in **OSCAR 4.4.0 (Gelato)** and across the `4.x` platform since `3.8` / `3.9`
 - Step-by-step **new installation** (`Path A`) and **continual `4.0.0+` in-place upgrade** (`Path B`) workflows, plus Ed25519 release signing and key rotation
 - Concise subsystem rationale with direct links to each authoritative topic guide
 - Updated **1-year through 10-year hardware, storage, and certified latency projections** (`5`-lane vs. `50`-lane)
+
+> **What's New in 4.4.0 (Gelato) *(2026-12-09 — Milestone `#16`: SCADA-Grade Unattended Field Robustness, `YYYY/MM/` Sharding, Zero-Idle-Poll Host IPC, Hands-Off Windows WSL 2 Runtime & PG 19 `BRIN`)*:**
+> - **Bounded Filesystem & `YYYY/MM/` Sharding (`#255`, `osh-oakridge-modules#150`, `osh-addons#46`, `#263`, `#264`):** Writes new retained-media sets under `retained-media/v2/events/YYYY/MM/<event>/<lane>/<cam>/` (`-40%` directory inodes), shards `dailyfiles/`, `adjudication/`, `reports/` under `YYYY/MM/` and media queues under `00/`..`ff/` with transparent dual-read fallback for pre-4.4.0 flat/`v1` storage, adds resumable `oscar-storage archive shard-legacy-buckets`, eliminates 6-hour full-tree Parquet partial walks (7-day + dirty-date ledger), and short-circuits untouched closed months in continual USB backups.
+> - **Zero-Idle-Poll Host IPC (`#256`, `osh-oakridge-modules#150`, `#263`, `#264`):** Bind-mounts `./host-ipc/` at `/run/oscar-host-ipc:rw` so `oscar-usb-backup`, `oscar-sandbox`, `oscar-host-admin`, and `oscar-update` watch host directories directly (`0` idle `docker ps`/`docker exec` spawns vs. `135,000/day` on Windows).
+> - **Hands-Off Windows 11 Flat RAM/VHDX & Headless `OSCAR-Linux` Runtime (`#257`, `#264`):** Adds non-destructive `.wslconfig` INI merging, pre-login sparse/compact retrofits on `docker_data.vhdx`, 6-hour `OSCAR-WslMaintenance` (`drop_caches` + daily `fstrim`), Defender & `WSearch` exclusions, `--memory=512m` backup container caps, plus `oscar-migrate-wsl.ps1` (`plan`/`provision`/`migrate`/`patch`/`reclaim-docker-desktop`/`rollback`) for a hardened Docker-Desktop-free `OSCAR-Linux` runtime (`[interop] enabled=false`, SHA-256 rootfs & Docker GPG fingerprint pinning, admin-only VHDX ACLs, Hyper-V Firewall audit, `unattended-upgrades`).
+> - **Self-Maintaining Appliance Lifecycle & SCADA Telemetry (`#258`, `#260`, `osh-oakridge-modules#150`, `oscar-viewer#136`, `#263`, `#264`):** Auto-prunes superseded releases/images/build-cache/orphaned staging volumes (`OSCAR_KEEP_PRIOR_RELEASES=1`), syncs Windows `usb-backup.json` `releaseRoot`, runs `vacuumdb --analyze-in-stages` after restores and PG upgrades, adds `pids_limit`/OOM isolation, Ubuntu `journald`/hardware-watchdog/`updatedb`/chrony guardrails, flapping-camera exponential backoff, and 13 additive SCADA `/health` telemetry fields across all 11 locales (inodes, closed-loop backup verification, watchdog, Windows VHDX/WSL posture).
+> - **PG 19 `commandstatus` Zero-Spill + `BRIN`, Seal-Window Stats Isolation & N42/Poll Hardening (`#259`, `#248`, `#261`, `osh-addons#46`, `osh-core#21`, `osh-oakridge-modules#150`, `oscar-viewer#136`, `#263`):** Removes `AS MATERIALIZED` temp-disk spills from `commandstatus` text search, adds a constant-size `~32 KiB` `BRIN(reporttime)` index, isolates national statistics refresh from `HH:05`/`HH:35` 50-lane stage sealing (`< 15 s`), buffers `.n42` uploads in Nginx (`client_body_buffer_size 512k`), fixes deleted-datastream concurrent poll `HTTP 500` NPEs and `503` `baseUrl` teardown errors, and restores N42 display on retired/stopped historical lanes.
+> - **Seamless In-Place Upgrade (`4.0.0+` / `4.3.9` -> `4.4.0`):** Backward-compatible dual-read storage and idempotent `CREATE INDEX IF NOT EXISTS` BRIN DDL; upgrade in place via **Users & Access -> System Update**, `oscar update apply`, or clean-directory `oscar upgrade`.
 
 > **What's New in 4.3.9 (Ramen) *(2026-12-08 — Pluggable Organization SOP & Customizable Training Flow, Consumer-Grade Core + Specialty Academy Redesign, Zero-Respawn `End Session` & `#247` Tunnel Orphan-Warning Fix)*:**
 > - **Pluggable Organization SOP, Triage Playbook & Customizable Site Training Flow (`#250`, `osh-oakridge-modules#147`, `#148`, `oscar-viewer#134`, `#135`, `#253`):** Adds the 9th Runtime Extension domain (**Organization SOP**, `/extensions?tab=sop`) shipping a standardized 6-scenario / 11-code radiation portal triage playbook surfaced in **Help (`?`) -> Triage Playbook & Org SOP** and inline in Training Coach Labs `1.4`, `1.5`, and `S.9`. Includes a point-and-click **Customize Site Training Flow** editor (`trainingFlow`) so organizations without specific subsystems (such as Cargo X-Ray WCO UFF) can hide non-applicable labs, promote site-mandatory specialty labs into core tracks, auto-hide disabled features, or attach plain-text per-lab **Site Procedure Notes** — plus `ACADEMY_ORG_SOP_FILE` read-only host mounting for Multi-Tenant Academy.
@@ -112,7 +120,7 @@ This guide gives site administrators, supervisors, and architects:
 
 ### Path A — New Deployments & Pre-4.0 Pilot Clean Installs
 
-Pre-4.0 pilot deployments (`3.5`–`3.12`) perform a one-time clean `oscar init` installation onto **OSCAR 4.3.9** so PostgreSQL 19.0 + PostGIS 3.7.0 initializes with native versioned `PGDATA=/var/lib/postgresql/19/docker`, `--data-checksums`, zero anonymous volumes, and the `PARQUET_PRIMARY` profile. Every subsequent `4.x` and `5.x` release — including future PostgreSQL major versions — upgrades cleanly in place.
+Pre-4.0 pilot deployments (`3.5`–`3.12`) perform a one-time clean `oscar init` installation onto **OSCAR 4.4.0** so PostgreSQL 19.0 + PostGIS 3.7.0 initializes with native versioned `PGDATA=/var/lib/postgresql/19/docker`, `--data-checksums`, zero anonymous volumes, and the `PARQUET_PRIMARY` profile. Every subsequent `4.x` and `5.x` release — including future PostgreSQL major versions — upgrades cleanly in place.
 
 1. **Choose your deployment method & release package** from [GitHub Releases](https://github.com/ORNL/oscar/releases):
    - **Preferred Production — Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB:** Download `oscar-4.3.0-autoinstall-usb-creator.zip` + `oscar-4.3.0-ubuntu-x86_64-offline-full.zip` (+ Ubuntu Server LTS ISO for default headless **`server`** portals, or Ubuntu Desktop LTS ISO with `-InstallProfile desktop` / `--profile desktop` for single-PC standalone workstations with non-`sudo`/non-`docker` `oscarop`, 1-click **OSCAR Console** launcher, GNOME AC no-sleep, and automatic Firefox TLS trust; see [Ubuntu Bare-Metal & Field Setup Guide](UBUNTU_FIELD_SETUP_GUIDE.md)).
@@ -123,7 +131,7 @@ Pre-4.0 pilot deployments (`3.5`–`3.12`) perform a one-time clean `oscar init`
    - Follow the localized Operator & Administrator Manuals ([English](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README.md) · [Español](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_es.md) · [Français](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_fr.md) · [Ελληνικά](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_el.md), published as release PDFs, plus in-software Markdown manuals for `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, and `ur`).
    - Watch the **40** single-task (`< 2 min`) captioned screen recordings (`880` subtitle tracks across `11` languages: `en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`) in [How-To Video Guides](VIDEO_GUIDES.md) or offline inside `/video-guides/`.
    - Use **Guided Walkthrough** (`:443` read-only refresher across 23 localized labs) or 1-click **Practice Sandbox (`:8444`)** before live cutover; see [Training Sandbox Guide](TRAINING_SANDBOX_GUIDE.md).
-   - When replacing a pre-4.0 pilot site, preserve any required historical export separately, initialize OSCAR 4.3.9 cleanly, re-import your lane CSV (with optional `OperationalViews`; see [Operational Views](OPERATIONAL_VIEWS.md)), click **Apply** and **Save**, and verify clean reload across `oscar restart`.
+   - When replacing a pre-4.0 pilot site, preserve any required historical export separately, initialize OSCAR 4.4.0 cleanly, re-import your lane CSV (with optional `OperationalViews`; see [Operational Views](OPERATIONAL_VIEWS.md)), click **Apply** and **Save**, and verify clean reload across `oscar restart`.
 
 ### Path B — Continual In-Place Upgrades (`4.0.0 -> 4.x -> 5.x`)
 
@@ -202,7 +210,7 @@ Every connected and offline release archive (`.zip.sig`) and checksum manifest (
 
 ---
 
-## 2.6 End-to-End Data Lifecycle Summary (`OSCAR 4.3.9`)
+## 2.6 End-to-End Data Lifecycle Summary (`OSCAR 4.4.0`)
 
 | Data Category | Hot Tier Landing | Transition / Aging | Long-Term Retention & Cleanup | Operator / Query Access |
 | :--- | :--- | :--- | :--- | :--- |
@@ -219,7 +227,7 @@ Every connected and offline release archive (`.zip.sig`) and checksum manifest (
 
 ## 3. Multi-Year System Resources & Performance Projections (5-Lane & 50-Lane Reference Deployments)
 
-The projections below are anchored directly to empirical measurements from **OSCAR 4.3.9 (Ramen)** and the `4.0.4`–`4.1.3` 10-year 50-lane torture baseline across live 50-lane Ubuntu 24.04 LTS, 10-year 50-lane OpenZFS/Btrfs torture staging, 34-day `236.1M`-row bare-metal staging, and 6-lane Windows 11 WSL 2 systems.
+The projections below are anchored directly to empirical measurements from **OSCAR 4.4.0 (Gelato)** and the `4.0.4`–`4.3.9` 10-year 50-lane torture baseline across live 50-lane Ubuntu 24.04 LTS, 10-year 50-lane OpenZFS/Btrfs torture staging, 34-day `236.1M`-row bare-metal staging, and 6-lane Windows 11 WSL 2 systems.
 
 ### 3.1 Reference Hardware, OCR Camera Profile & Workload Assumptions
 
@@ -232,9 +240,9 @@ The projections below are anchored directly to empirical measurements from **OSC
   - **Mobile detectors (`RS-350` / `Kromek D5`):** Add `~1.5–4.4 GiB/yr` (`8 h/d` patrol) or `~4.4–13 GiB/yr` (`24/7`) in write-once `RAW_TELEMETRY`, `< 20 MiB` JVM heap.
   - **Hybrid OCR:** `< 0.02–0.12 GiB/yr` Parquet (`alarmsOnly=true`) + `~0.05–0.5 GiB` steady OCR crops (`365 d` retention).
 
-### 3.2 Subsystem Comparison (`Legacy v3.8 / v3.9` vs. `OSCAR 4.3.9 (Ramen)`)
+### 3.2 Subsystem Comparison (`Legacy v3.8 / v3.9` vs. `OSCAR 4.4.0 (Gelato)`)
 
-| Dimension | Legacy `v3.8` / `v3.9` | Current `v4.3.0 (Ramen)` | Operational Impact |
+| Dimension | Legacy `v3.8` / `v3.9` | Current `v4.4.0 (Gelato)` | Operational Impact |
 | :--- | :--- | :--- | :--- |
 | **Observation Storage** | Unpartitioned PostgreSQL `obs` table forever | 30-min `LOGGED` PG 19 staging -> zero-spill (`0.00 MiB`) write-once `RAW_TELEMETRY` + Bloom-indexed `MONTHLY_EVENTS`, live-only `dailyFile` | Eliminates B-tree/GIN bloat, `~22.4 TB` 10-yr temp-spill wear, and `~560–680 GiB` telemetry rewrites |
 | **PostgreSQL Working Set & Catalog (Year 10, 50L)** | `~51 TiB` hot B-tree (`73B` tuples) | `< 180 MiB` hot stage + `~13–25 MiB` sparse `oscar_archive_schema` (`-99.9%`) -> **`~1.5–4.0 GiB` total PG** (`~0.4–0.9 GiB` on 5L) | Entire hot working set and schema catalog stay memory-resident in `shared_buffers` through Year 10 |
