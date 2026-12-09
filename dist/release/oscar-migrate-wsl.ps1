@@ -397,7 +397,7 @@ function Assert-FileSha256Match {
     }
     $expectedLower = $trimmedExpected.ToLowerInvariant()
     if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
-        throw "Cannot verify SHA-256 for $Label: file does not exist ($FilePath)."
+        throw "Cannot verify SHA-256 for ${Label}: file does not exist ($FilePath)."
     }
     $actualLower = (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actualLower -cne $expectedLower) {

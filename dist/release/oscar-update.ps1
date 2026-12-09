@@ -1079,7 +1079,7 @@ function Invoke-ContainerOpensslVerifyStdin {
         $psi.EnvironmentVariables['OSCAR_SIG_B64'] = $SignatureB64
         if ($inv.IsWslNative) {
             $prevWslEnv = $psi.EnvironmentVariables['WSLENV']
-            $psi.EnvironmentVariables['WSLENV'] = if ([string]::IsNullOrWhiteSpace($prevWslEnv)) { 'OSCAR_PUB_B64:OSCAR_SIG_B64' } else { "$prevWslEnv:OSCAR_PUB_B64:OSCAR_SIG_B64" }
+            $psi.EnvironmentVariables['WSLENV'] = if ([string]::IsNullOrWhiteSpace($prevWslEnv)) { 'OSCAR_PUB_B64:OSCAR_SIG_B64' } else { "${prevWslEnv}:OSCAR_PUB_B64:OSCAR_SIG_B64" }
         }
         $proc = New-Object System.Diagnostics.Process
         $proc.StartInfo = $psi
