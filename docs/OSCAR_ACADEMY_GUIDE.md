@@ -14,7 +14,7 @@ Choose the training mode that matches your team size and host resources:
 | :--- | :--- | :--- |
 | **Primary Use Case** | Shift refreshers and 1-click practice on live site hosts | Classroom cohorts and remote multi-user onboarding |
 | **Concurrency Model** | Single shared disposable stack with active-session presence | Hard-capped pool of private per-trainee stacks (`ACADEMY_MAX_SESSIONS`) |
-| **Curriculum & Emulators** | Full 23-lab 4-locale Guided Academy and loopback emulators | Identical 23-lab 4-locale Guided Academy and loopback emulators |
+| **Curriculum & Emulators** | 30-second Welcome Primer, Core Role Tracks (`Operator Core`, `Supervisor Core`, `Admin Core`) + Optional Specialty Modules (`11` languages, RTL for `ar`/`ur`), loopback emulators, and active Organization SOP quick reference | Identical Core Role Tracks + Optional Specialty Modules (`11` languages, RTL for `ar`/`ur`), loopback emulators, and active Organization SOP quick reference |
 | **Network Isolation** | Dedicated `oscar-sandbox` bridge | One `--internal` zero-egress bridge (`oscar_academy_s_<hash>`) per trainee |
 | **Authentication** | Operational accounts / Passkeys / OIDC seeded one-way | Standalone Class Access Code, Federation Hub Authentik SSO, or Custom Proxy |
 | **Default Expiration** | `120 min` fixed TTL (extendable to `8 h`) | `30 min` idle TTL and `240 min` hard maximum TTL (`15 s` reaper) |
@@ -90,7 +90,7 @@ Use `standalone` mode for local training labs, workshops, and air-gapped classro
    sudo bash oscar.sh academy start
    ```
 3. Share the HTTPS URL (`https://<training-host>:8445`) and the Class Access Code printed by `academy init`.
-4. Trainees open `/_academy/login` (localized across `en`, `es`, `fr`, `el`), enter their Trainee ID (`2–32` alphanumeric, `.`, `_`, or `-` characters) and Class Access Code, and receive an `HttpOnly; Secure; SameSite=Lax` HMAC-SHA256 `OSCAR_ACADEMY_SESSION` cookie. Login attempts are rate-limited to `5` requests per minute per client IP.
+4. Trainees open `/_academy/login` (localized across all `11` supported languages — `en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` — with full RTL layout for `ar` and `ur`), enter their Trainee ID (`2–32` alphanumeric, `.`, `_`, or `-` characters) and Class Access Code, and receive an `HttpOnly; Secure; SameSite=Lax` HMAC-SHA256 `OSCAR_ACADEMY_SESSION` cookie. Login attempts are rate-limited to `5` requests per minute per client IP.
 
 ---
 
@@ -146,11 +146,13 @@ Your upstream reverse proxy must terminate HTTPS, strip untrusted client headers
 
 ---
 
-## 7. Trainee Experience, Controls & Automatic Reaping
+## 7. Trainee Experience, Curriculum Structure, Controls & Automatic Reaping
 
-- **Boot Splash (`/_academy/starting`):** When a trainee signs in for the first time (or after a reset), `oscar-academy-proxy` serves an inline 4-locale Boot Splash page that polls `GET /_academy/api/status` every `1.5 s`, shows startup progress phases, and redirects to `/` as soon as the container is ready. Non-HTML API/XHR callers receive HTTP `503` with `Retry-After: 2` during startup.
+- **30-Second Welcome Primer, Core Role Tracks & Optional Specialty Modules:** New trainees start with a concise **30-second Welcome Primer** introducing the sandbox safety guarantees and core workspace navigation before selecting a focused **Core Role Track** — **Operator Core**, **Supervisor Core**, or **Admin Core** — covering essential day-one duties. Specialized site capabilities (such as Cargo X-Ray WCO UFF, Mobile Detectors, Per-Lane `WebRelay-Quad`, Custom Widget Dashboards, Multi-Node Federation, NMT Maintenance Handoff, and USB NVMe Disaster Recovery) are organized as **Optional Specialty Modules** so trainees can master core shift tasks first and add specialty labs as needed.
+- **Organization SOP & Triage Playbook Integration (`/extensions?tab=sop`):** Trainees can view the site's active **Organization SOP & Triage Playbook** (stored upgrade-safely at `/var/lib/oscar/extensions/sop/organization-sop.json` when customized by an Administrator under **`/extensions?tab=sop`**, or OSCAR's shipped baseline radiation-portal triage playbook by default) from **Help (`?`)** quick reference and directly alongside Academy practice exercises. See the [Pluggable Extensions & Regional Packs Guide](PLUGGABLE_EXTENSIONS_GUIDE.md) for schema and upload details.
+- **Boot Splash (`/_academy/starting`):** When a trainee signs in for the first time (or clicks **Start Fresh Session** / triggers a reset), `oscar-academy-proxy` serves an inline 11-language Boot Splash page (`en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` with RTL layout for `ar`/`ur`) that polls `GET /_academy/api/status?ensure=1` every `1.5 s`, shows startup progress phases, and redirects to `/` as soon as the container is ready. Non-HTML API/XHR callers receive HTTP `503` with `Retry-After: 2` during startup.
 - **Reset My Sandbox (`POST /_academy/api/session/reset`):** Protected by same-origin and `X-Requested-With` CSRF validation. Tears down the caller's containers, volumes, and secrets, clears `OSCAR_SESSION`, and spawns a clean sandbox.
-- **End Session (`POST /_academy/api/session/end`):** Protected by the same CSRF checks. Permanently wipes the caller's containers, volumes, and secrets, clears session cookies, and navigates to `/_academy/ended`.
+- **Hardened Non-Respawning End Session (`POST /_academy/api/session/end`):** Protected by the same CSRF checks. Before stopping the trainee's containers, volumes, and secrets, `oscar-academy-proxy` evicts the cached route and records a `15 s` in-memory post-end cooldown. Only interactive top-level HTML document navigations (`GET` document loads — never `/sensorhub/*` API/XHR, `Sec-Fetch-Dest: empty`, Next.js RSC/prefetch, or WebSocket reconnects) may call the host agent's `ensure` verb; all non-HTML requests with no cached route call read-only `status` and receive `HTTP 503` (`{"status":"session_ended","error":"session_not_active"}`, `Cache-Control: no-store`) once stopped, preventing in-flight SPA unload traffic from ever respawning a ghost container pair. Clicking **Start Fresh Session** on `/_academy/ended` links explicitly to `/_academy/starting` (or `/_academy/login` in standalone mode), immediately clearing the cooldown on deliberate user action.
 - **15-Second Idle & Max TTL Reaper:** Active proxied requests debounce `touch` heartbeats every `30 s`. Every `15 s`, `oscar-academy-agent.py` reaps any session exceeding `ACADEMY_IDLE_TTL_MINUTES` or `ACADEMY_MAX_TTL_MINUTES` and wipes all disposable resources with zero residue.
 
 ---
@@ -197,6 +199,7 @@ sudo bash oscar.sh academy disable-tunnel [--purge-state]
 ## 9. Related Documentation
 
 - [Training Sandbox & Guided Walkthrough Guide](TRAINING_SANDBOX_GUIDE.md)
+- [Pluggable Runtime Extensions & Regional Packs Guide](PLUGGABLE_EXTENSIONS_GUIDE.md)
 - [Identity & Federation Guide](IDENTITY_AND_FEDERATION_GUIDE.md)
 - [Administrator Deployment Guide](../dist/release/DEPLOYMENT.md)
 - [Quick Start Guide](../dist/release/QUICKSTART.md)

@@ -41,6 +41,7 @@ const (
 	defaultLoginRatePerMin   = 5
 	defaultTouchDebounce     = 30 * time.Second
 	defaultRouteCacheTTL     = 10 * time.Second
+	defaultRecentlyEndedTTL  = 15 * time.Second
 	maxAgentResponseBytes    = 65536
 	minAccessCodeLen         = 12
 	minSharedSecretLen       = 16
@@ -71,6 +72,7 @@ type Config struct {
 	LoginRateLimit     int
 	TouchDebounce      time.Duration
 	RouteCacheTTL      time.Duration
+	RecentlyEndedTTL   time.Duration
 	AgentTimeout       time.Duration
 	Now                func() time.Time
 }
@@ -347,10 +349,12 @@ type AcademyProxy struct {
 	limiter   *RateLimiter
 	transport http.RoundTripper
 
-	touchMu    sync.Mutex
-	lastTouch  map[string]time.Time
-	routeMu    sync.RWMutex
-	routeCache map[string]cachedRoute
+	touchMu       sync.Mutex
+	lastTouch     map[string]time.Time
+	routeMu       sync.RWMutex
+	routeCache    map[string]cachedRoute
+	endedMu       sync.Mutex
+	recentlyEnded map[string]time.Time
 }
 
 func NewAcademyProxy(cfg Config, agent AgentClient) (*AcademyProxy, error) {
@@ -365,6 +369,9 @@ func NewAcademyProxy(cfg Config, agent AgentClient) (*AcademyProxy, error) {
 	}
 	if cfg.RouteCacheTTL == 0 {
 		cfg.RouteCacheTTL = defaultRouteCacheTTL
+	}
+	if cfg.RecentlyEndedTTL <= 0 {
+		cfg.RecentlyEndedTTL = defaultRecentlyEndedTTL
 	}
 	if cfg.AgentTimeout <= 0 {
 		cfg.AgentTimeout = 15 * time.Second
@@ -412,12 +419,13 @@ func NewAcademyProxy(cfg Config, agent AgentClient) (*AcademyProxy, error) {
 	}
 
 	return &AcademyProxy{
-		cfg:        cfg,
-		agent:      agent,
-		limiter:    NewRateLimiter(cfg.LoginRateLimit, cfg.Now),
-		transport:  transport,
-		lastTouch:  make(map[string]time.Time),
-		routeCache: make(map[string]cachedRoute),
+		cfg:           cfg,
+		agent:         agent,
+		limiter:       NewRateLimiter(cfg.LoginRateLimit, cfg.Now),
+		transport:     transport,
+		lastTouch:     make(map[string]time.Time),
+		routeCache:    make(map[string]cachedRoute),
+		recentlyEnded: make(map[string]time.Time),
 	}, nil
 }
 
@@ -561,11 +569,42 @@ func wantsHTML(r *http.Request) bool {
 	if strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" {
 		return false
 	}
-	if strings.HasPrefix(r.URL.Path, "/sensorhub/") || strings.HasPrefix(r.URL.Path, "/_academy/api/") {
+	if r.URL.Path == "/sensorhub" || strings.HasPrefix(r.URL.Path, "/sensorhub/") || strings.HasPrefix(r.URL.Path, "/_academy/api/") {
+		return false
+	}
+	if sfd := strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")); sfd != "" && !strings.EqualFold(sfd, "document") {
+		return false
+	}
+	if sfm := strings.TrimSpace(r.Header.Get("Sec-Fetch-Mode")); sfm != "" && !strings.EqualFold(sfm, "navigate") {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get("RSC")) != "" || strings.TrimSpace(r.Header.Get("Next-Router-Prefetch")) != "" {
 		return false
 	}
 	accept := strings.ToLower(r.Header.Get("Accept"))
 	return strings.Contains(accept, "text/html") || strings.Contains(accept, "application/xhtml+xml")
+}
+
+// isTopLevelHTMLNavigation returns true only for interactive GET document navigations
+// that are permitted to provision a new sandbox container via Verb "ensure".
+// Background API/XHR/fetch/WebSocket/prefetch requests return false so they can
+// never silently respawn a stopped session.
+func isTopLevelHTMLNavigation(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	if !wantsHTML(r) {
+		return false
+	}
+	if strings.HasPrefix(r.URL.Path, "/_next/") {
+		return false
+	}
+	for _, hdr := range []string{"Purpose", "Sec-Purpose"} {
+		if strings.Contains(strings.ToLower(r.Header.Get(hdr)), "prefetch") {
+			return false
+		}
+	}
+	return true
 }
 
 func writeJSON(w http.ResponseWriter, statusCode int, v any) {
@@ -643,9 +682,11 @@ func (p *AcademyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Ended page is accessible even after cookies have been cleared.
 	if r.URL.Path == "/_academy/ended" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		loc := detectLocale(r)
-		restartURL := "/"
+		restartURL := "/_academy/starting"
 		if p.cfg.AuthMode == "standalone" {
 			restartURL = "/_academy/login?lang=" + loc.LangCode
+		} else if loc.LangCode != "" && loc.LangCode != "en" {
+			restartURL = "/_academy/starting?lang=" + loc.LangCode
 		}
 		renderHTML(w, http.StatusOK, endedTmpl, struct {
 			Loc        localeStrings
@@ -793,6 +834,7 @@ func (p *AcademyProxy) handleStandaloneLogin(w http.ResponseWriter, r *http.Requ
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(p.cfg.CookieTTL.Seconds()),
 	})
+	p.clearRecentlyEnded(userHash)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -814,6 +856,7 @@ func (p *AcademyProxy) handleStartingPage(w http.ResponseWriter, r *http.Request
 		return
 	}
 	loc := detectLocale(r)
+	p.clearRecentlyEnded(ident.UserHash)
 	resp, err := p.agent.Call(r.Context(), AgentRequest{
 		Verb:     "ensure",
 		UserHash: ident.UserHash,
@@ -894,7 +937,7 @@ func (p *AcademyProxy) handleAPIStatus(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	verb := "status"
-	if r.URL.Query().Get("ensure") == "1" {
+	if r.URL.Query().Get("ensure") == "1" && !p.isRecentlyEnded(ident.UserHash) {
 		verb = "ensure"
 	}
 	resp, err := p.agent.Call(r.Context(), AgentRequest{
@@ -958,6 +1001,7 @@ func (p *AcademyProxy) handleSessionReset(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "csrf_verification_failed"})
 		return
 	}
+	p.clearRecentlyEnded(ident.UserHash)
 	resp, err := p.agent.Call(r.Context(), AgentRequest{
 		Verb:     "reset",
 		UserHash: ident.UserHash,
@@ -1011,16 +1055,23 @@ func (p *AcademyProxy) handleSessionEnd(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "csrf_verification_failed"})
 		return
 	}
+	// Mark ended and evict route BEFORE invoking stop so concurrent in-flight
+	// SPA API/WebSocket/reload requests arriving during teardown cannot use
+	// stale cached routes or respawn a ghost session.
+	p.clearTouch(ident.UserHash)
+	p.evictCachedRoute(ident.UserHash)
+	p.markRecentlyEnded(ident.UserHash)
 	_, err := p.agent.Call(r.Context(), AgentRequest{
 		Verb:     "stop",
 		UserHash: ident.UserHash,
 	})
 	if err != nil {
+		p.clearRecentlyEnded(ident.UserHash)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "stop_failed"})
 		return
 	}
-	p.clearTouch(ident.UserHash)
-	p.evictCachedRoute(ident.UserHash)
+	// Refresh cooldown expiry from teardown completion so the full grace window applies.
+	p.markRecentlyEnded(ident.UserHash)
 	expireCookie(w, oscarSessionCookieName, p.isHTTPS(r))
 	expireCookie(w, sessionCookieName, p.isHTTPS(r))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1044,14 +1095,36 @@ func expireCookie(w http.ResponseWriter, name string, secure bool) {
 }
 
 func (p *AcademyProxy) handleProxyRequest(w http.ResponseWriter, r *http.Request, ident Identity) {
-	if cached, ok := p.getCachedRoute(ident.UserHash); ok {
-		p.maybeTouchAsync(ident.UserHash)
-		p.forwardToSession(w, r, ident, cached.upstreamHost, cached.upstreamPort, cached.tunnelSecret)
+	topLevelNav := isTopLevelHTMLNavigation(r)
+	if topLevelNav && r.URL.Query().Get("fresh") == "1" {
+		p.clearRecentlyEnded(ident.UserHash)
+	}
+
+	if !p.isRecentlyEnded(ident.UserHash) {
+		if cached, ok := p.getCachedRoute(ident.UserHash); ok {
+			p.maybeTouchAsync(ident.UserHash)
+			p.forwardToSession(w, r, ident, cached.upstreamHost, cached.upstreamPort, cached.tunnelSecret)
+			return
+		}
+	}
+
+	if topLevelNav && p.isRecentlyEnded(ident.UserHash) {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, "/_academy/ended", http.StatusFound)
 		return
 	}
 
+	// Only top-level interactive HTML document navigations may provision a new
+	// container via "ensure". All API/XHR/WebSocket/subresource requests query
+	// "status" so in-flight background traffic after End Session can never
+	// respawn a ghost container pair.
+	verb := "status"
+	if topLevelNav {
+		verb = "ensure"
+	}
+
 	resp, err := p.agent.Call(r.Context(), AgentRequest{
-		Verb:     "ensure",
+		Verb:     verb,
 		UserHash: ident.UserHash,
 		Username: ident.Username,
 		Groups:   ident.Groups,
@@ -1077,6 +1150,14 @@ func (p *AcademyProxy) handleProxyRequest(w http.ResponseWriter, r *http.Request
 
 	switch resp.Status {
 	case "ready":
+		if p.isRecentlyEnded(ident.UserHash) {
+			p.evictCachedRoute(ident.UserHash)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"status": "session_ended",
+				"error":  "session_not_active",
+			})
+			return
+		}
 		if resp.UpstreamHost == "" {
 			w.Header().Set("Retry-After", "2")
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "starting", "retryAfterSeconds": 2})
@@ -1103,6 +1184,18 @@ func (p *AcademyProxy) handleProxyRequest(w http.ResponseWriter, r *http.Request
 			"status":            "starting",
 			"phase":             resp.Phase,
 			"retryAfterSeconds": retryAfter,
+		})
+
+	case "stopped", "none", "not_found":
+		p.evictCachedRoute(ident.UserHash)
+		if wantsHTML(r) {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, "/_academy/ended", http.StatusFound)
+			return
+		}
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"status": "session_ended",
+			"error":  "session_not_active",
 		})
 
 	case "maintenance":
@@ -1222,6 +1315,41 @@ func (p *AcademyProxy) evictCachedRoute(userHash string) {
 	p.routeMu.Unlock()
 }
 
+func (p *AcademyProxy) markRecentlyEnded(userHash string) {
+	now := p.now()
+	p.endedMu.Lock()
+	if len(p.recentlyEnded) > 256 {
+		for k, exp := range p.recentlyEnded {
+			if !now.Before(exp) {
+				delete(p.recentlyEnded, k)
+			}
+		}
+	}
+	p.recentlyEnded[userHash] = now.Add(p.cfg.RecentlyEndedTTL)
+	p.endedMu.Unlock()
+}
+
+func (p *AcademyProxy) clearRecentlyEnded(userHash string) {
+	p.endedMu.Lock()
+	delete(p.recentlyEnded, userHash)
+	p.endedMu.Unlock()
+}
+
+func (p *AcademyProxy) isRecentlyEnded(userHash string) bool {
+	now := p.now()
+	p.endedMu.Lock()
+	defer p.endedMu.Unlock()
+	exp, ok := p.recentlyEnded[userHash]
+	if !ok {
+		return false
+	}
+	if !now.Before(exp) {
+		delete(p.recentlyEnded, userHash)
+		return false
+	}
+	return true
+}
+
 func (p *AcademyProxy) forwardToSession(w http.ResponseWriter, r *http.Request, ident Identity, host string, port int, tunnelSecret string) {
 	targetURL := &url.URL{
 		Scheme: "http",
@@ -1289,6 +1417,18 @@ func (p *AcademyProxy) forwardToSession(w http.ResponseWriter, r *http.Request, 
 				return
 			}
 			p.evictCachedRoute(ident.UserHash)
+			if p.isRecentlyEnded(ident.UserHash) {
+				if wantsHTML(req) {
+					rw.Header().Set("Cache-Control", "no-store")
+					http.Redirect(rw, req, "/_academy/ended", http.StatusFound)
+					return
+				}
+				writeJSON(rw, http.StatusServiceUnavailable, map[string]any{
+					"status": "session_ended",
+					"error":  "session_not_active",
+				})
+				return
+			}
 			rw.Header().Set("Retry-After", "2")
 			if wantsHTML(req) {
 				http.Redirect(rw, req, "/_academy/starting", http.StatusFound)

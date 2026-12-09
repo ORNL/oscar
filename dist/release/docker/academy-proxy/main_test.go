@@ -858,6 +858,7 @@ func TestReadyRouteCacheBurstInvalidationAndViewerHeaders(t *testing.T) {
 	// Prime the cache with initial GET /
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "https://academy.example.org/", nil)
+	req.Header.Set("Accept", "text/html")
 	req.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
 	req.Header.Set("X-Authentik-Username", "burst-user")
 	proxy.ServeHTTP(rec, req)
@@ -914,6 +915,7 @@ func TestReadyRouteCacheBurstInvalidationAndViewerHeaders(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	req2 := httptest.NewRequest(http.MethodGet, "https://academy.example.org/", nil)
+	req2.Header.Set("Accept", "text/html")
 	req2.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
 	req2.Header.Set("X-Authentik-Username", "burst-user")
 	proxy.ServeHTTP(rec, req2)
@@ -927,6 +929,7 @@ func TestReadyRouteCacheBurstInvalidationAndViewerHeaders(t *testing.T) {
 	nowMu.Unlock()
 	rec = httptest.NewRecorder()
 	req3 := httptest.NewRequest(http.MethodGet, "https://academy.example.org/", nil)
+	req3.Header.Set("Accept", "text/html")
 	req3.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
 	req3.Header.Set("X-Authentik-Username", "burst-user")
 	proxy.ServeHTTP(rec, req3)
@@ -1226,6 +1229,313 @@ func TestAllElevenLocalesAndRTLDirection(t *testing.T) {
 	cookieReq.AddCookie(&http.Cookie{Name: "osh-language", Value: "ur"})
 	if got := detectLocale(cookieReq); got.LangCode != "ur" || got.Dir != "rtl" {
 		t.Fatalf("osh-language=ur cookie: expected (ur,rtl), got (%s,%s)", got.LangCode, got.Dir)
+	}
+}
+
+func TestEndSessionPreventsGhostRespawnOnConcurrentAPIAndWebSocket(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	host, portStr, _ := net.SplitHostPort(u.Host)
+	port := mustAtoi(t, portStr)
+
+	var stateMu sync.Mutex
+	active := true
+
+	agent := &fakeAgent{
+		handler: func(req AgentRequest) (AgentResponse, error) {
+			stateMu.Lock()
+			defer stateMu.Unlock()
+			switch req.Verb {
+			case "stop":
+				active = false
+				return AgentResponse{OK: true, Status: "stopped", Phase: "stopped"}, nil
+			case "ensure":
+				active = true
+				return AgentResponse{
+					OK:           true,
+					Status:       "ready",
+					Phase:        "ready",
+					UpstreamHost: host,
+					UpstreamPort: port,
+					TunnelSecret: "fresh-ephemeral-secret-0123456789",
+					Username:     req.Username,
+					UserHash:     req.UserHash,
+				}, nil
+			case "status":
+				if !active {
+					return AgentResponse{OK: true, Status: "stopped", Phase: "stopped", RetryAfterSeconds: 2}, nil
+				}
+				return AgentResponse{
+					OK:           true,
+					Status:       "ready",
+					Phase:        "ready",
+					UpstreamHost: host,
+					UpstreamPort: port,
+					TunnelSecret: "fresh-ephemeral-secret-0123456789",
+					Username:     req.Username,
+					UserHash:     req.UserHash,
+				}, nil
+			case "touch":
+				if !active {
+					return AgentResponse{OK: false, Status: "stopped", Phase: "stopped"}, nil
+				}
+				return AgentResponse{OK: true, Status: "ready", Phase: "ready"}, nil
+			default:
+				return AgentResponse{OK: false, Status: "error"}, nil
+			}
+		},
+	}
+
+	now := time.Unix(1800000000, 0)
+	var nowMu sync.Mutex
+	proxy, err := NewAcademyProxy(Config{
+		AuthMode:         "hub",
+		HubSecret:        []byte("super-secret-hub-key-2026"),
+		TrustHTTPS:       true,
+		RouteCacheTTL:    10 * time.Second,
+		RecentlyEndedTTL: 15 * time.Second,
+		Now: func() time.Time {
+			nowMu.Lock()
+			defer nowMu.Unlock()
+			return now
+		},
+	}, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addAuth := func(req *http.Request) {
+		req.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
+		req.Header.Set("X-Authentik-Username", "trainee-ghost-check")
+		req.Header.Set("X-Authentik-Uid", "uid-ghost-check-1")
+	}
+
+	// 1. Initial top-level document navigation provisions and caches the route.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "https://academy.example.org/", nil)
+	addAuth(req)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	proxy.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on initial /, got %d", rec.Code)
+	}
+	if got := agent.countVerb("ensure"); got != 1 {
+		t.Fatalf("expected 1 initial ensure call, got %d", got)
+	}
+
+	// 2. Trainee clicks End Session -> Confirm End.
+	rec = httptest.NewRecorder()
+	endReq := httptest.NewRequest(http.MethodPost, "https://academy.example.org/_academy/api/session/end", nil)
+	addAuth(endReq)
+	endReq.Header.Set("X-Requested-With", "XMLHttpRequest")
+	endReq.Header.Set("Origin", "https://academy.example.org")
+	proxy.ServeHTTP(rec, endReq)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"redirectUrl":"/_academy/ended"`) {
+		t.Fatalf("expected 200 end response, got %d %s", rec.Code, rec.Body.String())
+	}
+	if got := agent.countVerb("stop"); got != 1 {
+		t.Fatalf("expected 1 stop call, got %d", got)
+	}
+
+	// 3. Immediately fire concurrent in-flight SPA API, XHR, fetch, and WebSocket reconnect requests.
+	type bgSpec struct {
+		name   string
+		method string
+		path   string
+		hdrs   map[string]string
+	}
+	bgRequests := []bgSpec{
+		{
+			name:   "presence POST",
+			method: http.MethodPost,
+			path:   "/sensorhub/oscar/sandbox/presence",
+			hdrs:   map[string]string{"Content-Type": "application/json", "Accept": "application/json"},
+		},
+		{
+			name:   "sandbox active GET",
+			method: http.MethodGet,
+			path:   "/sensorhub/oscar/sandbox/active",
+			hdrs:   map[string]string{"Accept": "application/json"},
+		},
+		{
+			name:   "observations GET",
+			method: http.MethodGet,
+			path:   "/sensorhub/api/observations",
+			hdrs:   map[string]string{"Accept": "application/json"},
+		},
+		{
+			name:   "WebSocket reconnect",
+			method: http.MethodGet,
+			path:   "/sensorhub/mqtt",
+			hdrs:   map[string]string{"Connection": "Upgrade", "Upgrade": "websocket"},
+		},
+		{
+			name:   "fetch with HTML Accept but Sec-Fetch-Dest: empty",
+			method: http.MethodGet,
+			path:   "/",
+			hdrs:   map[string]string{"Accept": "text/html,*/*", "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors"},
+		},
+		{
+			name:   "Next.js RSC prefetch",
+			method: http.MethodGet,
+			path:   "/event-log",
+			hdrs:   map[string]string{"Accept": "text/html,*/*", "RSC": "1"},
+		},
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan string, len(bgRequests)*4)
+	for round := 0; round < 4; round++ {
+		for _, spec := range bgRequests {
+			wg.Add(1)
+			go func(sp bgSpec) {
+				defer wg.Done()
+				r := httptest.NewRequest(sp.method, "https://academy.example.org"+sp.path, nil)
+				addAuth(r)
+				for k, v := range sp.hdrs {
+					r.Header.Set(k, v)
+				}
+				rw := httptest.NewRecorder()
+				proxy.ServeHTTP(rw, r)
+				if rw.Code != http.StatusServiceUnavailable {
+					errs <- sp.name + ": expected 503, got " + rw.Result().Status + " body=" + rw.Body.String()
+					return
+				}
+				if cc := rw.Header().Get("Cache-Control"); cc != "no-store" {
+					errs <- sp.name + ": expected Cache-Control: no-store, got " + cc
+					return
+				}
+				if !strings.Contains(rw.Body.String(), `"status":"session_ended"`) || !strings.Contains(rw.Body.String(), `"error":"session_not_active"`) {
+					errs <- sp.name + ": unexpected body " + rw.Body.String()
+					return
+				}
+			}(spec)
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for msg := range errs {
+		t.Fatal(msg)
+	}
+
+	// Zero extra ensure calls must have occurred; only status queries were issued.
+	if got := agent.countVerb("ensure"); got != 1 {
+		t.Fatalf("background requests after End Session respawned session: expected 1 total ensure, got %d", got)
+	}
+	if got := agent.countVerb("status"); got == 0 {
+		t.Fatalf("expected background requests to query agent status verb, got 0")
+	}
+
+	// 4. Stray HTML reload within the 15s cooldown redirects back to /_academy/ended without respawning.
+	rec = httptest.NewRecorder()
+	reloadReq := httptest.NewRequest(http.MethodGet, "https://academy.example.org/", nil)
+	addAuth(reloadReq)
+	reloadReq.Header.Set("Accept", "text/html")
+	reloadReq.Header.Set("Sec-Fetch-Dest", "document")
+	proxy.ServeHTTP(rec, reloadReq)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/_academy/ended" {
+		t.Fatalf("expected 302 to /_academy/ended during cooldown, got %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if got := agent.countVerb("ensure"); got != 1 {
+		t.Fatalf("expected 0 extra ensure calls during cooldown reload, got %d total", got)
+	}
+
+	// 5. /_academy/ended links Start Fresh Session directly to /_academy/starting in Hub mode.
+	rec = httptest.NewRecorder()
+	endedReq := httptest.NewRequest(http.MethodGet, "https://academy.example.org/_academy/ended", nil)
+	proxy.ServeHTTP(rec, endedReq)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `href="/_academy/starting"`) {
+		t.Fatalf("expected /_academy/ended to link Start Fresh Session to /_academy/starting, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 6. Explicit user navigation to /_academy/starting bypasses cooldown and cleanly calls ensure.
+	rec = httptest.NewRecorder()
+	startReq := httptest.NewRequest(http.MethodGet, "https://academy.example.org/_academy/starting", nil)
+	addAuth(startReq)
+	startReq.Header.Set("Accept", "text/html")
+	proxy.ServeHTTP(rec, startReq)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/" {
+		t.Fatalf("expected /_academy/starting to provision fresh ready session and redirect to /, got %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if got := agent.countVerb("ensure"); got != 2 {
+		t.Fatalf("expected explicit /_academy/starting to call ensure (total 2), got %d", got)
+	}
+
+	// 7. End again, advance past 15s cooldown -> GET / with Accept: text/html cleanly provisions a fresh session.
+	rec = httptest.NewRecorder()
+	endReq2 := httptest.NewRequest(http.MethodPost, "https://academy.example.org/_academy/api/session/end", nil)
+	addAuth(endReq2)
+	endReq2.Header.Set("X-Requested-With", "XMLHttpRequest")
+	endReq2.Header.Set("Origin", "https://academy.example.org")
+	proxy.ServeHTTP(rec, endReq2)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on second end, got %d", rec.Code)
+	}
+
+	nowMu.Lock()
+	now = now.Add(16 * time.Second)
+	nowMu.Unlock()
+
+	rec = httptest.NewRecorder()
+	afterCooldownReq := httptest.NewRequest(http.MethodGet, "https://academy.example.org/", nil)
+	addAuth(afterCooldownReq)
+	afterCooldownReq.Header.Set("Accept", "text/html")
+	afterCooldownReq.Header.Set("Sec-Fetch-Dest", "document")
+	proxy.ServeHTTP(rec, afterCooldownReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET / after cooldown, got %d", rec.Code)
+	}
+	if got := agent.countVerb("ensure"); got != 3 {
+		t.Fatalf("expected GET / after cooldown to call ensure (total 3), got %d", got)
+	}
+
+	// 8. End again, visit /?fresh=1 immediately during cooldown -> bypasses cooldown and calls ensure.
+	rec = httptest.NewRecorder()
+	endReq3 := httptest.NewRequest(http.MethodPost, "https://academy.example.org/_academy/api/session/end", nil)
+	addAuth(endReq3)
+	endReq3.Header.Set("X-Requested-With", "XMLHttpRequest")
+	endReq3.Header.Set("Origin", "https://academy.example.org")
+	proxy.ServeHTTP(rec, endReq3)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on third end, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	freshReq := httptest.NewRequest(http.MethodGet, "https://academy.example.org/?fresh=1", nil)
+	addAuth(freshReq)
+	freshReq.Header.Set("Accept", "text/html")
+	proxy.ServeHTTP(rec, freshReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on GET /?fresh=1, got %d", rec.Code)
+	}
+	if got := agent.countVerb("ensure"); got != 4 {
+		t.Fatalf("expected GET /?fresh=1 to call ensure (total 4), got %d", got)
+	}
+
+	// 9. Cache eviction / proxy restart grace: non-HTML API request for an already-running
+	// session queries "status" (zero ensure), gets "ready", populates cache, and proxies normally.
+	proxy.evictCachedRoute(computeUserHash("hub", "uid-ghost-check-1"))
+	statusBefore := agent.countVerb("status")
+	rec = httptest.NewRecorder()
+	apiReq := httptest.NewRequest(http.MethodGet, "https://academy.example.org/sensorhub/api/observations", nil)
+	addAuth(apiReq)
+	apiReq.Header.Set("Accept", "application/json")
+	proxy.ServeHTTP(rec, apiReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 proxied API response for running session after cache eviction, got %d %s", rec.Code, rec.Body.String())
+	}
+	if got := agent.countVerb("ensure"); got != 4 {
+		t.Fatalf("expected 0 ensure calls for API cache refill, got %d total", got)
+	}
+	if got := agent.countVerb("status"); got != statusBefore+1 {
+		t.Fatalf("expected 1 status call for API cache refill, got %d", got-statusBefore)
 	}
 }
 

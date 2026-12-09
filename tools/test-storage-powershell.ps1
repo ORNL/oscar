@@ -3971,6 +3971,98 @@ public static class Program {
         }
     }
 
+    # Issue #247: Suppress oscar-tunnel-1 orphan warning during Invoke-Compose up when Remote Access is enabled
+    # without altering core service lifecycle order, failure isolation, stop quiescence, or genuine orphan warnings.
+    & {
+        $orphanRoot = Join-Path $temporaryRoot 'tunnel-orphan-awareness'
+        $orphanRel = Join-Path $orphanRoot 'release'
+        $orphanStorage = Join-Path $orphanRoot 'storage'
+        $orphanRa = Join-Path $orphanStorage 'remote-access'
+        New-Item -ItemType Directory -Force -Path $orphanRel, (Join-Path $orphanStorage 'archive'), (Join-Path $orphanRa 'state') | Out-Null
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'dist\release\compose.yaml') -Destination (Join-Path $orphanRel 'compose.yaml')
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'dist\release\compose.tunnel.yaml') -Destination (Join-Path $orphanRel 'compose.tunnel.yaml')
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'dist\release\.env.example') -Destination (Join-Path $orphanRel '.env.example')
+        Copy-Item -LiteralPath $setupScript -Destination (Join-Path $orphanRel 'oscar-setup.ps1')
+        Copy-Item -LiteralPath $storageScript -Destination (Join-Path $orphanRel 'oscar-storage.ps1')
+        [IO.File]::WriteAllText((Join-Path $orphanRel '.env'), "OSCAR_VERSION=4.3.8`nOSCAR_ARCHIVE_DIR=$(Join-Path $orphanStorage 'archive')`n", $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $orphanRa 'tunnel-auth-key.txt'), '', $Utf8NoBom)
+        $tunnelEnvPath = Join-Path $orphanRa 'tunnel.env'
+
+        foreach ($probe in @(
+            @{ Name = 'setup'; Script = (Join-Path $orphanRel 'oscar-setup.ps1') },
+            @{ Name = 'storage'; Script = (Join-Path $orphanRel 'oscar-storage.ps1') }
+        )) {
+            $runProbe = {
+                param([string]$ScriptPath, [string]$Mode, [string[]]$ComposeArgs)
+                $captured = $null
+                & {
+                    if ($Mode -ceq 'setup') {
+                        . $ScriptPath -Command help | Out-Null
+                        function Assert-DeploymentPathsSafe {}
+                        function Assert-ManagedEnvironmentBindings {}
+                    } else {
+                        . $ScriptPath -Command help | Out-Null
+                    }
+                    function Invoke-External([string]$FilePath, [string[]]$Arguments) {
+                        $script:CapturedCall = @{
+                            Args   = ($Arguments -join ' ')
+                            RpId   = [string]$env:OSCAR_WEBAUTHN_RP_ID
+                            Domain = [string]$env:TUNNEL_DOMAIN
+                            Svc    = [string]$env:TUNNEL_SERVICE
+                            Key    = [string]$env:TUNNEL_AUTH_KEY_FILE
+                            State  = [string]$env:TUNNEL_STATE_DIR
+                        }
+                    }
+                    Invoke-Compose $ComposeArgs
+                    return $script:CapturedCall
+                }
+            }
+
+            # Case A: tunnel.env absent -> compose.yaml only, no core-service suffix
+            if (Test-Path -LiteralPath $tunnelEnvPath) { Remove-Item -LiteralPath $tunnelEnvPath -Force }
+            $res = & $runProbe $probe.Script $probe.Name @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '240')
+            Assert-True (-not $res.Args.Contains('compose.tunnel.yaml') -and -not $res.Args.Contains('postgres oscar gateway') -and [string]::IsNullOrEmpty($res.RpId)) `
+                "[$($probe.Name)] tunnel-absent start unexpectedly included tunnel overlay: $($res.Args)"
+
+            # Case B: TUNNEL_ENABLED=false -> compose.yaml only
+            [IO.File]::WriteAllLines($tunnelEnvPath, @(
+                'TUNNEL_ENABLED=false',
+                'TUNNEL_DOMAIN=hub.example.org',
+                'TUNNEL_SERVICE=site-alpha',
+                'TUNNEL_LOGIN_URL=https://vpn.hub.example.org',
+                "TUNNEL_AUTH_KEY_FILE=$((Join-Path $orphanRa 'tunnel-auth-key.txt') -replace '\\', '/')",
+                "TUNNEL_STATE_DIR=$((Join-Path $orphanRa 'state') -replace '\\', '/')"
+            ), $Utf8NoBom)
+            $res = & $runProbe $probe.Script $probe.Name @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '240')
+            Assert-True (-not $res.Args.Contains('compose.tunnel.yaml') -and -not $res.Args.Contains('postgres oscar gateway') -and [string]::IsNullOrEmpty($res.RpId)) `
+                "[$($probe.Name)] tunnel-disabled start unexpectedly included tunnel overlay: $($res.Args)"
+
+            # Case C: TUNNEL_ENABLED=true -> includes compose.tunnel.yaml, sets tunnel env vars, and targets core services only
+            [IO.File]::WriteAllLines($tunnelEnvPath, @(
+                'TUNNEL_ENABLED=true',
+                'TUNNEL_DOMAIN=hub.example.org',
+                'TUNNEL_SERVICE=site-alpha',
+                'TUNNEL_LOGIN_URL=https://vpn.hub.example.org',
+                "TUNNEL_AUTH_KEY_FILE=$((Join-Path $orphanRa 'tunnel-auth-key.txt') -replace '\\', '/')",
+                "TUNNEL_STATE_DIR=$((Join-Path $orphanRa 'state') -replace '\\', '/')"
+            ), $Utf8NoBom)
+            $res = & $runProbe $probe.Script $probe.Name @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '240')
+            Assert-True ($res.Args.Contains('compose.tunnel.yaml') -and $res.Args.EndsWith('up --detach --no-build --pull never --wait --wait-timeout 240 postgres oscar gateway') -and $res.RpId -ceq 'hub.example.org' -and $res.Domain -ceq 'hub.example.org' -and $res.Svc -ceq 'site-alpha') `
+                "[$($probe.Name)] tunnel-enabled start did not include tunnel overlay + core services: $($res.Args) (RpId=$($res.RpId), Domain=$($res.Domain), Svc=$($res.Svc))"
+
+            # Case D: explicit single-service up (e.g., refresh-tls gateway) preserves explicit target
+            $res = & $runProbe $probe.Script $probe.Name @('up', '--detach', '--force-recreate', '--no-deps', '--no-build', '--pull', 'never', '--wait', 'gateway')
+            Assert-True ($res.Args.Contains('compose.tunnel.yaml') -and $res.Args.EndsWith('up --detach --force-recreate --no-deps --no-build --pull never --wait gateway') -and -not $res.Args.Contains('postgres oscar gateway')) `
+                "[$($probe.Name)] tunnel-enabled single-service up altered service list: $($res.Args)"
+
+            # Case E: non-up commands (config --images, stop gateway) stay strictly on compose.yaml
+            $res = & $runProbe $probe.Script $probe.Name @('config', '--images')
+            Assert-True (-not $res.Args.Contains('compose.tunnel.yaml')) "[$($probe.Name)] config --images must not include compose.tunnel.yaml: $($res.Args)"
+            $res = & $runProbe $probe.Script $probe.Name @('stop', 'gateway')
+            Assert-True (-not $res.Args.Contains('compose.tunnel.yaml')) "[$($probe.Name)] compose stop must not include compose.tunnel.yaml: $($res.Args)"
+        }
+    }
+
     Write-Host 'OSCAR Windows PowerShell 5.1 storage safety tests passed.' -ForegroundColor Green
 } finally {
     Remove-Item Env:OSCAR_STORAGE_TEST_MODE -ErrorAction SilentlyContinue
