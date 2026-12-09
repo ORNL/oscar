@@ -1,6 +1,6 @@
 # OSCAR Architectural Roadmap, Governance & Feature Blueprints
 
-This document provides the engineering roadmap, multi-repository collaboration rules, incorporated release ledger (`v3.10.0`–`v4.3.0`), and forward infrastructure roadmap for **OSCAR** across all 9 `ORNL/*` repositories. It is written for **both human developers and AI coding agents** (`Antigravity` / `Gemini`, `Codex`, `Claude Code`, `Cursor`, `GitHub Copilot`); pair it with [`../AGENTS.md`](../AGENTS.md), [`STORAGE_ARCHITECTURE.md`](STORAGE_ARCHITECTURE.md), and [`REGRESSION_AND_RELEASE_CERTIFICATION.md`](REGRESSION_AND_RELEASE_CERTIFICATION.md).
+This document provides the engineering roadmap, multi-repository collaboration rules, incorporated release ledger (`v3.10.0`–`v4.3.9`), and forward infrastructure roadmap (`v4.4.0 Gelato`+) for **OSCAR** across all 9 `ORNL/*` repositories. It is written for **both human developers and AI coding agents** (`Antigravity` / `Gemini`, `Codex`, `Claude Code`, `Cursor`, `GitHub Copilot`); pair it with [`../AGENTS.md`](../AGENTS.md), [`STORAGE_ARCHITECTURE.md`](STORAGE_ARCHITECTURE.md), and [`REGRESSION_AND_RELEASE_CERTIFICATION.md`](REGRESSION_AND_RELEASE_CERTIFICATION.md).
 
 ---
 
@@ -33,7 +33,7 @@ Progress across **Incorporated** and **Planned** work is tracked in two synchron
      - [`ORNL/oscar#178`](https://github.com/ORNL/oscar/issues/178) — **Implemented (`v4.2.0`):** Operator Assessment & Multi-Port Oversight (`/national-view?tab=oversight`, `/users?tab=oversight`, streaming `OPERATOR_ASSESSMENT` report, adjudication provenance, and bulk-adjudication safety guardrails; `osh-oakridge-modules#106`, `oscar-viewer#101`)
    - [**Milestone `#13` — Incorporated in `v4.3.0 (Ramen)`: Multi-Tenant OSCAR Academy, Shared `:8444` Presence, Accessible `<OverflowTabs>` & Pagination-Scope Hardening**](https://github.com/ORNL/oscar/milestone/13)
      - [`ORNL/oscar#187`](https://github.com/ORNL/oscar/issues/187) — **Done (`v4.3.0`):** Zero-`docker.sock` Multi-Tenant OSCAR Academy (`oscar-academy-proxy` + `SO_PEERCRED`-guarded `oscar-academy-agent.py` + `oscar academy drain`/`resume`), shared `:8444` sandbox presence awareness, accessible `<OverflowTabs>` across all 8 tabbed views, 4-language translations for all 20 built-in Predictive Maintenance rules, and server-wide pagination-scope & UpSet bulk-adjudication safety hardening (`oscar#189`, `#190`, `#197`, `osh-addons#42`, `osh-oakridge-modules#115`, `#116`, `#117`, `oscar-viewer#108`, `#109`, `oscar-federation-hub#18`, `oscar-regression#88`, `#89`, `#90`)
-   - [**Milestone `#14` — Planned (`v4.3.1`): Long-Term Institutional Maintainability, Mechanical CI Guards, Safe Decomposition & Pluggable i18n/RTL**](https://github.com/ORNL/oscar/milestone/14)
+   - [**Milestone `#14` — Incorporated (`v4.3.0 Ramen`): Long-Term Institutional Maintainability, Mechanical CI Guards, Safe Decomposition & Pluggable i18n/RTL**](https://github.com/ORNL/oscar/milestone/14)
      - [`ORNL/oscar#193`](https://github.com/ORNL/oscar/issues/193) — Add `ORNL/osh-addons` PR CI + `CODEOWNERS`, cross-repo architectural fitness tests (`tools/validate-architecture-invariants.js`), `shellcheck`/`PSScriptAnalyzer` + CLI parity, and multi-repo Dependabot
      - [`ORNL/oscar#194`](https://github.com/ORNL/oscar/issues/194) — Add [`docs/MAINTAINER_HANDOVER.md`](MAINTAINER_HANDOVER.md), [`docs/STORAGE_INTERNALS.md`](STORAGE_INTERNALS.md) code map, team `CODEOWNERS` transition guide, and audited `tools/update-version.js` (`--dry-run` / `--include-docs`)
      - [`ORNL/oscar#191`](https://github.com/ORNL/oscar/issues/191) — Incremental decomposition of `RuntimeExtensionsManager.tsx` into per-domain panels
@@ -41,6 +41,17 @@ Progress across **Incorporated** and **Planned** work is tracked in two synchron
      - [`ORNL/oscar#192`](https://github.com/ORNL/oscar/issues/192) — Incremental characterization-tested decomposition of `EventTable.tsx` into pure selection/paging hooks and UI subcomponents
      - [`ORNL/oscar#196`](https://github.com/ORNL/oscar/issues/196) — Extract the 20 built-in rules from `SubsystemHealthEvaluator.java` into per-rule SPI classes guarded by `MonteCarloSubsystemHealthVerifierTest`
      - [`ORNL/oscar#198`](https://github.com/ORNL/oscar/issues/198) — Pluggable Locale Registry (`locales/registry.json`), Lazy Per-Locale JSON Packs, `add-locale` Scaffolder & RTL (`dir="rtl"`) Foundation
+   - [**Milestone `#15` — Incorporated (`v4.3.1 – v4.3.9 Ramen`): 10-Year Scale Profiling, ABR HLS, Dark Mode, Windows Quiescence & Pluggable Academy**](https://github.com/ORNL/oscar/milestone/15)
+     - Shipped 10-year cold-cache & WSL 2 tuning, dual-stream ABR HLS with instant startup, dark-mode WCAG AAA parity, RFC 9110 ConSys gzip unlock, native Windows PS 5.1 Ed25519 verification, `#234` Windows stop quiescence, `#247` zero-respawn Academy `End Session` & orphan-warning cleanup, `#250` pluggable Organization SOP & customizable `trainingFlow`, and `#251` consumer-grade Core+Specialty Academy redesign.
+   - [**Milestone `#16` — Planned (`v4.4.0 Gelato`): SCADA-Grade Unattended Field Robustness, Flat-Dir Sharding & Hands-Off Windows Runtime**](https://github.com/ORNL/oscar/milestone/16)
+     - [`ORNL/oscar#248`](https://github.com/ORNL/oscar/issues/248) — Profile and isolate `refresh national statistics` from cold-cache 50-lane `HH:05`/`HH:35` Parquet stage sealing
+     - [`ORNL/oscar#255`](https://github.com/ORNL/oscar/issues/255) — Date-sharded `YYYY/MM/` bucket layout (`retained-media`, `dailyfiles`, `adjudication`, `reports`) with dual-read legacy fallback & `O(delta)` `mtime`-pruned backups
+     - [`ORNL/oscar#256`](https://github.com/ORNL/oscar/issues/256) — Bind-mounted host IPC queues (`./host-ipc/`) & zero-idle-poll Windows host agents (eliminates `135k/day` `docker exec` polling storm)
+     - [`ORNL/oscar#257`](https://github.com/ORNL/oscar/issues/257) — Hands-off Windows WSL 2 flat RAM & VHDX maintenance + headless WSL 2 native Docker CE (`OSCAR-Linux`) runtime option
+     - [`ORNL/oscar#258`](https://github.com/ORNL/oscar/issues/258) — Self-maintaining field appliance lifecycle: automatic post-upgrade release/image/volume pruning, atomic `usb-backup.json` `releaseRoot` sync & post-restore/upgrade PostgreSQL `ANALYZE`
+     - [`ORNL/oscar#259`](https://github.com/ORNL/oscar/issues/259) — PostgreSQL 19 `commandstatus` zero-spill text-search rewrite & constant-size `BRIN(reporttime)` index
+     - [`ORNL/oscar#260`](https://github.com/ORNL/oscar/issues/260) — SCADA-grade appliance resilience: inode/watchdog/NTP-step telemetry, closed-loop backup integrity self-verification, container `pids_limit`/OOM isolation & flapping-camera fault containment
+     - [`ORNL/oscar#261`](https://github.com/ORNL/oscar/issues/261) — Nginx N42 upload buffering (`client_body_buffer_size 512k`), deleted-datastream concurrent poll NPE fix, Viewer teardown guard & retired-lane N42 display
 2. **`ORNL` GitHub Projects v2 Kanban Board (`OSCAR Platform Roadmap & Release Tracker`):**
    - Synchronized deterministically from repository state via [`../tools/sync-project-board.mjs`](../tools/sync-project-board.mjs):
      ```bash
@@ -367,7 +378,23 @@ All five UI surfaces and three export formats consume the same authenticated dia
 
 ---
 
-### 8.5 Tactical Mobility & TAK Interoperability Readiness (Beyond `v4.0.0`)
+### 8.5 Planned (`v4.4.0 Gelato` — Milestone `#16`) Track — SCADA-Grade Unattended Field Robustness, Flat-Directory Sharding & Hands-Off Windows Runtime
+
+- **Status:** **Planned (`v4.4.0 Gelato`)** — tracked under [Milestone `#16`](https://github.com/ORNL/oscar/milestone/16) and `Todo` on **ORNL Project Board `#10`**.
+- **Tracking Issues:** [`ORNL/oscar#248`](https://github.com/ORNL/oscar/issues/248), [`#255`](https://github.com/ORNL/oscar/issues/255)–[`#261`](https://github.com/ORNL/oscar/issues/261).
+- **Holistic SCADA Objective:** Elevate OSCAR from a resilient container stack to a **zero-babysitting, 10–20 year unattended SCADA appliance** on both Ubuntu Server LTS and Windows 11 + WSL 2—guaranteeing flat memory, flat disk/VHDX footprint, bounded inodes, deterministic query latency across seal boundaries, closed-loop backup integrity self-verification, and strict fault isolation:
+  1. **Bounded Filesystem & Inode Geometry (`#255`):** Move new writes for `retained-media`, `dailyfiles`, `adjudication`, and `reports` into date-sharded `YYYY/MM/` subtrees with transparent dual-read fallback for legacy flat paths, true `mtime`-pruned incremental USB backup scans (`~950k -> ~1–2k` entries per 30-min cycle), and an optional resumable atomic `shard-legacy-buckets` migration utility.
+  2. **Zero-Idle-Poll Windows Host IPC (`#256`):** Replace `~135k/day` Windows host-agent `docker ps` + `docker exec` polling loops with narrow host bind-mounted `./host-ipc/` control queues watched via native NTFS `FileSystemWatcher` (`0` idle `docker.exe` spawns), plus `#234`-style PID lockfiles & timeout guards across `oscar-update.ps1` and `oscar-usb-backup.ps1`.
+  3. **Flat & Hands-Off Windows RAM + VHDX Architecture (`#257`):**
+     - *Immediate Docker Desktop Tier:* Verify real NTFS sparseness (`fsutil sparse queryflag`) on `disk\docker_data.vhdx`, auto-enable sparse + one-time compact at pre-login boot (`start-docker-prelogin.ps1`) and upgrades, add host-only `OSCAR-WslMaintenance` (`sysctl` `vfs_cache_pressure=200`/`swappiness=10`, 6-hourly online `CONFIG_PAGE_REPORTING` `drop_caches`, daily online `fstrim`), cap transient `oscar-usb-backup-engine` with `--memory=512m`, add narrow Defender exclusion checks/helpers, and publish VHDX/`com.docker.backend` telemetry to `/health`.
+     - *Strategic Headless Tier:* Deliver an open-source, Docker-Desktop-free **headless WSL 2 + native Docker Engine CE (`OSCAR-Linux`)** Windows 11 field runtime (`systemd=true`, `networkingMode=mirrored`, born-sparse `ext4.vhdx`, native `fstrim.timer`) that eliminates `com.docker.backend.exe`, Electron GUI overhead, and Docker Desktop commercial licensing.
+  4. **Self-Maintaining Appliance Lifecycle (`#258`):** Automatically retain active + `N=1` rollback release after verified upgrades (pruning older OSCAR images, older release directories, dangling cache `> 168h`, and orphaned `oscar_usb_*stage_*` volumes `> 24h`), atomically sync `usb-backup.json` `releaseRoot`, and run non-blocking `vacuumdb --analyze-in-stages --jobs=2` after every restore and PostgreSQL major upgrade.
+  5. **Deterministic Query & Contention Isolation (`#248`, `#259`, `#261`):** Eliminate the remaining `WITH matched_cs AS MATERIALIZED` temp spill in `QueryBuilderCommandStatusStore`, add a constant-size `~32 KiB` `BRIN(reporttime)` index on `oscar.commandstatus` (eliminating PG 19's `35.4 MB` full-index Skip Scan while honoring zero growing SQL B-tree/GIN indexes), isolate `refresh national statistics` from cold-cache `HH:05`/`HH:35` stage sealing (`#248`), set nginx `client_body_buffer_size 512k;`, fix concurrent deleted-datastream poll `HTTP 500` NPEs + Viewer teardown `baseUrl` guard, and support N42 report viewing on retired historical lanes.
+  6. **SCADA Watchdog, Inode, Camera & Closed-Loop Backup Assurance (`#260`):** Add `df -i` inode & directory high-water-mark telemetry, periodic non-blocking latest USB snapshot HMAC/parity self-verification surfaced in `/health`, explicit `pids_limit`/OOM fault isolation on auxiliary containers, Linux `RuntimeWatchdogSec` / Docker `live-restore` / NTP step guardrails, bounded backoff for offline/corrupt RTSP cameras, and a full crash-safe atomic host-state audit.
+
+---
+
+### 8.6 Tactical Mobility & TAK Interoperability Readiness (Beyond `v4.0.0`)
 
 OSCAR `4.0.0`'s storage catalog, spatial bounds, and gateway streaming layer are intentionally structured to support future field-event mobile deployments without breaking `4.0.0+` in-place upgrades:
 

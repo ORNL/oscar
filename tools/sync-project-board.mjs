@@ -388,11 +388,18 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar', kind: 'pr', number: 253, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 254, targetColumn: 'Done' },
 
-    // Open Backlog / Planned (Milestone #15 — v4.3.10 / v4.4.0)
+    // Open Backlog / Planned (Milestone #16 — v4.4.0 Gelato: SCADA-Grade Unattended Field Robustness, Flat-Dir Sharding & Hands-Off Windows Runtime)
     { repo: 'ORNL/oscar', kind: 'pr', number: 227, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 228, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 229, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'issue', number: 248, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 255, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 256, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 257, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 258, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 259, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 260, targetColumn: 'Todo' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 261, targetColumn: 'Todo' },
 ];
 
 function ghGraphql(query, variables = {}) {
