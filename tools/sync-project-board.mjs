@@ -371,11 +371,27 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 133, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 246, targetColumn: 'Done' },
 
-    // Open Backlog / Planned (Milestone #15 — v4.3.9 / v4.4.0)
+    // Incorporated (v4.3.9 Ramen — Pluggable Organization SOP & Customizable Training Flow #250, Consumer-Grade Core+Specialty Academy Redesign #251, Zero-Respawn End Session & Tunnel Orphan-Warning Fix #247)
+    { repo: 'ORNL/oscar', kind: 'issue', number: 247, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 250, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 251, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 147, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 148, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 149, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 134, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 135, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 108, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 109, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 110, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 249, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 252, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 253, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 254, targetColumn: 'Done' },
+
+    // Open Backlog / Planned (Milestone #15 — v4.3.10 / v4.4.0)
     { repo: 'ORNL/oscar', kind: 'pr', number: 227, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 228, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 229, targetColumn: 'Todo' },
-    { repo: 'ORNL/oscar', kind: 'issue', number: 247, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'issue', number: 248, targetColumn: 'Todo' },
 ];
 
