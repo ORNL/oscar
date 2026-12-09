@@ -63,17 +63,16 @@ function Write-UsbAtomicUtf8([string]$Path, [string]$Content) {
 }
 
 function Get-UsbHostIpcControlDir {
+    if (Get-Command Test-OscarHostIpcDirectory -ErrorAction SilentlyContinue) {
+        $validated = Test-OscarHostIpcDirectory -DeploymentRoot $ScriptRoot -ControlName 'usb-backup-control'
+        if ([string]::IsNullOrWhiteSpace($validated)) { return '' }
+        return $validated
+    }
     $ipcDir = Join-Path $ScriptRoot 'host-ipc\usb-backup-control'
     if (-not (Test-Path -LiteralPath $ipcDir -PathType Container)) { return '' }
-    if (Get-Command Test-OscarHostIpcDirectory -ErrorAction SilentlyContinue) {
-        if (-not (Test-OscarHostIpcDirectory -Path $ipcDir)) {
-            Fail "Host IPC control directory is unsafe (reparse point): $ipcDir"
-        }
-    } else {
-        $item = Get-Item -LiteralPath $ipcDir -Force -ErrorAction SilentlyContinue
-        if ($null -eq $item -or (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
-            Fail "Host IPC control directory is unsafe (reparse point): $ipcDir"
-        }
+    $item = Get-Item -LiteralPath $ipcDir -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item -or (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        Fail "Host IPC control directory is unsafe (reparse point): $ipcDir"
     }
     return $ipcDir
 }

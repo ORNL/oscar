@@ -1012,7 +1012,7 @@ function Assert-DeploymentPathsSafe {
 
 function Initialize-HostIpcDirectories {
     if (Get-Command Initialize-OscarHostIpcDirectories -ErrorAction SilentlyContinue) {
-        [void](Initialize-OscarHostIpcDirectories -ReleaseRoot $ScriptRoot)
+        [void](Initialize-OscarHostIpcDirectories -DeploymentRoot $ScriptRoot)
         return
     }
     $ipcBase = Join-Path $ScriptRoot 'host-ipc'

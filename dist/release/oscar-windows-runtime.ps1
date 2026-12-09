@@ -768,23 +768,31 @@ function Test-OscarVhdxSparseFlag([string]$VhdxPath) {
 }
 
 function Get-OscarActiveVhdxInfo {
-    param([string]$ManifestPath = '')
+    param(
+        [string]$ManifestPath = '',
+        [string]$Runtime = '',
+        [string]$WslDistro = '',
+        [string]$OwnerSid = ''
+    )
     $rt = Get-OscarWindowsRuntime -ManifestPath $ManifestPath
+    $effRuntime = if (-not [string]::IsNullOrWhiteSpace($Runtime)) { $Runtime } else { $rt.Runtime }
+    $effDistro = if (-not [string]::IsNullOrWhiteSpace($WslDistro)) { $WslDistro } else { $rt.WslDistro }
+    $effOwnerSid = if (-not [string]::IsNullOrWhiteSpace($OwnerSid)) { $OwnerSid } else { $rt.OwnerSid }
     $candidates = New-Object 'System.Collections.Generic.List[string]'
 
     if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_WSL_VHDX_PATH)) {
         [void]$candidates.Add($env:OSCAR_WSL_VHDX_PATH)
     }
 
-    $profiles = @(Get-OscarCandidateUserProfiles $rt.OwnerSid)
-    if ($rt.Runtime -ceq 'wsl-native') {
+    $profiles = @(Get-OscarCandidateUserProfiles $effOwnerSid)
+    if ($effRuntime -ceq 'wsl-native') {
         if (-not [string]::IsNullOrWhiteSpace($rt.InstallDir)) {
             [void]$candidates.Add((Join-Path $rt.InstallDir 'ext4.vhdx'))
         }
         $progData = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
-        [void]$candidates.Add((Join-Path $progData ("OSCAR\wsl\" + $rt.WslDistro + '\ext4.vhdx')))
+        [void]$candidates.Add((Join-Path $progData ("OSCAR\wsl\" + $effDistro + '\ext4.vhdx')))
         foreach ($prof in $profiles) {
-            [void]$candidates.Add((Join-Path $prof ("AppData\Local\OSCAR\wsl\" + $rt.WslDistro + '\ext4.vhdx')))
+            [void]$candidates.Add((Join-Path $prof ("AppData\Local\OSCAR\wsl\" + $effDistro + '\ext4.vhdx')))
         }
         $lxssKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
         if (Test-Path -LiteralPath $lxssKey) {
@@ -792,7 +800,7 @@ function Get-OscarActiveVhdxInfo {
                 foreach ($k in @(Get-ChildItem -LiteralPath $lxssKey -ErrorAction SilentlyContinue)) {
                     $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
                     if ($null -ne $p -and $null -ne $p.PSObject.Properties['DistributionName'] -and
-                        [String]::Equals([string]$p.DistributionName, $rt.WslDistro, [StringComparison]::OrdinalIgnoreCase) -and
+                        [String]::Equals([string]$p.DistributionName, $effDistro, [StringComparison]::OrdinalIgnoreCase) -and
                         $null -ne $p.PSObject.Properties['BasePath']) {
                         $bp = ([string]$p.BasePath) -replace '^\\\\\?\\', ''
                         if (-not [string]::IsNullOrWhiteSpace($bp)) {
@@ -830,18 +838,20 @@ function Get-OscarActiveVhdxInfo {
             Found     = $false
             Path      = ''
             Bytes     = $null
+            SizeBytes = $null
             Sparse    = $null
-            Runtime   = $rt.Runtime
-            WslDistro = $rt.WslDistro
+            Runtime   = $effRuntime
+            WslDistro = $effDistro
         }
     }
     return [pscustomobject]@{
         Found     = $true
         Path      = $bestFile.FullName
         Bytes     = [int64]$bestFile.Length
+        SizeBytes = [int64]$bestFile.Length
         Sparse    = (Test-OscarVhdxSparseFlag $bestFile.FullName)
-        Runtime   = $rt.Runtime
-        WslDistro = $rt.WslDistro
+        Runtime   = $effRuntime
+        WslDistro = $effDistro
     }
 }
 
