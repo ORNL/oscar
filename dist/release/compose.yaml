@@ -23,6 +23,8 @@ services:
     volumes:
       - ./docker/gateway/default.conf:/etc/nginx/templates/default.conf.template:ro
     read_only: true
+    pids_limit: 256
+    oom_score_adj: 300
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev
       - /var/cache/nginx:rw,noexec,nosuid,nodev,mode=0755,uid=101,gid=101
@@ -79,7 +81,10 @@ services:
         target: /var/lib/oscar/archive
       - ./ups:/run/oscar-ups:ro
       - ./host-health:/run/oscar-host-health:ro
+      - ${OSCAR_HOST_IPC_DIR:-./host-ipc}:/run/oscar-host-ipc:rw
     read_only: true
+    pids_limit: 1024
+    oom_score_adj: 100
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev
       # DuckDB JDBC and the other JVM JNI loaders must map their extracted
@@ -165,6 +170,8 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql
     read_only: true
+    pids_limit: 512
+    oom_score_adj: 0
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev
       - /var/run/postgresql:rw,noexec,nosuid,nodev

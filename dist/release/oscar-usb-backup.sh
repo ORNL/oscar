@@ -61,11 +61,40 @@ json_escape() {
     printf '%s' "$s"
 }
 
+resolve_host_ipc_dir() {
+    local ipc_root=${OSCAR_HOST_IPC_DIR:-}
+    [[ -n $ipc_root ]] || ipc_root=$(env_value OSCAR_HOST_IPC_DIR '')
+    if [[ -z $ipc_root ]]; then
+        printf '%s/host-ipc' "$script_dir"
+    elif [[ $ipc_root == /* ]]; then
+        printf '%s' "$ipc_root"
+    else
+        printf '%s/%s' "$script_dir" "$ipc_root"
+    fi
+}
+
 resolve_control_dir() {
     if [[ -n ${OSCAR_USB_CONTROL_DIR:-} ]]; then
         printf '%s' "$OSCAR_USB_CONTROL_DIR"
         return 0
     fi
+    # Preferred v4.4.0+ bind-mounted host IPC directory (zero idle Docker API polling)
+    local ipc_root ipc_ctrl
+    ipc_root=$(resolve_host_ipc_dir)
+    if [[ -L $ipc_root ]]; then
+        printf 'ERROR: Refusing symlinked host IPC directory: %s\n' "$ipc_root" >&2
+        return 2
+    fi
+    if [[ -d $ipc_root ]]; then
+        ipc_ctrl="$ipc_root/usb-backup-control"
+        if [[ -L $ipc_ctrl ]]; then
+            printf 'ERROR: Refusing symlinked host IPC control directory: %s\n' "$ipc_ctrl" >&2
+            return 2
+        fi
+        printf '%s' "$ipc_ctrl"
+        return 0
+    fi
+    # Legacy pre-4.4.0 fallback: resolve volume mountpoint inside oscar_oscar_state
     if command -v docker >/dev/null 2>&1 && docker volume inspect "$state_volume" >/dev/null 2>&1; then
         local mp
         mp=$(docker volume inspect --format '{{.Mountpoint}}' "$state_volume" 2>/dev/null || true)
@@ -75,6 +104,95 @@ resolve_control_dir() {
         fi
     fi
     return 1
+}
+
+cleanup_orphaned_usb_stage_volumes() {
+    command -v docker >/dev/null 2>&1 || return 0
+    local max_age_sec=${OSCAR_ORPHAN_STAGE_MAX_AGE_SECONDS:-86400}
+    [[ $max_age_sec =~ ^[0-9]+$ ]] || max_age_sec=86400
+    local now_epoch vol created_at vol_epoch age_sec attached
+    now_epoch=$(date -u +%s)
+    while IFS= read -r vol; do
+        [[ -n $vol ]] || continue
+        [[ $vol =~ ^oscar_usb_.*stage_.*$ || $vol =~ ^oscar_usb_pgverify_.*$ ]] || continue
+        attached=$(docker ps -a --filter "volume=$vol" --format '{{.ID}}' 2>/dev/null || true)
+        [[ -z $attached ]] || continue
+        created_at=$(docker volume inspect --format '{{.CreatedAt}}' "$vol" 2>/dev/null | tr -d '\r' || true)
+        [[ -n $created_at ]] || continue
+        vol_epoch=''
+        if command -v python3 >/dev/null 2>&1; then
+            vol_epoch=$(python3 - "$created_at" <<'PY' 2>/dev/null || true
+import datetime, re, sys
+raw = sys.argv[1].strip()
+m = re.match(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?", raw)
+if not m:
+    sys.exit(0)
+tz = m.group(3) or "Z"
+if tz == "Z":
+    tz = "+00:00"
+elif len(tz) == 5 and ":" not in tz:
+    tz = tz[:3] + ":" + tz[3:]
+dt = datetime.datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}{tz}")
+print(int(dt.timestamp()))
+PY
+)
+        fi
+        if [[ -z $vol_epoch ]]; then
+            vol_epoch=$(date -u -d "$created_at" +%s 2>/dev/null || true)
+        fi
+        [[ $vol_epoch =~ ^[0-9]+$ ]] || continue
+        age_sec=$((now_epoch - vol_epoch))
+        if ((age_sec >= max_age_sec)); then
+            docker volume rm "$vol" >/dev/null 2>&1 || true
+        fi
+    done < <(docker volume ls --format '{{.Name}}' 2>/dev/null || true)
+}
+
+write_atomic_verify_file() {
+    local dest_path=$1 payload=$2 mode=${3:-0644}
+    local dest_dir tmp
+    dest_dir=$(dirname -- "$dest_path")
+    [[ -d $dest_dir && ! -L $dest_dir && -w $dest_dir ]] || return 0
+    [[ ! -L $dest_path ]] || return 0
+    tmp=$(mktemp "$dest_dir/.last-verify.json.tmp.XXXXXX" 2>/dev/null) || return 0
+    printf '%s\n' "$payload" >"$tmp"
+    chmod "$mode" "$tmp" 2>/dev/null || true
+    sync -f "$tmp" 2>/dev/null || true
+    if [[ ! -L $dest_path ]]; then
+        mv -f -- "$tmp" "$dest_path" 2>/dev/null || rm -f -- "$tmp" 2>/dev/null || true
+    else
+        rm -f -- "$tmp" 2>/dev/null || true
+    fi
+}
+
+write_host_last_verify_json() {
+    local passed=$1 snap_id=${2:-} message=${3:-} mount_path=${4:-} verified_at=${5:-}
+    [[ -n $verified_at ]] || verified_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    local passed_bool=false
+    [[ $passed == true ]] && passed_bool=true
+    local payload
+    payload=$(cat <<EOF
+{
+  "schemaVersion": 1,
+  "verifiedAt": "$(json_escape "$verified_at")",
+  "passed": $passed_bool,
+  "snapshotId": "$(json_escape "$snap_id")",
+  "message": "$(json_escape "$message")"
+}
+EOF
+)
+    local cfg_dir
+    cfg_dir=$(dirname -- "$config_file")
+    install -d -m 0700 "$cfg_dir" 2>/dev/null || true
+    write_atomic_verify_file "$cfg_dir/usb-backup-last-verify.json" "$payload" 0644 || true
+    if [[ -n $mount_path && -d "$mount_path/OSCAR-Backup" && ! -L "$mount_path/OSCAR-Backup" ]]; then
+        write_atomic_verify_file "$mount_path/OSCAR-Backup/last-verify.json" "$payload" 0644 || true
+    fi
+    local ctrl_dir=''
+    ctrl_dir=$(resolve_control_dir 2>/dev/null || true)
+    if [[ -n $ctrl_dir ]] && command -v python3 >/dev/null 2>&1; then
+        printf '%s\n' "$payload" | usb_bridge_helper write-file "$ctrl_dir" last-verify.json 0644 >/dev/null 2>&1 || true
+    fi
 }
 
 save_usb_config() {
@@ -587,6 +705,7 @@ EOF
     ensure_backup_key >/dev/null
     local img="oscar:$(oscar_version)"
     docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
+        --memory=512m --pids-limit=256 --oom-score-adj=500 \
         --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
         --user 0:0 --entrypoint bash \
         --volume "$engine_script:/engine.sh:ro" \
@@ -688,12 +807,13 @@ adaptive_pg_basebackup_interval_minutes() {
 cmd_sync() {
     require_root
     [[ -f $config_file ]] || fail 'No USB backup drive is configured yet. Run `sudo bash oscar.sh usb-backup prepare-drive ...` first.'
-    local quiesce=false if_attached=false scheduled=false
+    local quiesce=false if_attached=false scheduled=false full_reconcile=false
     while (($#)); do
         case $1 in
             --quiesce) quiesce=true; shift ;;
             --if-attached) if_attached=true; shift ;;
             --scheduled) scheduled=true; shift ;;
+            --full-reconcile) full_reconcile=true; shift ;;
             *) fail "Unknown sync option: $1" ;;
         esac
     done
@@ -729,6 +849,7 @@ cmd_sync() {
     fi
 
     acquire_storage_lock 120
+    cleanup_orphaned_usb_stage_volumes || true
 
     local dep_id root_dep_id ver img pg_img archive_real key_path
     dep_id=$(env_value OSCAR_DEPLOYMENT_ID '')
@@ -828,6 +949,7 @@ cmd_sync() {
     # Query current LSN, UUID, and live gis database size for adaptive pg_basebackup cadence
     local meta_line pg_db_bytes=0
     meta_line=$(docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network "container:$pg_cid" --read-only --cap-drop ALL \
+        --memory=512m --pids-limit=256 --oom-score-adj=500 \
         --security-opt no-new-privileges --user 999:999 --entrypoint sh \
         --volume "$script_dir/secrets/postgres-bootstrap-password.txt:/run/secrets/pg_pass:ro" \
         "$pg_img" -eu -c '
@@ -846,7 +968,9 @@ cmd_sync() {
     # sync, eject, attach, occasional mode, and --quiesce ALWAYS capture a fresh base backup.
     local pg_pack_rel='' pg_pack_sha='' reused_pg_pack=false
     local sync_mode=full
-    if [[ $scheduled == true && $quiesce == false && $mode == continual ]]; then
+    if [[ $full_reconcile == true ]]; then
+        sync_mode=full-reconcile
+    elif [[ $scheduled == true && $quiesce == false && $mode == continual ]]; then
         sync_mode=incremental
         local pg_interval_min
         pg_interval_min=$(adaptive_pg_basebackup_interval_minutes "$pg_db_bytes")
@@ -876,11 +1000,12 @@ cmd_sync() {
 
     if [[ $reused_pg_pack != true ]]; then
         _usb_sync_pg_stage_vol="oscar_usb_pgstage_${rand}"
-        docker volume create "$_usb_sync_pg_stage_vol" >/dev/null
+        docker volume create --label com.oscar.ephemeral=usb-stage "$_usb_sync_pg_stage_vol" >/dev/null
         docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --user 0:0 --entrypoint sh \
+            --memory=512m --pids-limit=256 --oom-score-adj=500 \
             --volume "${_usb_sync_pg_stage_vol}:/pgbackup" "$pg_img" -eu -c 'rm -rf /pgbackup/* && chown 999:999 /pgbackup && chmod 0700 /pgbackup'
         docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network "container:$pg_cid" --read-only --cap-drop ALL \
-            --cpus=1 --cpu-shares=128 \
+            --cpus=1 --cpu-shares=128 --memory=512m --pids-limit=256 --oom-score-adj=500 \
             --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev \
             --user 999:999 --entrypoint sh \
             --volume "${_usb_sync_pg_stage_vol}:/pgbackup" \
@@ -894,14 +1019,14 @@ cmd_sync() {
         '
         # Verify PostgreSQL base backup integrity immediately while in volume staging
         docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --cap-drop ALL --cap-add DAC_READ_SEARCH \
-            --cpus=1 --cpu-shares=128 \
+            --cpus=1 --cpu-shares=128 --memory=512m --pids-limit=256 --oom-score-adj=500 \
             --security-opt no-new-privileges --user 999:999 --entrypoint pg_verifybackup \
             --volume "${_usb_sync_pg_stage_vol}:/pgbackup:ro" \
             "$pg_img" --quiet /pgbackup
         pg_pack_rel="packs/postgres/pg-${snap_id}.tar"
         _usb_sync_uncommitted_pg_rel=$pg_pack_rel
         pg_pack_sha=$(docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
-            --cpus=1 --cpu-shares=128 \
+            --cpus=1 --cpu-shares=128 --memory=512m --pids-limit=256 --oom-score-adj=500 \
             --user 0:0 --entrypoint sh \
             --volume "${_usb_sync_pg_stage_vol}:/pgbackup:ro" \
             --volume "$mount_path:/backup" \
@@ -922,10 +1047,11 @@ cmd_sync() {
     chmod 0700 "$sync_scratch"
 
     docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
-        --cpus=1 --cpu-shares=128 \
-        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=1024m \
+        --cpus=1 --cpu-shares=128 --memory=512m --pids-limit=256 --oom-score-adj=500 \
+        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=256m \
         --env OSCAR_USB_ENGINE_SCRATCH=/scratch \
-        --env "OSCAR_USB_FULL_STATE_SCAN_INTERVAL_SECONDS=${OSCAR_USB_FULL_STATE_SCAN_INTERVAL_SECONDS:-86400}" \
+        --env "OSCAR_USB_FULL_STATE_SCAN_INTERVAL_SECONDS=${OSCAR_USB_FULL_STATE_SCAN_INTERVAL_SECONDS:-604800}" \
+        --env "OSCAR_USB_FULL_RECONCILE=$(if [[ $full_reconcile == true ]]; then echo 1; else echo "${OSCAR_USB_FULL_RECONCILE:-0}"; fi)" \
         --user 0:0 --entrypoint bash \
         --volume "$engine_script:/engine.sh:ro" \
         --volume "$sync_scratch:/scratch" \
@@ -944,19 +1070,23 @@ cmd_sync() {
 
     # Verify staged candidate snapshot HMAC, manifest digests, packs & decryptable secrets
     # BEFORE renaming, stamping VERIFIED, advancing LATEST, or pruning any prior snapshot/packs.
-    docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
-        --cpus=1 --cpu-shares=128 \
-        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=512m \
+    if ! docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
+        --cpus=1 --cpu-shares=128 --memory=512m --pids-limit=256 --oom-score-adj=500 \
+        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=256m \
         --user 0:0 --entrypoint bash \
         --volume "$engine_script:/engine.sh:ro" \
         --volume "$key_path:/backup-key.txt:ro" \
         --volume "$mount_path:/backup:ro" \
-        "$img" /engine.sh verify-snapshot false "$snap_id" >/dev/null
+        "$img" /engine.sh verify-snapshot false "$snap_id" >/dev/null; then
+        write_host_last_verify_json false "$snap_id" \
+            "Pre-commit verification failed for staged snapshot $snap_id; prior LATEST preserved." "$mount_path" || true
+        fail "Staged snapshot $snap_id failed cryptographic verification before commit."
+    fi
 
     mv -- "$work" "$mount_path/OSCAR-Backup/snapshots/$snap_id"
 
     docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
-        --cpus=1 --cpu-shares=128 \
+        --cpus=1 --cpu-shares=128 --memory=512m --pids-limit=256 --oom-score-adj=500 \
         --tmpfs /tmp:rw,noexec,nosuid,nodev,size=256m \
         --user 0:0 --entrypoint bash \
         --volume "$engine_script:/engine.sh:ro" \
@@ -967,6 +1097,9 @@ cmd_sync() {
     _usb_sync_uncommitted_snap_id=''
     _usb_sync_uncommitted_backup_root=''
     _usb_sync_uncommitted_pg_rel=''
+
+    write_host_last_verify_json true "$snap_id" \
+        "Snapshot $snap_id passed HMAC, SHA-256 manifest, pack, and encrypted-secret verification." "$mount_path" "$ts_iso" || true
 
     if $_usb_sync_resume_oscar || $_usb_sync_resume_gateway; then
         local -a svcs=()
@@ -1138,35 +1271,52 @@ cmd_verify() {
     [[ -n $key_path ]] || key_path="$script_dir/secrets/backup-key.txt"
     [[ -f $key_path ]] || fail "Backup key file not found: $key_path"
 
-    local ver img pg_img snap_id
+    local ver img pg_img snap_id from_real
     ver=$(oscar_version)
     img="oscar:$ver"
     pg_img="oscar-postgis:$ver"
+    from_real=$(realpath -- "$from_path")
 
-    snap_id=$(docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
-        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=512m \
+    if ! snap_id=$(docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
+        --memory=512m --pids-limit=256 --oom-score-adj=500 \
+        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=256m \
         --user 0:0 --entrypoint bash \
         --volume "$engine_script:/engine.sh:ro" \
         --volume "$(realpath -- "$key_path"):/backup-key.txt:ro" \
-        --volume "$(realpath -- "$from_path"):/backup:ro" \
-        "$img" /engine.sh verify-snapshot "$deep" | tr -d '[:space:]')
+        --volume "$from_real:/backup:ro" \
+        "$img" /engine.sh verify-snapshot "$deep" | tr -d '[:space:]'); then
+        write_host_last_verify_json false "" "USB backup snapshot HMAC/manifest verification failed." "$from_real" || true
+        fail "USB backup snapshot verification failed for $from_real."
+    fi
 
     local pg_tar_rel
-    pg_tar_rel=$(resolve_snapshot_pg_tar_rel "$(realpath -- "$from_path")/OSCAR-Backup" "$snap_id")
+    pg_tar_rel=$(resolve_snapshot_pg_tar_rel "$from_real/OSCAR-Backup" "$snap_id")
 
     local pg_verify_vol="oscar_usb_pgverify_${snap_id//[^a-zA-Z0-9]/}"
-    docker volume create "$pg_verify_vol" >/dev/null
-    docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
+    docker volume create --label com.oscar.ephemeral=usb-stage "$pg_verify_vol" >/dev/null
+    if ! docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
+        --memory=512m --pids-limit=256 --oom-score-adj=500 \
         --user 0:0 --entrypoint sh \
-        --volume "$(realpath -- "$from_path"):/backup:ro" \
+        --volume "$from_real:/backup:ro" \
         --volume "${pg_verify_vol}:/pgbackup" \
-        "$img" -eu -c "tar -C /pgbackup --no-same-owner -xf '/backup/OSCAR-Backup/$pg_tar_rel' && chown -R 999:999 /pgbackup"
-    docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --cap-drop ALL --cap-add DAC_READ_SEARCH \
+        "$img" -eu -c "tar -C /pgbackup --no-same-owner -xf '/backup/OSCAR-Backup/$pg_tar_rel' && chown -R 999:999 /pgbackup"; then
+        docker volume rm -f "$pg_verify_vol" >/dev/null 2>&1 || true
+        write_host_last_verify_json false "$snap_id" "Failed extracting PostgreSQL base backup pack during verification." "$from_real" || true
+        fail "Failed extracting PostgreSQL base backup pack for snapshot $snap_id."
+    fi
+    if ! docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --cap-drop ALL --cap-add DAC_READ_SEARCH \
+        --memory=512m --pids-limit=256 --oom-score-adj=500 \
         --security-opt no-new-privileges --user 999:999 --entrypoint pg_verifybackup \
         --volume "${pg_verify_vol}:/pgbackup:ro" \
-        "$pg_img" --quiet /pgbackup
+        "$pg_img" --quiet /pgbackup; then
+        docker volume rm -f "$pg_verify_vol" >/dev/null 2>&1 || true
+        write_host_last_verify_json false "$snap_id" "pg_verifybackup failed for snapshot $snap_id." "$from_real" || true
+        fail "pg_verifybackup failed for snapshot $snap_id."
+    fi
     docker volume rm -f "$pg_verify_vol" >/dev/null 2>&1 || true
 
+    write_host_last_verify_json true "$snap_id" \
+        "Snapshot $snap_id passed HMAC, SHA-256 manifests, packs, secrets, and pg_verifybackup (deep=$deep)." "$from_real" || true
     printf 'VERIFIED OK: USB incremental backup snapshot %s (HMAC, SHA-256 manifests, packs, secrets, and pg_verifybackup all valid).\n' "$snap_id"
 }
 
@@ -1237,6 +1387,7 @@ cmd_restore() {
     local creds_stage=$RESTORE_CREDS_STAGE
 
     docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
+        --memory=512m --pids-limit=256 --oom-score-adj=500 \
         --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
         --user "$(id -u):$(id -g)" --entrypoint bash \
         --volume "$engine_script:/engine.sh:ro" \
@@ -1353,7 +1504,8 @@ EOF
     restore_scratch=$(mktemp -d "${TMPDIR:-/var/tmp}/oscar-usb-restore-scratch.XXXXXX")
     chmod 0700 "$restore_scratch"
     docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
-        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=1024m \
+        --memory=512m --pids-limit=256 --oom-score-adj=500 \
+        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=256m \
         --env OSCAR_USB_ENGINE_SCRATCH=/scratch \
         --user 0:0 --entrypoint bash \
         --volume "$engine_script:/engine.sh:ro" \
@@ -1375,6 +1527,7 @@ EOF
         awk -F= '$1 == "PG_MAJOR" { print $2; exit }' | tr -d '\r[:space:]')
     [[ $pg_major =~ ^[1-9][0-9]*$ ]] || fail "Could not determine PG_MAJOR from oscar-postgis:$ver"
     docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
+        --memory=512m --pids-limit=256 --oom-score-adj=500 \
         --user 0:0 --entrypoint sh \
         --volume "$from_path:/backup:ro" \
         --volume "${postgres_volume}:/var/lib/postgresql" \
@@ -1396,6 +1549,7 @@ EOF
         ' restore-usb-pg "$pg_major" "$restore_pg_tar_rel"
     local src_tl
     src_tl=$(docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+        --memory=512m --pids-limit=256 --oom-score-adj=500 \
         --user 999:999 --entrypoint /usr/local/bin/oscar-prepare-restore \
         --volume "${postgres_volume}:/var/lib/postgresql" \
         "oscar-postgis:$ver" "/var/lib/postgresql/$pg_major/docker" | tr -d '[:space:]')
@@ -1405,6 +1559,7 @@ EOF
     local pg_cid
     pg_cid=$(compose ps --quiet postgres | tr -d '[:space:]')
     docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network "container:$pg_cid" --read-only --cap-drop ALL \
+        --memory=512m --pids-limit=256 --oom-score-adj=500 \
         --security-opt no-new-privileges --user 999:999 --entrypoint sh \
         --volume "$script_dir/secrets/postgres-bootstrap-password.txt:/run/secrets/pg_pass:ro" \
         "oscar-postgis:$ver" -eu -c '
@@ -1417,6 +1572,20 @@ EOF
     ' >/dev/null
     compose stop postgres >/dev/null
     compose up --detach --no-deps --no-build --pull never --wait --wait-timeout 300 postgres
+    pg_cid=$(compose ps --quiet postgres | tr -d '[:space:]')
+    if [[ -n $pg_cid ]]; then
+        printf 'Refreshing PostgreSQL planner statistics (vacuumdb --analyze-in-stages --jobs=2)...\n'
+        docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network "container:$pg_cid" --read-only --cap-drop ALL \
+            --memory=512m --pids-limit=256 --oom-score-adj=500 \
+            --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev \
+            --user 999:999 --entrypoint sh \
+            --volume "$script_dir/secrets/postgres-bootstrap-password.txt:/run/secrets/pg_pass:ro" \
+            "oscar-postgis:$ver" -eu -c '
+            PGPASSWORD=$(cat /run/secrets/pg_pass)
+            export PGPASSWORD
+            exec vacuumdb --host=127.0.0.1 --port=5432 --username=oscar_bootstrap --dbname=gis --analyze-in-stages --jobs=2 --quiet
+        ' </dev/null
+    fi
 
     if [[ ${OSCAR_USB_RESTORE_POSTGRES_ONLY:-0} != 1 ]]; then
         heading 'Step 5/5 — Starting OSCAR application & HTTPS gateway'
@@ -1875,8 +2044,12 @@ cmd_authorize_key_export() {
 
 write_agent_status_json() {
     local override_job_json=${1:-}
-    local ctrl_dir
-    ctrl_dir=$(resolve_control_dir) || return 0
+    local ctrl_dir rc=0
+    ctrl_dir=$(resolve_control_dir) || rc=$?
+    if ((rc == 2)); then
+        return 1
+    fi
+    [[ -n $ctrl_dir ]] || return 0
     usb_bridge_helper ensure-dir "$ctrl_dir"
 
     local last_snap_cache
@@ -2034,8 +2207,12 @@ cmd_agent_tick() {
         esac
     done
 
-    local ctrl_dir
-    ctrl_dir=$(resolve_control_dir) || return 0
+    local ctrl_dir rc=0
+    ctrl_dir=$(resolve_control_dir) || rc=$?
+    if ((rc == 2)); then
+        return 1
+    fi
+    [[ -n $ctrl_dir ]] || return 0
     usb_bridge_helper ensure-dir "$ctrl_dir"
 
     # Sweep any stale one-time escrow files older than 60 seconds without following symlinks
@@ -2315,7 +2492,7 @@ Usage:
   sudo bash oscar.sh usb-backup prepare-drive --adopt-uuid UUID [--mount /srv/oscar-usb-backup] [--filesystem ntfs|ext4] [--mode continual|occasional] [--interval-minutes 15]
   sudo bash oscar.sh usb-backup prepare-drive --path /mounted/backup-dir [--mode continual|occasional] [--interval-minutes 15]
   sudo bash oscar.sh usb-backup mode <continual|occasional|disabled> [--interval-minutes 15]
-  sudo bash oscar.sh usb-backup sync [--quiesce] [--if-attached]
+  sudo bash oscar.sh usb-backup sync [--quiesce] [--if-attached] [--full-reconcile]
   sudo bash oscar.sh usb-backup eject [--no-sync]
   sudo bash oscar.sh usb-backup attach
   sudo bash oscar.sh usb-backup status

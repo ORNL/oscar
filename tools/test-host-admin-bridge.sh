@@ -719,6 +719,39 @@ assert st["agentActive"] is False
 PY
 pass "uninstall-agent removed systemd units and published agentActive=false"
 
+# 8b. Zero-idle-poll bind-mounted ./host-ipc/host-admin-control resolution (ZERO docker calls)
+ipc_bin="$work_dir/no-docker-bin"
+mkdir -p "$ipc_bin" "$rel_dir/host-ipc/host-admin-control"
+cat >"$ipc_bin/docker" <<'EOF'
+#!/usr/bin/env bash
+printf 'ERROR: docker should NEVER be called when ./host-ipc/host-admin-control exists\n' >&2
+exit 99
+EOF
+chmod 0755 "$ipc_bin/docker"
+PATH="$ipc_bin:$PATH" \
+OSCAR_HOST_ADMIN_ALLOW_NONROOT=1 \
+OSCAR_HOST_ADMIN_SYSTEMD_DIR="$systemd_dir" \
+OSCAR_HOST_ADMIN_SKIP_SYSTEMD=1 \
+OSCAR_HOST_ADMIN_LOCK_FILE="$work_dir/host-admin-ipc.lock" \
+    bash "$rel_dir/oscar-host-admin.sh" process-once
+[[ -f "$rel_dir/host-ipc/host-admin-control/status.json" && ! -L "$rel_dir/host-ipc/host-admin-control/status.json" ]] \
+    || fail "process-once did not write status.json into ./host-ipc/host-admin-control"
+
+# Symlinked ./host-ipc MUST fail closed
+rm -rf "$rel_dir/host-ipc"
+mkdir -p "$work_dir/evil-ipc-target"
+ln -s "$work_dir/evil-ipc-target" "$rel_dir/host-ipc"
+if PATH="$ipc_bin:$PATH" \
+   OSCAR_HOST_ADMIN_ALLOW_NONROOT=1 \
+   OSCAR_HOST_ADMIN_SYSTEMD_DIR="$systemd_dir" \
+   OSCAR_HOST_ADMIN_SKIP_SYSTEMD=1 \
+   OSCAR_HOST_ADMIN_LOCK_FILE="$work_dir/host-admin-ipc.lock" \
+       bash "$rel_dir/oscar-host-admin.sh" process-once >/dev/null 2>&1; then
+    fail "oscar-host-admin.sh followed symlinked ./host-ipc directory!"
+fi
+rm -f "$rel_dir/host-ipc"
+pass "Bind-mounted ./host-ipc/host-admin-control runs idle ticks with ZERO docker calls and rejects symlinked host-ipc"
+
 # 9. Verify release packaging & CI wiring
 for f in "$repo_root/build.gradle" "$repo_root/tools/validate-packaged-release.js" "$repo_root/.github/workflows/release.yml"; do
     grep -Fq "oscar-host-admin.sh" "$f" || fail "Missing oscar-host-admin.sh in $f"

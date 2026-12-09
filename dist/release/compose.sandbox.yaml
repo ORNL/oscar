@@ -22,6 +22,8 @@ services:
     volumes:
       - ./docker/gateway/default.conf:/etc/nginx/templates/default.conf.template:ro
     read_only: true
+    pids_limit: 256
+    oom_score_adj: 500
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev
       - /var/cache/nginx:rw,noexec,nosuid,nodev,mode=0755,uid=101,gid=101
@@ -70,6 +72,8 @@ services:
     volumes:
       - sandbox_state:/var/lib/oscar
     read_only: true
+    pids_limit: 512
+    oom_score_adj: 500
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev
       - /run/oscar-native:rw,exec,nosuid,nodev,size=256m,mode=0700,uid=10001,gid=10001
@@ -136,6 +140,8 @@ services:
     volumes:
       - sandbox_pg:/var/lib/postgresql
     read_only: true
+    pids_limit: 256
+    oom_score_adj: 500
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev
       - /var/run/postgresql:rw,noexec,nosuid,nodev

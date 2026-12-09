@@ -149,6 +149,7 @@ Enter a command and any options. Examples:
   archive hold release --id UUID
   archive dry-run --store-key KEY --id-scope INT --before YYYY-MM-DDTHH:MM:SSZ
   archive purge --store-key KEY --id-scope INT --plan UUID --token TOKEN
+  archive shard-legacy-buckets [--dry-run]
   help
 
 Enter exit to close this window.

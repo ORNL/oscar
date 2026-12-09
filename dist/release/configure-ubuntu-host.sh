@@ -212,6 +212,58 @@ extract_staged_ips() {
     sed -nE 's/^[[:space:]]*-[[:space:]]*([0-9]{1,3}(\.[0-9]{1,3}){3})\/[0-9]{1,2}[[:space:]]*$/\1/p' "$file" | awk '!seen[$0]++'
 }
 
+resolve_oscar_storage_root() {
+    if [[ -n ${OSCAR_STORAGE_ROOT:-} ]]; then
+        printf '%s' "${OSCAR_STORAGE_ROOT%/}"
+        return 0
+    fi
+    local archive_dir=''
+    if [[ -f "$script_dir/.env" && ! -L "$script_dir/.env" ]]; then
+        archive_dir=$(awk -F= '$1 == "OSCAR_ARCHIVE_DIR" { print substr($0, index($0, "=") + 1); exit }' "$script_dir/.env" 2>/dev/null | tr -d '\r' || true)
+    fi
+    if [[ -n $archive_dir ]]; then
+        if [[ $archive_dir == /* ]]; then
+            dirname -- "${archive_dir%/}"
+        else
+            dirname -- "$(realpath -m -- "$script_dir/$archive_dir" 2>/dev/null || printf '%s/%s' "$script_dir" "$archive_dir")"
+        fi
+        return 0
+    fi
+    local parent
+    parent=$(CDPATH= cd -- "$script_dir/.." && pwd -P)
+    printf '%s/oscar-storage' "${parent%/}"
+}
+
+inspect_chrony_makestep() {
+    local chrony_dir="${etc_dir}/chrony"
+    local -a files=()
+    [[ -f "$chrony_dir/chrony.conf" && ! -L "$chrony_dir/chrony.conf" ]] && files+=("$chrony_dir/chrony.conf")
+    if [[ -d "$chrony_dir/conf.d" ]]; then
+        local f
+        while IFS= read -r f; do
+            [[ -f $f && ! -L $f ]] && files+=("$f")
+        done < <(find "$chrony_dir/conf.d" -maxdepth 1 -type f -name '*.conf' 2>/dev/null | LC_ALL=C sort)
+    fi
+    ((${#files[@]} > 0)) || return 1
+    local last_line='' f
+    for f in "${files[@]}"; do
+        local match
+        match=$(awk '
+            /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+            /^[[:space:]]*makestep[[:space:]]+/ {
+                sub(/^[[:space:]]*makestep[[:space:]]+/, "")
+                sub(/[[:space:]]*#.*$/, "")
+                sub(/[[:space:]]+$/, "")
+                last = $0
+            }
+            END { if (last != "") print last }
+        ' "$f" 2>/dev/null || true)
+        [[ -n $match ]] && last_line=$match
+    done
+    [[ -n $last_line ]] || return 1
+    printf '%s' "$last_line"
+}
+
 # ---------------------------------------------------------------------------
 # 1. HOST-CHECK
 # ---------------------------------------------------------------------------
@@ -307,12 +359,65 @@ EOF
         record_check "docker-engine" "FAIL" "Docker Engine / Compose plugin is missing or not running. Run 'sudo bash oscar.sh prepare-host' (add '--offline' if using the Ubuntu offline bundle)."
     fi
 
-    # 4. Docker JSON log rotation
+    # 4. Docker JSON log rotation & live-restore + APT hold guard
     local daemon_json="${etc_dir}/docker/daemon.json"
     if [[ -f $daemon_json ]] && grep -Fq '"max-size"' "$daemon_json" && grep -Fq '"max-file"' "$daemon_json"; then
         record_check "docker-log-rotation" "PASS" "Bounded container log rotation is configured in /etc/docker/daemon.json."
     else
         record_check "docker-log-rotation" "WARN" "/etc/docker/daemon.json lacks bounded max-size/max-file log rotation; run 'sudo bash oscar.sh prepare-host'."
+    fi
+
+    local live_restore_ok=false
+    if [[ -f $daemon_json && ! -L $daemon_json ]]; then
+        if command -v python3 >/dev/null 2>&1; then
+            if python3 - "$daemon_json" <<'PY' >/dev/null 2>&1
+import json, pathlib, sys
+d = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+sys.exit(0 if isinstance(d, dict) and d.get("live-restore") is True else 1)
+PY
+            then
+                live_restore_ok=true
+            fi
+        elif grep -Eq '"live-restore"[[:space:]]*:[[:space:]]*true' "$daemon_json"; then
+            live_restore_ok=true
+        fi
+    fi
+    if $live_restore_ok; then
+        record_check "docker-live-restore" "PASS" "Docker daemon live-restore is enabled in /etc/docker/daemon.json (containers survive dockerd restarts)."
+    else
+        record_check "docker-live-restore" "WARN" "/etc/docker/daemon.json does not enable \"live-restore\": true; run 'sudo bash oscar.sh prepare-host'."
+    fi
+
+    local -a unheld_docker_pkgs=()
+    local checked_docker_holds=false pkg held_list=''
+    if [[ -n ${OSCAR_UBUNTU_APT_INSTALLED_PACKAGES:-} || -n ${OSCAR_UBUNTU_APT_HELD_PACKAGES:-} ]]; then
+        checked_docker_holds=true
+        held_list=" ${OSCAR_UBUNTU_APT_HELD_PACKAGES:-} "
+        local installed_list=" ${OSCAR_UBUNTU_APT_INSTALLED_PACKAGES:-docker-ce containerd.io} "
+        for pkg in docker-ce containerd.io; do
+            if [[ $installed_list == *" $pkg "* && $held_list != *" $pkg "* ]]; then
+                unheld_docker_pkgs+=("$pkg")
+            fi
+        done
+    elif [[ -z $host_root ]] && command -v apt-mark >/dev/null 2>&1 && command -v dpkg-query >/dev/null 2>&1; then
+        held_list=" $(apt-mark showhold 2>/dev/null | tr '\n' ' ') "
+        for pkg in docker-ce containerd.io; do
+            if [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true) == "install ok installed" ]]; then
+                checked_docker_holds=true
+                if [[ $held_list != *" $pkg "* ]]; then
+                    unheld_docker_pkgs+=("$pkg")
+                fi
+            fi
+        done
+    fi
+    if $checked_docker_holds; then
+        if ((${#unheld_docker_pkgs[@]} == 0)); then
+            record_check "docker-package-hold" "PASS" "docker-ce and containerd.io are pinned via apt-mark hold (protected from unattended mid-shift restarts)."
+        else
+            record_check "docker-package-hold" "WARN" "Docker runtime package(s) not held (${unheld_docker_pkgs[*]}); unattended APT upgrades could restart containers mid-shift. Run 'sudo bash oscar.sh prepare-host --hold-docker'."
+        fi
+    else
+        record_check "docker-package-hold" "PASS" "Docker APT package hold check skipped (test-root or non-APT Docker)."
     fi
 
     # 5. Ubuntu 100 GiB LVM unallocated space trap + free disk space
@@ -365,7 +470,7 @@ EOF
         record_check "offline-boot-wait-guard" "WARN" "systemd-networkd-wait-online timeout guard missing; air-gapped multi-NIC boots may pause 120s without 'prepare-host'."
     fi
 
-    # 10. Time synchronization & air-gapped orphan stratum
+    # 10. Time synchronization, air-gapped orphan stratum & chrony makestep guardrail
     local chrony_airgap="${etc_dir}/chrony/conf.d/90-oscar-airgap.conf"
     if [[ -n $host_root ]]; then
         [[ -f $chrony_airgap ]] && record_check "time-sync" "PASS" "Air-gapped chrony local-stratum fallback configured." \
@@ -374,6 +479,21 @@ EOF
         record_check "time-sync" "PASS" "System time synchronization service is active."
     else
         record_check "time-sync" "WARN" "Neither chrony nor systemd-timesyncd is active; run 'sudo bash oscar.sh prepare-host'."
+    fi
+
+    local makestep_val='' ms_thr='' ms_lim=''
+    makestep_val=$(inspect_chrony_makestep || true)
+    if [[ -n $makestep_val ]]; then
+        read -r ms_thr ms_lim _ <<<"$makestep_val"
+        if [[ $ms_lim =~ ^-[0-9]+$ ]]; then
+            record_check "ntp-step-guardrail" "FAIL" "chrony permits unbounded live clock stepping (makestep ${makestep_val}); sudden RTC/NTP jumps can disrupt 30-minute stage partition windows. Run 'sudo bash oscar.sh prepare-host' to enforce 'makestep 1.0 3'."
+        elif [[ $ms_lim =~ ^[0-9]+$ ]] && ((10#$ms_lim <= 5)); then
+            record_check "ntp-step-guardrail" "PASS" "chrony NTP step guardrail active (makestep ${makestep_val}: boot-only step, slew during live operation)."
+        else
+            record_check "ntp-step-guardrail" "WARN" "chrony makestep limit is elevated (makestep ${makestep_val}); recommend 'makestep 1.0 3' via 'sudo bash oscar.sh prepare-host'."
+        fi
+    else
+        record_check "ntp-step-guardrail" "WARN" "No chrony makestep boot-only guardrail found in /etc/chrony/; run 'sudo bash oscar.sh prepare-host'."
     fi
 
     # 11. Network static IP vs DHCP + Staged site plan awareness
@@ -488,6 +608,53 @@ EOF
                 fi
             fi
         fi
+    fi
+
+    # 16. Systemd journald bounded storage retention
+    local journald_dropin="${etc_dir}/systemd/journald.conf.d/oscar.conf"
+    if [[ -f $journald_dropin && ! -L $journald_dropin ]] &&
+       grep -Eq '^[[:space:]]*SystemMaxUse=' "$journald_dropin" &&
+       grep -Eq '^[[:space:]]*MaxFileSec=' "$journald_dropin"; then
+        record_check "journald-limits" "PASS" "Bounded systemd journald retention configured (/etc/systemd/journald.conf.d/oscar.conf)."
+    else
+        record_check "journald-limits" "WARN" "/etc/systemd/journald.conf.d/oscar.conf missing SystemMaxUse=256M / MaxFileSec=1month; run 'sudo bash oscar.sh prepare-host'."
+    fi
+
+    # 17. Hardware/kernel watchdog (RuntimeWatchdogSec when /dev/watchdog exists)
+    local watchdog_dev=${OSCAR_UBUNTU_WATCHDOG_DEV:-${host_root}/dev/watchdog}
+    local watchdog_dropin="${etc_dir}/systemd/system.conf.d/oscar-watchdog.conf"
+    if [[ -e $watchdog_dev || -e "${watchdog_dev}0" ]]; then
+        if [[ -f $watchdog_dropin && ! -L $watchdog_dropin ]] &&
+           grep -Eq '^[[:space:]]*RuntimeWatchdogSec=[1-9]' "$watchdog_dropin"; then
+            record_check "hardware-watchdog" "PASS" "Hardware watchdog configured (/etc/systemd/system.conf.d/oscar-watchdog.conf enables RuntimeWatchdogSec)."
+        else
+            record_check "hardware-watchdog" "WARN" "Hardware watchdog device (${watchdog_dev}) detected, but /etc/systemd/system.conf.d/oscar-watchdog.conf (RuntimeWatchdogSec=30s) is not configured; run 'sudo bash oscar.sh prepare-host'."
+        fi
+    else
+        record_check "hardware-watchdog" "PASS" "No hardware watchdog device (${watchdog_dev}) detected on this host (skipped)."
+    fi
+
+    # 18. /etc/updatedb.conf PRUNEPATHS exclusion for Docker and OSCAR storage
+    local updatedb_conf="${etc_dir}/updatedb.conf"
+    local storage_root_prune
+    storage_root_prune=$(resolve_oscar_storage_root)
+    if [[ -f $updatedb_conf && ! -L $updatedb_conf ]]; then
+        local prune_line missing_prune=()
+        prune_line=$(awk -F= '/^[[:space:]]*PRUNEPATHS[[:space:]]*=/ {
+            v = substr($0, index($0, "=") + 1)
+            gsub(/^["'\''[:space:]]+|["'\''[:space:]]+$/, "", v)
+            print " " v " "
+            exit
+        }' "$updatedb_conf" 2>/dev/null || true)
+        [[ $prune_line == *" /var/lib/docker "* ]] || missing_prune+=("/var/lib/docker")
+        [[ -z $storage_root_prune || $prune_line == *" $storage_root_prune "* ]] || missing_prune+=("$storage_root_prune")
+        if ((${#missing_prune[@]} == 0)); then
+            record_check "updatedb-prunepaths" "PASS" "/etc/updatedb.conf PRUNEPATHS excludes /var/lib/docker and ${storage_root_prune}."
+        else
+            record_check "updatedb-prunepaths" "WARN" "/etc/updatedb.conf PRUNEPATHS is missing: ${missing_prune[*]}; run 'sudo bash oscar.sh prepare-host' to prevent daily locate I/O storms."
+        fi
+    else
+        record_check "updatedb-prunepaths" "PASS" "/etc/updatedb.conf not present (locate/plocate indexing not installed)."
     fi
 
     local pass_count=0 warn_count=0 fail_count=0 i
@@ -668,11 +835,17 @@ EOF
         fi
     fi
 
-    # 4. Bounded Docker JSON log rotation (/etc/docker/daemon.json)
+    # 4. Bounded Docker JSON log rotation & live-restore (/etc/docker/daemon.json)
     mkdir -p "${etc_dir}/docker"
-    local daemon_json="${etc_dir}/docker/daemon.json" daemon_changed=false
+    local daemon_json="${etc_dir}/docker/daemon.json" daemon_changed=false swarm_active=false
+    if [[ -z $host_root ]] && command -v docker >/dev/null 2>&1; then
+        if [[ $(docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null || true) == "active" ]]; then
+            swarm_active=true
+        fi
+    fi
     if [[ ! -f $daemon_json ]]; then
-        cat > "$daemon_json" <<'EOF'
+        if $swarm_active; then
+            cat > "$daemon_json" <<'EOF'
 {
   "log-driver": "json-file",
   "log-opts": {
@@ -681,20 +854,61 @@ EOF
   }
 }
 EOF
+        else
+            cat > "$daemon_json" <<'EOF'
+{
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "50m",
+    "max-file": "5"
+  },
+  "live-restore": true
+}
+EOF
+        fi
         chmod 0644 "$daemon_json"
         daemon_changed=true
-    elif ! grep -Fq '"max-size"' "$daemon_json" && command -v python3 >/dev/null 2>&1; then
-        python3 - "$daemon_json" <<'PY'
-import json, pathlib, sys
+    elif command -v python3 >/dev/null 2>&1; then
+        local merge_status
+        merge_status=$(python3 - "$daemon_json" "$swarm_active" <<'PY' 2>/dev/null || true
+import json, os, pathlib, secrets, sys
+
 p = pathlib.Path(sys.argv[1])
+swarm_active = sys.argv[2] == "true"
+if p.is_symlink():
+    raise SystemExit(2)
 data = json.loads(p.read_text(encoding="utf-8"))
-data.setdefault("log-driver", "json-file")
-opts = data.setdefault("log-opts", {})
-opts.setdefault("max-size", "50m")
-opts.setdefault("max-file", "5")
-p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+if not isinstance(data, dict):
+    raise SystemExit(2)
+changed = False
+if "log-driver" not in data:
+    data["log-driver"] = "json-file"
+    changed = True
+opts = data.get("log-opts")
+if not isinstance(opts, dict):
+    opts = {}
+    data["log-opts"] = opts
+    changed = True
+if "max-size" not in opts:
+    opts["max-size"] = "50m"
+    changed = True
+if "max-file" not in opts:
+    opts["max-file"] = "5"
+    changed = True
+if not swarm_active and "live-restore" not in data:
+    data["live-restore"] = True
+    changed = True
+if changed:
+    tmp = p.parent / f".daemon.json.tmp.{secrets.token_hex(8)}"
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, p)
+    print("CHANGED")
+else:
+    print("UNCHANGED")
 PY
-        daemon_changed=true
+)
+        [[ $merge_status == CHANGED ]] && daemon_changed=true
     fi
 
     # 5. Mask sleep/suspend/hibernate + laptop/KVM lid-close ignore
@@ -738,13 +952,79 @@ ExecStart=/lib/systemd/systemd-networkd-wait-online --any --timeout=10
 EOF
     chmod 0644 "${etc_dir}/systemd/system/systemd-networkd-wait-online.service.d/oscar-timeout.conf"
 
-    # 9. Air-gapped chrony local orphan clock fallback (keeps time monotonic offline)
+    # 9. Air-gapped chrony local orphan clock fallback + boot-only NTP step guardrail
     mkdir -p "${etc_dir}/chrony/conf.d"
     cat > "${etc_dir}/chrony/conf.d/90-oscar-airgap.conf" <<'EOF'
-# Allow chrony to maintain a stable local reference if deployed on an air-gapped site without NTP
+# Allow chrony to maintain a stable local reference if deployed on an air-gapped site without NTP,
+# and restrict clock stepping strictly to the first 3 boot updates so live operation always slews smoothly.
 local stratum 10
+makestep 1.0 3
 EOF
     chmod 0644 "${etc_dir}/chrony/conf.d/90-oscar-airgap.conf"
+
+    # 9b. Bounded systemd journald retention (prevents unbounded /var/log/journal growth)
+    mkdir -p "${etc_dir}/systemd/journald.conf.d"
+    cat > "${etc_dir}/systemd/journald.conf.d/oscar.conf" <<'EOF'
+[Journal]
+SystemMaxUse=256M
+MaxFileSec=1month
+EOF
+    chmod 0644 "${etc_dir}/systemd/journald.conf.d/oscar.conf"
+
+    # 9c. Hardware/kernel watchdog (enabled when /dev/watchdog exists)
+    local watchdog_dev=${OSCAR_UBUNTU_WATCHDOG_DEV:-${host_root}/dev/watchdog}
+    if [[ -e $watchdog_dev || -e "${watchdog_dev}0" ]]; then
+        mkdir -p "${etc_dir}/systemd/system.conf.d"
+        cat > "${etc_dir}/systemd/system.conf.d/oscar-watchdog.conf" <<'EOF'
+[Manager]
+RuntimeWatchdogSec=30s
+RebootWatchdogSec=5min
+EOF
+        chmod 0644 "${etc_dir}/systemd/system.conf.d/oscar-watchdog.conf"
+    fi
+
+    # 9d. Exclude Docker overlayfs and OSCAR storage from daily updatedb/plocate scans
+    local updatedb_conf="${etc_dir}/updatedb.conf"
+    local storage_root_prune
+    storage_root_prune=$(resolve_oscar_storage_root)
+    if [[ -f $updatedb_conf && ! -L $updatedb_conf ]]; then
+        if command -v python3 >/dev/null 2>&1; then
+            python3 - "$updatedb_conf" "/var/lib/docker" "$storage_root_prune" <<'PY'
+import os, pathlib, re, secrets, sys
+
+p = pathlib.Path(sys.argv[1])
+targets = [t for t in sys.argv[2:] if t]
+text = p.read_text(encoding="utf-8")
+lines = text.splitlines(keepends=True)
+found = False
+changed = False
+out = []
+for line in lines:
+    m = re.match(r'^(\s*PRUNEPATHS\s*=\s*")([^"]*)(".*)$', line.rstrip("\r\n"))
+    if m and not found:
+        found = True
+        tokens = m.group(2).split()
+        for t in targets:
+            if t not in tokens:
+                tokens.append(t)
+                changed = True
+        newline = "\r\n" if line.endswith("\r\n") else "\n"
+        out.append(f'{m.group(1)}{" ".join(tokens)}{m.group(3)}{newline}')
+    else:
+        out.append(line)
+if not found and targets:
+    if out and not out[-1].endswith("\n"):
+        out[-1] += "\n"
+    out.append(f'PRUNEPATHS="{" ".join(targets)}"\n')
+    changed = True
+if changed:
+    tmp = p.parent / f".updatedb.conf.tmp.{secrets.token_hex(8)}"
+    tmp.write_text("".join(out), encoding="utf-8")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, p)
+PY
+        fi
+    fi
 
     # 10. USB-to-NVMe Bulk-Only Transport (:u) + No-LPM (:k) stability quirks
     mkdir -p "${etc_dir}/modprobe.d" "${etc_dir}/default/grub.d" "${etc_dir}/udev/rules.d"
@@ -820,6 +1100,7 @@ EOF
         command -v update-grub >/dev/null 2>&1 && update-grub >/dev/null 2>&1 || true
         sysctl --system >/dev/null 2>&1 || true
         systemctl daemon-reload || true
+        systemctl restart systemd-journald >/dev/null 2>&1 || true
         systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
         systemctl enable --now docker >/dev/null 2>&1 || true
         if $daemon_changed && ! docker ps -q --filter label=com.docker.compose.project=oscar | grep -q .; then

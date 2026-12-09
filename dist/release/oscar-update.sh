@@ -454,11 +454,40 @@ assert_free_disk() {
     (( avail_kb >= min_kb )) || fail "Insufficient free disk space on $(df -P "$check_dir" | awk 'NR==2 {print $6}') ($(available_disk_gib "$check_dir") GiB free; >= ${min_free_gib} GiB required)."
 }
 
+resolve_host_ipc_dir() {
+    local ipc_root=${OSCAR_HOST_IPC_DIR:-}
+    [[ -n $ipc_root ]] || ipc_root=$(env_value OSCAR_HOST_IPC_DIR '')
+    if [[ -z $ipc_root ]]; then
+        printf '%s/host-ipc' "$script_dir"
+    elif [[ $ipc_root == /* ]]; then
+        printf '%s' "$ipc_root"
+    else
+        printf '%s/%s' "$script_dir" "$ipc_root"
+    fi
+}
+
 resolve_control_dir() {
     if [[ -n ${OSCAR_UPDATE_CONTROL_DIR:-} ]]; then
         printf '%s' "$OSCAR_UPDATE_CONTROL_DIR"
         return 0
     fi
+    # Preferred v4.4.0+ bind-mounted host IPC directory (zero idle Docker API polling)
+    local ipc_root ipc_ctrl
+    ipc_root=$(resolve_host_ipc_dir)
+    if [[ -L $ipc_root ]]; then
+        printf 'ERROR: Refusing symlinked host IPC directory: %s\n' "$ipc_root" >&2
+        return 2
+    fi
+    if [[ -d $ipc_root ]]; then
+        ipc_ctrl="$ipc_root/update-control"
+        if [[ -L $ipc_ctrl ]]; then
+            printf 'ERROR: Refusing symlinked host IPC control directory: %s\n' "$ipc_ctrl" >&2
+            return 2
+        fi
+        printf '%s' "$ipc_ctrl"
+        return 0
+    fi
+    # Legacy pre-4.4.0 fallback: resolve volume mountpoint inside oscar_oscar_state
     if command -v docker >/dev/null 2>&1 && docker volume inspect "$prod_state_volume" >/dev/null 2>&1; then
         local mp
         mp=$(docker volume inspect --format '{{.Mountpoint}}' "$prod_state_volume" 2>/dev/null || true)
@@ -713,6 +742,22 @@ copy_deployment_state_into_target() {
             cp -pf "$src_dir/$receipt" "$dst_dir/$receipt"
         fi
     done
+    # Preserve small non-secret host IPC metadata (release channel preference & last backup verify receipt)
+    if [[ -d "$src_dir/host-ipc" && ! -L "$src_dir/host-ipc" ]]; then
+        local ipc_rel src_ipc dst_ipc
+        for ipc_rel in update-control/channel.json usb-backup-control/last-verify.json; do
+            src_ipc="$src_dir/host-ipc/$ipc_rel"
+            dst_ipc="$dst_dir/host-ipc/$ipc_rel"
+            if [[ -f $src_ipc && ! -L $src_ipc && ! -L "$(dirname "$src_ipc")" ]]; then
+                install -d -m 0750 "$dst_dir/host-ipc"
+                install -d -m 0700 "$(dirname "$dst_ipc")"
+                cp -pf "$src_ipc" "$dst_ipc"
+                if [[ ${EUID:-$(id -u)} -eq 0 && $(uname -s) != Darwin ]]; then
+                    chown 10001:10001 "$dst_dir/host-ipc" "$(dirname "$dst_ipc")" "$dst_ipc" 2>/dev/null || true
+                fi
+            fi
+        done
+    fi
 }
 
 is_valid_sha256_hex() {
@@ -994,6 +1039,211 @@ verify_local_https_ready() {
     return 1
 }
 
+cleanup_orphaned_usb_stage_volumes() {
+    local log_file=${1:-/dev/null}
+    command -v docker >/dev/null 2>&1 || return 0
+    local max_age_sec=${OSCAR_ORPHAN_STAGE_MAX_AGE_SECONDS:-86400}
+    [[ $max_age_sec =~ ^[0-9]+$ ]] || max_age_sec=86400
+    local now_epoch vol created_at vol_epoch age_sec attached
+    now_epoch=$(date -u +%s)
+    while IFS= read -r vol; do
+        [[ -n $vol ]] || continue
+        [[ $vol =~ ^oscar_usb_.*stage_.*$ || $vol =~ ^oscar_usb_pgverify_.*$ ]] || continue
+        attached=$(docker ps -a --filter "volume=$vol" --format '{{.ID}}' 2>/dev/null || true)
+        [[ -z $attached ]] || continue
+        created_at=$(docker volume inspect --format '{{.CreatedAt}}' "$vol" 2>/dev/null | tr -d '\r' || true)
+        [[ -n $created_at ]] || continue
+        vol_epoch=''
+        if command -v python3 >/dev/null 2>&1; then
+            vol_epoch=$(python3 - "$created_at" <<'PY' 2>/dev/null || true
+import datetime, re, sys
+raw = sys.argv[1].strip()
+# Docker volume CreatedAt may be RFC3339 (2026-12-01T10:00:00Z / +00:00) or Go String format
+m = re.match(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?", raw)
+if not m:
+    sys.exit(0)
+tz = m.group(3) or "Z"
+if tz == "Z":
+    tz = "+00:00"
+elif len(tz) == 5 and ":" not in tz:
+    tz = tz[:3] + ":" + tz[3:]
+dt = datetime.datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}{tz}")
+print(int(dt.timestamp()))
+PY
+)
+        fi
+        if [[ -z $vol_epoch ]]; then
+            vol_epoch=$(date -u -d "$created_at" +%s 2>/dev/null || true)
+        fi
+        [[ $vol_epoch =~ ^[0-9]+$ ]] || continue
+        age_sec=$((now_epoch - vol_epoch))
+        if ((age_sec >= max_age_sec)); then
+            printf 'Pruning orphaned ephemeral backup volume %s (age=%ss >= %ss)...\n' "$vol" "$age_sec" "$max_age_sec" >>"$log_file"
+            docker volume rm "$vol" >>"$log_file" 2>&1 </dev/null || true
+        fi
+    done < <(docker volume ls --format '{{.Name}}' 2>/dev/null || true)
+}
+
+prune_superseded_releases_and_artifacts() {
+    local active_dir=$1 prior_dir=$2 active_ver=$3 log_file=${4:-/dev/null}
+    local keep_prior=${OSCAR_KEEP_PRIOR_RELEASES:-}
+    [[ -n $keep_prior ]] || keep_prior=$(env_value OSCAR_KEEP_PRIOR_RELEASES '1' "$active_dir/.env")
+    [[ $keep_prior =~ ^[0-9]+$ ]] || keep_prior=1
+
+    local active_real prior_real parent_dir parent_name search_root nested_layout=false
+    active_real=$(CDPATH= cd -P -- "$active_dir" && pwd -P) || return 0
+    prior_real=$(CDPATH= cd -P -- "$prior_dir" 2>/dev/null && pwd -P || printf '%s' "$prior_dir")
+    parent_dir=$(CDPATH= cd -P -- "$active_real/.." && pwd -P) || return 0
+    parent_name=$(basename "$parent_dir")
+    if [[ $parent_name =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+        search_root=$(CDPATH= cd -P -- "$parent_dir/.." && pwd -P) || return 0
+        nested_layout=true
+    else
+        search_root=$parent_dir
+    fi
+
+    # Resolve protected storage roots so pruning can NEVER touch archive/backup data.
+    local -a protected_roots=("$active_real")
+    local raw_path abs_path
+    for raw_path in \
+        "$(env_value OSCAR_ARCHIVE_DIR '' "$active_real/.env")" \
+        "$(env_value OSCAR_BACKUP_DIR '' "$active_real/.env")"; do
+        [[ -n $raw_path ]] || continue
+        if [[ $raw_path == /* ]]; then
+            abs_path=$(realpath -m -- "$raw_path" 2>/dev/null || printf '%s' "$raw_path")
+        else
+            abs_path=$(realpath -m -- "$active_real/$raw_path" 2>/dev/null || printf '%s/%s' "$active_real" "$raw_path")
+        fi
+        [[ -n $abs_path ]] && protected_roots+=("$abs_path")
+    done
+
+    is_protected_release_candidate() {
+        local cand=$1 prot
+        for prot in "${protected_roots[@]}"; do
+            [[ -n $prot ]] || continue
+            if [[ $cand == "$prot" || $prot == "$cand/"* || $cand == "$prot/"* ]]; then
+                return 0
+            fi
+        done
+        return 1
+    }
+
+    is_oscar_release_dir() {
+        local d=$1 b
+        [[ -d $d && ! -L $d ]] || return 1
+        b=$(basename "$d")
+        [[ $b =~ ^oscar-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(-r[0-9]{14})?$ ]] || return 1
+        [[ -f "$d/compose.yaml" && ! -L "$d/compose.yaml" ]] || return 1
+        [[ -f "$d/oscar-setup.sh" && ! -L "$d/oscar-setup.sh" ]] || return 1
+        [[ -f "$d/.env.example" && ! -L "$d/.env.example" ]] || return 1
+        return 0
+    }
+
+    local -a other_candidates=()
+    local entry sub cand_real mtime
+    if $nested_layout; then
+        for entry in "$search_root"/*; do
+            [[ -d $entry && ! -L $entry ]] || continue
+            [[ $(basename "$entry") =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || continue
+            for sub in "$entry"/oscar-*; do
+                is_oscar_release_dir "$sub" || continue
+                cand_real=$(CDPATH= cd -P -- "$sub" && pwd -P) || continue
+                is_protected_release_candidate "$cand_real" && continue
+                [[ $cand_real == "$prior_real" ]] && continue
+                mtime=$(stat -c '%Y' "$cand_real" 2>/dev/null || echo 0)
+                other_candidates+=("${mtime}|${cand_real}")
+            done
+        done
+    else
+        for entry in "$search_root"/oscar-*; do
+            is_oscar_release_dir "$entry" || continue
+            cand_real=$(CDPATH= cd -P -- "$entry" && pwd -P) || continue
+            is_protected_release_candidate "$cand_real" && continue
+            [[ $cand_real == "$prior_real" ]] && continue
+            mtime=$(stat -c '%Y' "$cand_real" 2>/dev/null || echo 0)
+            other_candidates+=("${mtime}|${cand_real}")
+        done
+    fi
+
+    # Build ordered list of prior releases: immediate rollback ($prior_real) first,
+    # followed by remaining OSCAR release directories sorted newest-first by mtime.
+    local -a ordered_priors=()
+    if [[ $prior_real != "$active_real" ]] && is_oscar_release_dir "$prior_real" && ! is_protected_release_candidate "$prior_real"; then
+        ordered_priors+=("$prior_real")
+    fi
+    if ((${#other_candidates[@]} > 0)); then
+        local line
+        while IFS= read -r line; do
+            [[ -n $line ]] || continue
+            ordered_priors+=("${line#*|}")
+        done < <(printf '%s\n' "${other_candidates[@]}" | sort -t'|' -k1,1nr -k2,2r)
+    fi
+
+    local -A retained_versions=()
+    [[ -n $active_ver ]] && retained_versions[$active_ver]=1
+    local env_ver
+    env_ver=$(env_value OSCAR_VERSION '' "$active_real/.env")
+    [[ -n $env_ver ]] && retained_versions[$env_ver]=1
+
+    local idx=0 dir_cand cand_ver nested_parent
+    for dir_cand in "${ordered_priors[@]}"; do
+        if ((idx < keep_prior)); then
+            cand_ver=$(env_value OSCAR_VERSION '' "$dir_cand/.env")
+            [[ -n $cand_ver ]] || cand_ver=$(env_value OSCAR_VERSION '' "$dir_cand/.env.example")
+            [[ -n $cand_ver ]] && retained_versions[$cand_ver]=1
+        else
+            printf 'Pruning superseded OSCAR release directory: %s (keeping active + %s prior)\n' "$dir_cand" "$keep_prior" >>"$log_file"
+            rm -rf -- "$dir_cand" 2>>"$log_file" || true
+            if $nested_layout; then
+                nested_parent=$(dirname "$dir_cand")
+                rmdir -- "$nested_parent" 2>/dev/null || true
+            fi
+        fi
+        ((idx += 1))
+    done
+    # Always protect immediate rollback version images when keep_prior >= 1
+    if ((keep_prior >= 1)); then
+        local prev_ver
+        prev_ver=$(oscar_version)
+        [[ -n $prev_ver ]] && retained_versions[$prev_ver]=1
+    fi
+
+    # Prune superseded OSCAR container images, old dangling layers (> 168h), and orphaned USB stage volumes (> 24h)
+    if [[ ${OSCAR_UPDATE_DRY_RUN_UPGRADE:-0} != 1 || ${OSCAR_UPDATE_ENABLE_DOCKER_PRUNE:-0} == 1 ]] && command -v docker >/dev/null 2>&1; then
+        local -A protected_image_ids=()
+        local cid_img img_id v repo_name
+        while IFS= read -r cid_img; do
+            [[ -n $cid_img ]] || continue
+            img_id=$(docker image inspect --format '{{.Id}}' "$cid_img" 2>/dev/null || true)
+            [[ -n $img_id ]] && protected_image_ids[$img_id]=1
+        done < <(docker ps -a --format '{{.Image}}' 2>/dev/null | sort -u || true)
+
+        for v in "${!retained_versions[@]}"; do
+            for repo_name in oscar oscar-postgis oscar-gateway oscar-tunnel oscar-rpm-proxy oscar-academy-proxy; do
+                img_id=$(docker image inspect --format '{{.Id}}' "${repo_name}:${v}" 2>/dev/null || true)
+                [[ -n $img_id ]] && protected_image_ids[$img_id]=1
+            done
+        done
+
+        local img_line repo tag full_id
+        while IFS='|' read -r repo tag full_id; do
+            [[ -n $repo && -n $tag ]] || continue
+            case "$repo" in
+                oscar|oscar-postgis|oscar-gateway) ;;
+                *) continue ;;
+            esac
+            [[ $tag =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || continue
+            [[ -z ${retained_versions[$tag]:-} ]] || continue
+            [[ -z ${protected_image_ids[$full_id]:-} ]] || continue
+            printf 'Pruning superseded OSCAR image: %s:%s\n' "$repo" "$tag" >>"$log_file"
+            docker image rm "${repo}:${tag}" >>"$log_file" 2>&1 </dev/null || true
+        done < <(docker image ls --no-trunc --format '{{.Repository}}|{{.Tag}}|{{.ID}}' 2>/dev/null || true)
+
+        docker image prune --force --filter "dangling=true" --filter "until=168h" >>"$log_file" 2>&1 </dev/null || true
+        cleanup_orphaned_usb_stage_volumes "$log_file"
+    fi
+}
+
 perform_upgrade() {
     local target_ver=${1:-} zip_source=${2:-} expected_sha=${3:-} backup_first=${4:-false} req_id=${5:-cli} action_name=${6:-upgrade} channel=${7:-}
     [[ -n $channel ]] || channel=$(get_persisted_channel)
@@ -1210,6 +1460,9 @@ perform_upgrade() {
     if $upgrade_ok; then
         [[ -z $prev_existing_backup ]] || rm -rf -- "$prev_existing_backup"
         resume_continual_backup_timer
+        # Self-maintaining appliance lifecycle: retain active + OSCAR_KEEP_PRIOR_RELEASES
+        # rollback release(s) and prune older OSCAR releases/images/dangling layers/orphan USB stage volumes.
+        prune_superseded_releases_and_artifacts "$target_dir" "$script_dir" "$target_ver" "$log_file" || true
         # Delegate final status write to the newly activated target_dir script so releaseDir & currentVersion reflect target_ver!
         if [[ -f "$target_dir/oscar-update.sh" ]]; then
             bash "$target_dir/oscar-update.sh" write-completed-status "$target_ver" "$req_id" "$action_name" "$log_file" </dev/null || true
@@ -1438,8 +1691,11 @@ disable_ui_bridge() {
 }
 
 poll_bridge() {
-    local ctrl_dir
-    ctrl_dir=$(resolve_control_dir || true)
+    local ctrl_dir rc=0
+    ctrl_dir=$(resolve_control_dir) || rc=$?
+    if ((rc == 2)); then
+        return 1
+    fi
     [[ -n $ctrl_dir ]] || return 0
     local lock_dir lock_file
     lock_dir=$(update_lock_dir)
