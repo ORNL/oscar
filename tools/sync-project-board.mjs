@@ -388,7 +388,7 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar', kind: 'pr', number: 253, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 254, targetColumn: 'Done' },
 
-    // In Progress / Release Certification (Milestone #16 — v4.4.0 Gelato: SCADA-Grade Unattended Field Robustness, Flat-Dir Sharding & Hands-Off Windows Runtime)
+    // Incorporated (Milestone #16 — v4.4.0 Gelato: SCADA-Grade Unattended Field Robustness, Flat-Dir Sharding & Hands-Off Windows Runtime)
     { repo: 'ORNL/oscar', kind: 'pr', number: 227, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 228, targetColumn: 'Todo' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 229, targetColumn: 'Todo' },
@@ -401,18 +401,20 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 137, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 138, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-regression', kind: 'pr', number: 111, targetColumn: 'Done' },
-    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 112, targetColumn: 'In Progress' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 112, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 113, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 262, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 263, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 264, targetColumn: 'Done' },
-    { repo: 'ORNL/oscar', kind: 'issue', number: 248, targetColumn: 'In Progress' },
-    { repo: 'ORNL/oscar', kind: 'issue', number: 255, targetColumn: 'In Progress' },
-    { repo: 'ORNL/oscar', kind: 'issue', number: 256, targetColumn: 'In Progress' },
-    { repo: 'ORNL/oscar', kind: 'issue', number: 257, targetColumn: 'In Progress' },
-    { repo: 'ORNL/oscar', kind: 'issue', number: 258, targetColumn: 'In Progress' },
-    { repo: 'ORNL/oscar', kind: 'issue', number: 259, targetColumn: 'In Progress' },
-    { repo: 'ORNL/oscar', kind: 'issue', number: 260, targetColumn: 'In Progress' },
-    { repo: 'ORNL/oscar', kind: 'issue', number: 261, targetColumn: 'In Progress' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 265, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 248, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 255, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 256, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 257, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 258, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 259, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 260, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 261, targetColumn: 'Done' },
 ];
 
 function ghGraphql(query, variables = {}) {
