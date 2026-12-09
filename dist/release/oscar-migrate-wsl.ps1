@@ -119,7 +119,7 @@ function Get-WslDistroInventory([string[]]$RawNames = $null) {
     $names = New-Object 'System.Collections.Generic.List[string]'
     if ($null -ne $RawNames) {
         foreach ($r in $RawNames) {
-            $clean = ([string]$r).Replace([char]0, '').Trim()
+            $clean = ([string]$r).Replace([string][char]0, '').Trim()
             if (-not [string]::IsNullOrWhiteSpace($clean)) { [void]$names.Add($clean) }
         }
     } else {
@@ -130,7 +130,7 @@ function Get-WslDistroInventory([string[]]$RawNames = $null) {
             $raw = @(& $wslExe --list --quiet 2>$null)
             if ($LASTEXITCODE -eq 0) {
                 foreach ($r in $raw) {
-                    $clean = ([string]$r).Replace([char]0, '').Trim()
+                    $clean = ([string]$r).Replace([string][char]0, '').Trim()
                     if (-not [string]::IsNullOrWhiteSpace($clean)) { [void]$names.Add($clean) }
                 }
             }
@@ -166,7 +166,7 @@ function Get-WslVersionInfo {
         if ($LASTEXITCODE -ne 0) {
             return [pscustomobject]@{ Available = $false; VersionString = ''; Major = 0; Minor = 0; MeetsMinimum = $false }
         }
-        $joined = ($out | ForEach-Object { ([string]$_).Replace([char]0, '') }) -join "`n"
+        $joined = ($out | ForEach-Object { ([string]$_).Replace([string][char]0, '') }) -join "`n"
         if ($joined -match 'WSL\s+version:\s*([0-9]+)\.([0-9]+)(?:\.([0-9]+))?') {
             $maj = [int]$Matches[1]
             $min = [int]$Matches[2]

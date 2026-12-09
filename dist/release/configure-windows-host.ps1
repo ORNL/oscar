@@ -1034,7 +1034,7 @@ if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
 # NEVER cold-start a stopped WSL distro: only tune/reclaim when already running.
 $runningRaw = @(& $wslExe --list --running --quiet 2>$null)
 if ($LASTEXITCODE -ne 0) { exit 0 }
-$runningNames = @($runningRaw | ForEach-Object { ([string]$_).Replace([char]0, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+$runningNames = @($runningRaw | ForEach-Object { ([string]$_).Replace([string][char]0, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 if ($runningNames -notcontains $targetDistro) { exit 0 }
 
 # Tune kernel page-cache pressure and swappiness, and conditionally drop Linux caches ONLY when
