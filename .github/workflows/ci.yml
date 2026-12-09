@@ -114,7 +114,7 @@ jobs:
           ./tools/test-host-health.sh
           ./tools/test-host-admin-bridge.sh
           ./tools/test-academy.sh
-          ./tools/test-v440-gelato-linux.sh
+          ./tools/test-scada-linux-hardening.sh
 
       - name: Build and test the connected release
         run: ./build-all.sh
