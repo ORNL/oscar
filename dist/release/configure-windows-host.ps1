@@ -15,6 +15,10 @@ param(
     [int]$WslProcessors = 0,
     [ValidateSet('', 'nat', 'mirrored')]
     [string]$WslNetworkingMode = '',
+    [ValidateSet('', 'docker-desktop', 'wsl-native')]
+    [string]$Runtime = '',
+    [string]$StorageRoot = '',
+    [switch]$SkipDefenderExclusions,
     [switch]$ForceWslConfig,
     [switch]$SkipWslConfig,
     [switch]$Json,
@@ -24,6 +28,12 @@ param(
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+$HostPrepScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RuntimeHelperPath = Join-Path $HostPrepScriptRoot 'oscar-windows-runtime.ps1'
+if (Test-Path -LiteralPath $RuntimeHelperPath -PathType Leaf) {
+    . $RuntimeHelperPath
+}
 
 $SubSleepGuid = '238c9fa8-0aad-41ed-83f4-97be242c8f20'
 $SettingStandbyIdleGuid = '29f6c1db-86da-48c5-9fdb-f2b67b1f44da'
@@ -61,9 +71,10 @@ function Show-HostPrepHelp {
 OSCAR Windows 11 unattended server preparation
 
   .\configure-windows-host.ps1 [-Mode check|apply] [-Strict] [-Json]
+      [-Runtime docker-desktop|wsl-native] [-StorageRoot PATH]
       [-ConfigureLanHttpsFirewall] [-AllowDhcpAddress]
       [-WslMemoryGb INT] [-WslProcessors INT] [-WslNetworkingMode nat|mirrored]
-      [-ForceWslConfig] [-SkipWslConfig]
+      [-ForceWslConfig] [-SkipWslConfig] [-SkipDefenderExclusions]
       [-MonitorTimeoutMinutesAc 0] [-KeepHibernate]
       [-AuthorizeSshPublicKey KEY[,KEY...]] [-AuthorizeSshPublicKeyFile FILE]
 
@@ -489,6 +500,36 @@ function Get-HostHardwareCapacity {
     }
 }
 
+function Get-EffectiveWindowsRuntime {
+    $rtObj = if (Get-Command Get-OscarWindowsRuntime -ErrorAction SilentlyContinue) {
+        try { Get-OscarWindowsRuntime } catch { $null }
+    } else {
+        $null
+    }
+    $activeRuntime = if (-not [string]::IsNullOrWhiteSpace($Runtime)) {
+        $Runtime.Trim().ToLowerInvariant()
+    } elseif ($null -ne $rtObj -and -not [string]::IsNullOrWhiteSpace([string]$rtObj.Runtime)) {
+        ([string]$rtObj.Runtime).Trim().ToLowerInvariant()
+    } else {
+        'docker-desktop'
+    }
+    $distro = if ($null -ne $rtObj -and -not [string]::IsNullOrWhiteSpace([string]$rtObj.WslDistro)) {
+        [string]$rtObj.WslDistro
+    } else {
+        'OSCAR-Linux'
+    }
+    $ownerSid = if ($null -ne $rtObj -and -not [string]::IsNullOrWhiteSpace([string]$rtObj.OwnerSid)) {
+        [string]$rtObj.OwnerSid
+    } else {
+        ''
+    }
+    return [pscustomobject]@{
+        Runtime   = $activeRuntime
+        WslDistro = $distro
+        OwnerSid  = $ownerSid
+    }
+}
+
 function Get-RecommendedWslResourceLimits([double]$TotalHostMemoryGiB, [int]$LogicalProcessors) {
     $memoryGb = if ($TotalHostMemoryGiB -ge 20.0) {
         [Math]::Min(32, [Math]::Max(8, [int][Math]::Round($TotalHostMemoryGiB * 0.38)))
@@ -509,7 +550,7 @@ function Get-RecommendedWslResourceLimits([double]$TotalHostMemoryGiB, [int]$Log
     return [pscustomobject]@{
         MemoryGb = $memoryGb
         Processors = $processors
-        SwapGb = 4
+        SwapGb = 2
     }
 }
 
@@ -592,17 +633,20 @@ function Ensure-BoundedWslConfig([bool]$ApplyChanges, [string]$ExplicitPath = ''
             WroteFile = $false
             Memory = ''
             Processors = ''
+            NetworkingMode = ''
+            SparseVhd = ''
+            AutoMemoryReclaim = ''
+            SparseVhdEnabled = $false
             Detail = 'interactive administrator USERPROFILE unavailable'
         }
     }
     Assert-NoReparseScriptPath $targetPath
     $exists = Test-Path -LiteralPath $targetPath -PathType Leaf
     $wroteFile = $false
-    $existingParsed = if ($exists) { Get-WslConfigSectionValues ([IO.File]::ReadAllText($targetPath)) } else { $null }
-    $shouldWrite = $ApplyChanges -and (-not $SkipWslConfig) -and (
-        (-not $exists) -or $ForceWslConfig -or $WslMemoryGb -gt 0 -or $WslProcessors -gt 0 -or (-not [string]::IsNullOrWhiteSpace($WslNetworkingMode))
-    )
-    if ($shouldWrite) {
+    $existingContent = if ($exists) { [IO.File]::ReadAllText($targetPath) } else { '' }
+    $existingParsed = if ($exists) { Get-WslConfigSectionValues $existingContent } else { $null }
+    $shouldAttemptMerge = $ApplyChanges -and (-not $SkipWslConfig)
+    if ($shouldAttemptMerge) {
         $parentDir = Split-Path -Parent $targetPath
         if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
             New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
@@ -610,51 +654,91 @@ function Ensure-BoundedWslConfig([bool]$ApplyChanges, [string]$ExplicitPath = ''
         Assert-NoReparseScriptPath $targetPath
         $capacity = Get-HostHardwareCapacity
         $recommended = Get-RecommendedWslResourceLimits $capacity.TotalMemoryGiB $capacity.LogicalProcessors
-        $existingMemGb = 0
-        if ($null -ne $existingParsed -and $existingParsed.Memory -match '^(\d+)\s*GB$' -and -not $ForceWslConfig -and $WslMemoryGb -le 0) {
-            $existingMemGb = [int]$Matches[1]
+        $rtInfo = Get-EffectiveWindowsRuntime
+
+        $wsl2Desired = [ordered]@{}
+        $alwaysWsl2Keys = New-Object 'System.Collections.Generic.List[string]'
+
+        if ($WslMemoryGb -gt 0) {
+            $wsl2Desired['memory'] = "${WslMemoryGb}GB"
+            [void]$alwaysWsl2Keys.Add('memory')
+        } elseif ($ForceWslConfig -or (-not $exists) -or [string]::IsNullOrWhiteSpace($existingParsed.Memory)) {
+            $wsl2Desired['memory'] = "$($recommended.MemoryGb)GB"
+            if ($ForceWslConfig) { [void]$alwaysWsl2Keys.Add('memory') }
         }
-        $existingProcs = 0
-        if ($null -ne $existingParsed -and $existingParsed.Processors -match '^(\d+)$' -and -not $ForceWslConfig -and $WslProcessors -le 0) {
-            $existingProcs = [int]$Matches[1]
+
+        if ($WslProcessors -gt 0) {
+            $wsl2Desired['processors'] = "$WslProcessors"
+            [void]$alwaysWsl2Keys.Add('processors')
+        } elseif ($ForceWslConfig -or (-not $exists) -or [string]::IsNullOrWhiteSpace($existingParsed.Processors)) {
+            $wsl2Desired['processors'] = "$($recommended.Processors)"
+            if ($ForceWslConfig) { [void]$alwaysWsl2Keys.Add('processors') }
         }
-        $effectiveMemoryGb = if ($WslMemoryGb -gt 0) { $WslMemoryGb } elseif ($existingMemGb -gt 0) { $existingMemGb } else { $recommended.MemoryGb }
-        $effectiveProcessors = if ($WslProcessors -gt 0) { $WslProcessors } elseif ($existingProcs -gt 0) { $existingProcs } else { $recommended.Processors }
-        $effectiveNetMode = if (-not [string]::IsNullOrWhiteSpace($WslNetworkingMode)) {
-            $WslNetworkingMode.ToLowerInvariant()
-        } elseif ($null -ne $existingParsed -and -not [string]::IsNullOrWhiteSpace($existingParsed.NetworkingMode) -and -not $ForceWslConfig) {
-            $existingParsed.NetworkingMode
+
+        if ($ForceWslConfig -or (-not $exists) -or [string]::IsNullOrWhiteSpace($existingParsed.Swap)) {
+            $wsl2Desired['swap'] = "$($recommended.SwapGb)GB"
+            if ($ForceWslConfig) { [void]$alwaysWsl2Keys.Add('swap') }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($WslNetworkingMode)) {
+            $wsl2Desired['networkingMode'] = $WslNetworkingMode.ToLowerInvariant()
+            [void]$alwaysWsl2Keys.Add('networkingMode')
+        } elseif ($rtInfo.Runtime -ceq 'wsl-native' -and ((-not $exists) -or [string]::IsNullOrWhiteSpace($existingParsed.NetworkingMode))) {
+            $osBuild = 0
+            try { $osBuild = [int][Environment]::OSVersion.Version.Build } catch {}
+            if ($osBuild -ge 22621) {
+                $wsl2Desired['networkingMode'] = 'mirrored'
+            }
+        }
+
+        $expDesired = [ordered]@{
+            sparseVhd         = 'true'
+            autoMemoryReclaim = 'gradual'
+        }
+        $alwaysExpKeys = if ($ForceWslConfig) { @('sparseVhd', 'autoMemoryReclaim') } else { @() }
+
+        if (Get-Command Merge-WslConfigIniContent -ErrorAction SilentlyContinue) {
+            $merged = Merge-WslConfigIniContent `
+                -ExistingContent $existingContent `
+                -Wsl2Values $wsl2Desired `
+                -ExperimentalValues $expDesired `
+                -AlwaysEnsureWsl2Keys $alwaysWsl2Keys.ToArray() `
+                -AlwaysEnsureExperimentalKeys $alwaysExpKeys `
+                -ForceOverride ([bool]$ForceWslConfig)
+            if ($merged.Changed) {
+                if (Get-Command Write-OscarAtomicUtf8File -ErrorAction SilentlyContinue) {
+                    Write-OscarAtomicUtf8File -DestinationPath $targetPath -Content $merged.Content
+                } else {
+                    [IO.File]::WriteAllText($targetPath, $merged.Content, $Utf8NoBom)
+                }
+                $exists = $true
+                $wroteFile = $true
+            }
         } else {
-            ''
+            # Inline fallback when configure-windows-host.ps1 is copied standalone without oscar-windows-runtime.ps1
+            $wslLines = New-Object 'System.Collections.Generic.List[string]'
+            [void]$wslLines.Add('[wsl2]')
+            $effMem = if ($wsl2Desired.Contains('memory')) { $wsl2Desired['memory'] } else { $existingParsed.Memory }
+            $effProc = if ($wsl2Desired.Contains('processors')) { $wsl2Desired['processors'] } else { $existingParsed.Processors }
+            $effSwap = if ($wsl2Desired.Contains('swap')) { $wsl2Desired['swap'] } else { $existingParsed.Swap }
+            $effNet = if ($wsl2Desired.Contains('networkingMode')) { $wsl2Desired['networkingMode'] } elseif ($null -ne $existingParsed) { $existingParsed.NetworkingMode } else { '' }
+            if (-not [string]::IsNullOrWhiteSpace($effMem)) { [void]$wslLines.Add("memory=$effMem") }
+            if (-not [string]::IsNullOrWhiteSpace($effProc)) { [void]$wslLines.Add("processors=$effProc") }
+            if (-not [string]::IsNullOrWhiteSpace($effSwap)) { [void]$wslLines.Add("swap=$effSwap") }
+            if (-not [string]::IsNullOrWhiteSpace($effNet)) { [void]$wslLines.Add("networkingMode=$effNet") }
+            [void]$wslLines.Add('')
+            [void]$wslLines.Add('[experimental]')
+            $effSparse = if ($null -ne $existingParsed -and -not [string]::IsNullOrWhiteSpace($existingParsed.SparseVhd) -and -not $ForceWslConfig) { $existingParsed.SparseVhd.ToLowerInvariant() } else { 'true' }
+            $effReclaim = if ($null -ne $existingParsed -and -not [string]::IsNullOrWhiteSpace($existingParsed.AutoMemoryReclaim) -and -not $ForceWslConfig) { $existingParsed.AutoMemoryReclaim.ToLowerInvariant() } else { 'gradual' }
+            [void]$wslLines.Add("sparseVhd=$effSparse")
+            [void]$wslLines.Add("autoMemoryReclaim=$effReclaim")
+            $newBody = (($wslLines.ToArray() -join "`r`n") + "`r`n")
+            if ($existingContent.Replace("`r`n", "`n") -cne $newBody.Replace("`r`n", "`n")) {
+                [IO.File]::WriteAllText($targetPath, $newBody, $Utf8NoBom)
+                $exists = $true
+                $wroteFile = $true
+            }
         }
-        $effectiveSparseVhd = if ($null -ne $existingParsed -and -not [string]::IsNullOrWhiteSpace($existingParsed.SparseVhd) -and -not $ForceWslConfig) {
-            $existingParsed.SparseVhd.ToLowerInvariant()
-        } else {
-            'true'
-        }
-        $effectiveAutoMemoryReclaim = if ($null -ne $existingParsed -and -not [string]::IsNullOrWhiteSpace($existingParsed.AutoMemoryReclaim) -and -not $ForceWslConfig) {
-            $existingParsed.AutoMemoryReclaim.ToLowerInvariant()
-        } else {
-            'gradual'
-        }
-        $wslLines = @(
-            '[wsl2]',
-            "memory=${effectiveMemoryGb}GB",
-            "processors=$effectiveProcessors",
-            "swap=$($recommended.SwapGb)GB"
-        )
-        if (-not [string]::IsNullOrWhiteSpace($effectiveNetMode)) {
-            $wslLines += "networkingMode=$effectiveNetMode"
-        }
-        $wslLines += @(
-            '',
-            '[experimental]',
-            "sparseVhd=$effectiveSparseVhd",
-            "autoMemoryReclaim=$effectiveAutoMemoryReclaim"
-        )
-        [IO.File]::WriteAllText($targetPath, (($wslLines -join "`r`n") + "`r`n"), $Utf8NoBom)
-        $exists = $true
-        $wroteFile = $true
     }
     if (-not $exists) {
         return [pscustomobject]@{
@@ -739,6 +823,8 @@ function Ensure-CrashAutoReboot([bool]$ApplyChanges, [string]$RegistryPath = 'HK
 
 $DockerBootStartTaskName = 'OSCAR-DockerDesktop-BootStart'
 $DockerAutoStartTaskName = 'OSCAR-DockerDesktop-AutoStart'
+$WslBootStartTaskName = 'OSCAR-WSL-BootStart'
+$WslMaintenanceTaskName = 'OSCAR-WslMaintenance'
 
 function Get-DockerPreloginScriptPath {
     return (Join-Path $env:ProgramData 'OSCAR\start-docker-prelogin.ps1')
@@ -753,6 +839,70 @@ if (-not (Test-Path -LiteralPath $dockerCli -PathType Leaf)) { exit 0 }
 
 & $dockerCli info *> $null
 if ($LASTEXITCODE -eq 0) { exit 0 }
+
+# Hands-off pre-start VHDX sparse-flag + offline compaction maintenance while Docker Desktop is stopped.
+try {
+    $progDataOscar = Join-Path $env:ProgramData 'OSCAR'
+    $pendingMarker = Join-Path $progDataOscar 'compact-docker-vhdx.pending'
+    $vhdxCandidates = @(
+        (Join-Path $env:LOCALAPPDATA 'Docker\wsl\disk\docker_data.vhdx'),
+        (Join-Path $env:LOCALAPPDATA 'Docker\wsl\data\ext4.vhdx')
+    )
+    $activeVhdx = ''
+    foreach ($cand in $vhdxCandidates) {
+        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path -LiteralPath $cand -PathType Leaf)) {
+            $activeVhdx = $cand
+            break
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($activeVhdx)) {
+        $fsutilExe = Join-Path $env:SystemRoot 'System32\fsutil.exe'
+        $isSparse = $false
+        if (Test-Path -LiteralPath $fsutilExe -PathType Leaf) {
+            $qOut = (@(& $fsutilExe sparse queryflag $activeVhdx 2>$null) -join ' ')
+            if ($LASTEXITCODE -eq 0 -and $qOut -match 'is set as sparse' -and $qOut -notmatch 'NOT set as sparse') {
+                $isSparse = $true
+            }
+        }
+        $needsCompaction = (-not $isSparse) -or (Test-Path -LiteralPath $pendingMarker -PathType Leaf)
+        if ($needsCompaction) {
+            $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
+            if (Test-Path -LiteralPath $wslExe -PathType Leaf) {
+                & $wslExe --terminate docker-desktop *> $null
+                & $wslExe --terminate docker-desktop-data *> $null
+                Start-Sleep -Seconds 2
+            }
+            if (-not $isSparse -and (Test-Path -LiteralPath $fsutilExe -PathType Leaf)) {
+                & $fsutilExe sparse setflag $activeVhdx 1 *> $null
+            }
+            $compacted = $false
+            if (Get-Command Optimize-VHD -ErrorAction SilentlyContinue) {
+                try {
+                    Optimize-VHD -Path $activeVhdx -Mode Full -ErrorAction Stop
+                    $compacted = $true
+                } catch {}
+            }
+            if (-not $compacted) {
+                $diskpartExe = Join-Path $env:SystemRoot 'System32\diskpart.exe'
+                if (Test-Path -LiteralPath $diskpartExe -PathType Leaf) {
+                    $dpScript = Join-Path $progDataOscar 'compact-vhdx.dp'
+                    $safeVhdx = $activeVhdx.Replace('"', '')
+                    $dpBody = "select vdisk file=`"$safeVhdx`"`r`nattach vdisk readonly`r`ncompact vdisk`r`ndetach vdisk`r`nexit`r`n"
+                    [System.IO.File]::WriteAllText($dpScript, $dpBody, (New-Object System.Text.UTF8Encoding($false)))
+                    try {
+                        & $diskpartExe /s $dpScript *> $null
+                        if ($LASTEXITCODE -eq 0) { $compacted = $true }
+                    } finally {
+                        Remove-Item -LiteralPath $dpScript -Force -ErrorAction SilentlyContinue
+                    }
+                }
+            }
+            if ($compacted -and (Test-Path -LiteralPath $pendingMarker -PathType Leaf)) {
+                Remove-Item -LiteralPath $pendingMarker -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+} catch {}
 
 $svc = Get-Service -Name 'com.docker.service' -ErrorAction SilentlyContinue
 if ($null -ne $svc -and $svc.Status -ne 'Running') {
@@ -783,6 +933,197 @@ while ([DateTime]::UtcNow -lt $finalDeadline) {
 }
 exit 1
 '@.Replace("`r`n", "`n") + "`n")
+}
+
+function Get-WslBootStartScriptPath {
+    return (Join-Path $env:ProgramData 'OSCAR\start-oscar-wsl-boot.ps1')
+}
+
+function Get-WslBootStartScriptContent([string]$WslDistro = 'OSCAR-Linux') {
+    $safeDistro = if ($WslDistro -cmatch '^[A-Za-z0-9._-]{1,64}$') { $WslDistro } else { 'OSCAR-Linux' }
+    $body = @'
+$ErrorActionPreference = 'Continue'
+$distro = '__OSCAR_WSL_DISTRO__'
+$wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
+if (-not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { exit 0 }
+
+# Boot the headless OSCAR-Linux systemd distro and verify native dockerd is reachable.
+& $wslExe -d $distro -u root -- systemctl start docker *> $null
+$deadline = [DateTime]::UtcNow.AddSeconds(120)
+while ([DateTime]::UtcNow -lt $deadline) {
+    & $wslExe -d $distro -u root -- docker info *> $null
+    if ($LASTEXITCODE -eq 0) { exit 0 }
+    Start-Sleep -Seconds 3
+}
+exit 1
+'@.Replace('__OSCAR_WSL_DISTRO__', $safeDistro)
+    return ($body.Replace("`r`n", "`n") + "`n")
+}
+
+function Ensure-WslBootStartTask([bool]$ApplyChanges, [string]$WslDistro = 'OSCAR-Linux') {
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) {
+        return [pscustomobject]@{ Registered = $false; AclCompliant = $true; Detail = 'ScheduledTasks module unavailable' }
+    }
+    $scriptPath = Get-WslBootStartScriptPath
+    $parentDir = Split-Path -Parent $scriptPath
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $isSystemIdentity = ($null -ne $identity.User -and $identity.User.Value -eq 'S-1-5-18')
+
+    if ($ApplyChanges -and (Test-HostAdministrator)) {
+        Set-ProtectedSystemAdminScript $scriptPath (Get-WslBootStartScriptContent $WslDistro)
+        if (-not $isSystemIdentity) {
+            $psExe = Join-Path $PSHOME 'powershell.exe'
+            $action = New-ScheduledTaskAction -Execute $psExe -Argument ('-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $scriptPath + '"')
+            $trigger = New-ScheduledTaskTrigger -AtStartup
+            $trigger.Delay = 'PT10S'
+            $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType S4U -RunLevel Highest
+            $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+                -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew
+            Register-ScheduledTask -TaskName $WslBootStartTaskName -Action $action -Trigger $trigger `
+                -Principal $principal -Settings $settings -Force | Out-Null
+        }
+    }
+
+    $existing = Get-ScheduledTask -TaskName $WslBootStartTaskName -ErrorAction SilentlyContinue
+    $registered = ($null -ne $existing -and [string]$existing.State -ne 'Disabled')
+    $dirAcl = Test-ProtectedSystemAdminAcl $parentDir $true
+    $fileAcl = Test-ProtectedSystemAdminAcl $scriptPath $false
+    $aclCompliant = ((-not $dirAcl.Present -or $dirAcl.Compliant) -and
+        (-not $fileAcl.Present -or $fileAcl.Compliant) -and
+        (-not $registered -or ($dirAcl.Present -and $fileAcl.Present)))
+    $detail = if (-not $aclCompliant) {
+        'WSL boot script or directory ACL invalid'
+    } elseif ($registered) {
+        "S4U WSL boot task=$WslBootStartTaskName ($WslDistro)"
+    } elseif ($isSystemIdentity) {
+        'S4U WSL boot task requires running -Mode apply as the installing administrator account'
+    } else {
+        "S4U WSL boot task $WslBootStartTaskName missing"
+    }
+    return [pscustomobject]@{
+        Registered   = $registered
+        AclCompliant = $aclCompliant
+        Detail       = $detail
+    }
+}
+
+function Get-WslMaintenanceScriptPath {
+    return (Join-Path $env:ProgramData 'OSCAR\wsl-maintenance.ps1')
+}
+
+function Get-WslMaintenanceScriptContent {
+    return (@'
+$ErrorActionPreference = 'Continue'
+$wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
+if (-not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { exit 0 }
+
+$progDataOscar = Join-Path $env:ProgramData 'OSCAR'
+$manifestPath = Join-Path $progDataOscar 'runtime.json'
+$runtimeMode = 'docker-desktop'
+$targetDistro = 'docker-desktop'
+if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+    try {
+        $manifest = [System.IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+        if ($manifest -and $manifest.runtime -ceq 'wsl-native') {
+            $runtimeMode = 'wsl-native'
+            $targetDistro = if (-not [string]::IsNullOrWhiteSpace([string]$manifest.wslDistro)) { [string]$manifest.wslDistro } else { 'OSCAR-Linux' }
+        }
+    } catch {}
+}
+
+# NEVER cold-start a stopped WSL distro: only tune/reclaim when already running.
+$runningRaw = @(& $wslExe --list --running --quiet 2>$null)
+if ($LASTEXITCODE -ne 0) { exit 0 }
+$runningNames = @($runningRaw | ForEach-Object { ([string]$_).Replace([string][char]0, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+if ($runningNames -notcontains $targetDistro) { exit 0 }
+
+# Tune kernel page-cache pressure and swappiness, and conditionally drop Linux caches ONLY when
+# Buffers + SReclaimable exceed 2 GiB (2097152 kB) so vmmemWSL stays bounded during multi-week soaks.
+$tuneLines = @(
+    'sysctl -w vm.vfs_cache_pressure=200 >/dev/null 2>&1 || true',
+    'sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true',
+    'reclaim_kb=$(awk ''/^(Buffers|SReclaimable):/ { s += $2 } END { print s + 0 }'' /proc/meminfo 2>/dev/null || echo 0)',
+    'if [ "${reclaim_kb:-0}" -gt 2097152 ] && [ -w /proc/sys/vm/drop_caches ]; then sync; echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true; fi'
+)
+$tuneCmd = ($tuneLines -join "`n") + "`n"
+$tuneCmd | & $wslExe -d $targetDistro -u root -- sh -s *> $null
+
+# Trigger online fstrim at most once every 24 hours so sparse ext4.vhdx returns freed blocks to NTFS.
+$trimMarker = Join-Path $progDataOscar 'last-fstrim-epoch.txt'
+$epochOrigin = New-Object DateTime(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+$nowEpoch = [long][Math]::Floor(([DateTime]::UtcNow - $epochOrigin).TotalSeconds)
+$lastTrim = 0L
+if (Test-Path -LiteralPath $trimMarker -PathType Leaf) {
+    $rawEpoch = ([System.IO.File]::ReadAllText($trimMarker)).Trim()
+    if ($rawEpoch -match '^[0-9]+$') { $lastTrim = [long]$rawEpoch }
+}
+if (($nowEpoch - $lastTrim) -ge 86400L) {
+    $trimCmd = "if command -v fstrim >/dev/null 2>&1; then fstrim /var/lib/docker >/dev/null 2>&1 || fstrim /mnt/host/wsl/docker-desktop-data >/dev/null 2>&1 || fstrim -a >/dev/null 2>&1 || true; fi`n"
+    $trimCmd | & $wslExe -d $targetDistro -u root -- sh -s *> $null
+    try {
+        [System.IO.File]::WriteAllText($trimMarker, "$nowEpoch`n", (New-Object System.Text.UTF8Encoding($false)))
+    } catch {}
+}
+exit 0
+'@.Replace("`r`n", "`n") + "`n")
+}
+
+function Ensure-WslMaintenanceTask([bool]$ApplyChanges) {
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) {
+        return [pscustomobject]@{ Registered = $false; AclCompliant = $true; RunAsSystem = $false; Detail = 'ScheduledTasks module unavailable' }
+    }
+    $scriptPath = Get-WslMaintenanceScriptPath
+    $parentDir = Split-Path -Parent $scriptPath
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $isSystemIdentity = ($null -ne $identity.User -and $identity.User.Value -eq 'S-1-5-18')
+
+    if ($ApplyChanges -and (Test-HostAdministrator)) {
+        Set-ProtectedSystemAdminScript $scriptPath (Get-WslMaintenanceScriptContent)
+        if (-not $isSystemIdentity) {
+            $psExe = Join-Path $PSHOME 'powershell.exe'
+            $action = New-ScheduledTaskAction -Execute $psExe -Argument ('-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $scriptPath + '"')
+            $triggerRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(15) `
+                -RepetitionInterval (New-TimeSpan -Hours 6) `
+                -RepetitionDuration (New-TimeSpan -Days 3650)
+            $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType S4U -RunLevel Highest
+            $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+                -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -MultipleInstances IgnoreNew
+            Register-ScheduledTask -TaskName $WslMaintenanceTaskName -Action $action -Trigger $triggerRepeat `
+                -Principal $principal -Settings $settings -Force | Out-Null
+        }
+    }
+
+    $existing = Get-ScheduledTask -TaskName $WslMaintenanceTaskName -ErrorAction SilentlyContinue
+    $registered = ($null -ne $existing -and [string]$existing.State -ne 'Disabled')
+    $runAsSystem = $false
+    if ($registered -and $null -ne $existing.Principal) {
+        $uid = [string]$existing.Principal.UserId
+        if ($uid -match '^(NT AUTHORITY\\)?SYSTEM$' -or $uid -eq 'S-1-5-18') {
+            $runAsSystem = $true
+        }
+    }
+    $dirAcl = Test-ProtectedSystemAdminAcl $parentDir $true
+    $fileAcl = Test-ProtectedSystemAdminAcl $scriptPath $false
+    $aclCompliant = ((-not $dirAcl.Present -or $dirAcl.Compliant) -and
+        (-not $fileAcl.Present -or $fileAcl.Compliant) -and
+        (-not $registered -or ($dirAcl.Present -and $fileAcl.Present)))
+    $detail = if (-not $aclCompliant) {
+        'WSL maintenance script or directory ACL invalid'
+    } elseif ($runAsSystem) {
+        "task $WslMaintenanceTaskName runs as SYSTEM (must use owning admin SID S4U to avoid dual vmmemWSL VM)"
+    } elseif ($registered) {
+        "S4U 6-hour maintenance task=$WslMaintenanceTaskName"
+    } elseif ($isSystemIdentity) {
+        'S4U maintenance task requires running -Mode apply as the installing administrator account'
+    } else {
+        "task $WslMaintenanceTaskName not registered"
+    }
+    return [pscustomobject]@{
+        Registered   = $registered
+        AclCompliant = $aclCompliant
+        RunAsSystem  = $runAsSystem
+        Detail       = $detail
+    }
 }
 
 function Ensure-DockerDesktopBootStartTask([bool]$ApplyChanges) {
@@ -914,6 +1255,18 @@ function Ensure-DockerDesktopAutoStart([bool]$ApplyChanges) {
             } else {
                 'UseResourceSaver'
             }
+            $setJsonProp = {
+                param($Obj, [string]$Name, $Val)
+                if ($null -ne $Obj.PSObject.Properties[$Name]) {
+                    $Obj.$Name = $Val
+                } else {
+                    $Obj | Add-Member -NotePropertyName $Name -NotePropertyValue $Val
+                }
+            }
+            $scoutName = if ($null -ne $jsonObj.PSObject.Properties['enableScout']) { 'enableScout' } else { 'EnableScout' }
+            $openUiName = if ($null -ne $jsonObj.PSObject.Properties['openUIOnStartupDisabled']) { 'openUIOnStartupDisabled' } else { 'OpenUIOnStartupDisabled' }
+            $analyticsName = if ($null -ne $jsonObj.PSObject.Properties['analyticsEnabled']) { 'analyticsEnabled' } else { 'AnalyticsEnabled' }
+
             $currentValue = $false
             if ($null -ne $jsonObj.PSObject.Properties[$propName]) {
                 $currentValue = [bool]$jsonObj.$propName
@@ -922,17 +1275,16 @@ function Ensure-DockerDesktopAutoStart([bool]$ApplyChanges) {
             if ($null -ne $jsonObj.PSObject.Properties[$saverName]) {
                 $saverDisabled = (-not [bool]$jsonObj.$saverName)
             }
-            if ($ApplyChanges -and (-not $currentValue -or -not $saverDisabled)) {
-                if ($null -ne $jsonObj.PSObject.Properties[$propName]) {
-                    $jsonObj.$propName = $true
-                } else {
-                    $jsonObj | Add-Member -NotePropertyName $propName -NotePropertyValue $true
-                }
-                if ($null -ne $jsonObj.PSObject.Properties[$saverName]) {
-                    $jsonObj.$saverName = $false
-                } else {
-                    $jsonObj | Add-Member -NotePropertyName $saverName -NotePropertyValue $false
-                }
+            $scoutDisabled = ($null -ne $jsonObj.PSObject.Properties[$scoutName] -and (-not [bool]$jsonObj.$scoutName))
+            $openUiDisabled = ($null -ne $jsonObj.PSObject.Properties[$openUiName] -and [bool]$jsonObj.$openUiName)
+            $analyticsDisabled = ($null -ne $jsonObj.PSObject.Properties[$analyticsName] -and (-not [bool]$jsonObj.$analyticsName))
+
+            if ($ApplyChanges -and (-not $currentValue -or -not $saverDisabled -or -not $scoutDisabled -or -not $openUiDisabled -or -not $analyticsDisabled)) {
+                & $setJsonProp $jsonObj $propName $true
+                & $setJsonProp $jsonObj $saverName $false
+                & $setJsonProp $jsonObj $scoutName $false
+                & $setJsonProp $jsonObj $openUiName $true
+                & $setJsonProp $jsonObj $analyticsName $false
                 $serialized = $jsonObj | ConvertTo-Json -Depth 10
                 [IO.File]::WriteAllText($settingsPath, "$serialized`n", $Utf8NoBom)
                 $currentValue = $true
@@ -954,6 +1306,271 @@ function Ensure-DockerDesktopAutoStart([bool]$ApplyChanges) {
         }
     }
     return [pscustomobject]@{ Present = $false; AutoStart = $false; ResourceSaverOff = $false; Detail = 'Docker Desktop user settings not yet initialized' }
+}
+
+function Ensure-W32TimeStepGuardrail([bool]$ApplyChanges, [string]$RegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Config') {
+    $maxAllowedSec = 3600
+    if (-not (Test-Path -LiteralPath $RegistryPath)) {
+        return [pscustomobject]@{ Compliant = $false; MaxPos = $null; MaxNeg = $null; Detail = 'W32Time Config registry key missing' }
+    }
+    $props = Get-ItemProperty -LiteralPath $RegistryPath -ErrorAction SilentlyContinue
+    $pos = if ($null -ne $props -and $null -ne $props.PSObject.Properties['MaxPosPhaseCorrection']) { [uint32]$props.MaxPosPhaseCorrection } else { [uint32]0xFFFFFFFF }
+    $neg = if ($null -ne $props -and $null -ne $props.PSObject.Properties['MaxNegPhaseCorrection']) { [uint32]$props.MaxNegPhaseCorrection } else { [uint32]0xFFFFFFFF }
+    if ($ApplyChanges -and ($pos -eq [uint32]0xFFFFFFFF -or $pos -gt $maxAllowedSec -or $neg -eq [uint32]0xFFFFFFFF -or $neg -gt $maxAllowedSec)) {
+        try {
+            if ($pos -eq [uint32]0xFFFFFFFF -or $pos -gt $maxAllowedSec) {
+                Set-ItemProperty -LiteralPath $RegistryPath -Name 'MaxPosPhaseCorrection' -Value $maxAllowedSec -Type DWord
+                $pos = [uint32]$maxAllowedSec
+            }
+            if ($neg -eq [uint32]0xFFFFFFFF -or $neg -gt $maxAllowedSec) {
+                Set-ItemProperty -LiteralPath $RegistryPath -Name 'MaxNegPhaseCorrection' -Value $maxAllowedSec -Type DWord
+                $neg = [uint32]$maxAllowedSec
+            }
+        } catch {}
+    }
+    $compliant = ($pos -gt 0 -and $pos -le $maxAllowedSec -and $neg -gt 0 -and $neg -le $maxAllowedSec)
+    return [pscustomobject]@{
+        Compliant = $compliant
+        MaxPos    = $pos
+        MaxNeg    = $neg
+        Detail    = "MaxPosPhaseCorrection=${pos}s, MaxNegPhaseCorrection=${neg}s"
+    }
+}
+
+function Get-OscarHostExclusionPaths {
+    $paths = New-Object 'System.Collections.Generic.List[string]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $addIfSafe = {
+        param([string]$CandPath)
+        if ([string]::IsNullOrWhiteSpace($CandPath)) { return }
+        try {
+            $full = [IO.Path]::GetFullPath($CandPath).TrimEnd('\')
+            if ($full.Length -lt 4) { return }
+            if (Test-Path -LiteralPath $full -PathType Container) {
+                Assert-NoReparseScriptPath $full
+                if ($seen.Add($full)) { [void]$paths.Add($full) }
+            }
+        } catch {}
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($StorageRoot)) {
+        & $addIfSafe $StorageRoot
+    } else {
+        $envFile = Join-Path $HostPrepScriptRoot '.env'
+        if (Test-Path -LiteralPath $envFile -PathType Leaf) {
+            foreach ($line in [IO.File]::ReadAllLines($envFile)) {
+                if ($line -cmatch '^OSCAR_ARCHIVE_DIR=(.+)$') {
+                    $rawArch = $Matches[1].Trim()
+                    $resolvedArch = if ([IO.Path]::IsPathRooted($rawArch)) { $rawArch } else { Join-Path $HostPrepScriptRoot $rawArch }
+                    & $addIfSafe $resolvedArch
+                    $archParent = Split-Path -Parent $resolvedArch
+                    if (-not [string]::IsNullOrWhiteSpace($archParent) -and (Split-Path -Leaf $archParent) -ieq 'oscar-storage') {
+                        & $addIfSafe $archParent
+                    }
+                    break
+                }
+            }
+        }
+        $defaultStorage = Join-Path (Split-Path -Parent $HostPrepScriptRoot) 'oscar-storage'
+        & $addIfSafe $defaultStorage
+    }
+
+    $usbCfgPath = Join-Path $env:ProgramData 'OSCAR\usb-backup.json'
+    if (Test-Path -LiteralPath $usbCfgPath -PathType Leaf) {
+        try {
+            $usbCfg = [IO.File]::ReadAllText($usbCfgPath) | ConvertFrom-Json
+            if ($usbCfg -and $usbCfg.PSObject.Properties['targetPath'] -and -not [string]::IsNullOrWhiteSpace([string]$usbCfg.targetPath)) {
+                & $addIfSafe (Join-Path ([string]$usbCfg.targetPath) 'OSCAR-Backup')
+            }
+        } catch {}
+    }
+
+    $rtInfo = Get-EffectiveWindowsRuntime
+    if ($rtInfo.Runtime -ceq 'wsl-native') {
+        & $addIfSafe (Join-Path $env:ProgramData 'OSCAR\wsl')
+        if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            & $addIfSafe (Join-Path $env:LOCALAPPDATA $rtInfo.WslDistro)
+        }
+    } else {
+        if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            & $addIfSafe (Join-Path $env:LOCALAPPDATA 'Docker\wsl\disk')
+            & $addIfSafe (Join-Path $env:LOCALAPPDATA 'Docker\wsl\data')
+        }
+    }
+    return @($paths.ToArray())
+}
+
+function Ensure-DefenderExclusions([bool]$ApplyChanges, [string[]]$TargetPaths) {
+    if ($SkipDefenderExclusions) {
+        return [pscustomobject]@{ Status = 'PASS'; Summary = 'Skipped by -SkipDefenderExclusions' }
+    }
+    if (-not (Get-Command Get-MpPreference -ErrorAction SilentlyContinue)) {
+        return [pscustomobject]@{ Status = 'PASS'; Summary = 'Windows Defender PowerShell module not present on this host' }
+    }
+    if ($null -eq $TargetPaths -or $TargetPaths.Count -eq 0) {
+        return [pscustomobject]@{ Status = 'PASS'; Summary = 'No local OSCAR storage or WSL VHDX directories present yet' }
+    }
+    try {
+        $pref = Get-MpPreference -ErrorAction Stop
+        $existing = @($pref.ExclusionPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.TrimEnd('\') })
+        $missing = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($p in $TargetPaths) {
+            $norm = $p.TrimEnd('\')
+            $covered = $false
+            foreach ($ex in $existing) {
+                if ([String]::Equals($norm, $ex, [StringComparison]::OrdinalIgnoreCase) -or
+                    $norm.StartsWith(($ex + '\'), [StringComparison]::OrdinalIgnoreCase)) {
+                    $covered = $true
+                    break
+                }
+            }
+            if (-not $covered) { [void]$missing.Add($norm) }
+        }
+        if ($ApplyChanges -and $missing.Count -gt 0 -and (Get-Command Add-MpPreference -ErrorAction SilentlyContinue)) {
+            try {
+                Add-MpPreference -ExclusionPath $missing.ToArray() -ErrorAction Stop
+                $missing.Clear()
+            } catch {
+                return [pscustomobject]@{ Status = 'WARN'; Summary = "Could not add Defender exclusions (possibly GPO-managed): $($_.Exception.Message)" }
+            }
+        }
+        if ($missing.Count -eq 0) {
+            return [pscustomobject]@{ Status = 'PASS'; Summary = "Narrow Defender exclusions cover $($TargetPaths.Count) OSCAR data/VHDX path(s)" }
+        }
+        return [pscustomobject]@{ Status = 'WARN'; Summary = "Defender exclusions missing for: $($missing.ToArray() -join ', ') (run -Mode apply)" }
+    } catch {
+        return [pscustomobject]@{ Status = 'WARN'; Summary = "Could not inspect Windows Defender preferences: $($_.Exception.Message)" }
+    }
+}
+
+function Ensure-SearchIndexerExclusions([bool]$ApplyChanges, [string[]]$TargetPaths) {
+    $svc = Get-Service -Name 'WSearch' -ErrorAction SilentlyContinue
+    if ($null -eq $svc -or $svc.StartType -eq 'Disabled' -or $svc.Status -ne 'Running') {
+        return [pscustomobject]@{ Status = 'PASS'; Summary = 'Windows Search (WSearch) is not active; zero background indexing contention on OSCAR paths' }
+    }
+    if ($null -eq $TargetPaths -or $TargetPaths.Count -eq 0) {
+        return [pscustomobject]@{ Status = 'PASS'; Summary = 'No local OSCAR storage or WSL VHDX directories present yet' }
+    }
+    if ($ApplyChanges) {
+        try {
+            $searchMgr = New-Object -ComObject 'Microsoft.Search.Interop.CSearchManagerClass' -ErrorAction Stop
+            $catalog = $searchMgr.GetCatalog('SystemIndex')
+            $scopeMgr = $catalog.GetCrawlScopeManager()
+            foreach ($p in $TargetPaths) {
+                $url = 'file:///' + $p.Replace('\', '/').TrimEnd('/') + '/'
+                $scopeMgr.AddUserScopeRule($url, $false, $true, 0)
+            }
+            $scopeMgr.SaveAll()
+            return [pscustomobject]@{ Status = 'PASS'; Summary = "Excluded $($TargetPaths.Count) OSCAR data/VHDX path(s) from Windows Search Indexer" }
+        } catch {
+            return [pscustomobject]@{ Status = 'WARN'; Summary = "WSearch is running; could not update CrawlScopeManager exclusions automatically ($($_.Exception.Message))" }
+        }
+    }
+    return [pscustomobject]@{ Status = 'WARN'; Summary = "Windows Search (WSearch) is running; run -Mode apply to exclude OSCAR archive/VHDX paths from background indexing" }
+}
+
+function Test-WslVmOwnershipSingleSid {
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) {
+        return [pscustomobject]@{ Status = 'PASS'; Summary = 'ScheduledTasks module unavailable' }
+    }
+    $rtInfo = Get-EffectiveWindowsRuntime
+    $taskNames = if ($rtInfo.Runtime -ceq 'wsl-native') {
+        @($WslBootStartTaskName, $WslMaintenanceTaskName)
+    } else {
+        @($DockerBootStartTaskName, $WslMaintenanceTaskName)
+    }
+    $principals = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $systemTasks = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($tn in $taskNames) {
+        $t = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
+        if ($null -eq $t -or [string]$t.State -eq 'Disabled') { continue }
+        $uid = if ($null -ne $t.Principal) { [string]$t.Principal.UserId } else { '' }
+        if ($uid -match '^(NT AUTHORITY\\)?SYSTEM$' -or $uid -eq 'S-1-5-18') {
+            [void]$systemTasks.Add($tn)
+        } elseif (-not [string]::IsNullOrWhiteSpace($uid)) {
+            [void]$principals.Add($uid)
+        }
+    }
+    if ($systemTasks.Count -gt 0) {
+        return [pscustomobject]@{ Status = 'FAIL'; Summary = "WSL scheduled task(s) $($systemTasks.ToArray() -join ', ') run as SYSTEM, risking a competing SYSTEM vmmemWSL VM; re-run -Mode apply as the owning administrator" }
+    }
+    if ($principals.Count -gt 1) {
+        return [pscustomobject]@{ Status = 'WARN'; Summary = "Multiple user principals own WSL scheduled tasks ($($principals -join ', ')); re-run -Mode apply under one administrator account" }
+    }
+    if ($principals.Count -eq 1) {
+        $owner = @($principals)[0]
+        return [pscustomobject]@{ Status = 'PASS'; Summary = "Single non-SYSTEM administrator principal owns WSL tasks ($owner)" }
+    }
+    return [pscustomobject]@{ Status = 'WARN'; Summary = 'No S4U WSL startup/maintenance tasks registered yet (run -Mode apply)' }
+}
+
+function Test-WslVhdxSparseFlag {
+    $rtInfo = Get-EffectiveWindowsRuntime
+    $vhdxInfo = $null
+    if (Get-Command Get-OscarActiveVhdxInfo -ErrorAction SilentlyContinue) {
+        $vhdxInfo = Get-OscarActiveVhdxInfo -Runtime $rtInfo.Runtime -WslDistro $rtInfo.WslDistro -OwnerSid $rtInfo.OwnerSid
+    }
+    if ($null -eq $vhdxInfo -or [string]::IsNullOrWhiteSpace($vhdxInfo.Path)) {
+        return [pscustomobject]@{ Status = 'PASS'; Summary = 'Active WSL VHDX not yet created' }
+    }
+    $sizeGiB = [Math]::Round(([double]$vhdxInfo.SizeBytes / 1GB), 2)
+    if ($vhdxInfo.Sparse -eq $true) {
+        return [pscustomobject]@{ Status = 'PASS'; Summary = "Active WSL VHDX ($($vhdxInfo.Path), ${sizeGiB} GiB) has NTFS sparse flag enabled" }
+    }
+    return [pscustomobject]@{ Status = 'WARN'; Summary = "Active WSL VHDX ($($vhdxInfo.Path), ${sizeGiB} GiB) is NOT sparse; next pre-login restart or oscar-migrate-wsl.ps1 will enable sparse + compact automatically" }
+}
+
+function Test-WslMirroredHyperVFirewall {
+    param(
+        [string]$NetworkingMode = '',
+        [object]$VmSettingOverride = $null
+    )
+    if ([string]::IsNullOrWhiteSpace($NetworkingMode) -or (-not $NetworkingMode.Equals('mirrored', [StringComparison]::OrdinalIgnoreCase))) {
+        $modeLabel = if ([string]::IsNullOrWhiteSpace($NetworkingMode)) { 'nat' } else { $NetworkingMode }
+        return [pscustomobject]@{
+            Status  = 'PASS'
+            Summary = "WSL networkingMode is '$modeLabel'; mirrored Hyper-V Firewall inbound check not required"
+        }
+    }
+    $wslVmCreatorId = '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'
+    $vmSetting = $VmSettingOverride
+    if ($null -eq $vmSetting) {
+        if (-not (Get-Command Get-NetFirewallHyperVVMSetting -ErrorAction SilentlyContinue)) {
+            return [pscustomobject]@{
+                Status  = 'WARN'
+                Summary = "WSL networkingMode=mirrored is enabled, but Get-NetFirewallHyperVVMSetting is unavailable on this host; verify Hyper-V Firewall DefaultInboundAction=Block for $wslVmCreatorId"
+            }
+        }
+        try {
+            $vmSetting = Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore -Name $wslVmCreatorId -ErrorAction SilentlyContinue
+            if ($null -eq $vmSetting) {
+                $vmSetting = Get-NetFirewallHyperVVMSetting -Name $wslVmCreatorId -ErrorAction SilentlyContinue
+            }
+        } catch {
+            $vmSetting = $null
+        }
+    }
+    if ($null -eq $vmSetting) {
+        return [pscustomobject]@{
+            Status  = 'WARN'
+            Summary = "WSL networkingMode=mirrored is enabled, but Hyper-V Firewall VM setting $wslVmCreatorId could not be read; harden with: Set-NetFirewallHyperVVMSetting -Name '$wslVmCreatorId' -DefaultInboundAction Block"
+        }
+    }
+    $inboundAction = ''
+    if ($null -ne $vmSetting.PSObject.Properties['DefaultInboundAction']) {
+        $inboundAction = ([string]$vmSetting.DefaultInboundAction).Trim()
+    }
+    if ($inboundAction.Equals('Block', [StringComparison]::OrdinalIgnoreCase)) {
+        return [pscustomobject]@{
+            Status  = 'PASS'
+            Summary = "WSL networkingMode=mirrored Hyper-V Firewall ($wslVmCreatorId) enforces DefaultInboundAction=Block"
+        }
+    }
+    $reportedAction = if ([string]::IsNullOrWhiteSpace($inboundAction)) { 'unknown' } else { $inboundAction }
+    return [pscustomobject]@{
+        Status  = 'WARN'
+        Summary = "WSL networkingMode=mirrored Hyper-V Firewall ($wslVmCreatorId) has DefaultInboundAction='$reportedAction' (expected Block); harden with: Set-NetFirewallHyperVVMSetting -Name '$wslVmCreatorId' -DefaultInboundAction Block"
+    }
 }
 
 function Get-ActivePhysicalServerIpRecords {
@@ -1097,6 +1714,7 @@ function Invoke-WindowsHostApply([string[]]$ResolvedSshKeys) {
 
     $timeService = Get-Service -Name 'w32time' -ErrorAction SilentlyContinue
     if ($null -ne $timeService) {
+        [void](Ensure-W32TimeStepGuardrail $true)
         Set-Service -Name 'w32time' -StartupType Automatic
         if ($timeService.Status -ne 'Running') {
             Start-Service -Name 'w32time'
@@ -1152,58 +1770,94 @@ function Invoke-WindowsHostApply([string[]]$ResolvedSshKeys) {
     }
 
     [void](Ensure-BoundedWslConfig $true)
+    [void](Ensure-WslMaintenanceTask $true)
+    $exclPaths = @(Get-OscarHostExclusionPaths)
+    [void](Ensure-DefenderExclusions $true $exclPaths)
+    [void](Ensure-SearchIndexerExclusions $true $exclPaths)
 
-    $dockerService = Get-Service -Name 'com.docker.service' -ErrorAction SilentlyContinue
-    if ($null -ne $dockerService) {
-        Set-Service -Name 'com.docker.service' -StartupType Automatic
-        if ($dockerService.Status -ne 'Running') {
-            Start-Service -Name 'com.docker.service' -ErrorAction SilentlyContinue
-        }
-    }
-    [void](Ensure-DockerDesktopAutoStart $true)
-    $bootTaskState = Ensure-DockerDesktopBootStartTask $true
-    $taskState = Ensure-DockerDesktopAutoStartTask $true
-    if (($bootTaskState.Registered -or $taskState.Registered) -and
-        (Get-Command docker -ErrorAction SilentlyContinue) -and
-        (Get-Command Start-ScheduledTask -ErrorAction SilentlyContinue)) {
-        $engineUp = $false
-        $prevPref = $ErrorActionPreference
-        try {
-            $ErrorActionPreference = 'SilentlyContinue'
-            & docker info *> $null
-            $engineUp = ($LASTEXITCODE -eq 0)
-        } finally {
-            $ErrorActionPreference = $prevPref
-        }
-        if (-not $engineUp) {
-            $startedAnyTask = $false
-            if ($bootTaskState.Registered) {
-                try {
-                    Start-ScheduledTask -TaskName $DockerBootStartTaskName -ErrorAction Stop
-                    $startedAnyTask = $true
-                } catch {
-                    $startedAnyTask = $false
-                }
+    $rtInfo = Get-EffectiveWindowsRuntime
+    if ($rtInfo.Runtime -ceq 'wsl-native') {
+        # Headless OSCAR-Linux runtime: NEVER re-enable Docker Desktop services, tasks, or settings-store AutoStart.
+        $wslBootState = Ensure-WslBootStartTask $true $rtInfo.WslDistro
+        if ($wslBootState.Registered -and (Get-Command Start-ScheduledTask -ErrorAction SilentlyContinue)) {
+            $wslUp = $false
+            $prevWslPref = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'SilentlyContinue'
+                & wsl.exe -d $rtInfo.WslDistro -u root -- docker info *> $null
+                $wslUp = ($LASTEXITCODE -eq 0)
+            } finally {
+                $ErrorActionPreference = $prevWslPref
             }
-            if (-not $startedAnyTask -and $taskState.Registered) {
-                try {
-                    Start-ScheduledTask -TaskName $DockerAutoStartTaskName -ErrorAction Stop
-                    $startedAnyTask = $true
-                } catch {
-                    $startedAnyTask = $false
-                }
-            }
-            if ($startedAnyTask) {
+            if (-not $wslUp) {
+                try { Start-ScheduledTask -TaskName $WslBootStartTaskName -ErrorAction SilentlyContinue } catch {}
                 $deadline = [DateTime]::UtcNow.AddSeconds(90)
                 while ([DateTime]::UtcNow -lt $deadline) {
                     Start-Sleep -Seconds 3
                     $prevLoopPref = $ErrorActionPreference
                     try {
                         $ErrorActionPreference = 'SilentlyContinue'
-                        & docker info *> $null
+                        & wsl.exe -d $rtInfo.WslDistro -u root -- docker info *> $null
                         if ($LASTEXITCODE -eq 0) { break }
                     } finally {
                         $ErrorActionPreference = $prevLoopPref
+                    }
+                }
+            }
+        }
+    } else {
+        $dockerService = Get-Service -Name 'com.docker.service' -ErrorAction SilentlyContinue
+        if ($null -ne $dockerService) {
+            Set-Service -Name 'com.docker.service' -StartupType Automatic
+            if ($dockerService.Status -ne 'Running') {
+                Start-Service -Name 'com.docker.service' -ErrorAction SilentlyContinue
+            }
+        }
+        [void](Ensure-DockerDesktopAutoStart $true)
+        $bootTaskState = Ensure-DockerDesktopBootStartTask $true
+        $taskState = Ensure-DockerDesktopAutoStartTask $true
+        if (($bootTaskState.Registered -or $taskState.Registered) -and
+            (Get-Command docker -ErrorAction SilentlyContinue) -and
+            (Get-Command Start-ScheduledTask -ErrorAction SilentlyContinue)) {
+            $engineUp = $false
+            $prevPref = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'SilentlyContinue'
+                & docker info *> $null
+                $engineUp = ($LASTEXITCODE -eq 0)
+            } finally {
+                $ErrorActionPreference = $prevPref
+            }
+            if (-not $engineUp) {
+                $startedAnyTask = $false
+                if ($bootTaskState.Registered) {
+                    try {
+                        Start-ScheduledTask -TaskName $DockerBootStartTaskName -ErrorAction Stop
+                        $startedAnyTask = $true
+                    } catch {
+                        $startedAnyTask = $false
+                    }
+                }
+                if (-not $startedAnyTask -and $taskState.Registered) {
+                    try {
+                        Start-ScheduledTask -TaskName $DockerAutoStartTaskName -ErrorAction Stop
+                        $startedAnyTask = $true
+                    } catch {
+                        $startedAnyTask = $false
+                    }
+                }
+                if ($startedAnyTask) {
+                    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+                    while ([DateTime]::UtcNow -lt $deadline) {
+                        Start-Sleep -Seconds 3
+                        $prevLoopPref = $ErrorActionPreference
+                        try {
+                            $ErrorActionPreference = 'SilentlyContinue'
+                            & docker info *> $null
+                            if ($LASTEXITCODE -eq 0) { break }
+                        } finally {
+                            $ErrorActionPreference = $prevLoopPref
+                        }
                     }
                 }
             }
@@ -1366,8 +2020,13 @@ function Get-WindowsHostReadinessReport {
     }
 
     $timeService = Get-Service -Name 'w32time' -ErrorAction SilentlyContinue
+    $timeGuard = Ensure-W32TimeStepGuardrail $false
     if ($null -ne $timeService -and $timeService.Status -eq 'Running' -and $timeService.StartType -eq 'Automatic') {
-        & $addCheck 'time-sync' 'PASS' 'Windows Time (w32time) is Running and Automatic'
+        if ($timeGuard.Compliant) {
+            & $addCheck 'time-sync' 'PASS' "Windows Time (w32time) is Running and Automatic ($($timeGuard.Detail))"
+        } else {
+            & $addCheck 'time-sync' 'WARN' "Windows Time (w32time) is Running, but large clock-step guardrail is unbounded ($($timeGuard.Detail); run -Mode apply)"
+        }
     } elseif ($null -ne $timeService) {
         & $addCheck 'time-sync' 'WARN' "w32time Status=$($timeService.Status), StartType=$($timeService.StartType) (expected Running/Automatic)"
     } else {
@@ -1423,6 +2082,7 @@ function Get-WindowsHostReadinessReport {
         & $addCheck 'lan-https-firewall' 'WARN' 'Scoped OSCAR-HTTPS-Gateway-In firewall rule not yet configured (use -Mode apply -ConfigureLanHttpsFirewall if remote LAN browsers need HTTPS 443)'
     }
 
+    $rtInfo = Get-EffectiveWindowsRuntime
     $previousPreference = $ErrorActionPreference
     $wslOk = $false
     $dockerEngineOk = $false
@@ -1432,7 +2092,12 @@ function Get-WindowsHostReadinessReport {
             & wsl.exe --status *> $null
             $wslOk = ($LASTEXITCODE -eq 0)
         }
-        if (Get-Command docker -ErrorAction SilentlyContinue) {
+        if ($rtInfo.Runtime -ceq 'wsl-native') {
+            if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
+                & wsl.exe -d $rtInfo.WslDistro -u root -- docker info *> $null
+                $dockerEngineOk = ($LASTEXITCODE -eq 0)
+            }
+        } elseif (Get-Command docker -ErrorAction SilentlyContinue) {
             & docker info *> $null
             $dockerEngineOk = ($LASTEXITCODE -eq 0)
         }
@@ -1440,7 +2105,7 @@ function Get-WindowsHostReadinessReport {
         $ErrorActionPreference = $previousPreference
     }
     if ($wslOk) {
-        & $addCheck 'wsl2' 'PASS' 'WSL 2 is installed and ready'
+        & $addCheck 'wsl2' 'PASS' "WSL 2 is installed and ready (active runtime=$($rtInfo.Runtime))"
     } else {
         & $addCheck 'wsl2' 'WARN' 'WSL 2 is not yet initialized (oscar.bat init can install bundled prerequisites)'
     }
@@ -1458,28 +2123,65 @@ function Get-WindowsHostReadinessReport {
     } elseif ($wslCfg.SparseVhdEnabled) {
         & $addCheck 'wsl2-sparse-vhd' 'PASS' ".wslconfig enables [experimental] sparseVhd=true for automatic ext4.vhdx disk reclamation"
     } else {
-        & $addCheck 'wsl2-sparse-vhd' 'WARN' ".wslconfig does not set [experimental] sparseVhd=true; Docker ext4.vhdx will not automatically reclaim freed blocks to NTFS (run -Mode apply -ForceWslConfig)"
+        & $addCheck 'wsl2-sparse-vhd' 'WARN' ".wslconfig does not set [experimental] sparseVhd=true; Docker ext4.vhdx will not automatically reclaim freed blocks to NTFS (run -Mode apply)"
     }
 
-    $dockerAutoStart = Ensure-DockerDesktopAutoStart $false
-    $dockerBootTask = Ensure-DockerDesktopBootStartTask $false
-    $dockerTask = Ensure-DockerDesktopAutoStartTask $false
-    $taskParts = @($dockerBootTask.Detail, $dockerTask.Detail)
-    $autoSummary = if ($dockerAutoStart.Present) {
-        "$($dockerAutoStart.Detail); $($taskParts -join '; ')"
+    $vhdxSparse = Test-WslVhdxSparseFlag
+    & $addCheck 'wsl2-vhdx-sparse-flag' $vhdxSparse.Status $vhdxSparse.Summary
+
+    $hyperVFw = Test-WslMirroredHyperVFirewall -NetworkingMode $wslCfg.NetworkingMode
+    & $addCheck 'wsl2-hyperv-firewall' $hyperVFw.Status $hyperVFw.Summary
+
+    $vmOwnership = Test-WslVmOwnershipSingleSid
+    & $addCheck 'wsl2-vm-ownership' $vmOwnership.Status $vmOwnership.Summary
+
+    $wslMaint = Ensure-WslMaintenanceTask $false
+    if (-not $wslMaint.AclCompliant -or $wslMaint.RunAsSystem) {
+        & $addCheck 'wsl-maintenance-task' 'FAIL' "WSL maintenance task invalid ($($wslMaint.Detail))"
+    } elseif ($wslMaint.Registered) {
+        & $addCheck 'wsl-maintenance-task' 'PASS' "Host-only WSL cache/fstrim maintenance active ($($wslMaint.Detail))"
     } else {
-        ($taskParts -join '; ')
+        & $addCheck 'wsl-maintenance-task' 'WARN' "Host-only WSL maintenance task not registered ($($wslMaint.Detail); run -Mode apply)"
     }
-    if ($dockerBootTask.Installed -and -not $dockerBootTask.AclCompliant) {
-        & $addCheck 'docker-runtime' 'FAIL' "Pre-login Docker startup script ACL invalid ($autoSummary)"
-    } elseif ($dockerEngineOk -and
-        (-not $dockerTask.Installed -or ($dockerBootTask.Registered -and $dockerTask.Registered)) -and
-        (-not $dockerAutoStart.Present -or $dockerAutoStart.ResourceSaverOff)) {
-        & $addCheck 'docker-runtime' 'PASS' "Docker Engine reachable ($autoSummary)"
-    } elseif ($dockerEngineOk) {
-        & $addCheck 'docker-runtime' 'WARN' "Docker Engine reachable, but pre-login S4U boot task, ARSO logon task, or UseResourceSaver=False not yet applied ($autoSummary)"
+
+    $exclPaths = @(Get-OscarHostExclusionPaths)
+    $defCheck = Ensure-DefenderExclusions $false $exclPaths
+    & $addCheck 'defender-exclusions' $defCheck.Status $defCheck.Summary
+    $searchCheck = Ensure-SearchIndexerExclusions $false $exclPaths
+    & $addCheck 'search-indexer-exclusions' $searchCheck.Status $searchCheck.Summary
+
+    if ($rtInfo.Runtime -ceq 'wsl-native') {
+        $wslBootTask = Ensure-WslBootStartTask $false $rtInfo.WslDistro
+        if (-not $wslBootTask.AclCompliant) {
+            & $addCheck 'docker-runtime' 'FAIL' "Headless WSL boot script ACL invalid ($($wslBootTask.Detail))"
+        } elseif ($dockerEngineOk -and $wslBootTask.Registered) {
+            & $addCheck 'docker-runtime' 'PASS' "Headless WSL Docker Engine reachable inside $($rtInfo.WslDistro) ($($wslBootTask.Detail))"
+        } elseif ($dockerEngineOk) {
+            & $addCheck 'docker-runtime' 'WARN' "Headless WSL Docker Engine reachable inside $($rtInfo.WslDistro), but boot task not yet registered ($($wslBootTask.Detail))"
+        } else {
+            & $addCheck 'docker-runtime' 'WARN' "Headless WSL Docker Engine not currently reachable inside $($rtInfo.WslDistro) ($($wslBootTask.Detail))"
+        }
     } else {
-        & $addCheck 'docker-runtime' 'WARN' "Docker Engine not currently reachable ($autoSummary)"
+        $dockerAutoStart = Ensure-DockerDesktopAutoStart $false
+        $dockerBootTask = Ensure-DockerDesktopBootStartTask $false
+        $dockerTask = Ensure-DockerDesktopAutoStartTask $false
+        $taskParts = @($dockerBootTask.Detail, $dockerTask.Detail)
+        $autoSummary = if ($dockerAutoStart.Present) {
+            "$($dockerAutoStart.Detail); $($taskParts -join '; ')"
+        } else {
+            ($taskParts -join '; ')
+        }
+        if ($dockerBootTask.Installed -and -not $dockerBootTask.AclCompliant) {
+            & $addCheck 'docker-runtime' 'FAIL' "Pre-login Docker startup script ACL invalid ($autoSummary)"
+        } elseif ($dockerEngineOk -and
+            (-not $dockerTask.Installed -or ($dockerBootTask.Registered -and $dockerTask.Registered)) -and
+            (-not $dockerAutoStart.Present -or $dockerAutoStart.ResourceSaverOff)) {
+            & $addCheck 'docker-runtime' 'PASS' "Docker Engine reachable ($autoSummary)"
+        } elseif ($dockerEngineOk) {
+            & $addCheck 'docker-runtime' 'WARN' "Docker Engine reachable, but pre-login S4U boot task, ARSO logon task, or UseResourceSaver=False not yet applied ($autoSummary)"
+        } else {
+            & $addCheck 'docker-runtime' 'WARN' "Docker Engine not currently reachable ($autoSummary)"
+        }
     }
 
     $tlsCertPath = if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_GATEWAY_TLS_CERT_FILE)) {
@@ -1511,10 +2213,21 @@ function Get-WindowsHostReadinessReport {
 
     if ($dockerEngineOk -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'compose.yaml')) -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot '.env'))) {
         try {
-            $pgCid = ([string](& docker compose --project-name oscar --project-directory $PSScriptRoot --env-file (Join-Path $PSScriptRoot '.env') --file (Join-Path $PSScriptRoot 'compose.yaml') ps --status running --quiet postgres 2>$null)).Trim()
+            $pgCid = if ($rtInfo.Runtime -ceq 'wsl-native' -and (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue)) {
+                $psCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $PSScriptRoot, '--env-file', (Join-Path $PSScriptRoot '.env'), '--file', (Join-Path $PSScriptRoot 'compose.yaml'), 'ps', '--status', 'running', '--quiet', 'postgres')
+                $psCmdSplatArgs = @($psCmd.Arguments)
+                ([string](& $psCmd.FilePath @psCmdSplatArgs 2>$null)).Trim()
+            } else {
+                ([string](& docker compose --project-name oscar --project-directory $PSScriptRoot --env-file (Join-Path $PSScriptRoot '.env') --file (Join-Path $PSScriptRoot 'compose.yaml') ps --status running --quiet postgres 2>$null)).Trim()
+            }
             if (-not [string]::IsNullOrWhiteSpace($pgCid)) {
                 $xidSql = "SELECT age(datfrozenxid)::text, pg_size_pretty(pg_database_size('gis')) FROM pg_database WHERE datname = 'gis';"
-                $xidLine = ([string]($xidSql | & docker exec -i $pgCid sh -c 'IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true; export PGPASSWORD; exec psql -U oscar_bootstrap -d gis -tA' 2>$null)).Trim()
+                $xidLine = if ($rtInfo.Runtime -ceq 'wsl-native') {
+                    $xidWslScript = "IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true`nexport PGPASSWORD`npsql -U oscar_bootstrap -d gis -tA <<'EOSQL'`n$xidSql`nEOSQL`n"
+                    ([string]($xidWslScript | & wsl.exe -d $rtInfo.WslDistro -u root -- docker exec -i $pgCid sh -s 2>$null)).Trim()
+                } else {
+                    ([string]($xidSql | & docker exec -i $pgCid sh -c 'IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true; export PGPASSWORD; exec psql -U oscar_bootstrap -d gis -tA' 2>$null)).Trim()
+                }
                 if ($xidLine -match '^([0-9]+)\|(.+)$') {
                     $xidAge = [long]$Matches[1]
                     $dbSizePretty = $Matches[2].Trim()

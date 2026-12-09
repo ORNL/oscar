@@ -158,6 +158,7 @@ echo   create-autoinstall-usb
 echo   create-autoinstall-usb -ListDrives
 echo   init
 echo   init -Hostname oscar.local -Port 443
+echo   init -Hostname oscar.local -Runtime wsl-native
 echo   init -Hostname oscar.local -TlsSan oscar-site.example.org
 echo   refresh-tls
 echo   reset-admin-password
@@ -198,6 +199,8 @@ echo   ups status
 echo   ups shutdown -DryRun
 echo   host-health snapshot
 echo   host-health status
+echo   archive shard-legacy-buckets -DryRun
+echo   (Headless WSL 2 runtime cutover: .\oscar-migrate-wsl.ps1 -Mode plan^|migrate^|status)
 echo   host-health install
 echo   host-admin status
 echo   host-admin install-agent

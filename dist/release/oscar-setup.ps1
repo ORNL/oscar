@@ -52,6 +52,9 @@ param(
     [int]$WslProcessors = 0,
     [ValidateSet('', 'nat', 'mirrored')]
     [string]$WslNetworkingMode = '',
+    [ValidateSet('', 'docker-desktop', 'wsl-native')]
+    [string]$Runtime = '',
+    [switch]$DryRun,
     [switch]$ForceWslConfig,
     [switch]$SkipWslConfig,
     [switch]$Json,
@@ -70,6 +73,11 @@ $TlsModeExplicit = $PSBoundParameters.ContainsKey('TlsMode')
 $ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $MaxDockerInspectJsonBytes = 1048576
+
+$RuntimeHelperPath = Join-Path $ScriptRoot 'oscar-windows-runtime.ps1'
+if (Test-Path -LiteralPath $RuntimeHelperPath -PathType Leaf) {
+    . $RuntimeHelperPath
+}
 
 function Write-Heading([string]$Text) {
     Write-Host "`n== $Text ==" -ForegroundColor Cyan
@@ -156,8 +164,29 @@ function Assert-OfflineBundleIntegrity([switch]$Force) {
     Write-DurableBundleReceipt $manifestHash
 }
 
+function Resolve-SetupDockerCommand([string[]]$DockerArgs) {
+    if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) {
+        return (Resolve-OscarDockerCommand -DockerArgs $DockerArgs)
+    }
+    return [pscustomobject]@{
+        FilePath    = 'docker'
+        Arguments   = @($DockerArgs)
+        IsWslNative = $false
+        Runtime     = $null
+    }
+}
+
 function Invoke-External([string]$Program, [string[]]$Arguments) {
-    & $Program @Arguments
+    $execProgram = $Program
+    $execArgs = $Arguments
+    if ($Program -ceq 'docker') {
+        $cmd = Resolve-SetupDockerCommand $Arguments
+        if ($cmd.IsWslNative) {
+            $execProgram = $cmd.FilePath
+            $execArgs = [string[]]$cmd.Arguments
+        }
+    }
+    & $execProgram @execArgs
     if ($LASTEXITCODE -ne 0) {
         throw "$Program exited with code $LASTEXITCODE."
     }
@@ -175,12 +204,21 @@ function ConvertTo-ShellStdin([string]$InputText) {
 }
 
 function Get-ExternalInputOutput([string]$InputText, [string]$Program, [string[]]$Arguments) {
+    $execProgram = $Program
+    $execArgs = $Arguments
+    if ($Program -ceq 'docker') {
+        $cmd = Resolve-SetupDockerCommand $Arguments
+        if ($cmd.IsWslNative) {
+            $execProgram = $cmd.FilePath
+            $execArgs = [string[]]$cmd.Arguments
+        }
+    }
     $previousErrorPreference = $ErrorActionPreference
     $previousOutputEncoding = $OutputEncoding
     try {
         $ErrorActionPreference = 'Continue'
         $OutputEncoding = $Utf8NoBom
-        $output = @($InputText | & $Program @Arguments)
+        $output = @($InputText | & $execProgram @execArgs)
         if ($LASTEXITCODE -ne 0) { throw "$Program exited with code $LASTEXITCODE." }
         return $output
     } finally {
@@ -210,11 +248,18 @@ function Invoke-ExternalProbe([scriptblock]$Action) {
     }
 }
 
+function Test-DockerProbe([string[]]$Arguments) {
+    $cmd = Resolve-SetupDockerCommand $Arguments
+    return (Invoke-ExternalProbe { $cmdSplatArgs = @($cmd.Arguments); & $cmd.FilePath @cmdSplatArgs })
+}
+
 function Get-DockerOutput([string[]]$Arguments) {
+    $cmd = Resolve-SetupDockerCommand $Arguments
     $previousErrorPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
-        $output = @(& docker @Arguments 2>$null)
+        $cmdSplatArgs = @($cmd.Arguments)
+        $output = @(& $cmd.FilePath @cmdSplatArgs 2>$null)
         if ($LASTEXITCODE -ne 0) { throw "docker exited with code $LASTEXITCODE." }
         return (($output -join "`n").Trim())
     } finally {
@@ -223,6 +268,12 @@ function Get-DockerOutput([string[]]$Arguments) {
 }
 
 function Test-DockerReady {
+    $cmdInfo = Resolve-SetupDockerCommand @('info')
+    if ($cmdInfo.IsWslNative) {
+        if (-not (Get-Command $cmdInfo.FilePath -ErrorAction SilentlyContinue)) { return $false }
+        if (-not (Test-DockerProbe @('compose', 'version'))) { return $false }
+        return (Test-DockerProbe @('info'))
+    }
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { return $false }
     if (-not (Invoke-ExternalProbe { docker compose version })) { return $false }
     return (Invoke-ExternalProbe { docker info })
@@ -321,6 +372,11 @@ function Install-BundledPrerequisites {
 
 function Assert-Docker {
     if (Test-DockerReady) { return }
+    $cmdInfo = Resolve-SetupDockerCommand @('info')
+    if ($cmdInfo.IsWslNative) {
+        $distroName = if ($null -ne $cmdInfo.Runtime) { $cmdInfo.Runtime.WslDistro } else { 'OSCAR-Linux' }
+        throw "Headless WSL 2 Docker Engine inside '$distroName' is unavailable. Start it with 'wsl.exe -d $distroName -u root -- systemctl start docker' or check '.\oscar-migrate-wsl.ps1 -Mode status'."
+    }
     if ($Prerequisites -eq 'existing') {
         throw "The existing Docker installation is unavailable or not ready. Start Docker and ensure 'docker compose' works, or rerun init with -Prerequisites auto."
     }
@@ -792,7 +848,7 @@ function Assert-DeploymentVolumeOwnership {
         throw 'OSCAR_DEPLOYMENT_ID is missing or invalid in .env.'
     }
     foreach ($volume in @('oscar_oscar_state', 'oscar_postgres_data')) {
-        if (-not (Invoke-ExternalProbe { docker volume inspect $volume })) { throw "Required Docker volume is missing: $volume." }
+        if (-not (Test-DockerProbe @('volume', 'inspect', $volume))) { throw "Required Docker volume is missing: $volume." }
     }
     $stateLabel = Get-VolumeDeploymentLabel 'oscar_oscar_state'
     $postgresLabel = Get-VolumeDeploymentLabel 'oscar_postgres_data'
@@ -804,7 +860,7 @@ function Invoke-FreshInitPreflight {
     $deploymentId = Initialize-DeploymentIdentity
     $stateExists = $false
     foreach ($volume in @('oscar_oscar_state', 'oscar_postgres_data')) {
-        if (Invoke-ExternalProbe { docker volume inspect $volume }) { $stateExists = $true }
+        if (Test-DockerProbe @('volume', 'inspect', $volume)) { $stateExists = $true }
     }
     $containers = Get-DockerOutput @('ps', '-aq', '--filter', 'label=com.docker.compose.project=oscar')
     if ($containers) { $stateExists = $true }
@@ -821,11 +877,11 @@ function Invoke-FreshInitPreflight {
 
     if ((Get-InitReceiptValue 'state') -ceq 'COMPLETE') {
         foreach ($volume in @('oscar_oscar_state', 'oscar_postgres_data')) {
-            if (-not (Invoke-ExternalProbe { docker volume inspect $volume })) { throw "Initialized OSCAR volume is missing: $volume. Refusing to replace it silently." }
+            if (-not (Test-DockerProbe @('volume', 'inspect', $volume))) { throw "Initialized OSCAR volume is missing: $volume. Refusing to replace it silently." }
         }
     }
     foreach ($volume in @('oscar_oscar_state', 'oscar_postgres_data')) {
-        if (Invoke-ExternalProbe { docker volume inspect $volume }) {
+        if (Test-DockerProbe @('volume', 'inspect', $volume)) {
             $label = Get-VolumeDeploymentLabel $volume
             if ($label -cne $deploymentId) { throw "Docker volume $volume belongs to another or unlabelled deployment. Use upgrade, or explicitly reset this disposable test deployment." }
         }
@@ -847,7 +903,7 @@ function Initialize-FreshDeploymentVolumes {
         }
     }
     foreach ($volume in @('oscar_oscar_state', 'oscar_postgres_data')) {
-        if (-not (Invoke-ExternalProbe { docker volume inspect $volume })) {
+        if (-not (Test-DockerProbe @('volume', 'inspect', $volume))) {
             if ($receiptState -cne 'INITIALIZING') { throw "Initialized OSCAR volume is missing: $volume. Refusing to replace it silently." }
             Invoke-External 'docker' @('volume', 'create', '--label', "com.botts.oscar.deployment-id=$deploymentId", $volume)
         }
@@ -910,7 +966,18 @@ function Clear-BootstrapAdminSecret([string]$Path) {
 }
 
 function Assert-DeploymentPathsSafe {
-    $paths = @($ScriptRoot, (Join-Path $ScriptRoot 'secrets'), (Join-Path $ScriptRoot 'tls'), (Join-Path $ScriptRoot 'ups'), (Join-Path $ScriptRoot 'host-health'))
+    $paths = @(
+        $ScriptRoot,
+        (Join-Path $ScriptRoot 'secrets'),
+        (Join-Path $ScriptRoot 'tls'),
+        (Join-Path $ScriptRoot 'ups'),
+        (Join-Path $ScriptRoot 'host-health'),
+        (Join-Path $ScriptRoot 'host-ipc'),
+        (Join-Path $ScriptRoot 'host-ipc\usb-backup-control'),
+        (Join-Path $ScriptRoot 'host-ipc\sandbox-control'),
+        (Join-Path $ScriptRoot 'host-ipc\host-admin-control'),
+        (Join-Path $ScriptRoot 'host-ipc\update-control')
+    )
     foreach ($path in $paths) {
         $full = [IO.Path]::GetFullPath($path)
         $volume = [IO.Path]::GetPathRoot($full)
@@ -939,6 +1006,20 @@ function Assert-DeploymentPathsSafe {
         $item = Get-Item -LiteralPath $leaf -Force -ErrorAction SilentlyContinue
         if ($item -and ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
             throw "Deployment credential file is unsafe: $leaf"
+        }
+    }
+}
+
+function Initialize-HostIpcDirectories {
+    if (Get-Command Initialize-OscarHostIpcDirectories -ErrorAction SilentlyContinue) {
+        [void](Initialize-OscarHostIpcDirectories -DeploymentRoot $ScriptRoot)
+        return
+    }
+    $ipcBase = Join-Path $ScriptRoot 'host-ipc'
+    foreach ($sub in @('usb-backup-control', 'sandbox-control', 'host-admin-control', 'update-control', 'update-control\staged')) {
+        $full = Join-Path $ipcBase $sub
+        if (-not (Test-Path -LiteralPath $full -PathType Container)) {
+            New-Item -ItemType Directory -Path $full -Force | Out-Null
         }
     }
 }
@@ -973,6 +1054,16 @@ function Set-DeploymentDirectoryAccess([string]$DockerUsersPermission) {
             Invoke-External 'icacls.exe' $roGrants
         }
     }
+    $ipcDir = Join-Path $ScriptRoot 'host-ipc'
+    if (Test-Path -LiteralPath $ipcDir -PathType Container) {
+        $ipcGrants = @($ipcDir, '/inheritance:r', '/grant:r', "${identity}:(OI)(CI)F", 'SYSTEM:(OI)(CI)F', 'Administrators:(OI)(CI)F')
+        if ($hasDockerUsers) {
+            # Container bind-mounts ./host-ipc/* read-write for zero-idle-poll host IPC.
+            $ipcGrants += 'docker-users:(OI)(CI)M'
+        }
+        $ipcGrants += '/Q'
+        Invoke-External 'icacls.exe' $ipcGrants
+    }
 }
 
 function Enable-SetupDockerFileAccess {
@@ -1005,7 +1096,7 @@ function Get-OscarImage {
 }
 
 function Test-ContainerImage([string]$Image) {
-    return (Invoke-ExternalProbe { docker image inspect $Image })
+    return (Test-DockerProbe @('image', 'inspect', $Image))
 }
 
 function Get-RequiredImages {
@@ -1215,6 +1306,7 @@ function Invoke-StorageCommand([string]$StorageCommand, [string]$StorageSubcomma
         @('ReleasedBy', $ReleasedBy))) {
         if ($pair[1]) { $parameters[$pair[0]] = $pair[1] }
     }
+    if ($DryRun) { $parameters['DryRun'] = $true }
 
     # Windows PowerShell 5.1 rewrites embedded quotes while marshalling native
     # argv. Keep every operator value out of the child process command line:
@@ -1237,7 +1329,7 @@ $rootNames = @($payload.PSObject.Properties.Name | Sort-Object)
 if (($rootNames -join '|') -cne 'Parameters|ScriptPath' -or [string]::IsNullOrWhiteSpace([string]$payload.ScriptPath) -or $null -eq $payload.Parameters) {
     throw 'Storage relay payload has an invalid root schema.'
 }
-$allowed = @('Action','BackupId','Before','Command','Confirm','CreatedBy','Destination','Generation','HoldAction','HoldId','IdScope','Observation','Plan','Reason','ReleasedBy','RequestedBy','StoreKey','Token')
+$allowed = @('Action','BackupId','Before','Command','Confirm','CreatedBy','Destination','DryRun','Generation','HoldAction','HoldId','IdScope','Observation','Plan','Reason','ReleasedBy','RequestedBy','StoreKey','Token')
 $parameters = @{}
 foreach ($property in @($payload.Parameters.PSObject.Properties)) {
     if ([string]$property.Name -cnotin $allowed) { throw "Storage relay payload has an unsupported parameter: $($property.Name)" }
@@ -1479,12 +1571,16 @@ function Stop-RemainingProjectContainers {
     $ErrorActionPreference = 'Continue'
     try {
         $global:LASTEXITCODE = 0
-        $rawIds = @(& docker ps --quiet --filter 'label=com.docker.compose.project=oscar' --filter 'status=running' 2>$null)
+        $psCmd = Resolve-SetupDockerCommand @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'status=running')
+        $psCmdSplatArgs = @($psCmd.Arguments)
+        $rawIds = @(& $psCmd.FilePath @psCmdSplatArgs 2>$null)
         $psExit = $LASTEXITCODE
         if ($psExit -eq 0) {
             $remaining = @($rawIds | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' })
             if ($remaining.Count -gt 0) {
-                & docker stop @remaining *> $null
+                $stopCmd = Resolve-SetupDockerCommand (@('stop') + $remaining)
+                $stopCmdSplatArgs = @($stopCmd.Arguments)
+                & $stopCmd.FilePath @stopCmdSplatArgs *> $null
             }
         }
         $global:LASTEXITCODE = 0
@@ -1510,7 +1606,9 @@ function Get-ComposeOutput([string[]]$Arguments) {
         $pinned = @(
             'compose', '--project-name', 'oscar', '--env-file', (Join-Path $ScriptRoot '.env'),
             '--file', (Join-Path $ScriptRoot 'compose.yaml')) + $Arguments
-        $output = @(& docker @pinned)
+        $cmd = Resolve-SetupDockerCommand $pinned
+        $cmdSplatArgs = @($cmd.Arguments)
+        $output = @(& $cmd.FilePath @cmdSplatArgs)
         if ($LASTEXITCODE -ne 0) { throw "docker compose exited with code $LASTEXITCODE." }
         return $output
     } finally {
@@ -1532,7 +1630,13 @@ function Get-ComposeInputOutput([string]$InputText, [string[]]$Arguments) {
         $pinned = @(
             'compose', '--project-name', 'oscar', '--env-file', (Join-Path $ScriptRoot '.env'),
             '--file', (Join-Path $ScriptRoot 'compose.yaml')) + $Arguments
-        $output = @($InputText | & docker @pinned)
+        $cmd = Resolve-SetupDockerCommand $pinned
+        $output = if ($cmd.IsWslNative) {
+            $cmdSplatArgs = @($cmd.Arguments)
+            @($InputText | & $cmd.FilePath @cmdSplatArgs)
+        } else {
+            @($InputText | & docker @pinned)
+        }
         if ($LASTEXITCODE -ne 0) { throw "docker compose exited with code $LASTEXITCODE." }
         return $output
     } finally {
@@ -2525,14 +2629,15 @@ function Show-Help {
 OSCAR deployment administration
 
   .\oscar.bat init [-Hostname oscar.local] [-Port 443] [-Timezone America/Chicago]
+      [-Runtime docker-desktop|wsl-native]
       [-TlsMode self-signed|import] [-CertificatePath FILE -PrivateKeyPath FILE]
       [-TlsSan DNS_OR_IP[,DNS_OR_IP...]] [-NoAutoNetworkSans]
       [-AddHostsEntry] [-SkipHostsEntry] [-SkipStart]
       [-BackupMode disabled|single] [-BackupDir ABSOLUTE_PATH]
       [-Prerequisites auto|existing|bundled]
   .\oscar.bat check|verify|start|stop|restart|status
-  .\oscar.bat host-check [-AllowDhcpAddress] [-Strict] [-Json]
-  .\oscar.bat prepare-host [-ConfigureLanHttpsFirewall] [-AllowDhcpAddress]
+  .\oscar.bat host-check [-Runtime docker-desktop|wsl-native] [-AllowDhcpAddress] [-Strict] [-Json]
+  .\oscar.bat prepare-host [-Runtime docker-desktop|wsl-native] [-ConfigureLanHttpsFirewall] [-AllowDhcpAddress]
       [-WslMemoryGb INT] [-WslProcessors INT] [-ForceWslConfig] [-SkipWslConfig]
       [-Strict] [-Json]
   .\oscar.bat upgrade [-BackupMode disabled|single] [-BackupDir ABSOLUTE_PATH]
@@ -2556,7 +2661,7 @@ OSCAR deployment administration
   .\oscar.bat ups status|poll|shutdown|install-agent|remove-agent|simulate
   .\oscar.bat host-health snapshot|status|install|uninstall|remove
   .\oscar.bat host-admin install-agent|uninstall-agent|process-once|status|help
-  .\oscar.bat archive status|verify
+  .\oscar.bat archive status|verify|shard-legacy-buckets [-DryRun]
   .\oscar.bat archive hold list
   .\oscar.bat archive hold create -StoreKey KEY -IdScope INT (-Generation UUID | -Observation ID) -Reason TEXT
   .\oscar.bat archive hold release -HoldId UUID
@@ -2589,6 +2694,7 @@ try {
             $hostPrepScript = Join-Path $ScriptRoot 'configure-windows-host.ps1'
             if (-not (Test-Path -LiteralPath $hostPrepScript -PathType Leaf)) { throw 'The Windows host readiness script is missing.' }
             $hostPrepArgs = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $hostPrepScript, '-Mode', 'check')
+            if (-not [string]::IsNullOrWhiteSpace($Runtime)) { $hostPrepArgs += @('-Runtime', $Runtime) }
             if ($AllowDhcpAddress) { $hostPrepArgs += '-AllowDhcpAddress' }
             if ($Json) { $hostPrepArgs += '-Json' }
             if ($Strict) { $hostPrepArgs += '-Strict' }
@@ -2600,6 +2706,7 @@ try {
             $hostPrepScript = Join-Path $ScriptRoot 'configure-windows-host.ps1'
             if (-not (Test-Path -LiteralPath $hostPrepScript -PathType Leaf)) { throw 'The Windows host readiness script is missing.' }
             $hostPrepArgs = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $hostPrepScript, '-Mode', 'apply')
+            if (-not [string]::IsNullOrWhiteSpace($Runtime)) { $hostPrepArgs += @('-Runtime', $Runtime) }
             if ($ConfigureLanHttpsFirewall) { $hostPrepArgs += '-ConfigureLanHttpsFirewall' }
             if ($AllowDhcpAddress) { $hostPrepArgs += '-AllowDhcpAddress' }
             if ($WslMemoryGb -gt 0) { $hostPrepArgs += @('-WslMemoryGb', [string]$WslMemoryGb) }
@@ -2621,6 +2728,15 @@ try {
             Assert-Administrator
             Assert-DeploymentPathsSafe
             Assert-OfflineBundleIntegrity
+            if ($Runtime -ceq 'wsl-native') {
+                $migrateScript = Join-Path $ScriptRoot 'oscar-migrate-wsl.ps1'
+                if (-not (Test-Path -LiteralPath $migrateScript -PathType Leaf)) {
+                    throw 'oscar-migrate-wsl.ps1 is missing; cannot provision headless OSCAR-Linux runtime.'
+                }
+                Invoke-External 'powershell.exe' @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $migrateScript, '-Mode', 'provision')
+            } elseif ($Runtime -ceq 'docker-desktop' -and (Get-Command Write-OscarWindowsRuntime -ErrorAction SilentlyContinue)) {
+                [void](Write-OscarWindowsRuntime -Runtime 'docker-desktop')
+            }
             Assert-Docker
             if (-not $Hostname) {
                 if ($NonInteractive) { throw 'Hostname is required in non-interactive mode.' }
@@ -2650,6 +2766,7 @@ try {
             }
             if ($Port -eq 80) { throw 'Port 80 is reserved for the HTTP-to-HTTPS redirect.' }
             New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'secrets'), (Join-Path $ScriptRoot 'tls'), (Join-Path $ScriptRoot 'ups'), (Join-Path $ScriptRoot 'host-health') | Out-Null
+            Initialize-HostIpcDirectories
             Set-EnvValue 'OSCAR_VERSION' (Get-ReleaseVersion)
             Set-EnvValue 'OSCAR_HTTPS_PORT' $Port
             Set-EnvValue 'OSCAR_HOSTNAME' $Hostname
@@ -2671,8 +2788,9 @@ try {
             }
             Enable-SetupDockerFileAccess
             Prepare-DeploymentImages
-            & docker run --rm --entrypoint test (Get-OscarImage) -f "/usr/share/zoneinfo/$Timezone"
-            if ($LASTEXITCODE -ne 0) { throw "Unknown IANA timezone: $Timezone" }
+            if (-not (Test-DockerProbe @('run', '--rm', '--entrypoint', 'test', (Get-OscarImage), '-f', "/usr/share/zoneinfo/$Timezone"))) {
+                throw "Unknown IANA timezone: $Timezone"
+            }
             Set-EnvValue 'OSCAR_TIMEZONE' $Timezone
             Invoke-StorageCommand 'prepare-directories' $null
             Initialize-Tls $Hostname $resolvedTlsSans
@@ -2706,6 +2824,7 @@ try {
             Assert-Administrator; Assert-Docker; Assert-Configured
             Assert-DeploymentPathsSafe
             New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'ups'), (Join-Path $ScriptRoot 'host-health') | Out-Null
+            Initialize-HostIpcDirectories
             Protect-DeploymentFiles
             Assert-DeploymentVolumeOwnership
             Assert-DeploymentImagesAvailable
@@ -2733,6 +2852,7 @@ try {
             Assert-Administrator; Assert-Docker; Assert-Configured; Assert-DeploymentImagesAvailable
             Assert-DeploymentPathsSafe
             New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'ups'), (Join-Path $ScriptRoot 'host-health') | Out-Null
+            Initialize-HostIpcDirectories
             Protect-DeploymentFiles
             Assert-DeploymentVolumeOwnership
             Stop-DeploymentOrdered
@@ -2920,6 +3040,7 @@ try {
                 Write-SecretFile $backupKeyPath "$(New-RandomPassword)$(New-RandomPassword)"
             }
             New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'ups'), (Join-Path $ScriptRoot 'host-health') | Out-Null
+            Initialize-HostIpcDirectories
             Protect-DeploymentFiles
             Write-Host "Preparing OSCAR $releaseVersion"
             Prepare-DeploymentImages

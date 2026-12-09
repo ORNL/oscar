@@ -25,6 +25,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $ScriptRoot = (Resolve-Path -LiteralPath $PSScriptRoot).ProviderPath
 $SelfScript = Join-Path $ScriptRoot 'oscar-sandbox.ps1'
+$RuntimeHelperPath = Join-Path $ScriptRoot 'oscar-windows-runtime.ps1'
+if (Test-Path -LiteralPath $RuntimeHelperPath -PathType Leaf) {
+    $rtHelperItem = Get-Item -LiteralPath $RuntimeHelperPath -Force
+    if (($rtHelperItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing reparse-point runtime helper: $RuntimeHelperPath"
+    }
+    . $RuntimeHelperPath
+}
 $SandboxProject = 'oscar-sandbox'
 $AgentTaskName = 'OSCAR-SandboxAgent'
 $DisabledMarker = Join-Path $env:ProgramData 'OSCAR\sandbox-bridge.disabled'
@@ -55,6 +63,58 @@ function ConvertTo-ShellStdin([string]$InputText) {
     return "$normalized`n# oscar-powershell-stdin-terminator"
 }
 
+function Resolve-SandboxDockerInvocation([string[]]$DockerArgs) {
+    if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) {
+        return (Resolve-OscarDockerCommand -DockerArgs $DockerArgs)
+    }
+    return [pscustomobject]@{ FilePath = 'docker'; Arguments = @($DockerArgs); IsWslNative = $false }
+}
+
+function Resolve-SandboxHostIpcDir {
+    if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_SANDBOX_CONTROL_DIR)) {
+        $full = [System.IO.Path]::GetFullPath($env:OSCAR_SANDBOX_CONTROL_DIR)
+        $item = Get-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
+        if ($item -and $item.PSIsContainer -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+            return $full
+        }
+        return $null
+    }
+    if (Get-Command Test-OscarHostIpcDirectory -ErrorAction SilentlyContinue) {
+        return (Test-OscarHostIpcDirectory -DeploymentRoot $ScriptRoot -ControlName 'sandbox-control')
+    }
+    $ipcBase = Join-Path $ScriptRoot 'host-ipc'
+    $ipcBaseItem = Get-Item -LiteralPath $ipcBase -Force -ErrorAction SilentlyContinue
+    if (-not $ipcBaseItem) { return $null }
+    if (-not $ipcBaseItem.PSIsContainer -or (($ipcBaseItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        throw "Refusing unsafe host-ipc directory: $ipcBase"
+    }
+    $ctrlDir = Join-Path $ipcBase 'sandbox-control'
+    $ctrlItem = Get-Item -LiteralPath $ctrlDir -Force -ErrorAction SilentlyContinue
+    if (-not $ctrlItem) { return $null }
+    if (-not $ctrlItem.PSIsContainer -or (($ctrlItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        throw "Refusing unsafe host-ipc sandbox-control directory: $ctrlDir"
+    }
+    return [System.IO.Path]::GetFullPath($ctrlDir)
+}
+
+function Write-SandboxAtomicFile([string]$Path, [string]$Content) {
+    if (Get-Command Write-OscarAtomicUtf8File -ErrorAction SilentlyContinue) {
+        Write-OscarAtomicUtf8File -DestinationPath $Path -Content $Content
+        return
+    }
+    $parent = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+    $tmp = Join-Path $parent ('.sb-tmp-' + [Guid]::NewGuid().ToString('N'))
+    try {
+        [System.IO.File]::WriteAllText($tmp, $Content, $Utf8NoBom)
+        Move-Item -LiteralPath $tmp -Destination $Path -Force
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 function Invoke-DockerSafe {
     param([string[]]$DockerArgs, [string]$StdinScript = '')
     $prev = $ErrorActionPreference
@@ -62,11 +122,14 @@ function Invoke-DockerSafe {
     try {
         $ErrorActionPreference = 'Continue'
         $global:LASTEXITCODE = 0
+        $inv = Resolve-SandboxDockerInvocation $DockerArgs
         if ($StdinScript) {
             $OutputEncoding = $Utf8NoBom
-            $out = (ConvertTo-ShellStdin $StdinScript) | & docker @DockerArgs 2>$null
+            $invSplatArgs = @($inv.Arguments)
+            $out = (ConvertTo-ShellStdin $StdinScript) | & $inv.FilePath @invSplatArgs 2>$null
         } else {
-            $out = & docker @DockerArgs 2>$null
+            $invSplatArgs = @($inv.Arguments)
+            $out = & $inv.FilePath @invSplatArgs 2>$null
         }
         return @{ ExitCode = $LASTEXITCODE; Output = ($out -join "`n") }
     } finally {
@@ -174,7 +237,9 @@ function Invoke-SandboxCompose {
     $env:OSCAR_SANDBOX_TLS_CERT_FILE = $tlsFiles.Cert
     $env:OSCAR_SANDBOX_TLS_KEY_FILE = $tlsFiles.Key
     $env:OSCAR_WEBAUTHN_RP_ID = $ra.Domain
-    & docker compose --project-name $SandboxProject --project-directory $ScriptRoot --file (Join-Path $ScriptRoot 'compose.sandbox.yaml') @ComposeArgs
+    $inv = Resolve-SandboxDockerInvocation (@('compose', '--project-name', $SandboxProject, '--project-directory', $ScriptRoot, '--file', (Join-Path $ScriptRoot 'compose.sandbox.yaml')) + $ComposeArgs)
+    $invSplatArgs = @($inv.Arguments)
+    & $inv.FilePath @invSplatArgs
     if ($LASTEXITCODE -ne 0) {
         throw "docker compose ($SandboxProject) exited with code $LASTEXITCODE"
     }
@@ -231,6 +296,56 @@ function Protect-OscarSecretPath {
     } finally { $ErrorActionPreference = $prevAcl }
 }
 
+function Invoke-SandboxProcessWithStdin {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [string]$StdinText = ''
+    )
+    if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+        $res = Invoke-OscarProcessDirect -FileName $FilePath -Arguments $Arguments -WorkingDirectory $ScriptRoot -StdinText $StdinText -TimeoutMs 30000
+        return [string]$res.StdOut
+    }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    $quoted = @($Arguments | ForEach-Object {
+        $v = [string]$_
+        if ([string]::IsNullOrEmpty($v)) { '""' }
+        elseif ($v -notmatch '[\s"]') { $v }
+        else { '"' + ($v -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+    })
+    $psi.Arguments = ($quoted -join ' ')
+    $psi.WorkingDirectory = $ScriptRoot
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = (-not [string]::IsNullOrEmpty($StdinText))
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    try {
+        [void]$proc.Start()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if ($psi.RedirectStandardInput) {
+            try {
+                $bytes = $Utf8NoBom.GetBytes($StdinText)
+                $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+                $proc.StandardInput.BaseStream.Flush()
+            } catch {} finally {
+                try { $proc.StandardInput.Close() } catch {}
+            }
+        }
+        [void]$proc.WaitForExit(30000)
+        [void]$outTask.Wait(3000)
+        [void]$errTask.Wait(3000)
+        if ($outTask.IsCompleted) { return [string]$outTask.Result }
+        return ''
+    } finally {
+        $proc.Dispose()
+    }
+}
+
 function Invoke-SandboxControlSh {
     param([string]$ShCmd, [string]$StdinText = '', [switch]$TargetSandbox)
     $oscarCid = ''
@@ -245,29 +360,26 @@ function Invoke-SandboxControlSh {
     } else {
         $oscarCid = Get-RunningOscarContainerId
     }
-    $tmpIn = $null
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        if (-not [string]::IsNullOrEmpty($StdinText)) {
-            $tmpIn = Join-Path $env:TEMP "oscar-sbctrl-in-$([Guid]::NewGuid().ToString('N')).tmp"
-            [System.IO.File]::WriteAllText($tmpIn, $StdinText, $Utf8NoBom)
+        if (-not [string]::IsNullOrWhiteSpace($oscarCid)) {
+            if (-not [string]::IsNullOrEmpty($StdinText)) {
+                $inv = Resolve-SandboxDockerInvocation @('exec', '-i', $oscarCid, 'sh', '-eu', '-c', $ShCmd)
+                return (Invoke-SandboxProcessWithStdin -FilePath $inv.FilePath -Arguments $inv.Arguments -StdinText $StdinText)
+            }
+            $inv = Resolve-SandboxDockerInvocation @('exec', $oscarCid, 'sh', '-eu', '-c', $ShCmd)
+            $invSplatArgs = @($inv.Arguments)
+            return ([string](& $inv.FilePath @invSplatArgs 2>$null))
         }
-        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        try {
-            if (-not [string]::IsNullOrWhiteSpace($oscarCid)) {
-                if ($tmpIn) {
-                    return ([string](& cmd.exe /c "type `"$tmpIn`" | docker exec -i $oscarCid sh -eu -c `"$ShCmd`" 2>nul"))
-                }
-                return ([string](& docker exec $oscarCid sh -eu -c $ShCmd 2>$null))
-            }
-            $ver = Get-OscarVersion
-            if ($tmpIn) {
-                return ([string](& cmd.exe /c "type `"$tmpIn`" | docker run --rm --label com.docker.compose.project=oscar-sandbox-bridge -i --network none --user 10001:10001 -v oscar_oscar_state:/var/lib/oscar --entrypoint sh oscar:$ver -eu -c `"$ShCmd`" 2>nul"))
-            }
-            return ([string](& docker run --rm --label com.docker.compose.project=oscar-sandbox-bridge --network none --user 10001:10001 -v oscar_oscar_state:/var/lib/oscar --entrypoint sh "oscar:$ver" -eu -c $ShCmd 2>$null))
-        } finally { $ErrorActionPreference = $prev }
-    } finally {
-        if ($tmpIn) { Remove-Item -LiteralPath $tmpIn -Force -ErrorAction SilentlyContinue }
-    }
+        $ver = Get-OscarVersion
+        if (-not [string]::IsNullOrEmpty($StdinText)) {
+            $inv = Resolve-SandboxDockerInvocation @('run', '--rm', '--memory=256m', '--pids-limit=128', '--label', 'com.docker.compose.project=oscar-sandbox-bridge', '-i', '--network', 'none', '--user', '10001:10001', '-v', 'oscar_oscar_state:/var/lib/oscar', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c', $ShCmd)
+            return (Invoke-SandboxProcessWithStdin -FilePath $inv.FilePath -Arguments $inv.Arguments -StdinText $StdinText)
+        }
+        $inv = Resolve-SandboxDockerInvocation @('run', '--rm', '--memory=256m', '--pids-limit=128', '--label', 'com.docker.compose.project=oscar-sandbox-bridge', '--network', 'none', '--user', '10001:10001', '-v', 'oscar_oscar_state:/var/lib/oscar', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c', $ShCmd)
+        $invSplatArgs = @($inv.Arguments)
+        return ([string](& $inv.FilePath @invSplatArgs 2>$null))
+    } finally { $ErrorActionPreference = $prev }
 }
 
 function Test-BridgeAgentActive {
@@ -280,15 +392,16 @@ function Test-BridgeAgentActive {
 }
 
 function Write-BridgeStatusJson {
-    param($ActiveJob = $null)
+    param($ActiveJob = $null, [switch]$SkipDockerProbeWhenNoMeta)
     try {
-        $running = Test-SandboxRunning
         $metaFile = Join-Path $RuntimeDir 'sandbox.meta'
+        $hasMeta = Test-Path -LiteralPath $metaFile -PathType Leaf
+        $running = if ($SkipDockerProbeWhenNoMeta -and (-not $hasMeta)) { $false } else { Test-SandboxRunning }
         $p = 8444
         $t = 120
         $exp = ''
         $expEpoch = $null
-        if (Test-Path -LiteralPath $metaFile) {
+        if ($hasMeta) {
             $p = [int](Get-EnvFileValue -Key 'HTTPS_PORT' -DefaultValue '8444' -FilePath $metaFile)
             $t = [int](Get-EnvFileValue -Key 'TTL_MINUTES' -DefaultValue '120' -FilePath $metaFile)
             $exp = Get-EnvFileValue -Key 'EXPIRES_AT' -DefaultValue '' -FilePath $metaFile
@@ -319,7 +432,16 @@ function Write-BridgeStatusJson {
         if ($null -ne $ActiveJob) {
             $statusObj['activeJob'] = $ActiveJob
         }
-        $json = $statusObj | ConvertTo-Json -Depth 5
+        $json = ($statusObj | ConvertTo-Json -Depth 5) + "`n"
+        $ipcDir = Resolve-SandboxHostIpcDir
+        if (-not [string]::IsNullOrWhiteSpace($ipcDir)) {
+            Write-SandboxAtomicFile (Join-Path $ipcDir 'status.json') $json
+            if ($running) {
+                $writeSh = 'mkdir -p /var/lib/oscar/.moduledata/sandbox-control && chmod 0700 /var/lib/oscar/.moduledata/sandbox-control && cat >/var/lib/oscar/.moduledata/sandbox-control/.status.tmp && mv -f /var/lib/oscar/.moduledata/sandbox-control/.status.tmp /var/lib/oscar/.moduledata/sandbox-control/status.json'
+                Invoke-SandboxControlSh $writeSh $json -TargetSandbox | Out-Null
+            }
+            return
+        }
         $writeSh = 'mkdir -p /var/lib/oscar/.moduledata/sandbox-control && chmod 0700 /var/lib/oscar/.moduledata/sandbox-control && cat >/var/lib/oscar/.moduledata/sandbox-control/.status.tmp && mv -f /var/lib/oscar/.moduledata/sandbox-control/.status.tmp /var/lib/oscar/.moduledata/sandbox-control/status.json'
         if (-not [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
             Invoke-SandboxControlSh $writeSh $json | Out-Null
@@ -403,37 +525,100 @@ function Invoke-EnforceSandboxExpiry {
 
 function Invoke-BridgeTick {
     param([switch]$StatusOnly)
-    $prodRunning = -not [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))
-    $sandboxRunning = Test-SandboxRunning
-    if (-not $prodRunning -and -not $sandboxRunning) {
-        return
-    }
-    $popReqSh = 'if [ -f /var/lib/oscar/.moduledata/sandbox-control/request.json ]; then mv -f /var/lib/oscar/.moduledata/sandbox-control/request.json /var/lib/oscar/.moduledata/sandbox-control/.processing.json && touch /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock && cat /var/lib/oscar/.moduledata/sandbox-control/.processing.json && rm -f /var/lib/oscar/.moduledata/sandbox-control/.processing.json; fi'
+    $ipcDir = Resolve-SandboxHostIpcDir
     $reqSource = 'prod'
     $reqRaw = ''
-    if ($prodRunning) {
-        $reqRaw = Invoke-SandboxControlSh $popReqSh
-    }
-    if ([string]::IsNullOrWhiteSpace($reqRaw) -and $sandboxRunning) {
-        $sbReqRaw = Invoke-SandboxControlSh $popReqSh -TargetSandbox
-        if (-not [string]::IsNullOrWhiteSpace($sbReqRaw)) {
-            $reqRaw = $sbReqRaw
-            $reqSource = 'sandbox'
-        }
-    }
-    if ([string]::IsNullOrWhiteSpace($reqRaw)) {
-        if ($StatusOnly) {
-            $locked = ''
-            if ($prodRunning) {
-                $locked = Invoke-SandboxControlSh 'if [ -f /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock ]; then age=$(( $(date +%s) - $(stat -c %Y /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock 2>/dev/null || echo 0) )); if [ "$age" -ge 0 ] && [ "$age" -lt 180 ]; then printf LOCKED; else rm -f /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock; fi; fi'
+    $metaFile = Join-Path $RuntimeDir 'sandbox.meta'
+    $hasMeta = Test-Path -LiteralPath $metaFile -PathType Leaf
+
+    if (-not [string]::IsNullOrWhiteSpace($ipcDir)) {
+        # Zero-idle-poll bind-mounted IPC path (./host-ipc/sandbox-control):
+        # ZERO docker ps and ZERO docker exec processes spawned when idle!
+        $reqPath = Join-Path $ipcDir 'request.json'
+        $lockPath = Join-Path $ipcDir '.active-job.lock'
+        $reqItem = Get-Item -LiteralPath $reqPath -Force -ErrorAction SilentlyContinue
+        if ($reqItem) {
+            if ($reqItem.PSIsContainer -or (($reqItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) -or $reqItem.Length -gt 65536) {
+                Remove-Item -LiteralPath $reqPath -Force -ErrorAction SilentlyContinue
+            } else {
+                $procPath = Join-Path $ipcDir ('.processing-' + [Guid]::NewGuid().ToString('N') + '.json')
+                try {
+                    Move-Item -LiteralPath $reqPath -Destination $procPath -Force -ErrorAction Stop
+                    try {
+                        [System.IO.File]::WriteAllText($lockPath, "$PID`n", $Utf8NoBom)
+                        $reqRaw = [System.IO.File]::ReadAllText($procPath, $Utf8NoBom)
+                    } finally {
+                        Remove-Item -LiteralPath $procPath -Force -ErrorAction SilentlyContinue
+                    }
+                } catch {}
             }
-            if ($locked -ne 'LOCKED') {
-                if (-not (Invoke-EnforceSandboxExpiry)) {
-                    Write-BridgeStatusJson $null
+        }
+        if ([string]::IsNullOrWhiteSpace($reqRaw) -and $hasMeta) {
+            # Only inspect sandbox container control queue if sandbox.meta indicates an active sandbox.
+            if (Test-SandboxRunning) {
+                $popReqSh = 'if [ -f /var/lib/oscar/.moduledata/sandbox-control/request.json ]; then mv -f /var/lib/oscar/.moduledata/sandbox-control/request.json /var/lib/oscar/.moduledata/sandbox-control/.processing.json && touch /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock && cat /var/lib/oscar/.moduledata/sandbox-control/.processing.json && rm -f /var/lib/oscar/.moduledata/sandbox-control/.processing.json; fi'
+                $sbReqRaw = Invoke-SandboxControlSh $popReqSh -TargetSandbox
+                if (-not [string]::IsNullOrWhiteSpace($sbReqRaw)) {
+                    $reqRaw = $sbReqRaw
+                    $reqSource = 'sandbox'
                 }
             }
         }
-        return
+        if ([string]::IsNullOrWhiteSpace($reqRaw)) {
+            if ($StatusOnly) {
+                $isLocked = $false
+                $lockItem = Get-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+                if ($lockItem -and (-not $lockItem.PSIsContainer)) {
+                    $lockAge = ([DateTime]::UtcNow - $lockItem.LastWriteTimeUtc).TotalSeconds
+                    if ($lockAge -ge 0 -and $lockAge -lt 180) {
+                        $isLocked = $true
+                    } else {
+                        Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+                    }
+                }
+                if (-not $isLocked) {
+                    if ($hasMeta) {
+                        if (-not (Invoke-EnforceSandboxExpiry)) {
+                            Write-BridgeStatusJson $null
+                        }
+                    } else {
+                        Write-BridgeStatusJson $null -SkipDockerProbeWhenNoMeta
+                    }
+                }
+            }
+            return
+        }
+    } else {
+        $prodRunning = -not [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))
+        $sandboxRunning = Test-SandboxRunning
+        if (-not $prodRunning -and -not $sandboxRunning) {
+            return
+        }
+        $popReqSh = 'if [ -f /var/lib/oscar/.moduledata/sandbox-control/request.json ]; then mv -f /var/lib/oscar/.moduledata/sandbox-control/request.json /var/lib/oscar/.moduledata/sandbox-control/.processing.json && touch /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock && cat /var/lib/oscar/.moduledata/sandbox-control/.processing.json && rm -f /var/lib/oscar/.moduledata/sandbox-control/.processing.json; fi'
+        if ($prodRunning) {
+            $reqRaw = Invoke-SandboxControlSh $popReqSh
+        }
+        if ([string]::IsNullOrWhiteSpace($reqRaw) -and $sandboxRunning) {
+            $sbReqRaw = Invoke-SandboxControlSh $popReqSh -TargetSandbox
+            if (-not [string]::IsNullOrWhiteSpace($sbReqRaw)) {
+                $reqRaw = $sbReqRaw
+                $reqSource = 'sandbox'
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($reqRaw)) {
+            if ($StatusOnly) {
+                $locked = ''
+                if ($prodRunning) {
+                    $locked = Invoke-SandboxControlSh 'if [ -f /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock ]; then age=$(( $(date +%s) - $(stat -c %Y /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock 2>/dev/null || echo 0) )); if [ "$age" -ge 0 ] && [ "$age" -lt 180 ]; then printf LOCKED; else rm -f /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock; fi; fi'
+                }
+                if ($locked -ne 'LOCKED') {
+                    if (-not (Invoke-EnforceSandboxExpiry)) {
+                        Write-BridgeStatusJson $null
+                    }
+                }
+            }
+            return
+        }
     }
     $req = $reqRaw | ConvertFrom-Json
     $act = ([string]$req.action).ToLowerInvariant()
@@ -507,8 +692,12 @@ function Invoke-BridgeTick {
             }
         }
     } finally {
-        if ($reqSource -eq 'prod' -and -not [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
-            Invoke-SandboxControlSh 'rm -f /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock' | Out-Null
+        if ($reqSource -eq 'prod') {
+            if (-not [string]::IsNullOrWhiteSpace($ipcDir)) {
+                Remove-Item -LiteralPath (Join-Path $ipcDir '.active-job.lock') -Force -ErrorAction SilentlyContinue
+            } elseif (-not [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
+                Invoke-SandboxControlSh 'rm -f /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock' | Out-Null
+            }
         }
         if ($reqSource -eq 'sandbox') {
             Invoke-SandboxControlSh 'rm -f /var/lib/oscar/.moduledata/sandbox-control/.active-job.lock' -TargetSandbox | Out-Null
@@ -517,16 +706,47 @@ function Invoke-BridgeTick {
 }
 
 function Invoke-BridgeWatch {
-    $lastStatusAt = [DateTime]::MinValue
-    while ($true) {
-        if (-not [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId)) -or (Test-SandboxRunning)) {
-            $doStatus = (((Get-Date) - $lastStatusAt).TotalSeconds -ge 20)
-            try {
-                Invoke-BridgeTick -StatusOnly:$doStatus
-                if ($doStatus) { $lastStatusAt = Get-Date }
-            } catch {}
+    $pidLock = $null
+    if (Get-Command Enter-OscarAgentPidLock -ErrorAction SilentlyContinue) {
+        $pidLock = Enter-OscarAgentPidLock -AgentName 'oscar-sandbox-watch' -MatchPattern 'oscar-sandbox\.ps1.*agent-watch'
+        if (-not $pidLock.Acquired) { return }
+    }
+    try {
+        $lastStatusAt = [DateTime]::MinValue
+        while ($true) {
+            $ipcDir = Resolve-SandboxHostIpcDir
+            if (-not [string]::IsNullOrWhiteSpace($ipcDir)) {
+                $reqPath = Join-Path $ipcDir 'request.json'
+                $metaPath = Join-Path $RuntimeDir 'sandbox.meta'
+                $hasReq = Test-Path -LiteralPath $reqPath
+                $hasMeta = Test-Path -LiteralPath $metaPath -PathType Leaf
+                $doStatus = (((Get-Date) - $lastStatusAt).TotalSeconds -ge 30)
+                if ($hasReq -or $hasMeta -or $doStatus) {
+                    try {
+                        Invoke-BridgeTick -StatusOnly:$doStatus
+                        if ($doStatus) { $lastStatusAt = Get-Date }
+                    } catch {}
+                }
+                if (Get-Command Wait-OscarDirectoryChange -ErrorAction SilentlyContinue) {
+                    [void](Wait-OscarDirectoryChange -DirectoryPath $ipcDir -TimeoutMs 3000 -Filter '*.json')
+                } else {
+                    Start-Sleep -Seconds 3
+                }
+            } else {
+                if (-not [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId)) -or (Test-SandboxRunning)) {
+                    $doStatus = (((Get-Date) - $lastStatusAt).TotalSeconds -ge 20)
+                    try {
+                        Invoke-BridgeTick -StatusOnly:$doStatus
+                        if ($doStatus) { $lastStatusAt = Get-Date }
+                    } catch {}
+                }
+                Start-Sleep -Seconds 3
+            }
         }
-        Start-Sleep -Seconds 3
+    } finally {
+        if ($null -ne $pidLock -and (Get-Command Exit-OscarAgentPidLock -ErrorAction SilentlyContinue)) {
+            Exit-OscarAgentPidLock $pidLock.PidFile
+        }
     }
 }
 
@@ -593,7 +813,9 @@ function Stop-SandboxStack {
             $env:OSCAR_SANDBOX_TLS_CERT_FILE = $tlsFiles.Cert
             $env:OSCAR_SANDBOX_TLS_KEY_FILE = $tlsFiles.Key
             $env:OSCAR_WEBAUTHN_RP_ID = $ra.Domain
-            & docker compose --project-name $SandboxProject --project-directory $ScriptRoot --file (Join-Path $ScriptRoot 'compose.sandbox.yaml') down -v --remove-orphans 2>$null | Out-Null
+            $downInv = Resolve-SandboxDockerInvocation @('compose', '--project-name', $SandboxProject, '--project-directory', $ScriptRoot, '--file', (Join-Path $ScriptRoot 'compose.sandbox.yaml'), 'down', '-v', '--remove-orphans')
+            $downInvSplatArgs = @($downInv.Arguments)
+            & $downInv.FilePath @downInvSplatArgs 2>$null | Out-Null
         } catch {} finally {
             $ErrorActionPreference = $prev
         }
@@ -664,7 +886,7 @@ function Start-SandboxStack {
     } else {
         # Extract existing BasicSecurityRealmConfig PBKDF2 hash from oscar_oscar_state via a tiny read-only oscar container probe
         $awkStdin = 'if [ -f /prod/config.json ]; then awk ''/"objClass":[ \t]*"org\.sensorhub\.impl\.security\.BasicSecurityRealmConfig"/ { f=1 } f && /"password":[ \t]*"/ { sub(/^.*"password":[ \t]*"/, ""); sub(/".*$/, ""); if ($0 != "" && $0 != "__INITIAL_ADMIN_PASSWORD__") { print; exit } }'' /prod/config.json; fi'
-        $hashRes = Invoke-DockerSafe -DockerArgs @('run', '--rm', '-i', '-v', 'oscar_oscar_state:/prod:ro', '--user', 'root', '--entrypoint', '/bin/sh', "oscar:$ver") -StdinScript $awkStdin
+        $hashRes = Invoke-DockerSafe -DockerArgs @('run', '--rm', '--memory=256m', '--pids-limit=128', '-i', '-v', 'oscar_oscar_state:/prod:ro', '--user', 'root', '--entrypoint', '/bin/sh', "oscar:$ver") -StdinScript $awkStdin
         $extractedHash = $hashRes.Output
         if ($extractedHash -and $extractedHash.Trim().Length -gt 0) {
             [System.IO.File]::WriteAllText((Join-Path $secretsDir 'oscar-admin-password.txt'), "# PBKDF2_PREENCODED:$($extractedHash.Trim())`n", $Utf8NoBom)
@@ -693,7 +915,7 @@ function Start-SandboxStack {
             "DNS:$hostCn,DNS:localhost,IP:127.0.0.1"
         }
         $tlsGen = Invoke-DockerSafe @(
-            'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+            'run', '--rm', '--memory=256m', '--pids-limit=128', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
             '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--workdir', '/', '--user', '0:0',
             '--entrypoint', 'openssl', '--volume', "${tlsDir}:/out", "oscar:$ver",
             'req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-nodes', '-days', '7',
@@ -704,7 +926,7 @@ function Start-SandboxStack {
             throw 'Failed generating ephemeral self-signed TLS keypair for Training Sandbox.'
         }
         [void](Invoke-DockerSafe @(
-            'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+            'run', '--rm', '--memory=256m', '--pids-limit=128', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
             '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--workdir', '/', '--user', '0:0',
             '--entrypoint', 'chmod', '--volume', "${tlsDir}:/tls", "oscar:$ver",
             '0444', '/tls/certificate.pem', '/tls/private-key.pem'
@@ -715,7 +937,7 @@ function Start-SandboxStack {
 
     [void](Invoke-DockerSafe @('volume', 'create', 'oscar_sandbox_state'))
     [void](Invoke-DockerSafe @('volume', 'create', 'oscar_sandbox_pg'))
-    [void](Invoke-DockerSafe @('run', '--rm', '-v', 'oscar_sandbox_state:/sb', '--user', 'root', '--entrypoint', '/bin/sh', "oscar:$ver", '-c', 'chown 10001:10001 /sb && chmod 0700 /sb'))
+    [void](Invoke-DockerSafe @('run', '--rm', '--memory=256m', '--pids-limit=128', '-v', 'oscar_sandbox_state:/sb', '--user', 'root', '--entrypoint', '/bin/sh', "oscar:$ver", '-c', 'chown 10001:10001 /sb && chmod 0700 /sb'))
     if (-not $AdminPassword) {
         # Pipe via stdin (ConvertTo-ShellStdin) instead of -c argv: Windows PowerShell 5.1
         # strips inner double quotes from native arguments, which would unquote
@@ -736,7 +958,7 @@ if [ -f /prod/config.json ]; then
     fi
 fi
 '@
-        [void](Invoke-DockerSafe -DockerArgs @('run', '--rm', '-i', '-v', 'oscar_oscar_state:/prod:ro', '-v', 'oscar_sandbox_state:/sb', '--user', 'root', '--entrypoint', '/bin/sh', "oscar:$ver") -StdinScript $seedStdin)
+        [void](Invoke-DockerSafe -DockerArgs @('run', '--rm', '--memory=512m', '--pids-limit=256', '-i', '-v', 'oscar_oscar_state:/prod:ro', '-v', 'oscar_sandbox_state:/sb', '--user', 'root', '--entrypoint', '/bin/sh', "oscar:$ver") -StdinScript $seedStdin)
     }
 
     $utcNow = [DateTime]::UtcNow
@@ -900,7 +1122,9 @@ switch ($Action.ToLowerInvariant()) {
             if (-not [string]::IsNullOrWhiteSpace($ra.Url)) {
                 Write-Host "Remote Sandbox URL: $($ra.Url)" -ForegroundColor Cyan
             }
-            & docker ps --filter "label=com.docker.compose.project=$SandboxProject" --format "table {{.Names}}`t{{.Status}}`t{{.Ports}}"
+            $psInv = Resolve-SandboxDockerInvocation @('ps', '--filter', "label=com.docker.compose.project=$SandboxProject", '--format', "table {{.Names}}`t{{.Status}}`t{{.Ports}}")
+            $psInvSplatArgs = @($psInv.Arguments)
+            & $psInv.FilePath @psInvSplatArgs
         } else {
             Write-Host 'Training Sandbox: STOPPED (0 sandbox containers, 0 sandbox volumes)'
         }

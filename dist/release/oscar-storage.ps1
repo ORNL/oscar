@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('backup', 'backup-verify', 'restore', 'prepare-directories', 'upgrade-state', 'archive', 'help')]
+    [ValidateSet('backup', 'backup-verify', 'restore', 'prepare-directories', 'upgrade-state', 'archive', 'shard-legacy-buckets', 'help')]
     [string]$Command = 'help',
     [string]$Action = 'status',
     [string]$HoldAction = 'list',
@@ -18,7 +18,8 @@ param(
     [string]$HoldId,
     [string]$Reason,
     [string]$CreatedBy,
-    [string]$ReleasedBy
+    [string]$ReleasedBy,
+    [switch]$DryRun
 )
 
 Set-StrictMode -Version 2.0
@@ -94,6 +95,30 @@ $MaxBackupArchiveGenerationInventoryBytes = 37000000
 $ArchiveAuditSortChunkLines = 4096
 $ValidatorScratchTmpfs = '/tmp:rw,noexec,nosuid,nodev,size=1024m,mode=0700,uid=0,gid=0'
 $script:StorageAdminLock = $null
+
+$RuntimeHelperPath = Join-Path $ScriptRoot 'oscar-windows-runtime.ps1'
+if (Test-Path -LiteralPath $RuntimeHelperPath -PathType Leaf) {
+    . $RuntimeHelperPath
+}
+
+function Resolve-StorageDockerCommand([string[]]$DockerArgs) {
+    if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) {
+        return (Resolve-OscarDockerCommand -DockerArgs $DockerArgs)
+    }
+    return [pscustomobject]@{
+        FilePath    = 'docker'
+        Arguments   = @($DockerArgs)
+        IsWslNative = $false
+        Runtime     = $null
+    }
+}
+
+function Test-StorageWslNativeRuntime {
+    if (Get-Command Get-OscarWindowsRuntime -ErrorAction SilentlyContinue) {
+        try { return ((Get-OscarWindowsRuntime).Runtime -ceq 'wsl-native') } catch {}
+    }
+    return $false
+}
 
 function Initialize-NativeStorageMethods {
     if ('OscarStorageNative' -as [type]) { return }
@@ -637,6 +662,9 @@ function Get-DockerUsersSid {
             return ([Security.Principal.NTAccount]::new($name)).Translate([Security.Principal.SecurityIdentifier])
         } catch {}
     }
+    if (Test-StorageWslNativeRuntime) {
+        return $null
+    }
     Fail 'The local docker-users group is required to protect and share OSCAR storage with Docker Desktop.'
 }
 
@@ -710,6 +738,10 @@ function Assert-DockerStorageDirectory(
     $item = Get-Item -LiteralPath $Path -Force
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { Fail "$Description is a reparse point: $Path" }
     $dockerSid = Get-DockerUsersSid
+    if ($null -eq $dockerSid) {
+        Assert-ProtectedAdministratorAcl $Path $Description
+        return
+    }
     $additionalWriters = if ($DockerAccess -ceq 'ReadWrite') { @($dockerSid.Value) } else { @() }
     Assert-ProtectedAdministratorAcl $Path $Description $additionalWriters
     $rules = @((Get-Acl -LiteralPath $Path).Access | Where-Object {
@@ -867,12 +899,30 @@ function Exit-StorageAdminLock {
 }
 
 function Invoke-External([string]$Program, [string[]]$Arguments) {
-    & $Program @Arguments
+    $execProgram = $Program
+    $execArgs = $Arguments
+    if ($Program -ceq 'docker') {
+        $cmd = Resolve-StorageDockerCommand $Arguments
+        if ($cmd.IsWslNative) {
+            $execProgram = $cmd.FilePath
+            $execArgs = [string[]]$cmd.Arguments
+        }
+    }
+    & $execProgram @execArgs
     if ($LASTEXITCODE -ne 0) { Fail "$Program exited with code $LASTEXITCODE." }
 }
 
 function Get-ExternalOutput([string]$Program, [string[]]$Arguments) {
-    $output = & $Program @Arguments
+    $execProgram = $Program
+    $execArgs = $Arguments
+    if ($Program -ceq 'docker') {
+        $cmd = Resolve-StorageDockerCommand $Arguments
+        if ($cmd.IsWslNative) {
+            $execProgram = $cmd.FilePath
+            $execArgs = [string[]]$cmd.Arguments
+        }
+    }
+    $output = & $execProgram @execArgs
     if ($LASTEXITCODE -ne 0) { Fail "$Program exited with code $LASTEXITCODE." }
     return @($output)
 }
@@ -888,12 +938,21 @@ function ConvertTo-ShellStdin([string]$InputText) {
 }
 
 function Get-ExternalInputOutput([string]$InputText, [string]$Program, [string[]]$Arguments) {
+    $execProgram = $Program
+    $execArgs = $Arguments
+    if ($Program -ceq 'docker') {
+        $cmd = Resolve-StorageDockerCommand $Arguments
+        if ($cmd.IsWslNative) {
+            $execProgram = $cmd.FilePath
+            $execArgs = [string[]]$cmd.Arguments
+        }
+    }
     $previousErrorPreference = $ErrorActionPreference
     $previousOutputEncoding = $OutputEncoding
     try {
         $ErrorActionPreference = 'Continue'
         $OutputEncoding = $Utf8NoBom
-        $output = @($InputText | & $Program @Arguments)
+        $output = @($InputText | & $execProgram @execArgs)
         if ($LASTEXITCODE -ne 0) { Fail "$Program exited with code $LASTEXITCODE." }
         return $output
     } finally {
@@ -1103,7 +1162,9 @@ function Get-ComposeOutput([string[]]$Arguments) {
         $pinned = @(
             'compose', '--project-name', 'oscar', '--env-file', (Join-Path $ScriptRoot '.env'),
             '--file', (Join-Path $ScriptRoot 'compose.yaml')) + $Arguments
-        $output = & docker @pinned
+        $cmd = Resolve-StorageDockerCommand $pinned
+        $cmdSplatArgs = @($cmd.Arguments)
+        $output = & $cmd.FilePath @cmdSplatArgs
         if ($LASTEXITCODE -ne 0) { Fail "docker compose exited with code $LASTEXITCODE." }
         return @($output)
     } finally {
@@ -1123,7 +1184,9 @@ function Get-ComposeInputOutput([string]$InputText, [string[]]$Arguments) {
         $pinned = @(
             'compose', '--project-name', 'oscar', '--env-file', (Join-Path $ScriptRoot '.env'),
             '--file', (Join-Path $ScriptRoot 'compose.yaml')) + $Arguments
-        $output = @($InputText | & docker @pinned)
+        $cmd = Resolve-StorageDockerCommand $pinned
+        $cmdSplatArgs = @($cmd.Arguments)
+        $output = @($InputText | & $cmd.FilePath @cmdSplatArgs)
         if ($LASTEXITCODE -ne 0) { Fail "docker compose exited with code $LASTEXITCODE." }
         return $output
     } finally {
@@ -1150,9 +1213,11 @@ function Write-ComposeShellInputOutputToFile([string]$InputText, [string[]]$Argu
         $pinned = @(
             'compose', '--project-name', 'oscar', '--env-file', (Join-Path $ScriptRoot '.env'),
             '--file', (Join-Path $ScriptRoot 'compose.yaml')) + $Arguments
+        $cmd = Resolve-StorageDockerCommand $pinned
         $writer = [IO.StreamWriter]::new($Path, $false, $Utf8NoBom, 65536)
         $writer.NewLine = "`n"
-        (ConvertTo-ShellStdin $InputText) | & docker @pinned | . { process { $writer.WriteLine(([string]$_).TrimEnd("`r")) } }
+        $cmdSplatArgs = @($cmd.Arguments)
+        (ConvertTo-ShellStdin $InputText) | & $cmd.FilePath @cmdSplatArgs | . { process { $writer.WriteLine(([string]$_).TrimEnd("`r")) } }
         $exitCode = $LASTEXITCODE
         $writer.Flush()
         if ($exitCode -ne 0) { Fail "docker compose shell stream exited with code $exitCode." }
@@ -1277,7 +1342,9 @@ function Test-DockerVolume([string]$Volume) {
     $previousErrorPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'SilentlyContinue'
-        & docker volume inspect $Volume *> $null
+        $cmd = Resolve-StorageDockerCommand @('volume', 'inspect', $Volume)
+        $cmdSplatArgs = @($cmd.Arguments)
+        & $cmd.FilePath @cmdSplatArgs *> $null
         return $LASTEXITCODE -eq 0
     } finally { $ErrorActionPreference = $previousErrorPreference }
 }
@@ -1391,7 +1458,9 @@ function Get-ReleaseTemplateVersion {
 
 function Assert-LocalImage([string]$Image) {
     if (-not $Image) { Fail 'Compose resolved an empty container image name.' }
-    & docker image inspect $Image *> $null
+    $cmd = Resolve-StorageDockerCommand @('image', 'inspect', $Image)
+    $cmdSplatArgs = @($cmd.Arguments)
+    & $cmd.FilePath @cmdSplatArgs *> $null
     if ($LASTEXITCODE -ne 0) { Fail "Required local container image is unavailable: $Image" }
 }
 
@@ -2022,20 +2091,26 @@ function Protect-DockerStorageDirectory(
     } else {
         [Security.AccessControl.FileSystemRights]::ReadAndExecute
     }
-    [void]$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
-        (Get-DockerUsersSid), $dockerRights, $inheritance, $propagation, $allow))
+    $dockerSid = Get-DockerUsersSid
+    if ($null -ne $dockerSid) {
+        [void]$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $dockerSid, $dockerRights, $inheritance, $propagation, $allow))
+    }
     Set-Acl -LiteralPath $Path -AclObject $acl
     Assert-DockerStorageDirectory $Path 'Docker-accessible OSCAR storage directory' $DockerAccess
 }
 
 function Protect-DockerReadableAdministratorFile([string]$Path) {
     Protect-AdministratorFile $Path
-    $acl = Get-Acl -LiteralPath $Path
-    [void]$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
-        (Get-DockerUsersSid),
-        [Security.AccessControl.FileSystemRights]::ReadAndExecute,
-        [Security.AccessControl.AccessControlType]::Allow))
-    Set-Acl -LiteralPath $Path -AclObject $acl
+    $dockerSid = Get-DockerUsersSid
+    if ($null -ne $dockerSid) {
+        $acl = Get-Acl -LiteralPath $Path
+        [void]$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $dockerSid,
+            [Security.AccessControl.FileSystemRights]::ReadAndExecute,
+            [Security.AccessControl.AccessControlType]::Allow))
+        Set-Acl -LiteralPath $Path -AclObject $acl
+    }
     Assert-AdministratorFile $Path 'Docker-readable administrator file'
 }
 
@@ -2075,8 +2150,14 @@ function Initialize-StorageDirectories {
     Assert-StorageRootIdentities -IncludeBackup:$includeBackup
 }
 
+function Invoke-StorageDockerCmd([string[]]$DockerArgs) {
+    $cmd = Resolve-StorageDockerCommand $DockerArgs
+    $cmdSplatArgs = @($cmd.Arguments)
+    & $cmd.FilePath @cmdSplatArgs
+}
+
 function Get-PostgresImageMajorVersion([string]$Image) {
-    $envLines = @(& docker image inspect $Image --format '{{range .Config.Env}}{{println .}}{{end}}' 2>$null)
+    $envLines = @(Invoke-StorageDockerCmd @('image', 'inspect', $Image, '--format', '{{range .Config.Env}}{{println .}}{{end}}') 2>$null)
     if ($LASTEXITCODE -ne 0) { return '' }
     foreach ($line in $envLines) {
         $text = ([string]$line).Trim()
@@ -2089,7 +2170,7 @@ function Get-PostgresContainerMajorVersion([string]$Container) {
     # Inspect the container's own Config.Env rather than its .Image manifest:
     # under Docker 29+ containerd image store, a same-tag rebuild can GC the
     # old image manifest while the existing container is still running/stopped.
-    $envLines = @(& docker inspect $Container --format '{{range .Config.Env}}{{println .}}{{end}}' 2>$null)
+    $envLines = @(Invoke-StorageDockerCmd @('inspect', $Container, '--format', '{{range .Config.Env}}{{println .}}{{end}}') 2>$null)
     if ($LASTEXITCODE -ne 0) { return '' }
     foreach ($line in $envLines) {
         $text = ([string]$line).Trim()
@@ -2152,7 +2233,7 @@ fi
 }
 
 function Find-LocalPostgresImageForMajor([string]$WantedMajor) {
-    $lines = @(& docker image ls --no-trunc --format '{{.ID}}|{{.Repository}}:{{.Tag}}' 2>$null)
+    $lines = @(Invoke-StorageDockerCmd @('image', 'ls', '--no-trunc', '--format', '{{.ID}}|{{.Repository}}:{{.Tag}}') 2>$null)
     if ($LASTEXITCODE -ne 0) { return '' }
     $fallback = ''
     foreach ($line in $lines) {
@@ -2161,7 +2242,7 @@ function Find-LocalPostgresImageForMajor([string]$WantedMajor) {
         $id = $parts[0].Trim()
         $ref = $parts[1].Trim()
         if ((Get-PostgresImageMajorVersion $id) -cne $WantedMajor) { continue }
-        $envLines = @(& docker image inspect $id --format '{{range .Config.Env}}{{println .}}{{end}}' 2>$null)
+        $envLines = @(Invoke-StorageDockerCmd @('image', 'inspect', $id, '--format', '{{range .Config.Env}}{{println .}}{{end}}') 2>$null)
         $hasPostgis = $false
         foreach ($ev in $envLines) {
             if (([string]$ev).Trim() -match '^POSTGIS_MAJOR=.+$') { $hasPostgis = $true; break }
@@ -2232,9 +2313,9 @@ psql --set=ON_ERROR_STOP=1 --quiet --tuples-only --no-align \
     --command 'SELECT pg_postmaster_start_time();'
 '@
     for ($attempt = 1; $attempt -le 90; $attempt++) {
-        $running = ((@(& docker inspect --format '{{.State.Running}}' $Container 2>$null) -join '').Trim())
+        $running = ((@(Invoke-StorageDockerCmd @('inspect', '--format', '{{.State.Running}}', $Container) 2>$null) -join '').Trim())
         if ($running -cne 'true') {
-            & docker logs --tail 40 $Container 2>&1 | ForEach-Object { Write-Warning ([string]$_) }
+            Invoke-StorageDockerCmd @('logs', '--tail', '40', $Container) 2>&1 | ForEach-Object { Write-Warning ([string]$_) }
             return $false
         }
         if ($RequireMarker) {
@@ -2242,7 +2323,7 @@ psql --set=ON_ERROR_STOP=1 --quiet --tuples-only --no-align \
             try { [void](Get-ExternalInputOutput (ConvertTo-ShellStdin $markerQuery) 'docker' @('exec', '-i', $Container, 'sh', '-seu')) } catch { $markerOk = $false }
             if (-not $markerOk) { Start-Sleep -Seconds 1; continue }
         }
-        & docker exec $Container pg_isready --host=127.0.0.1 --port=5432 --username=oscar_bootstrap --dbname=gis *> $null
+        Invoke-StorageDockerCmd @('exec', $Container, 'pg_isready', '--host=127.0.0.1', '--port=5432', '--username=oscar_bootstrap', '--dbname=gis') *> $null
         if ($LASTEXITCODE -eq 0) {
             $firstStart = ''
             try { $firstStart = ((Get-ExternalInputOutput (ConvertTo-ShellStdin $startTimeQuery) 'docker' @('exec', '-i', $Container, 'sh', '-seu')) -join '').Trim() } catch { $firstStart = '' }
@@ -2256,7 +2337,7 @@ psql --set=ON_ERROR_STOP=1 --quiet --tuples-only --no-align \
         }
         Start-Sleep -Seconds 1
     }
-    & docker logs --tail 40 $Container 2>&1 | ForEach-Object { Write-Warning ([string]$_) }
+    Invoke-StorageDockerCmd @('logs', '--tail', '40', $Container) 2>&1 | ForEach-Object { Write-Warning ([string]$_) }
     return $false
 }
 
@@ -2304,7 +2385,7 @@ function Invoke-PostgresMajorUpgradeIfNeeded {
     $sourceWasRunning = $false
     $ephemeralSourceCid = ''
     $existingPgCid = ''
-    $existingIds = @(& docker ps -aq --filter label=com.docker.compose.project=oscar --filter label=com.docker.compose.service=postgres --filter label=com.docker.compose.oneoff=False 2>$null | Where-Object { $_ })
+    $existingIds = @(Invoke-StorageDockerCmd @('ps', '-aq', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'label=com.docker.compose.service=postgres', '--filter', 'label=com.docker.compose.oneoff=False') 2>$null | Where-Object { $_ })
     if ($existingIds.Count -ge 1) {
         $existingPgCid = ([string]$existingIds[0]).Trim()
         if ((Get-PostgresContainerMajorVersion $existingPgCid) -ceq $clusterMajor) {
@@ -2319,7 +2400,7 @@ function Invoke-PostgresMajorUpgradeIfNeeded {
 
     try {
         if ($sourceCid) {
-            $isRunning = ((@(& docker inspect --format '{{.State.Running}}' $sourceCid 2>$null) -join '').Trim())
+            $isRunning = ((@(Invoke-StorageDockerCmd @('inspect', '--format', '{{.State.Running}}', $sourceCid) 2>$null) -join '').Trim())
             if ($isRunning -ceq 'true') {
                 $sourceWasRunning = $true
                 Write-Host "Using running PostgreSQL $clusterMajor container ($($sourceCid.Substring(0, [Math]::Min(12, $sourceCid.Length)))) for logical export..."
@@ -2329,7 +2410,7 @@ function Invoke-PostgresMajorUpgradeIfNeeded {
             }
         } else {
             if ($existingPgCid) {
-                $existingRunning = ((@(& docker inspect --format '{{.State.Running}}' $existingPgCid 2>$null) -join '').Trim())
+                $existingRunning = ((@(Invoke-StorageDockerCmd @('inspect', '--format', '{{.State.Running}}', $existingPgCid) 2>$null) -join '').Trim())
                 if ($existingRunning -ceq 'true') {
                     Invoke-External 'docker' @('stop', '--timeout', '60', $existingPgCid) | Out-Null
                 }
@@ -2402,11 +2483,11 @@ printf 'PostgreSQL upgrade space check passed: cluster=%s KiB, required=%s KiB, 
         Write-Host "Stopping PostgreSQL $clusterMajor cleanly before initializing side-by-side PostgreSQL $targetMajor..."
         Invoke-External 'docker' @('stop', '--timeout', '60', $sourceCid) | Out-Null
         if ($ephemeralSourceCid) {
-            & docker rm -f $ephemeralSourceCid *> $null
+            Invoke-StorageDockerCmd @('rm', '-f', $ephemeralSourceCid) *> $null
             $ephemeralSourceCid = ''
         }
 
-        $stillRunningPg = @(& docker ps -q --filter label=com.docker.compose.project=oscar --filter label=com.docker.compose.service=postgres --filter label=com.docker.compose.oneoff=False 2>$null | Where-Object { $_ })
+        $stillRunningPg = @(Invoke-StorageDockerCmd @('ps', '-q', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'label=com.docker.compose.service=postgres', '--filter', 'label=com.docker.compose.oneoff=False') 2>$null | Where-Object { $_ })
         if ($stillRunningPg.Count -gt 0) {
             Fail "Refusing to initialize side-by-side PostgreSQL $targetMajor while source PostgreSQL container is still running: $($stillRunningPg -join ',')"
         }
@@ -2478,7 +2559,7 @@ sync -f /var/lib/postgresql 2>/dev/null || sync
             $pgImage, 'restore', '/stage') | Out-Host
 
         Invoke-External 'docker' @('stop', '--timeout', '60', $targetCid) | Out-Null
-        & docker rm -f $targetCid *> $null
+        Invoke-StorageDockerCmd @('rm', '-f', $targetCid) *> $null
 
         Invoke-DockerShellInput '[ -f "/var/lib/postgresql/$1/docker/PG_VERSION" ] && [ "$(tr -d "[:space:]" <"/var/lib/postgresql/$1/docker/PG_VERSION")" = "$1" ]' @(
             'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
@@ -2494,20 +2575,34 @@ sync -f /var/lib/postgresql 2>/dev/null || sync
             PostgresImage = $pgImage
         }
     } catch {
-        & docker rm -f $targetCid *> $null
-        if ($ephemeralSourceCid) { & docker rm -f $ephemeralSourceCid *> $null }
+        Invoke-StorageDockerCmd @('rm', '-f', $targetCid) *> $null
+        if ($ephemeralSourceCid) { Invoke-StorageDockerCmd @('rm', '-f', $ephemeralSourceCid) *> $null }
         if ($rollbackArmed) {
             try {
                 Invoke-RollbackSideBySidePostgresUpgrade $targetMajor $clusterMajor $pgImage 'oscar_postgres_data'
                 if ($sourceWasRunning -and $sourceCid -and -not $ephemeralSourceCid) {
-                    & docker start $sourceCid *> $null
+                    Invoke-StorageDockerCmd @('start', $sourceCid) *> $null
                 }
             } catch {
                 Write-Warning "PostgreSQL rollback encountered an error: $($_.Exception.Message)"
             }
         }
-        & docker volume rm -f $stageVol *> $null
+        Invoke-StorageDockerCmd @('volume', 'rm', '-f', $stageVol) *> $null
         throw
+    }
+}
+
+function Invoke-PostRestorePostgresAnalyze {
+    try {
+        Write-Host 'Refreshing PostgreSQL planner statistics (vacuumdb --analyze-in-stages --jobs=2)...' -ForegroundColor Cyan
+        $analyzeScript = @'
+IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true
+export PGPASSWORD
+exec vacuumdb --username=oscar_bootstrap --dbname=gis --analyze-in-stages --jobs=2
+'@
+        [void](Get-ComposeShellInputOutput $analyzeScript @('exec', '-T', 'postgres', 'sh', '-seu'))
+    } catch {
+        Write-Warning "Post-restore/upgrade vacuumdb --analyze-in-stages skipped ($($_.Exception.Message)); autovacuum will complete statistics refresh."
     }
 }
 
@@ -2530,14 +2625,15 @@ function Invoke-UpgradePersistentState {
             Write-Warning "Release startup failed after PostgreSQL $($pgUpgrade.SourceMajor) -> $($pgUpgrade.TargetMajor) upgrade; performing instant zero-copy rollback."
             try { Stop-DeploymentOrdered } catch {}
             try { Invoke-RollbackSideBySidePostgresUpgrade $pgUpgrade.TargetMajor $pgUpgrade.SourceMajor $pgUpgrade.PostgresImage 'oscar_postgres_data' } catch {}
-            & docker volume rm -f $pgUpgrade.StageVolume *> $null
+            Invoke-StorageDockerCmd @('volume', 'rm', '-f', $pgUpgrade.StageVolume) *> $null
         }
         throw
     }
 
     if ($null -ne $pgUpgrade) {
         Remove-SupersededPostgresMajorDir $pgUpgrade.SourceMajor $pgUpgrade.TargetMajor $pgUpgrade.PostgresImage 'oscar_postgres_data'
-        & docker volume rm -f $pgUpgrade.StageVolume *> $null
+        Invoke-StorageDockerCmd @('volume', 'rm', '-f', $pgUpgrade.StageVolume) *> $null
+        Invoke-PostRestorePostgresAnalyze
         Write-Host "PostgreSQL major-version upgrade $($pgUpgrade.SourceMajor) -> $($pgUpgrade.TargetMajor) verified and active across all services (superseded PG $($pgUpgrade.SourceMajor) directory removed)." -ForegroundColor Green
         Write-Host "Note: physical pg_basebackup snapshots from PostgreSQL $($pgUpgrade.SourceMajor) are tied to that major version; take a fresh backup after upgrade if backups are enabled." -ForegroundColor Yellow
     }
@@ -3465,7 +3561,7 @@ function Assert-BackupCleanupAcl([string]$Path, [string]$Description) {
     $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $dockerSid = Get-DockerUsersSid
     $administratorSids = @($currentSid, 'S-1-5-18', 'S-1-5-32-544')
-    $allowedSids = @($administratorSids + $dockerSid.Value)
+    $allowedSids = if ($null -ne $dockerSid) { @($administratorSids + $dockerSid.Value) } else { @($administratorSids) }
     if ($ownerSid -notin $administratorSids) { Fail "$Description is not administrator-owned: $Path" }
     $writeMask = [Security.AccessControl.FileSystemRights]::WriteData -bor
         [Security.AccessControl.FileSystemRights]::AppendData -bor
@@ -4146,6 +4242,7 @@ exec /usr/local/bin/oscar-prepare-restore "/var/lib/postgresql/$target_major/doc
         Invoke-Compose @('up', '--detach', '--no-deps', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300', 'postgres')
         $restoredPostgresRunning = $true
         Confirm-CleanRestoredPostgresRuntime ([UInt64]$restoreProof.Timeline) ([string]$restoreProof.EpochId)
+        Invoke-PostRestorePostgresAnalyze
         $restoredPostgresRunning = $false
         Invoke-Compose @('up', '--detach', '--no-deps', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300', 'oscar', 'gateway')
         $remoteAccessScript = Join-Path $ScriptRoot 'oscar-remote-access.ps1'
@@ -4688,6 +4785,108 @@ The generation manifest defines column types, sort order, compression, row count
     Write-Host "Portable archive generation exported to $targetRoot" -ForegroundColor Green
 }
 
+function Invoke-ShardLegacyBuckets([switch]$DryRunMode) {
+    Assert-Configured
+    $images = Resolve-ReleaseImages
+    $image = $images.Application
+    Assert-LocalImage $image
+    $dryFlag = if ($DryRunMode) { '1' } else { '0' }
+    Write-Host ("`n== Sharding legacy flat state buckets into YYYY/MM (DryRun={0}) ==" -f [bool]$DryRunMode) -ForegroundColor Cyan
+
+    $shardScript = @'
+set -eu
+DRY_RUN="$1"
+total_candidates=0
+total_moved=0
+total_skipped=0
+
+derive_ym() {
+    name="$1"
+    full_path="$2"
+    ym=$(printf '%s' "$name" | sed -nE 's/.*((19|20)[0-9]{2})[-_]?((0[1-9]|1[0-2]))[-_]?((0[1-9]|[12][0-9]|3[01])).*/\1\/\3/p' | head -n 1)
+    if [ -n "$ym" ]; then
+        printf '%s' "$ym"
+        return 0
+    fi
+    epoch=$(stat -c '%Y' "$full_path" 2>/dev/null || echo 0)
+    if [ "$epoch" -gt 0 ] 2>/dev/null; then
+        date -u -d "@$epoch" '+%Y/%m' 2>/dev/null || date -u '+%Y/%m'
+    else
+        date -u '+%Y/%m'
+    fi
+}
+
+shard_bucket() {
+    rel_dir="$1"
+    kind="$2"
+    base="/state/$rel_dir"
+    if [ ! -d "$base" ]; then
+        printf 'bucket=%s status=absent\n' "$rel_dir"
+        return 0
+    fi
+    b_cand=0
+    b_moved=0
+    b_skip=0
+    for entry in "$base"/*; do
+        [ -e "$entry" ] || continue
+        name="${entry##*/}"
+        case "$name" in
+            .*|*.tmp|*.partial|*.lock) continue ;;
+        esac
+        # Skip already-sharded 4-digit YYYY directories
+        if [ -d "$entry" ] && printf '%s' "$name" | grep -Eq '^[0-9]{4}$'; then
+            continue
+        fi
+        if [ "$kind" = "file" ] && [ ! -f "$entry" ]; then
+            continue
+        fi
+        if [ "$kind" = "dir" ] && [ ! -d "$entry" ]; then
+            continue
+        fi
+        ym=$(derive_ym "$name" "$entry")
+        b_cand=$((b_cand + 1))
+        total_candidates=$((total_candidates + 1))
+        if [ "$DRY_RUN" = "1" ]; then
+            continue
+        fi
+        dest_dir="$base/$ym"
+        mkdir -p "$dest_dir"
+        if [ -e "$dest_dir/$name" ]; then
+            b_skip=$((b_skip + 1))
+            total_skipped=$((total_skipped + 1))
+            continue
+        fi
+        if mv -n -- "$entry" "$dest_dir/$name"; then
+            b_moved=$((b_moved + 1))
+            total_moved=$((total_moved + 1))
+        else
+            b_skip=$((b_skip + 1))
+            total_skipped=$((total_skipped + 1))
+        fi
+    done
+    printf 'bucket=%s candidates=%s moved=%s skipped=%s dry_run=%s\n' "$rel_dir" "$b_cand" "$b_moved" "$b_skip" "$DRY_RUN"
+}
+
+shard_bucket 'files/dailyfiles' 'file'
+shard_bucket 'files/reports' 'file'
+shard_bucket 'files/adjudication' 'file'
+shard_bucket 'files/videos/retained-media/v1/events' 'dir'
+printf 'SUMMARY candidates=%s moved=%s skipped=%s dry_run=%s\n' "$total_candidates" "$total_moved" "$total_skipped" "$DRY_RUN"
+'@
+
+    $outLines = @(Get-DockerShellInputOutput $shardScript @(
+        'run', '--rm',
+        '--memory=512m', '--pids-limit=256',
+        '--network', 'none', '--read-only', '--cap-drop', 'ALL',
+        '--security-opt', 'no-new-privileges', '--user', '10001:10001',
+        '--entrypoint', 'sh',
+        '--volume', 'oscar_oscar_state:/state',
+        $image, '-seu', '--', $dryFlag))
+    foreach ($line in $outLines) {
+        Write-Host ([string]$line)
+    }
+}
+
 function Show-Help {
     @'
 OSCAR storage administration (Administrator PowerShell)
@@ -4698,6 +4897,7 @@ OSCAR storage administration (Administrator PowerShell)
   upgrade-state (internal upgrade workflow)
   oscar.bat archive status
   oscar.bat archive verify
+  oscar.bat archive shard-legacy-buckets [-DryRun]
   oscar.bat archive hold list
   oscar.bat archive hold create -StoreKey KEY -IdScope INT (-Generation UUID | -Observation ID) -Reason TEXT [-CreatedBy NAME]
   oscar.bat archive hold release -HoldId UUID [-ReleasedBy NAME]
@@ -4717,10 +4917,11 @@ try {
         }
         Assert-Administrator; Assert-Configured
         if ($Command -in @('backup', 'backup-verify', 'restore')) { Assert-BackupModeEnabled }
-        $isReadOnlyArchive = ($Command -eq 'archive') -and (
+        $isReadOnlyArchive = (($Command -eq 'archive') -and (
             ($Action -eq 'status') -or
+            ($Action -eq 'shard-legacy-buckets' -and $DryRun) -or
             ($Action -eq 'hold' -and ([string]::IsNullOrWhiteSpace($HoldAction) -or $HoldAction -eq 'list'))
-        )
+        )) -or ($Command -eq 'shard-legacy-buckets' -and $DryRun)
         if (-not $isReadOnlyArchive) {
             Enter-StorageAdminLock
         }
@@ -4732,7 +4933,7 @@ try {
         Assert-StorageRootsReady -IncludeBackup
         Assert-StorageRootIdentities -IncludeBackup
         Assert-DeploymentVolumeOwnership
-    } elseif ($Command -eq 'archive') {
+    } elseif ($Command -in @('archive', 'shard-legacy-buckets')) {
         Assert-StorageRootsReady
         Assert-StorageRootIdentities
         Assert-DeploymentVolumeOwnership
@@ -4747,10 +4948,12 @@ try {
         'restore' { Restore-Backup $BackupId $Confirm }
         'prepare-directories' { Initialize-StorageDirectories }
         'upgrade-state' { Invoke-UpgradePersistentState }
+        'shard-legacy-buckets' { Invoke-ShardLegacyBuckets -DryRunMode:$DryRun }
         'archive' {
             switch ($Action) {
                 'status' { Show-ArchiveStatus }
                 'verify' { Confirm-ArchiveObjects }
+                'shard-legacy-buckets' { Invoke-ShardLegacyBuckets -DryRunMode:$DryRun }
                 'hold' { Invoke-RetentionHold $HoldAction }
                 'dry-run' { New-DeletionPlan $Before $RequestedBy }
                 'purge' { Remove-ArchivePlan $Plan $Token }

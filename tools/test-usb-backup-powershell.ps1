@@ -499,6 +499,39 @@ public static class Program {
         $manualLogLines = @(if (Test-Path -LiteralPath $mock234Log) { [IO.File]::ReadAllLines($mock234Log) })
         Assert-True (@($manualLogLines | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
             "Manual sync spawned docker run when postgres was stopped: $($manualLogLines -join '; ')"
+
+        # --------------------------------------------------------------------------
+        # 7. v4.4.0 (Gelato): Zero-idle-poll ./host-ipc/usb-backup-control,
+        #    helper container caps, v2/events, 7-day scan defaults, & last-verify.json
+        # --------------------------------------------------------------------------
+        foreach ($v440Token in @(
+            '--memory=512m',
+            '--pids-limit=256',
+            'com.oscar.ephemeral=usb-stage',
+            'files/videos/retained-media/v2/events',
+            '$fullScanIntervalSec = 604800L',
+            'sevenDaysAgoUtc',
+            'Write-UsbLastVerifyJson',
+            'Remove-OrphanedUsbStageVolumes',
+            'vacuumdb -h 127.0.0.1 -p 5432 --username=oscar_bootstrap --dbname=gis --analyze-in-stages --jobs=2')) {
+            Assert-True ($usbSrc.Contains($v440Token)) "oscar-usb-backup.ps1 is missing v4.4.0 hardening token: $v440Token"
+        }
+
+        # 7a. When host-ipc\usb-backup-control exists and idle -> agent-tick -StatusOnly spawns ZERO docker.exe processes!
+        $ipcUsbDir = Join-Path $mock234Rel 'host-ipc\usb-backup-control'
+        New-Item -ItemType Directory -Path $ipcUsbDir -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'dist\release\oscar-windows-runtime.ps1') -Destination (Join-Path $mock234Rel 'oscar-windows-runtime.ps1') -Force
+        if (Test-Path -LiteralPath $mock234Log) { Remove-Item -LiteralPath $mock234Log -Force }
+        & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+            -File (Join-Path $mock234Rel 'oscar-usb-backup.ps1') agent-tick -StatusOnly | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) "oscar-usb-backup.ps1 agent-tick -StatusOnly exited $LASTEXITCODE in ./host-ipc/ mode."
+        Assert-True (-not (Test-Path -LiteralPath $mock234Log)) `
+            "oscar-usb-backup.ps1 spawned docker.exe while idle in ./host-ipc/ mode: $(if (Test-Path -LiteralPath $mock234Log) { [IO.File]::ReadAllText($mock234Log) })"
+        $ipcStatusFile = Join-Path $ipcUsbDir 'status.json'
+        Assert-True (Test-Path -LiteralPath $ipcStatusFile -PathType Leaf) 'oscar-usb-backup.ps1 did not write host-ipc\usb-backup-control\status.json.'
+        $ipcStatusObj = ([IO.File]::ReadAllText($ipcStatusFile, $utf8NoBom234)) | ConvertFrom-Json
+        Assert-True ([bool]$ipcStatusObj.agentActive -and $ipcStatusObj.hostPlatform -ceq 'windows') 'host-ipc USB backup status.json payload invalid.'
+        Remove-Item -LiteralPath (Join-Path $mock234Rel 'host-ipc') -Recurse -Force -ErrorAction SilentlyContinue
     } finally {
         foreach ($ek in $saved234Env.Keys) {
             if ($null -eq $saved234Env[$ek]) { Remove-Item "Env:$ek" -ErrorAction SilentlyContinue }
@@ -507,7 +540,7 @@ public static class Program {
     }
 
     $global:LASTEXITCODE = 0
-    Write-Host 'ALL WINDOWS POWERSHELL 5.1 USB BACKUP HARDENING CHECKS (#131, #132, #133, #134, #234) PASSED!' -ForegroundColor Green
+    Write-Host 'ALL WINDOWS POWERSHELL 5.1 USB BACKUP HARDENING CHECKS (#131, #132, #133, #134, #234, v4.4.0) PASSED!' -ForegroundColor Green
 } finally {
     if (Test-Path -LiteralPath $temporaryRoot) {
         Remove-Item -LiteralPath $temporaryRoot -Recurse -Force -ErrorAction SilentlyContinue
