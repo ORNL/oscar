@@ -18,7 +18,7 @@ At the same time, sites operating in non-Latin license-plate regions, air-gapped
 | **6. EML Alarm Assessment (`eml`)** | Core portal gross-count & `N-Sigma` alarming (`Code 9999` inactive until a licensed LLNL EML or custom `.jar` is uploaded) | Separately licensed LLNL ERNIE VM-250 archive **or** custom **`EmlAlarmAssessmentAlgorithm` `.jar`** (see [EML Integration Guide](EML_INTEGRATION.md)) | `/var/lib/oscar/eml-plugin/` *(in `oscar_oscar_state`)* | Unloads EML/custom JAR from memory and deletes the stored plugin archive |
 | **7. Cargo NII (`uff`)** | **Disabled (`enabled = false`)** — `0` extra UI buttons/columns, `0` background threads, and `0` network polls (local `.uff` upload in Secondary Inspection remains available) | Read-only **SMBv2/SMBv3 network share** (`\\nas\oscar-uff`) or mounted directory serving **WCO `UFF 2.0` & `UFF 3.0.0`** `.uff` archives (see [Cargo UFF Integration Guide](CARGO_UFF_INTEGRATION.md)) | `/var/lib/oscar/extensions/uff/` (`uff-config.json` AES-256-GCM + monthly sharded `index/manifest.json.gz` & `index/shards/YYYY-MM.ndjson.gz` in `oscar_oscar_state`) | Disables share correlation, clears the sharded index, and restores zero-clutter default |
 | **8. Predictive Maintenance (`diagnostics`)** | **20 calibrated built-in `SubsystemAssessmentRule` algorithms** + **6 modular `EquipmentDiagnosticAdvisor` providers** (Rapiscan, Aspect, Mobile, Camera/OCR, Host/UPS, Generic) | **No-code `diagnostics-rules.json`** tuning/toggle pack (`.json`), Java **`SubsystemAssessmentRule` / `EquipmentDiagnosticAdvisor` SPI `.jar`**, or combined **`.zip`** bundle (see [Subsystem Health Developer Guide](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md)) | `/var/lib/oscar/extensions/diagnostics/` *(in `oscar_oscar_state`)* | Closes custom `URLClassLoader`, clears custom packs/JARs, restores all `20` built-in rules + `6` built-in advisors, and re-evaluates immediately |
-| **9. Organization SOP & Triage Playbook (`sop`)** | **OSCAR Standardized Baseline Triage Playbook** (`org.oscar.sop-pack` v1 — escalation contacts, Gamma/Neutron/NORM/Fault triage steps, `doNot` guardrails, and disposition code guidance) | **`organization-sop.json`** (`org.oscar.sop-pack` v1 JSON) defining site escalation contacts, severity-tiered response procedures, and local disposition guidance | `/var/lib/oscar/extensions/sop/organization-sop.json` *(in `oscar_oscar_state`)* | Removes custom site SOP and restores OSCAR's shipped baseline triage playbook across **Help (`?`)** and Academy immediately |
+| **9. Organization SOP & Triage Playbook (`sop`)** | **OSCAR Standardized Baseline Triage Playbook** (`org.oscar.sop-pack` v1 — escalation contacts, Gamma/Neutron/NORM/Fault triage steps, `doNot` guardrails, disposition code guidance, and default `trainingFlow`) | **`organization-sop.json`** (`org.oscar.sop-pack` v1 JSON, `<= 256 KiB`) defining site escalation contacts, severity-tiered response procedures, local disposition guidance, and customizable `trainingFlow` rules | `/var/lib/oscar/extensions/sop/organization-sop.json` *(in `oscar_oscar_state`, or mounted `:ro` via `ACADEMY_ORG_SOP_FILE` in Multi-Tenant Academy)* | Removes custom site SOP and restores OSCAR's shipped baseline triage playbook and default training flow across **Help (`?`)**, Guided Walkthrough, and Academy immediately |
 
 ---
 
@@ -484,13 +484,30 @@ Radiation portal agencies routinely enforce site-specific escalation contacts, s
       "whenToUse": "Confirmed illicit or unmanifested radiological/SNM source.",
       "example": "Unmanifested U-235 or Co-60 source verified by secondary RIID."
     }
-  ]
+  ],
+  "trainingFlow": {
+    "autoHideDisabledFeatures": true,
+    "hiddenLabIds": ["op-5"],
+    "promotedSpecialtyLabIds": ["op-4", "adm-5"],
+    "siteNotesByLabId": {
+      "op-2": "Call Gatehouse Lead on Radio Channel 2 / Ext. 4410 before diverting a vehicle to Secondary Inspection."
+    }
+  }
 }
 ```
 
+### Customizable Organization Training Flow (`trainingFlow`)
+
+Inside **`/extensions?tab=sop`**, Administrators can customize how **Guided Walkthrough (`:443`)**, the **`:8444` Practice Sandbox**, and **Multi-Tenant OSCAR Academy (`:8445` / Hub)** present role tracks and optional modules—either through the point-and-click **Customize Training Flow** editor or by editing the `trainingFlow` object inside `organization-sop.json`:
+
+- **Point-and-Click Module Assignment (`Optional Specialty` · `Promote to Core` · `Hide from Site Training`):** Classify optional capabilities—including Cargo X-Ray WCO UFF (`op-5`), Vehicle OCR / Secondary `.n42` / Offline QR Transfer (`op-4`), Mobile Radiation Detectors (`adm-mobile-detectors`), Per-Lane `WebRelay-Quad` (`adm-5`), EML / OCR / CAS Proxy (`adm-eml-ocr`), Multi-Node Federation (`sup-federation`), Runtime Extensions (`adm-4`), Custom Widget Dashboards (`op-custom-dashboards`), UPS / Offline Operations (`spec-ups-offline`), and site-specific Role-Scoped Views—as **Optional Specialty** (default), **Promote to Core** (`promotedSpecialtyLabIds`, moving site-mandatory capabilities into the Core Role Track), or **Hide from Site Training** (`hiddenLabIds`, removing capabilities that the facility does not deploy; hidden entries always take precedence over promoted entries).
+- **"Auto-hide labs for features disabled on this server" Switch (`autoHideDisabledFeatures`):** When enabled, OSCAR automatically hides training labs tied to features currently disabled on that server (for example, hiding Cargo X-Ray WCO UFF labs at sites without an active UFF share) without manual per-lab upkeep.
+- **Per-Lab Site Procedure Notes (`siteNotesByLabId`):** Attach concise plain-text facility reminders to any lab ID (for example, `op-2`, `op-4`, or `sup-health`) so trainees see local radio channels, escalation desks, and shift checklists directly inside the Training Coach lab card.
+- **Multi-Tenant OSCAR Academy Host Mount (`ACADEMY_ORG_SOP_FILE`):** Multi-Tenant OSCAR Academy hosts can supply a single validated `organization-sop.json` (`<= 256 KiB`, valid UTF-8 JSON, readable by container UID `10001` e.g. `chmod 0644`) via `ACADEMY_ORG_SOP_FILE` in `academy.env` (or `sudo bash oscar.sh academy init --org-sop-file <path>`). `oscar-academy-agent.py` mounts it read-only (`:ro`) into every freshly spawned per-trainee container at `/var/lib/oscar/extensions/sop/organization-sop.json`, ensuring every classroom learner inherits the same Organization SOP and Training Flow automatically. See the [OSCAR Academy Multi-Tenant Onboarding Guide](OSCAR_ACADEMY_GUIDE.md) for deployment details.
+
 - **Help (`?`) Quick Reference on Every Console:** Any signed-in user (`Viewer`, `Operator`, or `Administrator`) can open the active **Organization SOP & Triage Playbook** directly from the **Help (`?`)** drawer during live shifts without needing Administrator permissions or external binder lookups.
 - **Academy & Sandbox Practice Integration:** Inside the `:8444` Practice Sandbox and Multi-Tenant OSCAR Academy, trainees reference the active Organization SOP (or OSCAR's shipped standardized baseline triage playbook when no custom SOP is uploaded) directly alongside Core Role Track exercises so new operators learn local procedures from day one.
-- **Zero-Downtime Upload & 1-Click Reset:** Download a ready-to-edit starter template from **`/extensions?tab=sop`**, upload the validated JSON file with live preview, or click **Reset to Shipped Default** to restore OSCAR's baseline triage playbook immediately.
+- **Zero-Downtime Upload & 1-Click Reset:** Download a ready-to-edit starter template from **`/extensions?tab=sop`**, save changes from the **Customize Training Flow** editor or upload a validated JSON file with live preview, or click **Reset to Shipped Default** to restore OSCAR's baseline triage playbook and default training flow immediately.
 
 ---
 
