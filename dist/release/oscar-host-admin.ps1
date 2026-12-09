@@ -438,7 +438,8 @@ function Get-RunningOscarContainerId {
     try {
         $global:LASTEXITCODE = 0
         $cmd = Resolve-HostAdminDockerInvocation @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'label=com.docker.compose.service=oscar', '--filter', 'status=running')
-        $lines = @(& $cmd.FilePath @($cmd.Arguments) 2>$null)
+        $cmdSplatArgs = @($cmd.Arguments)
+        $lines = @(& $cmd.FilePath @cmdSplatArgs 2>$null)
         if ($LASTEXITCODE -ne 0) { return '' }
         $first = $lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1
         if ($null -eq $first) { return '' }
@@ -464,25 +465,30 @@ function Invoke-HostAdminControlSh {
         if (-not [string]::IsNullOrWhiteSpace($oscarCid)) {
             if (-not [string]::IsNullOrEmpty($StdinBase64)) {
                 $cmd = Resolve-HostAdminDockerInvocation @('exec', '-i', $oscarCid, 'sh', '-eu', '-c', $ShCmd)
-                $out = $StdinBase64 | & $cmd.FilePath @($cmd.Arguments) 2>$null
+                $cmdSplatArgs = @($cmd.Arguments)
+                $out = $StdinBase64 | & $cmd.FilePath @cmdSplatArgs 2>$null
             } else {
                 $cmd = Resolve-HostAdminDockerInvocation @('exec', $oscarCid, 'sh', '-eu', '-c', $ShCmd)
-                $out = & $cmd.FilePath @($cmd.Arguments) 2>$null
+                $cmdSplatArgs = @($cmd.Arguments)
+                $out = & $cmd.FilePath @cmdSplatArgs 2>$null
             }
             return @{ ExitCode = $LASTEXITCODE; Output = ($out -join "`n") }
         }
         $ver = Get-OscarVersion
         $imgCmd = Resolve-HostAdminDockerInvocation @('image', 'inspect', "oscar:$ver")
-        $imgCheck = & $imgCmd.FilePath @($imgCmd.Arguments) 2>$null
+        $imgCmdSplatArgs = @($imgCmd.Arguments)
+        $imgCheck = & $imgCmd.FilePath @imgCmdSplatArgs 2>$null
         if ($LASTEXITCODE -ne 0) {
             return @{ ExitCode = 2; Output = '' }
         }
         if (-not [string]::IsNullOrEmpty($StdinBase64)) {
             $cmd = Resolve-HostAdminDockerInvocation @('run', '--rm', '--label', 'com.docker.compose.project=oscar-host-admin-bridge', '-i', '--network', 'none', '--user', '10001:10001', '-v', 'oscar_oscar_state:/var/lib/oscar', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c', $ShCmd)
-            $out = $StdinBase64 | & $cmd.FilePath @($cmd.Arguments) 2>$null
+            $cmdSplatArgs = @($cmd.Arguments)
+            $out = $StdinBase64 | & $cmd.FilePath @cmdSplatArgs 2>$null
         } else {
             $cmd = Resolve-HostAdminDockerInvocation @('run', '--rm', '--label', 'com.docker.compose.project=oscar-host-admin-bridge', '--network', 'none', '--user', '10001:10001', '-v', 'oscar_oscar_state:/var/lib/oscar', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c', $ShCmd)
-            $out = & $cmd.FilePath @($cmd.Arguments) 2>$null
+            $cmdSplatArgs = @($cmd.Arguments)
+            $out = & $cmd.FilePath @cmdSplatArgs 2>$null
         }
         return @{ ExitCode = $LASTEXITCODE; Output = ($out -join "`n") }
     } finally {

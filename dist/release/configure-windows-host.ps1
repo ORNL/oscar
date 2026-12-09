@@ -2159,7 +2159,8 @@ function Get-WindowsHostReadinessReport {
         try {
             $pgCid = if ($rtInfo.Runtime -ceq 'wsl-native' -and (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue)) {
                 $psCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $PSScriptRoot, '--env-file', (Join-Path $PSScriptRoot '.env'), '--file', (Join-Path $PSScriptRoot 'compose.yaml'), 'ps', '--status', 'running', '--quiet', 'postgres')
-                ([string](& $psCmd.FilePath @($psCmd.Arguments) 2>$null)).Trim()
+                $psCmdSplatArgs = @($psCmd.Arguments)
+                ([string](& $psCmd.FilePath @psCmdSplatArgs 2>$null)).Trim()
             } else {
                 ([string](& docker compose --project-name oscar --project-directory $PSScriptRoot --env-file (Join-Path $PSScriptRoot '.env') --file (Join-Path $PSScriptRoot 'compose.yaml') ps --status running --quiet postgres 2>$null)).Trim()
             }

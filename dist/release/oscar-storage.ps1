@@ -1163,7 +1163,8 @@ function Get-ComposeOutput([string[]]$Arguments) {
             'compose', '--project-name', 'oscar', '--env-file', (Join-Path $ScriptRoot '.env'),
             '--file', (Join-Path $ScriptRoot 'compose.yaml')) + $Arguments
         $cmd = Resolve-StorageDockerCommand $pinned
-        $output = & $cmd.FilePath @($cmd.Arguments)
+        $cmdSplatArgs = @($cmd.Arguments)
+        $output = & $cmd.FilePath @cmdSplatArgs
         if ($LASTEXITCODE -ne 0) { Fail "docker compose exited with code $LASTEXITCODE." }
         return @($output)
     } finally {
@@ -1184,7 +1185,8 @@ function Get-ComposeInputOutput([string]$InputText, [string[]]$Arguments) {
             'compose', '--project-name', 'oscar', '--env-file', (Join-Path $ScriptRoot '.env'),
             '--file', (Join-Path $ScriptRoot 'compose.yaml')) + $Arguments
         $cmd = Resolve-StorageDockerCommand $pinned
-        $output = @($InputText | & $cmd.FilePath @($cmd.Arguments))
+        $cmdSplatArgs = @($cmd.Arguments)
+        $output = @($InputText | & $cmd.FilePath @cmdSplatArgs)
         if ($LASTEXITCODE -ne 0) { Fail "docker compose exited with code $LASTEXITCODE." }
         return $output
     } finally {
@@ -1214,7 +1216,8 @@ function Write-ComposeShellInputOutputToFile([string]$InputText, [string[]]$Argu
         $cmd = Resolve-StorageDockerCommand $pinned
         $writer = [IO.StreamWriter]::new($Path, $false, $Utf8NoBom, 65536)
         $writer.NewLine = "`n"
-        (ConvertTo-ShellStdin $InputText) | & $cmd.FilePath @($cmd.Arguments) | . { process { $writer.WriteLine(([string]$_).TrimEnd("`r")) } }
+        $cmdSplatArgs = @($cmd.Arguments)
+        (ConvertTo-ShellStdin $InputText) | & $cmd.FilePath @cmdSplatArgs | . { process { $writer.WriteLine(([string]$_).TrimEnd("`r")) } }
         $exitCode = $LASTEXITCODE
         $writer.Flush()
         if ($exitCode -ne 0) { Fail "docker compose shell stream exited with code $exitCode." }
@@ -1340,7 +1343,8 @@ function Test-DockerVolume([string]$Volume) {
     try {
         $ErrorActionPreference = 'SilentlyContinue'
         $cmd = Resolve-StorageDockerCommand @('volume', 'inspect', $Volume)
-        & $cmd.FilePath @($cmd.Arguments) *> $null
+        $cmdSplatArgs = @($cmd.Arguments)
+        & $cmd.FilePath @cmdSplatArgs *> $null
         return $LASTEXITCODE -eq 0
     } finally { $ErrorActionPreference = $previousErrorPreference }
 }
@@ -1455,7 +1459,8 @@ function Get-ReleaseTemplateVersion {
 function Assert-LocalImage([string]$Image) {
     if (-not $Image) { Fail 'Compose resolved an empty container image name.' }
     $cmd = Resolve-StorageDockerCommand @('image', 'inspect', $Image)
-    & $cmd.FilePath @($cmd.Arguments) *> $null
+    $cmdSplatArgs = @($cmd.Arguments)
+    & $cmd.FilePath @cmdSplatArgs *> $null
     if ($LASTEXITCODE -ne 0) { Fail "Required local container image is unavailable: $Image" }
 }
 
@@ -2147,7 +2152,8 @@ function Initialize-StorageDirectories {
 
 function Invoke-StorageDockerCmd([string[]]$DockerArgs) {
     $cmd = Resolve-StorageDockerCommand $DockerArgs
-    & $cmd.FilePath @($cmd.Arguments)
+    $cmdSplatArgs = @($cmd.Arguments)
+    & $cmd.FilePath @cmdSplatArgs
 }
 
 function Get-PostgresImageMajorVersion([string]$Image) {

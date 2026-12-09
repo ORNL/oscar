@@ -419,7 +419,8 @@ function Invoke-OscarDocker {
     try {
         $global:LASTEXITCODE = 0
         if ($PassThruOutput) {
-            $out = @(& $cmd.FilePath @($cmd.Arguments) 2>$null)
+            $cmdSplatArgs = @($cmd.Arguments)
+            $out = @(& $cmd.FilePath @cmdSplatArgs 2>$null)
             $rc = $LASTEXITCODE
             if (-not $AllowFailure -and $rc -ne 0) {
                 throw "$($cmd.FilePath) $($cmd.Arguments -join ' ') exited with code $rc."
@@ -427,9 +428,11 @@ function Invoke-OscarDocker {
             return $out
         }
         if ($AllowFailure) {
-            & $cmd.FilePath @($cmd.Arguments) *> $null
+            $cmdSplatArgs = @($cmd.Arguments)
+            & $cmd.FilePath @cmdSplatArgs *> $null
         } else {
-            & $cmd.FilePath @($cmd.Arguments)
+            $cmdSplatArgs = @($cmd.Arguments)
+            & $cmd.FilePath @cmdSplatArgs
             if ($LASTEXITCODE -ne 0) {
                 throw "$($cmd.FilePath) $($cmd.Arguments -join ' ') exited with code $LASTEXITCODE."
             }

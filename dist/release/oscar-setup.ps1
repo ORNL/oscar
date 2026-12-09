@@ -250,7 +250,7 @@ function Invoke-ExternalProbe([scriptblock]$Action) {
 
 function Test-DockerProbe([string[]]$Arguments) {
     $cmd = Resolve-SetupDockerCommand $Arguments
-    return (Invoke-ExternalProbe { & $cmd.FilePath @($cmd.Arguments) })
+    return (Invoke-ExternalProbe { $cmdSplatArgs = @($cmd.Arguments); & $cmd.FilePath @cmdSplatArgs })
 }
 
 function Get-DockerOutput([string[]]$Arguments) {
@@ -258,7 +258,8 @@ function Get-DockerOutput([string[]]$Arguments) {
     $previousErrorPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
-        $output = @(& $cmd.FilePath @($cmd.Arguments) 2>$null)
+        $cmdSplatArgs = @($cmd.Arguments)
+        $output = @(& $cmd.FilePath @cmdSplatArgs 2>$null)
         if ($LASTEXITCODE -ne 0) { throw "docker exited with code $LASTEXITCODE." }
         return (($output -join "`n").Trim())
     } finally {
@@ -1571,13 +1572,15 @@ function Stop-RemainingProjectContainers {
     try {
         $global:LASTEXITCODE = 0
         $psCmd = Resolve-SetupDockerCommand @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'status=running')
-        $rawIds = @(& $psCmd.FilePath @($psCmd.Arguments) 2>$null)
+        $psCmdSplatArgs = @($psCmd.Arguments)
+        $rawIds = @(& $psCmd.FilePath @psCmdSplatArgs 2>$null)
         $psExit = $LASTEXITCODE
         if ($psExit -eq 0) {
             $remaining = @($rawIds | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' })
             if ($remaining.Count -gt 0) {
                 $stopCmd = Resolve-SetupDockerCommand (@('stop') + $remaining)
-                & $stopCmd.FilePath @($stopCmd.Arguments) *> $null
+                $stopCmdSplatArgs = @($stopCmd.Arguments)
+                & $stopCmd.FilePath @stopCmdSplatArgs *> $null
             }
         }
         $global:LASTEXITCODE = 0
@@ -1604,7 +1607,8 @@ function Get-ComposeOutput([string[]]$Arguments) {
             'compose', '--project-name', 'oscar', '--env-file', (Join-Path $ScriptRoot '.env'),
             '--file', (Join-Path $ScriptRoot 'compose.yaml')) + $Arguments
         $cmd = Resolve-SetupDockerCommand $pinned
-        $output = @(& $cmd.FilePath @($cmd.Arguments))
+        $cmdSplatArgs = @($cmd.Arguments)
+        $output = @(& $cmd.FilePath @cmdSplatArgs)
         if ($LASTEXITCODE -ne 0) { throw "docker compose exited with code $LASTEXITCODE." }
         return $output
     } finally {
@@ -1628,7 +1632,8 @@ function Get-ComposeInputOutput([string]$InputText, [string[]]$Arguments) {
             '--file', (Join-Path $ScriptRoot 'compose.yaml')) + $Arguments
         $cmd = Resolve-SetupDockerCommand $pinned
         $output = if ($cmd.IsWslNative) {
-            @($InputText | & $cmd.FilePath @($cmd.Arguments))
+            $cmdSplatArgs = @($cmd.Arguments)
+            @($InputText | & $cmd.FilePath @cmdSplatArgs)
         } else {
             @($InputText | & docker @pinned)
         }

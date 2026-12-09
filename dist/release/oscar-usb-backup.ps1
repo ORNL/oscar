@@ -41,7 +41,8 @@ function Resolve-UsbDockerSpec([string[]]$DockerArgs) {
 function Invoke-UsbDocker([string[]]$DockerArgs) {
     $spec = Resolve-UsbDockerSpec $DockerArgs
     if ($spec.IsWslNative) {
-        & $spec.FilePath @($spec.Arguments)
+        $specSplatArgs = @($spec.Arguments)
+        & $spec.FilePath @specSplatArgs
     } else {
         & docker @DockerArgs
     }
@@ -1095,13 +1096,15 @@ function Invoke-Compose {
     try {
         if ($AllowFailure) {
             if ($null -ne $dockerCmd -and $dockerCmd.IsWslNative) {
-                & $dockerCmd.FilePath @($dockerCmd.Arguments) *> $null
+                $dockerCmdSplatArgs = @($dockerCmd.Arguments)
+                & $dockerCmd.FilePath @dockerCmdSplatArgs *> $null
             } else {
                 & docker @fullArgs *> $null
             }
         } else {
             if ($null -ne $dockerCmd -and $dockerCmd.IsWslNative) {
-                & $dockerCmd.FilePath @($dockerCmd.Arguments)
+                $dockerCmdSplatArgs = @($dockerCmd.Arguments)
+                & $dockerCmd.FilePath @dockerCmdSplatArgs
             } else {
                 & docker @fullArgs
             }
@@ -2486,7 +2489,8 @@ function Test-UsbSnapshotPayload {
         $volCreateArgs = @('volume', 'create', '--label', 'com.oscar.ephemeral=usb-stage', $pgVerifyVol)
         $volCreateCmd = if ($hasDockerResolver) { Resolve-OscarDockerCommand -DockerArgs $volCreateArgs } else { $null }
         if ($null -ne $volCreateCmd -and $volCreateCmd.IsWslNative) {
-            & $volCreateCmd.FilePath @($volCreateCmd.Arguments) | Out-Null
+            $volCreateCmdSplatArgs = @($volCreateCmd.Arguments)
+            & $volCreateCmd.FilePath @volCreateCmdSplatArgs | Out-Null
         } else {
             & docker @volCreateArgs | Out-Null
         }
@@ -2514,7 +2518,8 @@ function Test-UsbSnapshotPayload {
         )
         $verifyRunCmd = if ($hasDockerResolver) { Resolve-OscarDockerCommand -DockerArgs $verifyRunArgs } else { $null }
         if ($null -ne $verifyRunCmd -and $verifyRunCmd.IsWslNative) {
-            & $verifyRunCmd.FilePath @($verifyRunCmd.Arguments)
+            $verifyRunCmdSplatArgs = @($verifyRunCmd.Arguments)
+            & $verifyRunCmd.FilePath @verifyRunCmdSplatArgs
         } else {
             & docker @verifyRunArgs
         }
@@ -2523,7 +2528,8 @@ function Test-UsbSnapshotPayload {
         $volRmArgs = @('volume', 'rm', '-f', $pgVerifyVol)
         $volRmCmd = if ($hasDockerResolver) { Resolve-OscarDockerCommand -DockerArgs $volRmArgs } else { $null }
         if ($null -ne $volRmCmd -and $volRmCmd.IsWslNative) {
-            & $volRmCmd.FilePath @($volRmCmd.Arguments) 2>$null | Out-Null
+            $volRmCmdSplatArgs = @($volRmCmd.Arguments)
+            & $volRmCmd.FilePath @volRmCmdSplatArgs 2>$null | Out-Null
         } else {
             & docker @volRmArgs 2>$null | Out-Null
         }
@@ -3006,7 +3012,8 @@ function Get-RunningOscarContainerId {
         $psArgs = @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'label=com.docker.compose.service=oscar', '--filter', 'status=running')
         $dockerCmd = if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) { Resolve-OscarDockerCommand -DockerArgs $psArgs } else { $null }
         $lines = if ($null -ne $dockerCmd -and $dockerCmd.IsWslNative) {
-            @(& $dockerCmd.FilePath @($dockerCmd.Arguments) 2>$null)
+            $dockerCmdSplatArgs = @($dockerCmd.Arguments)
+            @(& $dockerCmd.FilePath @dockerCmdSplatArgs 2>$null)
         } else {
             @(& docker @psArgs 2>$null)
         }
@@ -3029,7 +3036,8 @@ function Get-RunningPostgresContainerId {
         $psArgs = @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'label=com.docker.compose.service=postgres', '--filter', 'status=running')
         $dockerCmd = if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) { Resolve-OscarDockerCommand -DockerArgs $psArgs } else { $null }
         $lines = if ($null -ne $dockerCmd -and $dockerCmd.IsWslNative) {
-            @(& $dockerCmd.FilePath @($dockerCmd.Arguments) 2>$null)
+            $dockerCmdSplatArgs = @($dockerCmd.Arguments)
+            @(& $dockerCmd.FilePath @dockerCmdSplatArgs 2>$null)
         } else {
             @(& docker @psArgs 2>$null)
         }

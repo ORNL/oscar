@@ -627,7 +627,8 @@ function Get-PostgresParitySnapshot([string]$RuntimeMode, [string]$DistroName) {
     try {
         $pgCid = if ($RuntimeMode -ceq 'wsl-native') {
             $cmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'ps', '--status', 'running', '--quiet', 'postgres')
-            ([string](& $cmd.FilePath @($cmd.Arguments) 2>$null)).Trim()
+            $cmdSplatArgs = @($cmd.Arguments)
+            ([string](& $cmd.FilePath @cmdSplatArgs 2>$null)).Trim()
         } else {
             ([string](& docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile ps --status running --quiet postgres 2>$null)).Trim()
         }
@@ -806,7 +807,8 @@ function Invoke-MigrateFromDockerDesktop {
     # Step 6: Start OSCAR stack inside OSCAR-Linux and verify live health + PostgreSQL parity.
     Write-Host "Starting OSCAR inside $WslDistro ..." -ForegroundColor Cyan
     $upCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300')
-    & $upCmd.FilePath @($upCmd.Arguments)
+    $upCmdSplatArgs = @($upCmd.Arguments)
+    & $upCmd.FilePath @upCmdSplatArgs
     if ($LASTEXITCODE -ne 0) {
         throw "Failed starting OSCAR Compose stack inside $WslDistro (exit $LASTEXITCODE). Run '.\oscar-migrate-wsl.ps1 -Mode rollback' to revert to Docker Desktop."
     }
@@ -894,7 +896,7 @@ function Invoke-RollbackToDockerDesktop {
         Write-Host "Stopping OSCAR inside $($rt.WslDistro)..." -ForegroundColor Cyan
         $stopCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'stop')
         $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        try { & $stopCmd.FilePath @($stopCmd.Arguments) *> $null } finally { $ErrorActionPreference = $prev }
+        try { $stopCmdSplatArgs = @($stopCmd.Arguments); & $stopCmd.FilePath @stopCmdSplatArgs *> $null } finally { $ErrorActionPreference = $prev }
     }
 
     try { Disable-ScheduledTask -TaskName 'OSCAR-WSL-BootStart' -ErrorAction SilentlyContinue | Out-Null } catch {}

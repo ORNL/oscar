@@ -125,9 +125,11 @@ function Invoke-DockerSafe {
         $inv = Resolve-SandboxDockerInvocation $DockerArgs
         if ($StdinScript) {
             $OutputEncoding = $Utf8NoBom
-            $out = (ConvertTo-ShellStdin $StdinScript) | & $inv.FilePath @($inv.Arguments) 2>$null
+            $invSplatArgs = @($inv.Arguments)
+            $out = (ConvertTo-ShellStdin $StdinScript) | & $inv.FilePath @invSplatArgs 2>$null
         } else {
-            $out = & $inv.FilePath @($inv.Arguments) 2>$null
+            $invSplatArgs = @($inv.Arguments)
+            $out = & $inv.FilePath @invSplatArgs 2>$null
         }
         return @{ ExitCode = $LASTEXITCODE; Output = ($out -join "`n") }
     } finally {
@@ -236,7 +238,8 @@ function Invoke-SandboxCompose {
     $env:OSCAR_SANDBOX_TLS_KEY_FILE = $tlsFiles.Key
     $env:OSCAR_WEBAUTHN_RP_ID = $ra.Domain
     $inv = Resolve-SandboxDockerInvocation (@('compose', '--project-name', $SandboxProject, '--project-directory', $ScriptRoot, '--file', (Join-Path $ScriptRoot 'compose.sandbox.yaml')) + $ComposeArgs)
-    & $inv.FilePath @($inv.Arguments)
+    $invSplatArgs = @($inv.Arguments)
+    & $inv.FilePath @invSplatArgs
     if ($LASTEXITCODE -ne 0) {
         throw "docker compose ($SandboxProject) exited with code $LASTEXITCODE"
     }
@@ -365,7 +368,8 @@ function Invoke-SandboxControlSh {
                 return (Invoke-SandboxProcessWithStdin -FilePath $inv.FilePath -Arguments $inv.Arguments -StdinText $StdinText)
             }
             $inv = Resolve-SandboxDockerInvocation @('exec', $oscarCid, 'sh', '-eu', '-c', $ShCmd)
-            return ([string](& $inv.FilePath @($inv.Arguments) 2>$null))
+            $invSplatArgs = @($inv.Arguments)
+            return ([string](& $inv.FilePath @invSplatArgs 2>$null))
         }
         $ver = Get-OscarVersion
         if (-not [string]::IsNullOrEmpty($StdinText)) {
@@ -373,7 +377,8 @@ function Invoke-SandboxControlSh {
             return (Invoke-SandboxProcessWithStdin -FilePath $inv.FilePath -Arguments $inv.Arguments -StdinText $StdinText)
         }
         $inv = Resolve-SandboxDockerInvocation @('run', '--rm', '--memory=256m', '--pids-limit=128', '--label', 'com.docker.compose.project=oscar-sandbox-bridge', '--network', 'none', '--user', '10001:10001', '-v', 'oscar_oscar_state:/var/lib/oscar', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c', $ShCmd)
-        return ([string](& $inv.FilePath @($inv.Arguments) 2>$null))
+        $invSplatArgs = @($inv.Arguments)
+        return ([string](& $inv.FilePath @invSplatArgs 2>$null))
     } finally { $ErrorActionPreference = $prev }
 }
 
@@ -809,7 +814,8 @@ function Stop-SandboxStack {
             $env:OSCAR_SANDBOX_TLS_KEY_FILE = $tlsFiles.Key
             $env:OSCAR_WEBAUTHN_RP_ID = $ra.Domain
             $downInv = Resolve-SandboxDockerInvocation @('compose', '--project-name', $SandboxProject, '--project-directory', $ScriptRoot, '--file', (Join-Path $ScriptRoot 'compose.sandbox.yaml'), 'down', '-v', '--remove-orphans')
-            & $downInv.FilePath @($downInv.Arguments) 2>$null | Out-Null
+            $downInvSplatArgs = @($downInv.Arguments)
+            & $downInv.FilePath @downInvSplatArgs 2>$null | Out-Null
         } catch {} finally {
             $ErrorActionPreference = $prev
         }
@@ -1117,7 +1123,8 @@ switch ($Action.ToLowerInvariant()) {
                 Write-Host "Remote Sandbox URL: $($ra.Url)" -ForegroundColor Cyan
             }
             $psInv = Resolve-SandboxDockerInvocation @('ps', '--filter', "label=com.docker.compose.project=$SandboxProject", '--format', "table {{.Names}}`t{{.Status}}`t{{.Ports}}")
-            & $psInv.FilePath @($psInv.Arguments)
+            $psInvSplatArgs = @($psInv.Arguments)
+            & $psInv.FilePath @psInvSplatArgs
         } else {
             Write-Host 'Training Sandbox: STOPPED (0 sandbox containers, 0 sandbox volumes)'
         }

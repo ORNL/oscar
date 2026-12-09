@@ -296,7 +296,8 @@ function Get-RunningOscarContainerId {
     try {
         $global:LASTEXITCODE = 0
         $inv = Resolve-UpdateDockerInvocation @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'label=com.docker.compose.service=oscar', '--filter', 'status=running')
-        $lines = @(& $inv.FilePath @($inv.Arguments) 2>$null)
+        $invSplatArgs = @($inv.Arguments)
+        $lines = @(& $inv.FilePath @invSplatArgs 2>$null)
         if ($LASTEXITCODE -ne 0) { return '' }
         $first = $lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1
         if ($null -eq $first) { return '' }
@@ -369,7 +370,8 @@ function Invoke-UpdateControlSh {
                 return (Invoke-UpdateProcessWithStdin -FilePath $inv.FilePath -Arguments $inv.Arguments -StdinText $StdinText)
             }
             $inv = Resolve-UpdateDockerInvocation @('exec', $oscarCid, 'sh', '-eu', '-c', $ShCmd)
-            return ([string](& $inv.FilePath @($inv.Arguments) 2>$null))
+            $invSplatArgs = @($inv.Arguments)
+            return ([string](& $inv.FilePath @invSplatArgs 2>$null))
         }
         $ver = Get-OscarVersion
         if (-not [string]::IsNullOrEmpty($StdinText)) {
@@ -377,7 +379,8 @@ function Invoke-UpdateControlSh {
             return (Invoke-UpdateProcessWithStdin -FilePath $inv.FilePath -Arguments $inv.Arguments -StdinText $StdinText)
         }
         $inv = Resolve-UpdateDockerInvocation @('run', '--rm', '--memory=256m', '--pids-limit=128', '--label', 'com.docker.compose.project=oscar-update-bridge', '--network', 'none', '--user', '10001:10001', '-v', 'oscar_oscar_state:/var/lib/oscar', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c', $ShCmd)
-        return ([string](& $inv.FilePath @($inv.Arguments) 2>$null))
+        $invSplatArgs = @($inv.Arguments)
+        return ([string](& $inv.FilePath @invSplatArgs 2>$null))
     } finally { $ErrorActionPreference = $prev }
 }
 
@@ -1298,7 +1301,8 @@ function Assert-ReleaseSignature {
                 '--entrypoint', 'openssl', "oscar:$ver",
                 'pkeyutl', '-verify', '-pubin', '-inkey', "/verify/$keyLeaf", '-rawin', '-in', "/bundle/$zipLeaf", '-sigfile', '/verify/release.sig.bin'
             )
-            $verifyOut = & $verifyInv.FilePath @($verifyInv.Arguments) 2>&1
+            $verifyInvSplatArgs = @($verifyInv.Arguments)
+            $verifyOut = & $verifyInv.FilePath @verifyInvSplatArgs 2>&1
             $lastExit = $LASTEXITCODE
             if ($lastExit -eq 0) {
                 return
@@ -1704,7 +1708,8 @@ function Invoke-PostUpgradeCleanup {
                 '--entrypoint', 'sh', "oscar-postgis:$activeVer", '-c',
                 'for d in /var/lib/postgresql/.oscar-rollback-*; do [ -e "$d" ] && echo ROLLBACK_PRESENT && break; done'
             )
-            $rbOut = (@(& $rbCheckInv.FilePath @($rbCheckInv.Arguments) 2>$null) -join '').Trim()
+            $rbCheckInvSplatArgs = @($rbCheckInv.Arguments)
+            $rbOut = (@(& $rbCheckInv.FilePath @rbCheckInvSplatArgs 2>$null) -join '').Trim()
             if ($rbOut -match 'ROLLBACK_PRESENT') {
                 Write-Warning 'Skipping post-upgrade cleanup because a PostgreSQL .oscar-rollback-* directory is still present.'
                 return
@@ -1721,7 +1726,8 @@ function Invoke-PostUpgradeCleanup {
             $envPath = Join-Path $relDir '.env'
             if ((Test-Path -LiteralPath $composePath -PathType Leaf) -and (Test-Path -LiteralPath $envPath -PathType Leaf)) {
                 $cfgInv = Resolve-UpdateDockerInvocation @('compose', '--project-name', 'oscar', '--project-directory', $relDir, '--env-file', $envPath, '--file', $composePath, 'config', '--images')
-                foreach ($imgLine in @(& $cfgInv.FilePath @($cfgInv.Arguments) 2>$null)) {
+                $cfgInvSplatArgs = @($cfgInv.Arguments)
+                foreach ($imgLine in @(& $cfgInv.FilePath @cfgInvSplatArgs 2>$null)) {
                     $trimmed = ([string]$imgLine).Trim()
                     if (-not [string]::IsNullOrWhiteSpace($trimmed)) { [void]$protectedImages.Add($trimmed) }
                 }
@@ -1734,7 +1740,8 @@ function Invoke-PostUpgradeCleanup {
             }
         }
         $psInv = Resolve-UpdateDockerInvocation @('ps', '-a', '--format', '{{.Image}}')
-        foreach ($runImg in @(& $psInv.FilePath @($psInv.Arguments) 2>$null)) {
+        $psInvSplatArgs = @($psInv.Arguments)
+        foreach ($runImg in @(& $psInv.FilePath @psInvSplatArgs 2>$null)) {
             $trimmed = ([string]$runImg).Trim()
             if (-not [string]::IsNullOrWhiteSpace($trimmed)) { [void]$protectedImages.Add($trimmed) }
         }
@@ -1753,7 +1760,8 @@ function Invoke-PostUpgradeCleanup {
         # 3. Prune older unreferenced OSCAR-repo images ONLY (never third-party images).
         $oscarRepos = @('oscar', 'oscar-postgis', 'oscar-tunnel', 'oscar-rpm-proxy', 'oscar-academy-proxy', 'oscar-sandbox')
         $imgListInv = Resolve-UpdateDockerInvocation @('images', '--format', '{{.Repository}}:{{.Tag}}')
-        foreach ($imgRef in @(& $imgListInv.FilePath @($imgListInv.Arguments) 2>$null)) {
+        $imgListInvSplatArgs = @($imgListInv.Arguments)
+        foreach ($imgRef in @(& $imgListInv.FilePath @imgListInvSplatArgs 2>$null)) {
             $ref = ([string]$imgRef).Trim()
             if ([string]::IsNullOrWhiteSpace($ref) -or $ref -match ':<none>$') { continue }
             $colonIdx = $ref.LastIndexOf(':')
@@ -1763,30 +1771,36 @@ function Invoke-PostUpgradeCleanup {
             if ($oscarRepos -notcontains $leafRepo) { continue }
             if ($protectedImages.Contains($ref)) { continue }
             $rmiInv = Resolve-UpdateDockerInvocation @('image', 'rm', $ref)
-            & $rmiInv.FilePath @($rmiInv.Arguments) *> $null
+            $rmiInvSplatArgs = @($rmiInv.Arguments)
+            & $rmiInv.FilePath @rmiInvSplatArgs *> $null
         }
 
         # 4. Prune Docker build cache and dangling layers older than 168h (7 days).
         $builderPruneInv = Resolve-UpdateDockerInvocation @('builder', 'prune', '--force', '--filter', 'until=168h')
-        & $builderPruneInv.FilePath @($builderPruneInv.Arguments) *> $null
+        $builderPruneInvSplatArgs = @($builderPruneInv.Arguments)
+        & $builderPruneInv.FilePath @builderPruneInvSplatArgs *> $null
         $imgPruneInv = Resolve-UpdateDockerInvocation @('image', 'prune', '--force', '--filter', 'until=168h')
-        & $imgPruneInv.FilePath @($imgPruneInv.Arguments) *> $null
+        $imgPruneInvSplatArgs = @($imgPruneInv.Arguments)
+        & $imgPruneInv.FilePath @imgPruneInvSplatArgs *> $null
 
         # 5. Sweep orphaned ephemeral USB backup staging volumes older than 24h.
         $volListInv = Resolve-UpdateDockerInvocation @('volume', 'ls', '--quiet')
         $cutoffUtc = [DateTime]::UtcNow.AddHours(-24)
-        foreach ($volLine in @(& $volListInv.FilePath @($volListInv.Arguments) 2>$null)) {
+        $volListInvSplatArgs = @($volListInv.Arguments)
+        foreach ($volLine in @(& $volListInv.FilePath @volListInvSplatArgs 2>$null)) {
             $volName = ([string]$volLine).Trim()
             if ($volName -cnotmatch '^oscar_usb_(?:pg|state)stage_[0-9a-f]+$' -and
                 $volName -cnotmatch '^oscar_usb_(?:pgverify|rscratch)_[0-9a-f]+$') { continue }
             $inspInv = Resolve-UpdateDockerInvocation @('volume', 'inspect', '--format', '{{.CreatedAt}}', $volName)
-            $createdRaw = ((@(& $inspInv.FilePath @($inspInv.Arguments) 2>$null)) -join '').Trim()
+            $inspInvSplatArgs = @($inspInv.Arguments)
+            $createdRaw = ((@(& $inspInv.FilePath @inspInvSplatArgs 2>$null)) -join '').Trim()
             $parsedDt = [DateTimeOffset]::MinValue
             if (-not [string]::IsNullOrWhiteSpace($createdRaw) -and
                 [DateTimeOffset]::TryParse($createdRaw, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$parsedDt)) {
                 if ($parsedDt.UtcDateTime -lt $cutoffUtc) {
                     $rmVolInv = Resolve-UpdateDockerInvocation @('volume', 'rm', '-f', $volName)
-                    & $rmVolInv.FilePath @($rmVolInv.Arguments) *> $null
+                    $rmVolInvSplatArgs = @($rmVolInv.Arguments)
+                    & $rmVolInv.FilePath @rmVolInvSplatArgs *> $null
                 }
             }
         }
@@ -2231,7 +2245,8 @@ done
                             '-v', 'oscar_oscar_state:/var/lib/oscar:ro', '-v', "${stagedTmpDir}:/hosttmp",
                             '--entrypoint', 'sh', "oscar:$ver", '-c', $copyScript, '--', $bundleLeaf
                         )
-                        & $copyInv.FilePath @($copyInv.Arguments)
+                        $copyInvSplatArgs = @($copyInv.Arguments)
+                        & $copyInv.FilePath @copyInvSplatArgs
                     }
                     if ((-not $copiedLocally -and $LASTEXITCODE -ne 0) -or (-not (Test-Path -LiteralPath $tmpStaged))) {
                         $statusWritten = $true
