@@ -46,6 +46,43 @@ hmac_file_base64() {
     openssl dgst -sha256 -mac HMAC -macopt "key:$(cat "$key_file")" -binary "$target" | openssl base64 -A
 }
 
+json_escape_engine() {
+    local s=${1:-}
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//$'\n'/ }
+    s=${s//$'\r'/}
+    s=${s//$'\t'/ }
+    printf '%s' "$s"
+}
+
+write_last_verify_record() {
+    local backup_root=$1 verified_at=$2 passed=$3 snapshot_id=$4 message=$5
+    [[ -d $backup_root && ! -L $backup_root && -w $backup_root ]] || return 0
+    local dest="$backup_root/last-verify.json"
+    [[ ! -L $dest ]] || return 0
+    local passed_bool=false
+    [[ $passed == true ]] && passed_bool=true
+    local tmp
+    tmp=$(mktemp "$backup_root/.last-verify.json.tmp.XXXXXX" 2>/dev/null) || return 0
+    cat >"$tmp" <<EOF
+{
+  "schemaVersion": 1,
+  "verifiedAt": "$(json_escape_engine "$verified_at")",
+  "passed": $passed_bool,
+  "snapshotId": "$(json_escape_engine "$snapshot_id")",
+  "message": "$(json_escape_engine "$message")"
+}
+EOF
+    chmod 0644 "$tmp" 2>/dev/null || true
+    sync -f "$tmp" 2>/dev/null || true
+    if [[ ! -L $dest ]]; then
+        mv -f -- "$tmp" "$dest" 2>/dev/null || rm -f -- "$tmp" 2>/dev/null || true
+    else
+        rm -f -- "$tmp" 2>/dev/null || true
+    fi
+}
+
 write_carrier_helpers() {
     local usb_root=$1
     [[ -d $usb_root ]] || fail "USB carrier root does not exist: $usb_root"
@@ -367,11 +404,19 @@ cmd_pack_sync() {
             fail 'Online PostgreSQL base backup (postgres.tar) is missing from staging directory.'
     fi
 
-    local today_utc yesterday_utc
+    local today_utc yesterday_utc cutoff_7d_utc cur_y cur_m prior_ym
     today_utc=$(date -u +%Y-%m-%d)
     yesterday_utc=$(date -u -d 'yesterday' +%Y-%m-%d 2>/dev/null || date -u +%Y-%m-%d)
+    cutoff_7d_utc=$(date -u -d '7 days ago' +%Y-%m-%d 2>/dev/null || printf '%s' "$yesterday_utc")
+    cur_y=${today_utc:0:4}
+    cur_m=${today_utc:5:2}
+    if ((10#$cur_m == 1)); then
+        prior_ym=$(printf '%04d/12' "$((10#$cur_y - 1))")
+    else
+        prior_ym=$(printf '%04d/%02d' "$((10#$cur_y))" "$((10#$cur_m - 1))")
+    fi
 
-    local full_scan_interval=${OSCAR_USB_FULL_STATE_SCAN_INTERVAL_SECONDS:-86400}
+    local full_scan_interval=${OSCAR_USB_FULL_STATE_SCAN_INTERVAL_SECONDS:-604800}
     local scan_start_epoch last_full_epoch=0 last_inc_epoch=0 prev_snap_id='' prev_live_gz='' prev_pack_index='' catalog_snap_id=''
     scan_start_epoch=$(date -u +%s)
     [[ -f "$state_packs/.last-full-scan-epoch" ]] && last_full_epoch=$(tr -d '[:space:]' <"$state_packs/.last-full-scan-epoch" || echo 0)
@@ -388,7 +433,7 @@ cmd_pack_sync() {
     fi
 
     local use_fast_archive_inc=false use_fast_incremental=false
-    if [[ $sync_mode == incremental ]] &&
+    if [[ $sync_mode == incremental && ${OSCAR_USB_FULL_RECONCILE:-0} != 1 ]] &&
        [[ $last_full_epoch =~ ^[0-9]+$ && $last_inc_epoch =~ ^[0-9]+$ && $full_scan_interval =~ ^[0-9]+$ ]] &&
        ((last_full_epoch > 0 && last_inc_epoch > 0 && full_scan_interval > 0)) &&
        ((scan_start_epoch >= last_full_epoch && scan_start_epoch - last_full_epoch < full_scan_interval)); then
@@ -432,9 +477,14 @@ cmd_pack_sync() {
         printf '%s  %s\n' "$pg_pack_sha" "$pg_pack_rel" >>"$work/pack-index.txt"
     fi
     local -a recent_archive_items=()
-    if [[ -d "$ARCHIVE_MOUNT/datasets/observations" ]]; then
+    local obs_root="$ARCHIVE_MOUNT/datasets/observations"
+    if [[ -d $obs_root ]]; then
+        local obs_root_unchanged=false
+        if [[ $use_fast_archive_inc == true && "$scratch/since.marker" -nt "$obs_root" ]]; then
+            obs_root_unchanged=true
+        fi
         local date_dir base date_str cur_pack_name cur_pack_path pack_name pack_path sha tree_sig dir_dirty sub_entry cached_sha
-        for date_dir in "$ARCHIVE_MOUNT/datasets/observations"/date=*; do
+        for date_dir in "$obs_root"/date=*; do
             [[ -d $date_dir ]] || continue
             base=${date_dir##*/}
             date_str=${base#date=}
@@ -447,7 +497,12 @@ cmd_pack_sync() {
                 [[ -n $cur_pack_name ]] && cur_pack_path="$archive_packs/$cur_pack_name"
                 if [[ $use_fast_archive_inc == true && -n $cur_pack_path && -f $cur_pack_path && -s "$cur_pack_path.sha256" && -s "$cur_pack_path.tree" ]]; then
                     dir_dirty=false
-                    if [[ ! "$scratch/since.marker" -nt "$date_dir" ]]; then
+                    # O(1) short-circuit for settled historical archive dates (> 7 days old)
+                    # whose parent and date directory mtimes predate since.marker, avoiding
+                    # 14,000+ profile=* stat walks on every 30-min continual backup tick.
+                    if [[ $date_str < "$cutoff_7d_utc" && $obs_root_unchanged == true && "$scratch/since.marker" -nt "$date_dir" ]]; then
+                        dir_dirty=false
+                    elif [[ ! "$scratch/since.marker" -nt "$date_dir" ]]; then
                         dir_dirty=true
                     else
                         for sub_entry in "$date_dir"/*; do
@@ -532,6 +587,7 @@ cmd_pack_sync() {
     local -a imm_roots=(
         "files/dailyfiles"
         "files/.dailyfile-journal/segments"
+        "files/videos/retained-media/v2/events"
         "files/videos/retained-media/v1/events"
         "files/ocr/crops"
         "files/adjudication"
@@ -545,7 +601,37 @@ cmd_pack_sync() {
         : >"$scratch/recent.tsv"
         for rel_root in "${imm_roots[@]}"; do
             if [[ -d "$STATE_MOUNT/$rel_root" ]]; then
-                (cd "$STATE_MOUNT" && find "$rel_root" -ignore_readdir_race -type f \
+                # Closed-month YYYY/MM/ mtime short-circuiting: skip historical
+                # months strictly older than prior_ym whose directory mtime predates
+                # since.marker, eliminating multi-million-stat crawls on sharded portals.
+                local -a prune_paths=() find_prune=()
+                local yr_dir mm_dir yr mm ym p first_p
+                shopt -s nullglob
+                for yr_dir in "$STATE_MOUNT/$rel_root"/[0-9][0-9][0-9][0-9]; do
+                    [[ -d $yr_dir && ! -L $yr_dir ]] || continue
+                    yr=${yr_dir##*/}
+                    for mm_dir in "$yr_dir"/[0-9][0-9]; do
+                        [[ -d $mm_dir && ! -L $mm_dir ]] || continue
+                        mm=${mm_dir##*/}
+                        [[ $mm =~ ^(0[1-9]|1[0-2])$ ]] || continue
+                        ym="${yr}/${mm}"
+                        if [[ $ym < "$prior_ym" && "$scratch/since.marker" -nt "$mm_dir" ]]; then
+                            prune_paths+=("${rel_root}/${yr}/${mm}")
+                        fi
+                    done
+                done
+                shopt -u nullglob
+                if ((${#prune_paths[@]} > 0)); then
+                    find_prune+=(\()
+                    first_p=true
+                    for p in "${prune_paths[@]}"; do
+                        $first_p || find_prune+=(-o)
+                        first_p=false
+                        find_prune+=(-path "$p")
+                    done
+                    find_prune+=(\) -prune -o)
+                fi
+                (cd "$STATE_MOUNT" && find "$rel_root" -ignore_readdir_race "${find_prune[@]}" -type f \
                     \( -newer "$scratch/since.marker" -o -cnewer "$scratch/since.marker" \) \
                     -printf '%p\t%s\t%Ts\n' 2>/dev/null) >>"$scratch/recent.tsv" || true
             fi
@@ -804,7 +890,16 @@ cmd_pack_sync() {
             --exclude='./files/videos/clips' --exclude='./files/videos/streams' \
             --exclude='./files/dailyfiles' \
             --exclude='./files/.dailyfile-journal/segments' \
+            --exclude='./files/videos/retained-media/v2/events' \
             --exclude='./files/videos/retained-media/v1/events' \
+            --exclude='./files/videos/retained-media/v1/catalog-queue' \
+            --exclude='./files/videos/retained-media/v1/pressure-queue' \
+            --exclude='./files/videos/retained-media/v1/deletion-index' \
+            --exclude='./files/videos/retained-media/v1/retention-processed-index' \
+            --exclude='./files/videos/retained-media/v2/catalog-queue' \
+            --exclude='./files/videos/retained-media/v2/pressure-queue' \
+            --exclude='./files/videos/retained-media/v2/deletion-index' \
+            --exclude='./files/videos/retained-media/v2/retention-processed-index' \
             --exclude='./files/ocr/crops' \
             --exclude='./files/adjudication' \
             --exclude='./files/reports' \
@@ -991,6 +1086,8 @@ cmd_commit_latest() {
         rm -f -- "$state_packs"/*.tmp "$state_packs"/*.coalesce.tmp "$state_packs"/.staged-* 2>/dev/null || true
     fi
     chmod -R a+rX "$backup_root" 2>/dev/null || true
+    write_last_verify_record "$backup_root" "$timestamp_iso" true "$snapshot_id" \
+        "Snapshot $snapshot_id verified and committed to LATEST."
     sync
 }
 
@@ -999,12 +1096,18 @@ cmd_verify_snapshot() {
     local staged_snap_id=${2:-}
     local backup_root="$BACKUP_MOUNT/OSCAR-Backup"
 
-    local snap_id snap_dir expected_mac actual_mac
+    local snap_id='' snap_dir expected_mac actual_mac
     local scratch="$ENGINE_SCRATCH/verify"
     mkdir -p "$scratch"
 
+    verify_fail() {
+        local msg=$*
+        write_last_verify_record "$backup_root" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" false "${snap_id:-$staged_snap_id}" "$msg"
+        fail "$msg"
+    }
+
     if [[ -n $staged_snap_id ]]; then
-        valid_snapshot_id "$staged_snap_id" || fail "Invalid staged snapshot_id: $staged_snap_id"
+        valid_snapshot_id "$staged_snap_id" || verify_fail "Invalid staged snapshot_id: $staged_snap_id"
         snap_id=$staged_snap_id
         if [[ -d "$backup_root/snapshots/$snap_id.partial" ]]; then
             snap_dir="$backup_root/snapshots/$snap_id.partial"
@@ -1012,59 +1115,62 @@ cmd_verify_snapshot() {
             snap_dir="$backup_root/snapshots/$snap_id"
         fi
     else
-        [[ -f "$backup_root/LATEST" && ! -L "$backup_root/LATEST" ]] || fail "Missing $backup_root/LATEST pointer."
+        [[ -f "$backup_root/LATEST" && ! -L "$backup_root/LATEST" ]] || verify_fail "Missing $backup_root/LATEST pointer."
         tr -d '\r' <"$backup_root/LATEST" >"$scratch/LATEST.clean"
         head -n 3 "$scratch/LATEST.clean" >"$scratch/LATEST.body"
         snap_id=$(awk -F= '$1 == "snapshot_id" { print substr($0, index($0, "=") + 1); exit }' "$scratch/LATEST.clean")
         expected_mac=$(awk -F= '$1 == "hmac_sha256" { print substr($0, index($0, "=") + 1); exit }' "$scratch/LATEST.clean")
-        valid_snapshot_id "$snap_id" || fail "Invalid snapshot_id in LATEST: $snap_id"
+        valid_snapshot_id "$snap_id" || verify_fail "Invalid snapshot_id in LATEST: $snap_id"
         actual_mac=$(hmac_file_base64 "$scratch/LATEST.body" "$BACKUP_KEY_PATH")
-        [[ $actual_mac == "$expected_mac" ]] || fail 'LATEST pointer HMAC authentication failed (wrong backup-key.txt or tampered pointer).'
+        [[ $actual_mac == "$expected_mac" ]] || verify_fail 'LATEST pointer HMAC authentication failed (wrong backup-key.txt or tampered pointer).'
         snap_dir="$backup_root/snapshots/$snap_id"
     fi
 
-    [[ -d $snap_dir && ! -L $snap_dir ]] || fail "Snapshot directory missing: $snap_dir"
-    [[ -f "$snap_dir/SHA256SUMS" && -f "$snap_dir/SHA256SUMS.hmac" ]] || fail "Missing SHA256SUMS or SHA256SUMS.hmac in $snap_dir"
+    [[ -d $snap_dir && ! -L $snap_dir ]] || verify_fail "Snapshot directory missing: $snap_dir"
+    [[ -f "$snap_dir/SHA256SUMS" && -f "$snap_dir/SHA256SUMS.hmac" ]] || verify_fail "Missing SHA256SUMS or SHA256SUMS.hmac in $snap_dir"
     local sums_mac_expected sums_mac_actual
     sums_mac_expected=$(tr -d '[:space:]' <"$snap_dir/SHA256SUMS.hmac")
     sums_mac_actual=$(hmac_file_base64 "$snap_dir/SHA256SUMS" "$BACKUP_KEY_PATH")
-    [[ $sums_mac_actual == "$sums_mac_expected" ]] || fail "Snapshot $snap_id SHA256SUMS.hmac authentication failed."
+    [[ $sums_mac_actual == "$sums_mac_expected" ]] || verify_fail "Snapshot $snap_id SHA256SUMS.hmac authentication failed."
 
-    (cd "$snap_dir" && sha256sum -c SHA256SUMS >/dev/null) || fail "Snapshot $snap_id payload SHA-256 mismatch."
+    (cd "$snap_dir" && sha256sum -c SHA256SUMS >/dev/null) || verify_fail "Snapshot $snap_id payload SHA-256 mismatch."
 
     # Verify every referenced pack exists (supports both legacy and generation-suffixed pack names)
     while IFS= read -r line || [[ -n $line ]]; do
         [[ -n $line ]] || continue
         local expected_sha=${line%%  *}
         local rel_pack=${line#*  }
-        [[ $expected_sha =~ ^[0-9a-f]{64}$ ]] || fail "Malformed pack-index digest line: $line"
+        [[ $expected_sha =~ ^[0-9a-f]{64}$ ]] || verify_fail "Malformed pack-index digest line: $line"
         [[ $rel_pack =~ ^packs/(archive|state|postgres)/[A-Za-z0-9._-]+\.tar$ && $rel_pack != *..* ]] ||
-            fail "Unsafe or unsupported pack path in pack-index.txt: $rel_pack"
+            verify_fail "Unsafe or unsupported pack path in pack-index.txt: $rel_pack"
         local full_pack="$backup_root/$rel_pack"
-        [[ -f $full_pack && ! -L $full_pack ]] || fail "Referenced pack is missing: $rel_pack"
+        [[ -f $full_pack && ! -L $full_pack ]] || verify_fail "Referenced pack is missing: $rel_pack"
         if [[ $deep == true || ! -f "$full_pack.sha256" ]]; then
-            [[ $(sha256_file "$full_pack") == "$expected_sha" ]] || fail "Deep SHA-256 mismatch in pack: $rel_pack"
+            [[ $(sha256_file "$full_pack") == "$expected_sha" ]] || verify_fail "Deep SHA-256 mismatch in pack: $rel_pack"
         else
             local recorded_sha=''
             IFS=' ' read -r recorded_sha _ <"$full_pack.sha256" || true
             recorded_sha=${recorded_sha%$'\r'}
-            [[ $recorded_sha == "$expected_sha" ]] || fail "Pack sidecar SHA-256 mismatch: $rel_pack"
+            [[ $recorded_sha == "$expected_sha" ]] || verify_fail "Pack sidecar SHA-256 mismatch: $rel_pack"
         fi
     done <"$snap_dir/pack-index.txt"
 
     # Ensure snapshot references either a legacy inline postgres.tar or a verified packs/postgres/pg-*.tar
     if [[ ! -f "$snap_dir/postgres.tar" ]]; then
         grep -Eq '^[0-9a-f]{64}  packs/postgres/pg-.*\.tar$' "$snap_dir/pack-index.txt" ||
-            fail "Snapshot $snap_id is missing both postgres.tar and a packs/postgres/pg-*.tar entry."
+            verify_fail "Snapshot $snap_id is missing both postgres.tar and a packs/postgres/pg-*.tar entry."
     fi
 
     # Verify secret bundle decrypts cleanly and contains .env + secrets + tls
     mkdir -p "$scratch/secrets-check"
     openssl enc -d -aes-256-cbc -pbkdf2 -pass "file:$BACKUP_KEY_PATH" \
-        -in "$snap_dir/deployment-secrets.tar.gz.enc" | tar -C "$scratch/secrets-check" -xzf -
+        -in "$snap_dir/deployment-secrets.tar.gz.enc" | tar -C "$scratch/secrets-check" -xzf - ||
+        verify_fail "Decryption or extraction of deployment-secrets.tar.gz.enc failed for snapshot $snap_id."
     [[ -f "$scratch/secrets-check/.env" && -f "$scratch/secrets-check/tls/server.crt" && -f "$scratch/secrets-check/tls/server.key" ]] ||
-        fail 'Decrypted secret archive is missing .env or TLS key material.'
+        verify_fail 'Decrypted secret archive is missing .env or TLS key material.'
 
+    write_last_verify_record "$backup_root" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" true "$snap_id" \
+        "Snapshot $snap_id passed HMAC, SHA-256 manifest, pack, and encrypted-secret verification (deep=$deep)."
     printf '%s\n' "$snap_id"
 }
 
@@ -1116,7 +1222,7 @@ cmd_extract_restore() {
     gzip -dc "$snap_dir/live-immutable-paths.txt.gz" | LC_ALL=C sort -u >"$scratch/live.expected"
     : >"$scratch/live.extracted"
     local rel_root
-    for rel_root in "files/dailyfiles" "files/.dailyfile-journal/segments" "files/videos/retained-media/v1/events" "files/ocr/crops" "files/adjudication" "files/reports" "extensions/maps-storage"; do
+    for rel_root in "files/dailyfiles" "files/.dailyfile-journal/segments" "files/videos/retained-media/v2/events" "files/videos/retained-media/v1/events" "files/ocr/crops" "files/adjudication" "files/reports" "extensions/maps-storage"; do
         if [[ -d "$STATE_MOUNT/$rel_root" ]]; then
             (cd "$STATE_MOUNT" && find "$rel_root" -type f -printf '%p\n' 2>/dev/null) >>"$scratch/live.extracted" || true
         fi

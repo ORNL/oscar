@@ -45,16 +45,29 @@ sysfs_hwmon="$work_dir/sys-hwmon"
 sysfs_cpu="$work_dir/sys-cpu"
 sysfs_net="$work_dir/sys-net"
 usb_mount="$work_dir/usb-mount"
+state_dir="$work_dir/mock-state"
+sysconf_dir="$work_dir/systemd-system.conf.d"
+watchdog_dev="$work_dir/mock-watchdog"
 mock_bin="$work_dir/mock-bin"
 os_rel="$work_dir/os-release"
 mkdir -p \
-    "$rel_dir" "$etc_dir" "$systemd_dir" \
+    "$rel_dir" "$etc_dir" "$systemd_dir" "$sysconf_dir" \
     "$sysfs_thermal/thermal_zone0" "$sysfs_thermal/thermal_zone1" \
     "$sysfs_hwmon" \
     "$sysfs_cpu/cpu0/thermal_throttle" "$sysfs_cpu/cpu1/thermal_throttle" \
     "$sysfs_net/eth0/statistics" \
     "$usb_mount/OSCAR-Backup/snapshots/snap-20261203T013000Z" \
+    "$state_dir/files/dailyfiles" \
+    "$state_dir/files/videos/retained-media/v2/events" \
     "$mock_bin"
+: >"$watchdog_dev"
+cat >"$sysconf_dir/oscar-watchdog.conf" <<'EOF'
+[Manager]
+RuntimeWatchdogSec=30s
+ShutdownWatchdogSec=10min
+EOF
+for i in $(seq 1 7); do : >"$state_dir/files/dailyfiles/lane-01_${i}.csv"; done
+for i in $(seq 1 12); do : >"$state_dir/files/videos/retained-media/v2/events/ev-${i}.json"; done
 
 cp "$repo_root/dist/release/oscar-host-health.sh" "$rel_dir/oscar-host-health.sh"
 cp "$repo_root/dist/release/oscar.sh" "$rel_dir/oscar.sh"
@@ -87,6 +100,7 @@ EOF
 printf 'snapshot_id=snap-20261203T013000Z\n' >"$usb_mount/OSCAR-Backup/LATEST"
 recent_iso=$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=24)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
 printf '{"snapshotId":"snap-20261203T013000Z","createdAt":"%s"}\n' "$recent_iso" >"$usb_mount/OSCAR-Backup/snapshots/snap-20261203T013000Z/epoch.json"
+printf '{"schemaVersion":1,"verifiedAt":"%s","passed":true,"snapshotId":"snap-20261203T013000Z","message":"Snapshot snap-20261203T013000Z verified"}\n' "$recent_iso" >"$usb_mount/OSCAR-Backup/last-verify.json"
 
 cat >"$mock_bin/nvme" <<'EOF'
 #!/usr/bin/env bash
@@ -134,12 +148,16 @@ run_hh() {
     OSCAR_HOST_HEALTH_OS_RELEASE="$os_rel" \
     OSCAR_HOST_HEALTH_USB_BACKUP_CONFIG="$etc_dir/usb-backup.env" \
     OSCAR_HOST_HEALTH_DISK_PATH="$work_dir" \
+    OSCAR_HOST_HEALTH_INODE_PATHS="$work_dir" \
+    OSCAR_HOST_HEALTH_STATE_DIR="$state_dir" \
+    OSCAR_HOST_HEALTH_WATCHDOG_DEV="$watchdog_dev" \
+    OSCAR_HOST_HEALTH_SYSTEMD_CONF_DIR="$sysconf_dir" \
     OSCAR_HOST_HEALTH_NVME_DEVICE="/dev/mock-nvme0n1" \
     OSCAR_HOST_HEALTH_USB_DEVICE="/dev/mock-usb0" \
     bash "$rel_dir/oscar-host-health.sh" "$@"
 }
 
-# 2. Full snapshot + exact Section 7 24-key schema + 0644 permissions + atomic cleanliness
+# 2. Full snapshot + exact 37-key schema (24 original + 13 v4.4.0 additive) + 0644 permissions + atomic cleanliness
 run_hh snapshot --quiet
 [[ -f "$rel_dir/host-health/status.json" && ! -L "$rel_dir/host-health/status.json" ]] || fail "status.json not created"
 mode=$(stat -c '%a' "$rel_dir/host-health/status.json")
@@ -147,9 +165,10 @@ mode=$(stat -c '%a' "$rel_dir/host-health/status.json")
 leftover_tmp=$(find "$rel_dir/host-health" -name '.status.json.tmp.*' | wc -l)
 [[ $leftover_tmp -eq 0 ]] || fail "Leftover temporary files in host-health/"
 
-python3 - "$rel_dir/host-health/status.json" <<'PY'
+python3 - "$rel_dir/host-health/status.json" "$recent_iso" <<'PY'
 import json, re, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
+expected_verify_ts = sys.argv[2]
 expected_keys = {
     "schemaVersion", "updatedAt", "osFamily", "ssdModel",
     "nvmeWearPctUsed", "nvmeAvailableSparePct", "nvmeMediaErrors",
@@ -159,6 +178,12 @@ expected_keys = {
     "cpuTempCMax", "cpuThermalThrottleCount",
     "nicLinkSpeedMbps", "nicRxTxErrors", "nicRxDropped", "nicCarrierChanges",
     "ntpOffsetMs", "ntpSynced",
+    # v4.4.0 additive SCADA/reliability fields
+    "inodeUsedPct", "inodeUsedCount", "inodeTotalCount",
+    "maxFlatDirEntries",
+    "backupLastVerifiedAt", "backupVerifyPassed", "backupVerifyMessage",
+    "containerRuntime", "wslVhdxBytes", "wslVhdxSparse",
+    "dockerBackendRssBytes", "vmmemWslBytes", "hostWatchdogActive",
 }
 assert set(d.keys()) == expected_keys, f"Schema key mismatch: extra={set(d.keys()) - expected_keys}, missing={expected_keys - set(d.keys())}"
 assert d["schemaVersion"] == 1, d["schemaVersion"]
@@ -185,8 +210,35 @@ assert d["nicRxDropped"] == 4, d["nicRxDropped"]
 assert d["nicCarrierChanges"] == 3, d["nicCarrierChanges"]
 assert d["ntpOffsetMs"] == 1.2, d["ntpOffsetMs"]
 assert d["ntpSynced"] is True, d["ntpSynced"]
+# v4.4.0 additive assertions
+if d["inodeTotalCount"] is not None:
+    assert isinstance(d["inodeTotalCount"], int) and d["inodeTotalCount"] > 0, d["inodeTotalCount"]
+    assert isinstance(d["inodeUsedCount"], int) and d["inodeUsedCount"] >= 0, d["inodeUsedCount"]
+    assert isinstance(d["inodeUsedPct"], (int, float)) and 0.0 <= d["inodeUsedPct"] <= 100.0, d["inodeUsedPct"]
+assert d["maxFlatDirEntries"] == 12, d["maxFlatDirEntries"]
+assert d["backupLastVerifiedAt"] == expected_verify_ts, d["backupLastVerifiedAt"]
+assert d["backupVerifyPassed"] is True, d["backupVerifyPassed"]
+assert d["backupVerifyMessage"] == "Snapshot snap-20261203T013000Z verified", d["backupVerifyMessage"]
+assert d["containerRuntime"] == "linux-dockerd", d["containerRuntime"]
+assert d["wslVhdxBytes"] is None, d["wslVhdxBytes"]
+assert d["wslVhdxSparse"] is None, d["wslVhdxSparse"]
+assert d["dockerBackendRssBytes"] is None, d["dockerBackendRssBytes"]
+assert d["vmmemWslBytes"] is None, d["vmmemWslBytes"]
+assert d["hostWatchdogActive"] is True, d["hostWatchdogActive"]
 PY
-pass "oscar-host-health.sh snapshot writes exact 24-field Section 7 JSON atomically with 0644 permissions"
+pass "oscar-host-health.sh snapshot writes exact 37-field JSON atomically with 0644 permissions"
+
+# 2b. Verify failed last-verify.json propagates backupVerifyPassed=false and message cleanly
+printf '{"schemaVersion":1,"verifiedAt":"%s","passed":false,"snapshotId":"snap-20261203T013000Z","message":"HMAC verification mismatch"}\n' "$recent_iso" >"$usb_mount/OSCAR-Backup/last-verify.json"
+run_hh snapshot --quiet
+python3 - "$rel_dir/host-health/status.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["backupVerifyPassed"] is False, d["backupVerifyPassed"]
+assert d["backupVerifyMessage"] == "HMAC verification mismatch", d["backupVerifyMessage"]
+PY
+printf '{"schemaVersion":1,"verifiedAt":"%s","passed":true,"snapshotId":"snap-20261203T013000Z","message":"Snapshot snap-20261203T013000Z verified"}\n' "$recent_iso" >"$usb_mount/OSCAR-Backup/last-verify.json"
+pass "oscar-host-health.sh surfaces failed last-verify.json receipts with backupVerifyPassed=false"
 
 # 3. smartctl + timedatectl fallback path (nvme & chronyc unavailable/failing)
 mock_bin2="$work_dir/mock-bin-fallback"
@@ -236,6 +288,10 @@ OSCAR_HOST_HEALTH_NIC="nonexistent0" \
 OSCAR_HOST_HEALTH_OS_RELEASE="$os_rel" \
 OSCAR_HOST_HEALTH_USB_BACKUP_CONFIG="$work_dir/missing-usb.env" \
 OSCAR_HOST_HEALTH_DISK_PATH="$work_dir" \
+OSCAR_HOST_HEALTH_INODE_PATHS="$work_dir" \
+OSCAR_HOST_HEALTH_STATE_DIR="$work_dir/missing-state" \
+OSCAR_HOST_HEALTH_WATCHDOG_DEV="$work_dir/missing-watchdog" \
+OSCAR_HOST_HEALTH_SYSTEMD_CONF_DIR="$work_dir/missing-sysconf" \
 OSCAR_HOST_HEALTH_NVME_DEVICE="/dev/mock-sda" \
 bash "$rel_dir/oscar-host-health.sh" snapshot --quiet
 
@@ -249,6 +305,10 @@ assert d["nvmeUnsafeShutdowns"] == 5, d["nvmeUnsafeShutdowns"]
 assert d["nvmeTempCMax"] == 34.0, d["nvmeTempCMax"]
 assert d["nvmeProjectedEnduranceYrs"] == 11.5, d["nvmeProjectedEnduranceYrs"]
 assert d["backupEnabled"] is False and d["hoursSinceVerifiedBackup"] is None, d
+assert d["backupLastVerifiedAt"] is None and d["backupVerifyPassed"] is None and d["backupVerifyMessage"] is None, d
+assert d["maxFlatDirEntries"] is None, d["maxFlatDirEntries"]
+assert d["hostWatchdogActive"] is False, d["hostWatchdogActive"]
+assert d["containerRuntime"] == "linux-dockerd", d["containerRuntime"]
 assert d["cpuTempCMax"] is None and d["cpuThermalThrottleCount"] is None, d
 assert d["nicLinkSpeedMbps"] is None and d["nicRxTxErrors"] is None, d
 assert d["ntpSynced"] is True and d["ntpOffsetMs"] == 2.5, d
@@ -335,8 +395,12 @@ pass "install, uninstall, and remove --purge-snapshot manage systemd units and s
 # 7. Static wiring, packaging allowlists, compose mount, Dockerfile, and Windows parity
 grep -Fq -- '- ./host-health:/run/oscar-host-health:ro' "$repo_root/dist/release/compose.yaml" || \
     fail "compose.yaml missing ./host-health:/run/oscar-host-health:ro"
+grep -Fq -- '${OSCAR_HOST_IPC_DIR:-./host-ipc}:/run/oscar-host-ipc:rw' "$repo_root/dist/release/compose.yaml" || \
+    fail "compose.yaml missing host-ipc bind mount"
 grep -Fq '/run/oscar-host-health' "$repo_root/dist/release/docker/oscar/Dockerfile" || \
     fail "Dockerfile missing /run/oscar-host-health mountpoint"
+grep -Fq '/run/oscar-host-ipc' "$repo_root/dist/release/docker/oscar/Dockerfile" || \
+    fail "Dockerfile missing /run/oscar-host-ipc mountpoint"
 grep -Fq "include 'oscar-host-health.sh'" "$repo_root/build.gradle" || fail "build.gradle missing oscar-host-health.sh"
 grep -Fq "include 'oscar-host-health.ps1'" "$repo_root/build.gradle" || fail "build.gradle missing oscar-host-health.ps1"
 [ "$(grep -Fc 'oscar-host-health.sh' "$repo_root/.github/workflows/release.yml")" -ge 3 ] || \

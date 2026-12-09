@@ -26,6 +26,8 @@ services:
     volumes:
       - "${TUNNEL_STATE_DIR:?TUNNEL_STATE_DIR is required}:/var/lib/tailscale"
     read_only: true
+    pids_limit: 256
+    oom_score_adj: 500
     tmpfs:
       - /tmp/tunnel:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=10002,gid=10002
     cap_drop:

@@ -549,6 +549,63 @@ psql_admin() {
     ' psql-wrapper "$@"
 }
 
+vacuumdb_analyze_in_stages() {
+    printf 'Refreshing PostgreSQL planner statistics (vacuumdb --analyze-in-stages --jobs=2)...\n'
+    compose exec -T postgres sh -eu -c '
+        PGPASSWORD=$(cat /run/secrets/postgres_bootstrap_password)
+        export PGPASSWORD
+        exec vacuumdb --username=oscar_bootstrap --dbname=gis --analyze-in-stages --jobs=2 --quiet
+    ' </dev/null
+}
+
+cleanup_orphaned_usb_stage_volumes() {
+    command -v docker >/dev/null 2>&1 || return 0
+    local max_age_sec=${OSCAR_ORPHAN_STAGE_MAX_AGE_SECONDS:-86400}
+    [[ $max_age_sec =~ ^[0-9]+$ ]] || max_age_sec=86400
+    local now_epoch vol created_at vol_epoch age_sec attached removed=0
+    now_epoch=$(date -u +%s)
+    while IFS= read -r vol; do
+        [[ -n $vol ]] || continue
+        [[ $vol =~ ^oscar_usb_.*stage_.*$ || $vol =~ ^oscar_usb_pgverify_.*$ ]] || continue
+        attached=$(docker ps -a --filter "volume=$vol" --format '{{.ID}}' 2>/dev/null || true)
+        [[ -z $attached ]] || continue
+        created_at=$(docker volume inspect --format '{{.CreatedAt}}' "$vol" 2>/dev/null | tr -d '\r' || true)
+        [[ -n $created_at ]] || continue
+        vol_epoch=''
+        if command -v python3 >/dev/null 2>&1; then
+            vol_epoch=$(python3 - "$created_at" <<'PY' 2>/dev/null || true
+import datetime, re, sys
+raw = sys.argv[1].strip()
+m = re.match(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?", raw)
+if not m:
+    sys.exit(0)
+tz = m.group(3) or "Z"
+if tz == "Z":
+    tz = "+00:00"
+elif len(tz) == 5 and ":" not in tz:
+    tz = tz[:3] + ":" + tz[3:]
+dt = datetime.datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}{tz}")
+print(int(dt.timestamp()))
+PY
+)
+        fi
+        if [[ -z $vol_epoch ]]; then
+            vol_epoch=$(date -u -d "$created_at" +%s 2>/dev/null || true)
+        fi
+        [[ $vol_epoch =~ ^[0-9]+$ ]] || continue
+        age_sec=$((now_epoch - vol_epoch))
+        if ((age_sec >= max_age_sec)); then
+            if docker volume rm "$vol" >/dev/null 2>&1; then
+                printf 'Removed orphaned ephemeral backup volume: %s (age=%ss)\n' "$vol" "$age_sec"
+                ((removed += 1))
+            fi
+        fi
+    done < <(docker volume ls --format '{{.Name}}' 2>/dev/null || true)
+    if ((removed == 0)); then
+        printf 'No orphaned oscar_usb_*stage_* volumes older than %ss found.\n' "$max_age_sec"
+    fi
+}
+
 valid_backup_id() { [[ $1 =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ ]]; }
 valid_release_version() { [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; }
 valid_uuid() { [[ $1 =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$ ]]; }
@@ -2382,6 +2439,17 @@ upgrade_postgres_major_if_needed() {
         --volume "$app_pw_file:/run/secrets/oscar_db_password:ro" \
         "$pg_image" restore /stage
 
+    printf 'Refreshing PostgreSQL %s planner statistics (vacuumdb --analyze-in-stages --jobs=2)...\n' "$target_major"
+    docker run --rm --network "container:$target_cid" --read-only --cap-drop ALL --security-opt no-new-privileges \
+        --tmpfs /tmp:rw,noexec,nosuid,nodev --user 999:999 \
+        --entrypoint sh \
+        --volume "$bootstrap_pw_file:/run/secrets/postgres_bootstrap_password:ro" \
+        "$pg_image" -eu -c '
+            PGPASSWORD=$(cat /run/secrets/postgres_bootstrap_password)
+            export PGPASSWORD
+            exec vacuumdb --host=127.0.0.1 --port=5432 --username=oscar_bootstrap --dbname=gis --analyze-in-stages --jobs=2 --quiet
+        ' </dev/null
+
     docker stop --timeout 60 "$target_cid" >/dev/null
     docker rm -f "$target_cid" >/dev/null 2>&1 || true
     pg_upgrade_active_target_cid=''
@@ -2445,6 +2513,7 @@ upgrade_persistent_state() {
         printf 'Note: physical pg_basebackup snapshots from PostgreSQL %s are tied to that major version; take a fresh backup after upgrade if backups are enabled.\n' \
             "$pg_upgrade_source_major"
     fi
+    cleanup_orphaned_usb_stage_volumes >/dev/null 2>&1 || true
 }
 
 confirm_daily_journal_backup() (
@@ -3282,6 +3351,7 @@ restore_backup() (
     compose up --detach --no-deps --no-build --pull never --wait --wait-timeout 300 postgres
     restored_postgres_running=true
     confirm_clean_restored_postgres_runtime "$restored_promoted_timeline" "$restore_epoch_id"
+    vacuumdb_analyze_in_stages
     restored_postgres_running=false
     compose up --detach --no-deps --no-build --pull never --wait --wait-timeout 300 oscar gateway
     if [[ (${OSCAR_STORAGE_TEST_MODE:-0} != 1 || ${OSCAR_REMOTE_ACCESS_TEST_ALLOW:-0} == 1) && -f $script_dir/oscar-remote-access.sh ]]; then
@@ -4215,6 +4285,211 @@ archive_export() (
     printf 'Portable archive generation exported to %s\n' "$destination"
 )
 
+shard_legacy_buckets_worker_script() {
+    cat <<'EOS'
+set -Eeuo pipefail
+state_root=$1
+buckets_csv=$2
+dry_run=$3
+export TZ=UTC LC_ALL=C
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/oscar-shard-buckets.XXXXXX")
+cleanup_shard_scratch() {
+    local rc=$?
+    set +e
+    trap '' HUP INT TERM
+    rm -rf -- "${scratch:-}"
+    return "$rc"
+}
+trap cleanup_shard_scratch EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+IFS=',' read -r -a buckets <<<"$buckets_csv"
+total_moved=0
+total_skipped=0
+total_would_move=0
+
+for bucket in "${buckets[@]}"; do
+    [[ -n $bucket ]] || continue
+    case "$bucket" in
+        dailyfiles|adjudication|reports) ;;
+        *) printf 'ERROR: Unsupported bucket for shard-legacy-buckets: %s\n' "$bucket" >&2; exit 1 ;;
+    esac
+    bdir="$state_root/files/$bucket"
+    if [[ ! -d $bdir || -L $bdir ]]; then
+        printf 'Bucket %s: not present (%s); skipped.\n' "$bucket" "$bdir"
+        continue
+    fi
+    plan="$scratch/${bucket}.plan.tsv"
+    dirs="$scratch/${bucket}.dirs.txt"
+    : >"$dirs"
+    find "$bdir" -mindepth 1 -maxdepth 1 -type f ! -name '.*' -printf '%f\t%TY\t%Tm\n' |
+    LC_ALL=C awk -F'\t' -v OFS='\t' -v dirs_out="$dirs" '
+        function valid_ym(y, m,    yi, mi) {
+            yi = y + 0; mi = m + 0
+            return (yi >= 1990 && yi <= 2100 && mi >= 1 && mi <= 12)
+        }
+        {
+            name = $1; fy = $2; fm = $3
+            y = ""; m = ""
+            if (match(name, /([12][0-9]{3})[-_](0[1-9]|1[0-2])[-_](0[1-9]|[12][0-9]|3[01])/)) {
+                seg = substr(name, RSTART, RLENGTH)
+                cand_y = substr(seg, 1, 4)
+                cand_m = substr(seg, 6, 2)
+                if (valid_ym(cand_y, cand_m)) { y = cand_y; m = cand_m }
+            }
+            if (y == "" && match(name, /(^|[^0-9])([12][0-9]{3})(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])([^0-9]|$)/)) {
+                seg = substr(name, RSTART, RLENGTH)
+                if (substr(seg, 1, 1) !~ /[0-9]/) seg = substr(seg, 2)
+                cand_y = substr(seg, 1, 4)
+                cand_m = substr(seg, 5, 2)
+                if (valid_ym(cand_y, cand_m)) { y = cand_y; m = cand_m }
+            }
+            if (y == "" && valid_ym(fy, fm)) {
+                y = fy; m = fm
+            }
+            if (y != "" && m != "") {
+                ym = y "/" m
+                print name, ym
+                if (!(ym in seen_ym)) {
+                    seen_ym[ym] = 1
+                    print ym > dirs_out
+                }
+            }
+        }
+    ' >"$plan"
+
+    moved=0
+    skipped=0
+    would_move=0
+    if [[ ! -s $plan ]]; then
+        printf 'Bucket %s: 0 legacy flat files found (already sharded).\n' "$bucket"
+        continue
+    fi
+    if [[ $dry_run == true ]]; then
+        while IFS=$'\t' read -r fname ym; do
+            [[ -n $fname && -n $ym ]] || continue
+            src="$bdir/$fname"
+            dst="$bdir/$ym/$fname"
+            if [[ -e $dst || -L $dst ]]; then
+                if [[ ! -L $dst && $src -ef $dst ]]; then
+                    would_move=$((would_move + 1))
+                else
+                    skipped=$((skipped + 1))
+                fi
+            else
+                would_move=$((would_move + 1))
+            fi
+        done <"$plan"
+        total_would_move=$((total_would_move + would_move))
+        total_skipped=$((total_skipped + skipped))
+        printf 'Bucket %s [dry-run]: would_move=%s skipped_existing=%s\n' "$bucket" "$would_move" "$skipped"
+        continue
+    fi
+
+    if [[ -s $dirs ]]; then
+        while IFS= read -r ym; do
+            [[ -n $ym ]] || continue
+            y_part=${ym%/*}
+            [[ ! -L "$bdir/$y_part" ]] || { printf 'ERROR: Refusing symlinked year directory: %s/%s\n' "$bdir" "$y_part" >&2; exit 1; }
+            [[ ! -L "$bdir/$ym" ]] || { printf 'ERROR: Refusing symlinked month directory: %s/%s\n' "$bdir" "$ym" >&2; exit 1; }
+            mkdir -p "$bdir/$ym"
+        done <"$dirs"
+    fi
+
+    while IFS=$'\t' read -r fname ym; do
+        [[ -n $fname && -n $ym ]] || continue
+        src="$bdir/$fname"
+        dst="$bdir/$ym/$fname"
+        [[ -f $src && ! -L $src ]] || continue
+        if [[ -e $dst || -L $dst ]]; then
+            # Crash-resume idempotency: if a prior interrupted link+unlink left the exact same inode at src and dst, finish unlinking src.
+            if [[ ! -L $dst && $src -ef $dst ]]; then
+                rm -f -- "$src"
+                moved=$((moved + 1))
+            else
+                skipped=$((skipped + 1))
+            fi
+            continue
+        fi
+        if ln -- "$src" "$dst" 2>/dev/null; then
+            rm -f -- "$src"
+            moved=$((moved + 1))
+        elif [[ -e $dst || -L $dst ]]; then
+            skipped=$((skipped + 1))
+        elif mv -n -- "$src" "$dst" 2>/dev/null && [[ ! -e $src ]]; then
+            moved=$((moved + 1))
+        else
+            skipped=$((skipped + 1))
+        fi
+    done <"$plan"
+    total_moved=$((total_moved + moved))
+    total_skipped=$((total_skipped + skipped))
+    printf 'Bucket %s: moved=%s skipped_existing=%s\n' "$bucket" "$moved" "$skipped"
+done
+
+if [[ $dry_run == true ]]; then
+    printf 'shard-legacy-buckets [dry-run] summary: would_move=%s skipped_existing=%s\n' "$total_would_move" "$total_skipped"
+else
+    printf 'shard-legacy-buckets complete: moved=%s skipped_existing=%s\n' "$total_moved" "$total_skipped"
+fi
+EOS
+}
+
+shard_legacy_buckets() {
+    local dry_run=false buckets_csv='dailyfiles,adjudication,reports' state_dir_override=${OSCAR_SHARD_STATE_DIR:-}
+    while (($#)); do
+        case $1 in
+            --dry-run) dry_run=true; shift ;;
+            --buckets) buckets_csv=${2:?missing --buckets list}; shift 2 ;;
+            --state-dir) state_dir_override=${2:?missing --state-dir path}; shift 2 ;;
+            --help|-h)
+                cat <<'EOF'
+Usage:
+  sudo ./oscar-storage.sh shard-legacy-buckets [--dry-run] [--buckets dailyfiles,adjudication,reports] [--state-dir PATH]
+
+Atomically moves flat legacy files under files/{dailyfiles,adjudication,reports}
+into YYYY/MM/ subdirectories derived from filename date (or UTC mtime fallback)
+without ever overwriting an existing target. Safe to interrupt and re-run.
+EOF
+                return 0
+                ;;
+            *) fail "Unknown shard-legacy-buckets option: $1" ;;
+        esac
+    done
+
+    local b
+    IFS=',' read -r -a _check_buckets <<<"$buckets_csv"
+    ((${#_check_buckets[@]} > 0)) || fail '--buckets must name at least one bucket (dailyfiles, adjudication, reports).'
+    for b in "${_check_buckets[@]}"; do
+        case "$b" in
+            dailyfiles|adjudication|reports) ;;
+            *) fail "Unsupported bucket '$b' for shard-legacy-buckets (allowed: dailyfiles, adjudication, reports)." ;;
+        esac
+    done
+
+    local worker_src
+    worker_src=$(shard_legacy_buckets_worker_script)
+    if [[ -n $state_dir_override ]]; then
+        [[ -d $state_dir_override && ! -L $state_dir_override ]] ||
+            fail "State directory for shard-legacy-buckets is missing or unsafe symlink: $state_dir_override"
+        bash -c "$worker_src" shard-legacy-buckets "$state_dir_override" "$buckets_csv" "$dry_run"
+        return 0
+    fi
+
+    local image
+    image=$(oscar_image)
+    require_local_image "$image"
+    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+        --memory=512m --pids-limit=256 --oom-score-adj=500 \
+        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m \
+        --user 10001:10001 --entrypoint bash \
+        --volume oscar_oscar_state:/state \
+        "$image" -c "$worker_src" shard-legacy-buckets /state "$buckets_csv" "$dry_run"
+}
+
 usage() {
     cat <<'EOF'
 OSCAR storage administration
@@ -4223,6 +4498,8 @@ OSCAR storage administration
   backup-verify <backup-id>
   restore --backup <backup-id> --confirm <backup-id>
   upgrade-state                 (internal upgrade workflow)
+  shard-legacy-buckets [--dry-run] [--buckets dailyfiles,adjudication,reports]
+  cleanup-orphaned-stage-volumes
   archive status
   archive verify
   archive hold list
@@ -4231,6 +4508,7 @@ OSCAR storage administration
   archive dry-run --store-key KEY --id-scope INT --before YYYY-MM-DDTHH:MM:SSZ [--requested-by NAME]
   archive purge --store-key KEY --id-scope INT --plan UUID --token TOKEN
   archive export --store-key KEY --id-scope INT --generation UUID --destination PATH
+  archive shard-legacy-buckets [--dry-run] [--buckets dailyfiles,adjudication,reports]
 
 Restore and archive purge are destructive and require explicit confirmation.
 EOF
@@ -4248,6 +4526,20 @@ is_readonly_archive_command() {
 
 case $storage_command in
     help|-h|--help) ;;
+    shard-legacy-buckets)
+        if [[ -z ${OSCAR_SHARD_STATE_DIR:-} && " $* " != *" --state-dir "* ]]; then
+            require_supported_storage_host
+            require_admin
+            require_configured
+            acquire_storage_admin_lock
+        fi
+        ;;
+    cleanup-orphaned-stage-volumes)
+        if ! $storage_test_mode; then
+            require_supported_storage_host
+            require_admin
+        fi
+        ;;
     backup|backup-verify|restore)
         require_supported_storage_host
         require_admin
@@ -4256,18 +4548,27 @@ case $storage_command in
         acquire_storage_admin_lock
         ;;
     archive)
-        require_supported_storage_host
-        require_admin
-        require_configured
-        if ! is_readonly_archive_command "${1:-status}" "${2:-list}"; then
-            acquire_storage_admin_lock
+        if [[ ${1:-} == shard-legacy-buckets && ( -n ${OSCAR_SHARD_STATE_DIR:-} || " $* " == *" --state-dir "* ) ]]; then
+            :
+        else
+            require_supported_storage_host
+            require_admin
+            require_configured
+            if ! is_readonly_archive_command "${1:-status}" "${2:-list}"; then
+                acquire_storage_admin_lock
+            fi
         fi
         ;;
     *) require_supported_storage_host; require_admin; require_configured; acquire_storage_admin_lock ;;
 esac
 
 case $storage_command in
-    help|-h|--help|prepare-directories) ;;
+    help|-h|--help|prepare-directories|cleanup-orphaned-stage-volumes) ;;
+    shard-legacy-buckets)
+        if [[ -z ${OSCAR_SHARD_STATE_DIR:-} && " $* " != *" --state-dir "* ]]; then
+            assert_deployment_volume_ownership
+        fi
+        ;;
     backup-verify) validate_offline_backup_directory ;;
     backup|restore)
         validate_storage_directories
@@ -4275,9 +4576,15 @@ case $storage_command in
         assert_deployment_volume_ownership
         ;;
     archive)
-        validate_archive_directory
-        assert_archive_root_identity
-        assert_deployment_volume_ownership
+        if [[ ${1:-} == shard-legacy-buckets ]]; then
+            if [[ -z ${OSCAR_SHARD_STATE_DIR:-} && " $* " != *" --state-dir "* ]]; then
+                assert_deployment_volume_ownership
+            fi
+        else
+            validate_archive_directory
+            assert_archive_root_identity
+            assert_deployment_volume_ownership
+        fi
         ;;
     upgrade-state)
         validate_archive_directory
@@ -4292,6 +4599,8 @@ case $storage_command in
     restore) restore_backup "$@" ;;
     prepare-directories) prepare_storage_directories "$@" ;;
     upgrade-state) upgrade_persistent_state ;;
+    shard-legacy-buckets) shard_legacy_buckets "$@" ;;
+    cleanup-orphaned-stage-volumes) cleanup_orphaned_usb_stage_volumes ;;
     archive)
         archive_subcommand=${1:-status}; (($#)) && shift
         case $archive_subcommand in
@@ -4301,6 +4610,7 @@ case $storage_command in
             dry-run) archive_dry_run "$@" ;;
             purge) archive_purge "$@" ;;
             export) archive_export "$@" ;;
+            shard-legacy-buckets) shard_legacy_buckets "$@" ;;
             *) fail "Unknown archive command: $archive_subcommand" ;;
         esac
         ;;

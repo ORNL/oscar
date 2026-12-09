@@ -516,6 +516,9 @@ import pathlib, re, sys
 conf = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 assert "server_tokens off;" in conf, "server_tokens off missing"
 assert "client_max_body_size 16m;" in conf, "global client_max_body_size 16m missing"
+assert "client_body_buffer_size 512k;" in conf, "global client_body_buffer_size 512k missing"
+mqtt_match = re.search(r"location\s+\^~\s+/sensorhub/mqtt\s*\{([^}]*)\}", conf, re.S)
+assert mqtt_match and "proxy_buffering off;" in mqtt_match.group(1), "proxy_buffering off missing in /sensorhub/mqtt"
 assert "Strict-Transport-Security" in conf, "HSTS header missing"
 assert "X-Content-Type-Options nosniff" in conf, "nosniff missing"
 assert "Referrer-Policy no-referrer" in conf, "Referrer-Policy missing"

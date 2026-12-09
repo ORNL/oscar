@@ -180,6 +180,14 @@ json_bool() {
     fi
 }
 
+json_bool_or_null() {
+    case "${1:-}" in
+        true) printf 'true' ;;
+        false) printf 'false' ;;
+        *) printf 'null' ;;
+    esac
+}
+
 env_file_value() {
     local file=$1 key=$2 default_val=${3:-} val=''
     if [[ -f $file && ! -L $file && -r $file ]]; then
@@ -217,6 +225,14 @@ val_nic_rx_dropped=''
 val_nic_carrier_changes=''
 val_ntp_offset_ms=''
 val_ntp_synced=false
+val_inode_used_pct=''
+val_inode_used_count=''
+val_inode_total_count=''
+val_max_flat_dir_entries=''
+val_backup_last_verified_at=''
+val_backup_verify_passed=''
+val_backup_verify_message=''
+val_host_watchdog_active=false
 
 reset_metrics() {
     val_os_family=''
@@ -241,6 +257,14 @@ reset_metrics() {
     val_nic_carrier_changes=''
     val_ntp_offset_ms=''
     val_ntp_synced=false
+    val_inode_used_pct=''
+    val_inode_used_count=''
+    val_inode_total_count=''
+    val_max_flat_dir_entries=''
+    val_backup_last_verified_at=''
+    val_backup_verify_passed=''
+    val_backup_verify_message=''
+    val_host_watchdog_active=false
 }
 
 collect_os_family() {
@@ -302,6 +326,152 @@ collect_disk_usage() {
                 if (p > 100) p = 100
                 printf "%.1f", p
             }')
+        fi
+    fi
+}
+
+collect_inode_usage() {
+    local -a paths=()
+    local p target_path
+    if [[ -n ${OSCAR_HOST_HEALTH_INODE_PATHS:-} ]]; then
+        IFS=':' read -r -a paths <<<"$OSCAR_HOST_HEALTH_INODE_PATHS"
+    else
+        target_path=$(resolve_target_disk_path)
+        paths+=("$target_path" "/var/lib/docker" "/")
+    fi
+
+    local best_pct='' best_used='' best_total=''
+    local -A seen_paths=()
+    local df_i_line total_i used_i pct_i
+    for p in "${paths[@]}"; do
+        [[ -n $p && -d $p ]] || continue
+        [[ -z ${seen_paths[$p]:-} ]] || continue
+        seen_paths[$p]=1
+        df_i_line=$(run_with_timeout 5 df -P -i "$p" 2>/dev/null | awk 'NR==2 { print $2, $3 }' || true)
+        [[ -n $df_i_line ]] || continue
+        read -r total_i used_i <<<"$df_i_line"
+        if [[ $total_i =~ ^[0-9]+$ && $used_i =~ ^[0-9]+$ && $total_i -gt 0 ]]; then
+            pct_i=$(awk -v u="$used_i" -v t="$total_i" 'BEGIN {
+                p = (u / t) * 100.0
+                if (p < 0) p = 0
+                if (p > 100) p = 100
+                printf "%.1f", p
+            }')
+            if [[ -z $best_pct ]] || awk -v a="$pct_i" -v b="$best_pct" -v ua="$used_i" -v ub="${best_used:-0}" 'BEGIN {
+                exit !((a + 0.0) > (b + 0.0) || ((a + 0.0) == (b + 0.0) && (ua + 0) > (ub + 0)))
+            }'; then
+                best_pct=$pct_i
+                best_used=$used_i
+                best_total=$total_i
+            fi
+        fi
+    done
+
+    if [[ -n $best_pct ]]; then
+        val_inode_used_pct=$best_pct
+        val_inode_used_count=$best_used
+        val_inode_total_count=$best_total
+    fi
+}
+
+collect_max_flat_dir_entries() {
+    # O(1)-safe flat-directory high-water probe (never crawls millions of files):
+    # - Uses O_NOFOLLOW strictly on the 5 OSCAR bucket roots.
+    # - For huge ext4 flat directories (st_size > 256 KiB), emits an O(1) lower-bound
+    #   estimate from directory inode size (st_size // 64) with zero readdir() slab churn.
+    # - For small/sharded directories (st_size <= 256 KiB), bounds scandir() at 5001 entries.
+    local state_dir=${OSCAR_HOST_HEALTH_STATE_DIR:-/var/lib/docker/volumes/oscar_oscar_state/_data}
+    [[ -d $state_dir && ! -L $state_dir && -r $state_dir ]] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+
+    local count_out py_probe
+    read -r -d '' py_probe <<'PY' || true
+import os, sys
+
+root = sys.argv[1]
+rel_dirs = (
+    ("files", "videos", "retained-media", "v1", "events"),
+    ("files", "videos", "retained-media", "v2", "events"),
+    ("files", "dailyfiles"),
+    ("files", "adjudication"),
+    ("files", "reports"),
+)
+SIZE_FAST_ESTIMATE_BYTES = 262144
+SCANDIR_CAP = 5001
+
+
+def open_rel_dir(base_path, parts):
+    fd = os.open(base_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+
+max_entries = None
+for parts in rel_dirs:
+    dfd = -1
+    try:
+        dfd = open_rel_dir(root, parts)
+        st = os.fstat(dfd)
+        if st.st_size > SIZE_FAST_ESTIMATE_BYTES:
+            est = max(5000, st.st_size // 64)
+        else:
+            est = 0
+            with os.scandir(dfd) as it:
+                for _ in it:
+                    est += 1
+                    if est >= SCANDIR_CAP:
+                        break
+        if max_entries is None or est > max_entries:
+            max_entries = est
+    except OSError:
+        continue
+    finally:
+        if dfd != -1:
+            try:
+                os.close(dfd)
+            except OSError:
+                pass
+
+if max_entries is not None:
+    print(max_entries)
+PY
+    count_out=$(run_with_timeout 5 python3 -c "$py_probe" "$state_dir" 2>/dev/null || true)
+    if [[ $count_out =~ ^[0-9]+$ ]]; then
+        val_max_flat_dir_entries=$count_out
+    fi
+}
+
+collect_watchdog_status() {
+    local watchdog_dev=${OSCAR_HOST_HEALTH_WATCHDOG_DEV:-/dev/watchdog}
+    local sysconf_dir=${OSCAR_HOST_HEALTH_SYSTEMD_CONF_DIR:-/etc/systemd/system.conf.d}
+    val_host_watchdog_active=false
+
+    [[ -e $watchdog_dev || -e "${watchdog_dev}0" ]] || return 0
+
+    local dropin="$sysconf_dir/oscar-watchdog.conf"
+    if [[ -f $dropin && ! -L $dropin && -r $dropin ]] &&
+       grep -Eq '^[[:space:]]*RuntimeWatchdogSec=[1-9]' "$dropin" 2>/dev/null; then
+        val_host_watchdog_active=true
+        return 0
+    fi
+    if [[ -z ${OSCAR_HOST_HEALTH_SYSTEMD_CONF_DIR:-} && -f /etc/systemd/system.conf && -r /etc/systemd/system.conf ]] &&
+       grep -Eq '^[[:space:]]*RuntimeWatchdogSec=[1-9]' /etc/systemd/system.conf 2>/dev/null; then
+        val_host_watchdog_active=true
+        return 0
+    fi
+    if [[ -z ${OSCAR_HOST_HEALTH_WATCHDOG_DEV:-} && -z ${OSCAR_HOST_HEALTH_SYSTEMD_CONF_DIR:-} ]] &&
+       command -v systemctl >/dev/null 2>&1; then
+        local wd_val
+        wd_val=$(run_with_timeout 3 systemctl show --property=RuntimeWatchdogUSec --value 2>/dev/null | tr -d '[:space:]' || true)
+        if [[ -n $wd_val && $wd_val != "0" && $wd_val != "0us" && $wd_val != "off" && $wd_val != "infinity" ]]; then
+            val_host_watchdog_active=true
         fi
     fi
 }
@@ -676,6 +846,65 @@ collect_usb_backup_health() {
         fi
     fi
 
+    # Closed-loop backup verification receipt (last-verify.json)
+    local -a verify_candidates=()
+    [[ -n ${OSCAR_HOST_HEALTH_BACKUP_VERIFY_FILE:-} ]] && verify_candidates+=("$OSCAR_HOST_HEALTH_BACKUP_VERIFY_FILE")
+    [[ -n $usb_mount && ! -L "$usb_mount/OSCAR-Backup" ]] && verify_candidates+=("$usb_mount/OSCAR-Backup/last-verify.json")
+    verify_candidates+=("$(dirname "$usb_backup_config")/usb-backup-last-verify.json")
+    verify_candidates+=("$script_dir/host-ipc/usb-backup-control/last-verify.json")
+    local vfile='' vparsed='' vk='' vv='' vline=''
+    for vfile in "${verify_candidates[@]}"; do
+        [[ -n $vfile && -f $vfile && ! -L $vfile && -r $vfile ]] || continue
+        local vsz
+        vsz=$(stat -c '%s' "$vfile" 2>/dev/null || echo 999999)
+        [[ $vsz =~ ^[0-9]+$ && $vsz -gt 0 && $vsz -le 65536 ]] || continue
+        if command -v python3 >/dev/null 2>&1; then
+            vparsed=$(python3 - "$vfile" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+if not isinstance(d, dict):
+    sys.exit(0)
+ts = d.get("verifiedAt")
+passed = d.get("passed")
+msg = d.get("message")
+snap = d.get("snapshotId")
+if isinstance(ts, str) and ts.strip():
+    print("verifiedAt=" + ts.strip().replace("\r", "").replace("\n", " "))
+if isinstance(passed, bool):
+    print("passed=" + ("true" if passed else "false"))
+if isinstance(msg, str) and msg.strip():
+    print("message=" + msg.strip().replace("\r", "").replace("\n", " "))
+elif isinstance(snap, str) and snap.strip():
+    print("message=Snapshot " + snap.strip().replace("\r", "").replace("\n", " "))
+PY
+)
+        else
+            local v_ts v_pass v_msg
+            v_ts=$(sed -nE 's/.*"verifiedAt"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$vfile" 2>/dev/null | head -n1 || true)
+            v_pass=$(sed -nE 's/.*"passed"[[:space:]]*:[[:space:]]*(true|false).*/\1/p' "$vfile" 2>/dev/null | head -n1 || true)
+            v_msg=$(sed -nE 's/.*"message"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' "$vfile" 2>/dev/null | head -n1 || true)
+            vparsed=$(printf 'verifiedAt=%s\npassed=%s\nmessage=%s\n' "$v_ts" "$v_pass" "$v_msg")
+        fi
+        if [[ -n $vparsed ]]; then
+            while IFS= read -r vline; do
+                [[ $vline == *=* ]] || continue
+                vk=${vline%%=*}
+                vv=${vline#*=}
+                case "$vk" in
+                    verifiedAt) val_backup_last_verified_at=$vv ;;
+                    passed) val_backup_verify_passed=$vv ;;
+                    message) val_backup_verify_message=$vv ;;
+                esac
+            done <<<"$vparsed"
+            if [[ -n $val_backup_last_verified_at || -n $val_backup_verify_passed ]]; then
+                break
+            fi
+        fi
+    done
+
     usb_dev=${OSCAR_HOST_HEALTH_USB_DEVICE:-}
     if [[ -z $usb_dev && -n $usb_uuid && $val_backup_enabled == true ]] && command -v blkid >/dev/null 2>&1; then
         local part_dev
@@ -928,7 +1157,20 @@ write_snapshot_json() {
   "nicRxDropped": $(json_int_or_null "$val_nic_rx_dropped"),
   "nicCarrierChanges": $(json_int_or_null "$val_nic_carrier_changes"),
   "ntpOffsetMs": $(json_float_or_null "$val_ntp_offset_ms" 2),
-  "ntpSynced": $(json_bool "$val_ntp_synced")
+  "ntpSynced": $(json_bool "$val_ntp_synced"),
+  "inodeUsedPct": $(json_float_or_null "$val_inode_used_pct" 1),
+  "inodeUsedCount": $(json_int_or_null "$val_inode_used_count"),
+  "inodeTotalCount": $(json_int_or_null "$val_inode_total_count"),
+  "maxFlatDirEntries": $(json_int_or_null "$val_max_flat_dir_entries"),
+  "backupLastVerifiedAt": $(json_string_or_null "$val_backup_last_verified_at"),
+  "backupVerifyPassed": $(json_bool_or_null "$val_backup_verify_passed"),
+  "backupVerifyMessage": $(json_string_or_null "$val_backup_verify_message"),
+  "containerRuntime": "linux-dockerd",
+  "wslVhdxBytes": null,
+  "wslVhdxSparse": null,
+  "dockerBackendRssBytes": null,
+  "vmmemWslBytes": null,
+  "hostWatchdogActive": $(json_bool "$val_host_watchdog_active")
 }
 EOF
     chmod 0644 "$tmp_json"
@@ -981,11 +1223,14 @@ cmd_snapshot() {
     reset_metrics
     collect_os_family
     collect_disk_usage
+    collect_inode_usage
+    collect_max_flat_dir_entries
     collect_nvme_smart
     collect_usb_backup_health
     collect_cpu_thermal
     collect_nic_stats
     collect_ntp_sync
+    collect_watchdog_status
     write_snapshot_json
 
     if [[ $print_json == true ]]; then
@@ -1041,6 +1286,9 @@ print(f"Disk Usage:         {fmt(d.get('diskUsedPct'), '%')} ({fmt(d.get('diskUs
 print(f"CPU Thermal:        maxTemp={fmt(d.get('cpuTempCMax'), ' C')}, throttleCount={fmt(d.get('cpuThermalThrottleCount'))}")
 print(f"Primary NIC:        speed={fmt(d.get('nicLinkSpeedMbps'), ' Mbps')}, rxTxErrors={fmt(d.get('nicRxTxErrors'))}, rxDropped={fmt(d.get('nicRxDropped'))}, carrierChanges={fmt(d.get('nicCarrierChanges'))}")
 print(f"NTP Sync:           synced={d.get('ntpSynced')}, offset={fmt(d.get('ntpOffsetMs'), ' ms')}")
+print(f"Inode Usage:        {fmt(d.get('inodeUsedPct'), '%')} ({fmt(d.get('inodeUsedCount'))} / {fmt(d.get('inodeTotalCount'))} inodes), maxFlatDirEntries={fmt(d.get('maxFlatDirEntries'))}")
+print(f"Backup Verify:      passed={fmt(d.get('backupVerifyPassed'))}, verifiedAt={fmt(d.get('backupLastVerifiedAt'))}, message={fmt(d.get('backupVerifyMessage'))}")
+print(f"Runtime / Watchdog: runtime={fmt(d.get('containerRuntime'))}, hostWatchdogActive={d.get('hostWatchdogActive')}")
 PY
     else
         cat "$status_file"

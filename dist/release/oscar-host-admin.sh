@@ -43,11 +43,40 @@ oscar_version() {
     printf '%s' "$v"
 }
 
+resolve_host_ipc_dir() {
+    local ipc_root=${OSCAR_HOST_IPC_DIR:-}
+    [[ -n $ipc_root ]] || ipc_root=$(env_value OSCAR_HOST_IPC_DIR '')
+    if [[ -z $ipc_root ]]; then
+        printf '%s/host-ipc' "$script_dir"
+    elif [[ $ipc_root == /* ]]; then
+        printf '%s' "$ipc_root"
+    else
+        printf '%s/%s' "$script_dir" "$ipc_root"
+    fi
+}
+
 resolve_control_dir() {
     if [[ -n ${OSCAR_HOST_ADMIN_CONTROL_DIR:-} ]]; then
         printf '%s' "$OSCAR_HOST_ADMIN_CONTROL_DIR"
         return 0
     fi
+    # Preferred v4.4.0+ bind-mounted host IPC directory (zero idle Docker API polling)
+    local ipc_root ipc_ctrl
+    ipc_root=$(resolve_host_ipc_dir)
+    if [[ -L $ipc_root ]]; then
+        printf 'ERROR: Refusing symlinked host IPC directory: %s\n' "$ipc_root" >&2
+        return 2
+    fi
+    if [[ -d $ipc_root ]]; then
+        ipc_ctrl="$ipc_root/host-admin-control"
+        if [[ -L $ipc_ctrl ]]; then
+            printf 'ERROR: Refusing symlinked host IPC control directory: %s\n' "$ipc_ctrl" >&2
+            return 2
+        fi
+        printf '%s' "$ipc_ctrl"
+        return 0
+    fi
+    # Legacy pre-4.4.0 fallback: resolve volume mountpoint inside oscar_oscar_state
     if command -v docker >/dev/null 2>&1 && docker volume inspect "$prod_state_volume" >/dev/null 2>&1; then
         local mp
         mp=$(docker volume inspect --format '{{.Mountpoint}}' "$prod_state_volume" 2>/dev/null || true)
@@ -1509,8 +1538,11 @@ PY
 
 do_process_once() {
     local op=${1:-process-once} agent_active=${2:-true}
-    local ctrl_dir
-    ctrl_dir=$(resolve_control_dir || true)
+    local ctrl_dir rc=0
+    ctrl_dir=$(resolve_control_dir) || rc=$?
+    if ((rc == 2)); then
+        return 1
+    fi
     [[ -n $ctrl_dir ]] || return 0
 
     local lock_file lock_parent

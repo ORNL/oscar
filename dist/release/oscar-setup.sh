@@ -122,6 +122,7 @@ OSCAR deployment administration
   sudo ./oscar.sh archive dry-run --store-key KEY --id-scope INT --before YYYY-MM-DDTHH:MM:SSZ
   sudo ./oscar.sh archive purge --store-key KEY --id-scope INT --plan UUID --token TOKEN
   sudo ./oscar.sh archive export --store-key KEY --id-scope INT --generation UUID --destination PATH
+  sudo ./oscar.sh archive shard-legacy-buckets [--dry-run] [--buckets dailyfiles,adjudication,reports]
 
 Open oscar.sh with no arguments for the interactive administration menu.
 For automated setup, use --non-interactive and provide
@@ -767,14 +768,64 @@ assert_safe_creatable_directory_path() {
     done
 }
 
+resolve_host_ipc_dir() {
+    local ipc_dir
+    ipc_dir=$(get_env_value OSCAR_HOST_IPC_DIR)
+    if [[ -z $ipc_dir ]]; then
+        printf '%s/host-ipc' "$script_dir"
+    elif [[ $ipc_dir == /* ]]; then
+        printf '%s' "$ipc_dir"
+    else
+        printf '%s/%s' "$script_dir" "$ipc_dir"
+    fi
+}
+
+ensure_host_ipc_directories() {
+    local ipc_root sub sub_dir
+    ipc_root=$(resolve_host_ipc_dir)
+    assert_safe_creatable_directory_path "$ipc_root"
+    if [[ -e $ipc_root || -L $ipc_root ]]; then
+        [[ -d $ipc_root && ! -L $ipc_root ]] || fail "Host IPC directory is unsafe: $ipc_root"
+    fi
+    mkdir -p "$ipc_root"
+    [[ -d $ipc_root && ! -L $ipc_root ]] || fail "Host IPC directory is unsafe: $ipc_root"
+    for sub in usb-backup-control sandbox-control host-admin-control update-control; do
+        sub_dir="$ipc_root/$sub"
+        if [[ -e $sub_dir || -L $sub_dir ]]; then
+            [[ -d $sub_dir && ! -L $sub_dir ]] || fail "Host IPC control directory is unsafe: $sub_dir"
+        fi
+        mkdir -p "$sub_dir"
+        [[ -d $sub_dir && ! -L $sub_dir ]] || fail "Host IPC control directory is unsafe: $sub_dir"
+        if [[ ${EUID:-$(id -u)} -eq 0 && $(uname -s) != Darwin ]]; then
+            chown 10001:10001 "$sub_dir"
+        fi
+        if [[ $sub == host-admin-control ]]; then
+            chmod 0750 "$sub_dir"
+        else
+            chmod 0700 "$sub_dir"
+        fi
+    done
+    if [[ ${EUID:-$(id -u)} -eq 0 && $(uname -s) != Darwin ]]; then
+        chown 10001:10001 "$ipc_root"
+    fi
+    chmod 0750 "$ipc_root"
+}
+
 assert_deployment_paths_safe() {
-    local directory leaf
+    local directory leaf ipc_root sub
     assert_safe_creatable_directory_path "$script_dir"
     [[ -d $script_dir && ! -L $script_dir ]] || fail "Release directory is unsafe: $script_dir"
-    for directory in "$script_dir/secrets" "$script_dir/tls" "$script_dir/ups" "$script_dir/host-health"; do
+    ipc_root=$(resolve_host_ipc_dir)
+    for directory in "$script_dir/secrets" "$script_dir/tls" "$script_dir/ups" "$script_dir/host-health" "$ipc_root"; do
         assert_safe_creatable_directory_path "$directory"
         if [[ -e $directory || -L $directory ]]; then
             [[ -d $directory && ! -L $directory ]] || fail "Deployment directory is unsafe: $directory"
+        fi
+    done
+    for sub in usb-backup-control sandbox-control host-admin-control update-control; do
+        directory="$ipc_root/$sub"
+        if [[ -e $directory || -L $directory ]]; then
+            [[ -d $directory && ! -L $directory ]] || fail "Host IPC control directory is unsafe: $directory"
         fi
     done
     for leaf in "$script_dir/.env" "$script_dir/secrets/oscar-admin-password.txt" \
@@ -831,6 +882,16 @@ allow_docker_desktop_bind_mount_access() {
     fi
     if [[ -d $script_dir/host-health && ! -L $script_dir/host-health ]]; then
         chown "$SUDO_UID:$SUDO_GID" "$script_dir/host-health"
+    fi
+    local ipc_root sub
+    ipc_root=$(resolve_host_ipc_dir)
+    if [[ -d $ipc_root && ! -L $ipc_root ]]; then
+        chown "$SUDO_UID:$SUDO_GID" "$ipc_root"
+        for sub in usb-backup-control sandbox-control host-admin-control update-control; do
+            if [[ -d "$ipc_root/$sub" && ! -L "$ipc_root/$sub" ]]; then
+                chown "$SUDO_UID:$SUDO_GID" "$ipc_root/$sub"
+            fi
+        done
     fi
 }
 
@@ -2066,6 +2127,7 @@ case "$command_name" in
         fi
         mkdir -p "$script_dir/secrets" "$script_dir/tls" "$script_dir/ups" "$script_dir/host-health"
         chmod 0755 "$script_dir/ups" "$script_dir/host-health"
+        ensure_host_ipc_directories
         allow_docker_desktop_bind_mount_access
         set_env_value OSCAR_VERSION "$(release_version)"
         set_env_value OSCAR_HTTPS_PORT "$port_value"
@@ -2123,6 +2185,7 @@ case "$command_name" in
         require_admin; require_supported_storage_host; require_docker; configured || fail 'Run init before starting OSCAR.'
         assert_deployment_paths_safe
         mkdir -p "$script_dir/ups" "$script_dir/host-health" && chmod 0755 "$script_dir/ups" "$script_dir/host-health"
+        ensure_host_ipc_directories
         allow_docker_desktop_bind_mount_access
         assert_deployment_volume_ownership
         assert_deployment_images_available
@@ -2147,6 +2210,7 @@ case "$command_name" in
         require_admin; require_supported_storage_host; require_docker; configured || fail 'Run init before restarting OSCAR.'
         assert_deployment_paths_safe
         mkdir -p "$script_dir/ups" "$script_dir/host-health" && chmod 0755 "$script_dir/ups" "$script_dir/host-health"
+        ensure_host_ipc_directories
         allow_docker_desktop_bind_mount_access
         assert_deployment_volume_ownership
         assert_deployment_images_available
@@ -2358,6 +2422,7 @@ case "$command_name" in
             [[ -e $script_dir/secrets/backup-key.txt ]] || write_secret "$script_dir/secrets/backup-key.txt" "$(random_password)$(random_password)"
         fi
         mkdir -p "$script_dir/ups" "$script_dir/host-health" && chmod 0755 "$script_dir/ups" "$script_dir/host-health"
+        ensure_host_ipc_directories
         allow_docker_desktop_bind_mount_access
         protect_deployment_files
         sync_local_firefox_tls_policy "$(get_env_value OSCAR_HOSTNAME)" "$(get_env_value OSCAR_HTTPS_PORT)" || true

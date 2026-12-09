@@ -336,4 +336,154 @@ if [[ $actual_oneshot_events != "$expected_oneshot_events" ]]; then
     exit 1
 fi
 
-printf 'PASS: oscar-update.sh zero-login discovery, >=4.0.0 floor, SHA-256 verification, USB-NVMe backup precedence, Type=oneshot backup wait, sibling upgrade, stdin preservation, and fail-safe rollback verified.\n'
+# 9. Verify v4.4.0 zero-docker ./host-ipc/update-control, host-ipc state preservation, and post-upgrade pruning
+rm -rf "$tmp_root/deploy/oscar-4.0.1"
+cat >"$active_dir/.env.example" <<'EOF'
+OSCAR_VERSION=4.0.0
+OSCAR_KEEP_PRIOR_RELEASES=1
+EOF
+cat >"$active_dir/compose.yaml" <<'EOF'
+services:
+  oscar:
+    image: oscar:4.0.0
+EOF
+mkdir -p "$active_dir/host-ipc/update-control" "$active_dir/host-ipc/usb-backup-control"
+printf '{"channel":"stable","updatedAt":"2026-12-01T00:00:00Z"}\n' >"$active_dir/host-ipc/update-control/channel.json"
+printf '{"schemaVersion":1,"verifiedAt":"2026-12-01T00:00:00Z","passed":true,"snapshotId":"snap-1","message":"OK"}\n' >"$active_dir/host-ipc/usb-backup-control/last-verify.json"
+
+# Seed two superseded OSCAR release dirs, a protected storage dir, and an unrelated sibling dir
+for old_ver in 3.12.0 3.12.1; do
+    old_dir="$tmp_root/deploy/oscar-${old_ver}"
+    mkdir -p "$old_dir"
+    printf 'OSCAR_VERSION=%s\n' "$old_ver" >"$old_dir/.env"
+    printf 'OSCAR_VERSION=%s\n' "$old_ver" >"$old_dir/.env.example"
+    printf 'services:\n  oscar:\n    image: oscar:%s\n' "$old_ver" >"$old_dir/compose.yaml"
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$old_dir/oscar-setup.sh"
+    chmod +x "$old_dir/oscar-setup.sh"
+done
+touch -d '2026-01-01T00:00:00Z' "$tmp_root/deploy/oscar-3.12.0"
+touch -d '2026-06-01T00:00:00Z' "$tmp_root/deploy/oscar-3.12.1"
+mkdir -p "$tmp_root/deploy/oscar-storage/archive" "$tmp_root/deploy/other-unrelated"
+printf 'keep-archive\n' >"$tmp_root/deploy/oscar-storage/archive/sentinel.txt"
+printf 'keep-other\n' >"$tmp_root/deploy/other-unrelated/sentinel.txt"
+printf 'OSCAR_ARCHIVE_DIR=%s\nOSCAR_KEEP_PRIOR_RELEASES=1\n' "$tmp_root/deploy/oscar-storage/archive" >>"$active_dir/.env"
+
+# Verify zero-docker resolution of ./host-ipc/update-control when OSCAR_UPDATE_CONTROL_DIR is unset
+nodocker_bin="$tmp_root/no-docker-bin"
+mkdir -p "$nodocker_bin"
+cat >"$nodocker_bin/docker" <<'EOF'
+#!/usr/bin/env bash
+printf 'ERROR: docker should never be called when ./host-ipc/update-control exists\n' >&2
+exit 99
+EOF
+chmod +x "$nodocker_bin/docker"
+ipc_channel=$(env -u OSCAR_UPDATE_CONTROL_DIR PATH="$nodocker_bin:$PATH" bash "$active_dir/oscar-update.sh" channel)
+[[ $ipc_channel == "stable" ]] || { echo "Zero-docker host-ipc channel lookup failed: $ipc_channel" >&2; exit 1; }
+
+# Mock docker to verify post-upgrade image, dangling-layer, and orphaned USB stage volume pruning
+prune_bin="$tmp_root/prune-mock-bin"
+prune_log="$tmp_root/prune-docker.log"
+mkdir -p "$prune_bin"
+: >"$prune_log"
+old_vol_ts=$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+new_vol_ts=$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+cat >"$prune_bin/docker" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'docker %s\n' "\$*" >>"$prune_log"
+case "\${1:-} \${2:-}" in
+    "ps -a")
+        if [[ \$* == *"volume=oscar_usb_pgstage_attached"* ]]; then
+            printf 'ctr-attached-123\n'
+        elif [[ \$* == *"--format {{.Image}}"* ]]; then
+            printf 'oscar:4.0.1\npostgres:custom\n'
+        fi
+        ;;
+    "image inspect")
+        img=\${*: -1}
+        case "\$img" in
+            oscar:4.0.1) printf 'sha256:id-oscar-401\n' ;;
+            oscar:4.0.0) printf 'sha256:id-oscar-400\n' ;;
+            oscar-postgis:4.0.1) printf 'sha256:id-pg-401\n' ;;
+            oscar-postgis:4.0.0) printf 'sha256:id-pg-400\n' ;;
+            oscar-gateway:4.0.1) printf 'sha256:id-gw-401\n' ;;
+            oscar-gateway:4.0.0) printf 'sha256:id-gw-400\n' ;;
+            postgres:custom) printf 'sha256:id-thirdparty\n' ;;
+            *) exit 1 ;;
+        esac
+        ;;
+    "image ls")
+        cat <<'IMGS'
+oscar|4.0.1|sha256:id-oscar-401
+oscar|4.0.0|sha256:id-oscar-400
+oscar|3.12.0|sha256:id-oscar-3120
+oscar-postgis|3.12.0|sha256:id-pg-3120
+oscar-gateway|3.12.0|sha256:id-gw-3120
+thirdparty/app|1.0.0|sha256:id-unrelated
+IMGS
+        ;;
+    "image rm"|"image prune")
+        exit 0
+        ;;
+    "volume ls")
+        cat <<'VOLS'
+oscar_oscar_state
+oscar_usb_pgstage_old_orphan
+oscar_usb_pgstage_recent
+oscar_usb_pgstage_attached
+VOLS
+        ;;
+    "volume inspect")
+        vol=\${*: -1}
+        case "\$vol" in
+            oscar_usb_pgstage_old_orphan) printf '%s\n' "$old_vol_ts" ;;
+            oscar_usb_pgstage_recent) printf '%s\n' "$new_vol_ts" ;;
+            oscar_usb_pgstage_attached) printf '%s\n' "$old_vol_ts" ;;
+        esac
+        ;;
+    "volume rm")
+        exit 0
+        ;;
+esac
+EOF
+chmod +x "$prune_bin/docker"
+
+# Also restore active_dir/oscar-setup.sh to a clean passing stub (section 6 replaced it)
+cat >"$active_dir/oscar-setup.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$active_dir/oscar-setup.sh"
+
+OSCAR_UPDATE_ENABLE_DOCKER_PRUNE=1 \
+PATH="$prune_bin:$PATH" \
+    bash "$active_dir/oscar-update.sh" apply --version 4.0.1 >/dev/null
+
+# Verify host-ipc state preserved in target release
+[[ -f "$tmp_root/deploy/oscar-4.0.1/host-ipc/update-control/channel.json" ]] || { echo "host-ipc channel.json not preserved" >&2; exit 1; }
+[[ -f "$tmp_root/deploy/oscar-4.0.1/host-ipc/usb-backup-control/last-verify.json" ]] || { echo "host-ipc last-verify.json not preserved" >&2; exit 1; }
+# Verify active (4.0.1) + 1 prior rollback (4.0.0) kept; older 3.12.0 & 3.12.1 pruned; storage & unrelated untouched
+[[ -d "$tmp_root/deploy/oscar-4.0.1" ]] || { echo "Active release 4.0.1 missing!" >&2; exit 1; }
+[[ -d "$tmp_root/deploy/oscar-4.0.0" ]] || { echo "Prior rollback release 4.0.0 was wrongly pruned!" >&2; exit 1; }
+[[ ! -e "$tmp_root/deploy/oscar-3.12.0" ]] || { echo "Superseded oscar-3.12.0 was not pruned!" >&2; exit 1; }
+[[ ! -e "$tmp_root/deploy/oscar-3.12.1" ]] || { echo "Superseded oscar-3.12.1 was not pruned!" >&2; exit 1; }
+[[ -f "$tmp_root/deploy/oscar-storage/archive/sentinel.txt" ]] || { echo "Protected oscar-storage was touched!" >&2; exit 1; }
+[[ -f "$tmp_root/deploy/other-unrelated/sentinel.txt" ]] || { echo "Unrelated sibling dir was touched!" >&2; exit 1; }
+# Verify Docker image/dangling/orphan-volume prune calls
+grep -Fq 'docker image rm oscar:3.12.0' "$prune_log" || { echo "Expected oscar:3.12.0 to be pruned" >&2; exit 1; }
+grep -Fq 'docker image rm oscar-postgis:3.12.0' "$prune_log" || { echo "Expected oscar-postgis:3.12.0 to be pruned" >&2; exit 1; }
+grep -Fq 'docker image rm oscar-gateway:3.12.0' "$prune_log" || { echo "Expected oscar-gateway:3.12.0 to be pruned" >&2; exit 1; }
+if grep -Eq 'docker image rm (oscar:4\.0\.1|oscar:4\.0\.0|thirdparty/app:1\.0\.0)' "$prune_log"; then
+    echo "Protected active/rollback/third-party image was wrongly pruned!" >&2
+    cat "$prune_log" >&2
+    exit 1
+fi
+grep -Fq 'docker image prune --force --filter dangling=true --filter until=168h' "$prune_log" || { echo "Missing dangling >168h image prune" >&2; exit 1; }
+grep -Fq 'docker volume rm oscar_usb_pgstage_old_orphan' "$prune_log" || { echo "Expected >24h orphan USB stage volume to be pruned" >&2; exit 1; }
+if grep -Eq 'docker volume rm (oscar_oscar_state|oscar_usb_pgstage_recent|oscar_usb_pgstage_attached)' "$prune_log"; then
+    echo "Protected or <24h/attached volume was wrongly pruned!" >&2
+    cat "$prune_log" >&2
+    exit 1
+fi
+
+printf 'PASS: oscar-update.sh zero-login discovery, >=4.0.0 floor, SHA-256 verification, USB-NVMe backup precedence, Type=oneshot backup wait, sibling upgrade, host-ipc preservation, post-upgrade pruning, stdin preservation, and fail-safe rollback verified.\n'
