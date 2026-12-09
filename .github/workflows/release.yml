@@ -479,6 +479,8 @@ jobs:
             oscar-host-health.ps1 \
             oscar-host-admin.sh \
             oscar-host-admin.ps1 \
+            oscar-migrate-wsl.ps1 \
+            oscar-windows-runtime.ps1 \
             oscar-storage.sh \
             oscar-storage.ps1 \
             oscar-usb-backup.sh \
@@ -625,6 +627,8 @@ jobs:
               oscar-host-health.sh
               oscar-host-admin.ps1
               oscar-host-admin.sh
+              oscar-migrate-wsl.ps1
+              oscar-windows-runtime.ps1
               oscar-setup.ps1
               oscar-setup.sh
               oscar-storage.ps1
@@ -747,6 +751,8 @@ jobs:
                 oscar-host-health.sh \
                 oscar-host-admin.ps1 \
                 oscar-host-admin.sh \
+                oscar-migrate-wsl.ps1 \
+                oscar-windows-runtime.ps1 \
                 oscar-setup.ps1 \
                 oscar-setup.sh \
                 oscar-storage.ps1 \
