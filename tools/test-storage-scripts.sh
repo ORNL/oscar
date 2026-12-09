@@ -6186,4 +6186,112 @@ EOF
     done
 )
 
+# 11. Issue #247: Suppress oscar-tunnel-1 orphan warning during compose up when Remote Access is enabled
+# without altering core service lifecycle order, failure isolation, stop quiescence, or genuine orphan warnings.
+(
+    orphan_dir="$test_root/tunnel-orphan-awareness"
+    orphan_rel="$orphan_dir/release"
+    orphan_storage="$orphan_dir/storage"
+    orphan_bin="$orphan_dir/bin"
+    orphan_log="$orphan_dir/docker.log"
+    mkdir -p "$orphan_rel" "$orphan_storage/archive" "$orphan_storage/remote-access/state" "$orphan_bin"
+    cp "$repo_root/dist/release/compose.yaml" "$repo_root/dist/release/compose.tunnel.yaml" "$orphan_rel/"
+    cat >"$orphan_rel/.env" <<EOF
+OSCAR_VERSION=4.3.8
+OSCAR_ARCHIVE_DIR=$orphan_storage/archive
+EOF
+    : >"$orphan_storage/remote-access/tunnel-auth-key.txt"
+    cat >"$orphan_bin/docker" <<'EOF'
+#!/usr/bin/env bash
+printf 'ARGS=%s | RP_ID=%s | DOMAIN=%s | SVC=%s | KEY=%s | STATE=%s\n' \
+    "$*" "${OSCAR_WEBAUTHN_RP_ID:-}" "${TUNNEL_DOMAIN:-}" "${TUNNEL_SERVICE:-}" \
+    "${TUNNEL_AUTH_KEY_FILE:-}" "${TUNNEL_STATE_DIR:-}" >>"$ORPHAN_DOCKER_LOG"
+EOF
+    chmod +x "$orphan_bin/docker"
+
+    # Helper to invoke compose() extracted from oscar-setup.sh or oscar-storage.sh
+    run_compose_probe() {
+        local target_script=$1 mode=$2
+        shift 2
+        : >"$orphan_log"
+        PATH="$orphan_bin:$PATH" ORPHAN_DOCKER_LOG="$orphan_log" bash -Eeuo pipefail -c '
+            target_script=$1; mode=$2; script_dir=$3; shift 3
+            if [[ $mode == setup ]]; then
+                eval "$(sed -n "/^get_env_value()/,/^}/p" "$target_script")"
+                eval "$(sed -n "/^compose_up_has_explicit_services()/,/^}/p" "$target_script")"
+                eval "$(sed -n "/^compose()/,/^}/p" "$target_script")"
+                assert_deployment_paths_safe() { :; }
+                require_managed_environment_bindings() { :; }
+            else
+                eval "$(sed -n "/^env_value()/,/^}/p" "$target_script")"
+                eval "$(sed -n "/^compose_up_has_explicit_services()/,/^}/p" "$target_script")"
+                eval "$(sed -n "/^compose()/,/^}/p" "$target_script")"
+            fi
+            compose "$@"
+        ' _ "$target_script" "$mode" "$orphan_rel" "$@"
+        cat "$orphan_log"
+    }
+
+    for pair in "setup:$setup_shell_script" "storage:$shell_script"; do
+        mode=${pair%%:*}
+        target=${pair#*:}
+
+        # Case A: tunnel.env absent -> compose up uses only compose.yaml, no explicit core-service suffix
+        rm -f "$orphan_storage/remote-access/tunnel.env"
+        out=$(run_compose_probe "$target" "$mode" up --detach --no-build --pull never --wait --wait-timeout 240)
+        [[ $out != *'compose.tunnel.yaml'* && $out != *'postgres oscar gateway'* && $out == *'RP_ID= |'* ]] || {
+            printf '[%s] tunnel-absent start unexpectedly included tunnel overlay: %s\n' "$mode" "$out" >&2
+            exit 1
+        }
+
+        # Case B: tunnel.env has TUNNEL_ENABLED=false -> compose up uses only compose.yaml
+        cat >"$orphan_storage/remote-access/tunnel.env" <<EOF
+TUNNEL_ENABLED=false
+TUNNEL_DOMAIN=hub.example.org
+TUNNEL_SERVICE=site-alpha
+TUNNEL_LOGIN_URL=https://vpn.hub.example.org
+TUNNEL_AUTH_KEY_FILE=$orphan_storage/remote-access/tunnel-auth-key.txt
+TUNNEL_STATE_DIR=$orphan_storage/remote-access/state
+EOF
+        out=$(run_compose_probe "$target" "$mode" up --detach --no-build --pull never --wait --wait-timeout 240)
+        [[ $out != *'compose.tunnel.yaml'* && $out != *'postgres oscar gateway'* && $out == *'RP_ID= |'* ]] || {
+            printf '[%s] tunnel-disabled start unexpectedly included tunnel overlay: %s\n' "$mode" "$out" >&2
+            exit 1
+        }
+
+        # Case C: tunnel.env has TUNNEL_ENABLED=true -> compose up includes compose.tunnel.yaml,
+        # exports tunnel env vars, and targets core services postgres oscar gateway only (never tunnel)
+        sed -i.bak 's/^TUNNEL_ENABLED=false$/TUNNEL_ENABLED=true/' "$orphan_storage/remote-access/tunnel.env"
+        rm -f "$orphan_storage/remote-access/tunnel.env.bak"
+        out=$(run_compose_probe "$target" "$mode" up --detach --no-build --pull never --wait --wait-timeout 240)
+        [[ $out == *"--file $orphan_rel/compose.yaml --file $orphan_rel/compose.tunnel.yaml up --detach --no-build --pull never --wait --wait-timeout 240 postgres oscar gateway |"* &&
+           $out == *'RP_ID=hub.example.org |'* &&
+           $out == *'DOMAIN=hub.example.org |'* &&
+           $out == *'SVC=site-alpha |'* ]] || {
+            printf '[%s] tunnel-enabled start did not include tunnel overlay + core service targeting: %s\n' "$mode" "$out" >&2
+            exit 1
+        }
+
+        # Case D: tunnel-enabled compose up with explicit service (e.g., refresh-tls gateway) preserves explicit target
+        out=$(run_compose_probe "$target" "$mode" up --detach --force-recreate --no-deps --no-build --pull never --wait gateway)
+        [[ $out == *"--file $orphan_rel/compose.tunnel.yaml up --detach --force-recreate --no-deps --no-build --pull never --wait gateway |"* &&
+           $out != *'postgres oscar gateway'* ]] || {
+            printf '[%s] tunnel-enabled single-service up duplicated service list: %s\n' "$mode" "$out" >&2
+            exit 1
+        }
+
+        # Case E: non-up commands (config --images, stop gateway) stay strictly on compose.yaml
+        out=$(run_compose_probe "$target" "$mode" config --images)
+        [[ $out != *'compose.tunnel.yaml'* ]] || {
+            printf '[%s] config --images must not include compose.tunnel.yaml: %s\n' "$mode" "$out" >&2
+            exit 1
+        }
+        out=$(run_compose_probe "$target" "$mode" stop gateway)
+        [[ $out != *'compose.tunnel.yaml'* ]] || {
+            printf '[%s] compose stop must not include compose.tunnel.yaml: %s\n' "$mode" "$out" >&2
+            exit 1
+        }
+    done
+)
+
 printf 'OSCAR storage script safety tests passed.\n'

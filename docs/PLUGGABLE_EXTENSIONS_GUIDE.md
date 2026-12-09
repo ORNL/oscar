@@ -1,6 +1,6 @@
 # OSCAR 4.3.8 Pluggable Runtime Extensions & Regional Packs Guide
 
-OSCAR 4.3.8 ships out of the box with complete, unrestricted default implementations for **Vehicle Container & License Plate OCR**, **Basemap Layers**, **Secondary-Inspection Gamma Spectroscopy**, **TLS Certificate Trust**, **Adjudication Disposition Codes**, and **Predictive Maintenance Diagnostic Rules & Equipment Advisors**—so every fresh installation and upgrade works immediately with zero extra downloads.
+OSCAR 4.3.8 ships out of the box with complete, unrestricted default implementations for **Vehicle Container & License Plate OCR**, **Basemap Layers**, **Secondary-Inspection Gamma Spectroscopy**, **TLS Certificate Trust**, **Adjudication Disposition Codes**, **Predictive Maintenance Diagnostic Rules & Equipment Advisors**, and **Organization SOP & Triage Playbooks**—so every fresh installation and upgrade works immediately with zero extra downloads.
 
 At the same time, sites operating in non-Latin license-plate regions, air-gapped border facilities without internet map tiles, specialized radiological laboratories, private-PKI enterprise networks, agencies with standardized national disposition taxonomies, or radiation-maintenance engineering teams tuning detector rules and hardware advisors can hot-swap or extend any of these subsystems from the browser at **`OSCAR Viewer -> Extensions` (`/extensions`)** (or via the authenticated `/sensorhub/oscar/extensions/*` REST API) **without recompiling OSCAR and without losing customizations across `oscar upgrade`**. *(Developers or hardware vendors adding a new physical Radiation Portal Monitor or radiation detector protocol should see the companion [Radiation Portal Monitor & Detector Driver Integration Guide](RADIATION_DETECTOR_DRIVER_GUIDE.md).)*
 
@@ -17,13 +17,14 @@ At the same time, sites operating in non-Latin license-plate regions, air-gapped
 | **5. Adjudication Policy Packs (`policy-packs`)** | ANSI/OSCAR Disposition Codes `1–11`, `Code 9998: Extended Occupancy Gamma Alarm`, `Code 9999: EML Non-Threat`, plus `config.customAdjudicationCodes` | **`policy-pack.json`** (`.json` or `.zip`) defining agency disposition codes, categories, and `en`/`es`/`fr`/`el` labels | `/var/lib/oscar/extensions/policy-packs/` *(in `oscar_oscar_state`)* | Removes active policy pack and republishes built-in codes + `config.customAdjudicationCodes` |
 | **6. EML Alarm Assessment (`eml`)** | Core portal gross-count & `N-Sigma` alarming (`Code 9999` inactive until a licensed LLNL EML or custom `.jar` is uploaded) | Separately licensed LLNL ERNIE VM-250 archive **or** custom **`EmlAlarmAssessmentAlgorithm` `.jar`** (see [EML Integration Guide](EML_INTEGRATION.md)) | `/var/lib/oscar/eml-plugin/` *(in `oscar_oscar_state`)* | Unloads EML/custom JAR from memory and deletes the stored plugin archive |
 | **7. Cargo NII (`uff`)** | **Disabled (`enabled = false`)** — `0` extra UI buttons/columns, `0` background threads, and `0` network polls (local `.uff` upload in Secondary Inspection remains available) | Read-only **SMBv2/SMBv3 network share** (`\\nas\oscar-uff`) or mounted directory serving **WCO `UFF 2.0` & `UFF 3.0.0`** `.uff` archives (see [Cargo UFF Integration Guide](CARGO_UFF_INTEGRATION.md)) | `/var/lib/oscar/extensions/uff/` (`uff-config.json` AES-256-GCM + monthly sharded `index/manifest.json.gz` & `index/shards/YYYY-MM.ndjson.gz` in `oscar_oscar_state`) | Disables share correlation, clears the sharded index, and restores zero-clutter default |
-| **8. Predictive Maintenance (`diagnostics`)** | **19 calibrated built-in `SubsystemAssessmentRule` algorithms** + **6 modular `EquipmentDiagnosticAdvisor` providers** (Rapiscan, Aspect, Mobile, Camera/OCR, Host/UPS, Generic) | **No-code `diagnostics-rules.json`** tuning/toggle pack (`.json`), Java **`SubsystemAssessmentRule` / `EquipmentDiagnosticAdvisor` SPI `.jar`**, or combined **`.zip`** bundle (see [Subsystem Health Developer Guide](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md)) | `/var/lib/oscar/extensions/diagnostics/` *(in `oscar_oscar_state`)* | Closes custom `URLClassLoader`, clears custom packs/JARs, restores all `19` built-in rules + `6` built-in advisors, and re-evaluates immediately |
+| **8. Predictive Maintenance (`diagnostics`)** | **20 calibrated built-in `SubsystemAssessmentRule` algorithms** + **6 modular `EquipmentDiagnosticAdvisor` providers** (Rapiscan, Aspect, Mobile, Camera/OCR, Host/UPS, Generic) | **No-code `diagnostics-rules.json`** tuning/toggle pack (`.json`), Java **`SubsystemAssessmentRule` / `EquipmentDiagnosticAdvisor` SPI `.jar`**, or combined **`.zip`** bundle (see [Subsystem Health Developer Guide](https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/SUBSYSTEM_HEALTH_DEVELOPER_GUIDE.md)) | `/var/lib/oscar/extensions/diagnostics/` *(in `oscar_oscar_state`)* | Closes custom `URLClassLoader`, clears custom packs/JARs, restores all `20` built-in rules + `6` built-in advisors, and re-evaluates immediately |
+| **9. Organization SOP & Triage Playbook (`sop`)** | **OSCAR Standardized Baseline Triage Playbook** (`org.oscar.sop-pack` v1 — escalation contacts, Gamma/Neutron/NORM/Fault triage steps, `doNot` guardrails, and disposition code guidance) | **`organization-sop.json`** (`org.oscar.sop-pack` v1 JSON) defining site escalation contacts, severity-tiered response procedures, and local disposition guidance | `/var/lib/oscar/extensions/sop/organization-sop.json` *(in `oscar_oscar_state`)* | Removes custom site SOP and restores OSCAR's shipped baseline triage playbook across **Help (`?`)** and Academy immediately |
 
 ---
 
 ## 2. Browser Management (`OSCAR Viewer -> Extensions`, `/extensions`)
 
-Any signed-in OSCAR **Administrator** can manage all eight extension domains from a single accessible workspace at **`https://<oscar-host>/extensions`** (**Extensions** in the OSCAR Viewer navigation bar), localized in **English, Spanish, French, and Greek** (`en`, `es`, `fr`, `el`):
+Any signed-in OSCAR **Administrator** can manage all nine extension domains from a single accessible workspace at **`https://<oscar-host>/extensions`** (**Extensions** in the OSCAR Viewer navigation bar), localized across all `11` in-software languages (`en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` with RTL layout for `ar` and `ur`):
 
 ![Pluggable Runtime Extensions & Regional Packs Hub](https://raw.githubusercontent.com/ORNL/osh-oakridge-modules/main/docs/oscar-operator-manual/images/46-runtime-extensions-hub.png)
 
@@ -42,7 +43,7 @@ Any signed-in OSCAR **Administrator** can manage all eight extension domains fro
 OSCAR separates shipped container binaries (`/app/...` inside the read-only image layers) from persistent administrator extensions:
 
 - **Preserved Across Every `oscar upgrade`:**
-  - `/var/lib/oscar/extensions/{ocr,maps,maps-storage,spectroscopy,trusted-certs,policy-packs,uff,diagnostics}/` and `/var/lib/oscar/eml-plugin/` reside inside the external named Docker volume **`oscar_oscar_state`**, which `oscar upgrade` mounts intact and never formats or overwrites (keeping `OSCAR_ARCHIVE_DIR` reserved exclusively for verified `datasets/` cold Parquet archives).
+  - `/var/lib/oscar/extensions/{ocr,maps,maps-storage,spectroscopy,trusted-certs,policy-packs,uff,diagnostics,sop}/` and `/var/lib/oscar/eml-plugin/` reside inside the external named Docker volume **`oscar_oscar_state`**, which `oscar upgrade` mounts intact and never formats or overwrites (keeping `OSCAR_ARCHIVE_DIR` reserved exclusively for verified `datasets/` cold Parquet archives).
   - On startup (`OSCARServiceModule.doStart()` -> `RuntimeExtensionsManager.initialize()`), OSCAR inspects each domain's `.active.json` state file. Whenever a valid custom extension is present, OSCAR activates that custom extension automatically; whenever no custom extension is configured, OSCAR runs the latest shipped built-in default from the upgraded image.
 - **Included Automatically in Backups & Bare-Metal Restores:**
   - Both [Single-Snapshot Backups](BACKUP_RESTORE.md) (`oscar backup` / `oscar restore`) and [Continual & Occasional USB NVMe Incremental Backups](CONTINUAL_AND_USB_BACKUP_GUIDE.md) (`usb-backup` / `/usb-backups`) capture `oscar_oscar_state` (including `/var/lib/oscar/extensions/` and `/var/lib/oscar/eml-plugin/`).
@@ -436,17 +437,77 @@ To deploy a custom Layer 1 **`SubsystemAssessmentRule`** (for example, a harmoni
 
 ---
 
-## 10. Unified EML Alarm Assessment (`eml`) & REST API Reference
+## 10. Organization SOP & Triage Playbook (`sop`)
+
+Radiation portal agencies routinely enforce site-specific escalation contacts, secondary-inspection handoff procedures, and local adjudication guidelines alongside OSCAR's built-in alarm triage workflow. Under **`/extensions?tab=sop`** (**Extensions -> Organization SOP**), an Administrator can publish a site-specific **`organization-sop.json`** pack (`org.oscar.sop-pack` v1) that is persisted upgrade-safely at **`/var/lib/oscar/extensions/sop/organization-sop.json`** inside `oscar_oscar_state` (and automatically included in single-snapshot and USB NVMe backups):
+
+```json
+{
+  "schema": "org.oscar.sop-pack",
+  "version": 1,
+  "packId": "port-alpha-triage-sop",
+  "organizationName": "Port Alpha Radiation Screening Unit",
+  "siteName": "North & South Cargo Gates",
+  "revision": "2026.2",
+  "effectiveDate": "2026-04-01",
+  "summary": "Site-specific primary alarm triage, escalation channels, and secondary bay handoff rules.",
+  "contacts": [
+    {
+      "role": "Shift Supervisor",
+      "channel": "Gatehouse Radio Channel 2 / Ext. 4410",
+      "whenToContact": "Any Neutron or Gamma+Neutron alarm, tamper fault, or unresolved primary alarm."
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "neutron-alarm",
+      "title": "Neutron or Gamma+Neutron Alarm",
+      "severity": "critical",
+      "summary": "Hold vehicle immediately and escalate to Shift Supervisor and RSO.",
+      "trigger": "Dashboard priority row or red Global Active Alarm Banner with Status = Neutron or Gamma & Neutron.",
+      "steps": [
+        "Hold the vehicle at primary or escort directly to Secondary Inspection.",
+        "Notify Shift Supervisor and RSO immediately; attach handheld RIID .n42 spectrum before clearing."
+      ],
+      "doNot": [
+        "Do NOT bulk-adjudicate or clear a Neutron alarm without verified secondary measurements."
+      ],
+      "recommendedCodes": [1, 2, 5, 7],
+      "escalation": "Immediate Shift Supervisor + RSO + Reachback Desk."
+    }
+  ],
+  "dispositionGuidance": [
+    {
+      "code": 1,
+      "group": "Real Alarm",
+      "label": "Real Alarm — Threat / Contraband",
+      "whenToUse": "Confirmed illicit or unmanifested radiological/SNM source.",
+      "example": "Unmanifested U-235 or Co-60 source verified by secondary RIID."
+    }
+  ]
+}
+```
+
+- **Help (`?`) Quick Reference on Every Console:** Any signed-in user (`Viewer`, `Operator`, or `Administrator`) can open the active **Organization SOP & Triage Playbook** directly from the **Help (`?`)** drawer during live shifts without needing Administrator permissions or external binder lookups.
+- **Academy & Sandbox Practice Integration:** Inside the `:8444` Practice Sandbox and Multi-Tenant OSCAR Academy, trainees reference the active Organization SOP (or OSCAR's shipped standardized baseline triage playbook when no custom SOP is uploaded) directly alongside Core Role Track exercises so new operators learn local procedures from day one.
+- **Zero-Downtime Upload & 1-Click Reset:** Download a ready-to-edit starter template from **`/extensions?tab=sop`**, upload the validated JSON file with live preview, or click **Reset to Shipped Default** to restore OSCAR's baseline triage playbook immediately.
+
+---
+
+## 11. Unified EML Alarm Assessment (`eml`) & REST API Reference
 
 For full developer instructions on packaging licensed LLNL ERNIE VM-250 archives or building standalone `EmlAlarmAssessmentAlgorithm` `.jar` plugins, see the [EML Integration & Custom Alarm Assessment Plugin Guide](EML_INTEGRATION.md). Administrators can upload, inspect, or unload EML plugins either in **`/extensions -> EML Assessment`** or in SensorHub Admin (**Services -> OSCAR Service**).
 
 ### Authenticated REST Endpoints (`/sensorhub/oscar/extensions/*`)
 
-All mutating endpoints (`POST`) and administrative status/template endpoints require an authenticated **Administrator** session (plus `X-Requested-With: OSCAR-Viewer` or `XMLHttpRequest` CSRF protection on `POST` requests). Operator map endpoints (`GET /maps/active` and `GET /maps/tiles/*`) allow any signed-in OSCAR user (`Viewer`, `Operator`, or `Administrator`) so operator browsers can render offline `.pmtiles` basemaps seamlessly:
+All mutating endpoints (`POST`, `DELETE`) and administrative status/template endpoints require an authenticated **Administrator** session (plus `X-Requested-With: OSCAR-Viewer` or `XMLHttpRequest` CSRF protection on mutating requests). Operator map and SOP read endpoints (`GET /maps/active`, `GET /maps/tiles/*`, and `GET /sop`) allow any signed-in OSCAR user (`Viewer`, `Operator`, or `Administrator`) so operator browsers can render offline `.pmtiles` basemaps and view the active Organization SOP seamlessly:
 
 | Method & Path | Role | Description |
 | :--- | :--- | :--- |
-| `GET /sensorhub/oscar/extensions/status` | `Administrator` | Returns unified JSON status across `ocr`, `maps`, `spectroscopy`, `trustedCerts`, `policyPacks`, `eml`, `uff`, and `diagnostics`. |
+| `GET /sensorhub/oscar/extensions/status` | `Administrator` | Returns unified JSON status across `ocr`, `maps`, `spectroscopy`, `trustedCerts`, `policyPacks`, `eml`, `uff`, `diagnostics`, and `sop`. |
+| `GET /sensorhub/oscar/extensions/sop` | Any signed-in user | Returns the active Organization SOP & Triage Playbook (`org.oscar.sop-pack` v1) with `activeSource` (`builtin` or `custom`), SHA-256 digest, and metadata. |
+| `POST /sensorhub/oscar/extensions/sop` | `Administrator` | Validates and activates a custom `organization-sop.json` pack persisted at `/var/lib/oscar/extensions/sop/organization-sop.json`. |
+| `DELETE /sensorhub/oscar/extensions/sop` / `POST .../sop/action` | `Administrator` | Removes the custom Organization SOP pack (`{"action":"reset"}`) and restores OSCAR's shipped baseline triage playbook immediately. |
 | `GET /sensorhub/oscar/extensions/maps/active` | Any signed-in user | Returns public active offline `.pmtiles` layer metadata (`active`, `tileType`, `minZoom`, `maxZoom`, `bounds`, `tileUrl`). |
 | `GET /sensorhub/oscar/extensions/maps/tiles/<fileName>.pmtiles` | Any signed-in user | Serves `HTTP 200` / `HTTP 206 Partial Content` (`Range: bytes=start-end`) with `ETag` for Leaflet `pmtiles` / `protomaps-leaflet`. |
 | `GET /sensorhub/oscar/extensions/templates/{ocr-pack.zip,isotope-library.json,policy-pack.json,diagnostics-pack.json}` | `Administrator` | Downloads starter templates for compliant OCR packs, photopeak libraries, adjudication policy packs, and predictive maintenance rule packs. |

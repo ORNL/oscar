@@ -997,14 +997,92 @@ function Restore-ComposeOverrideEnvironment([hashtable]$Saved) {
     foreach ($name in $Saved.Keys) { Set-Item -LiteralPath "Env:$name" -Value $Saved[$name] }
 }
 
+function Test-ComposeUpHasExplicitServices([string[]]$Arguments) {
+    $valueFlags = @('--pull', '--wait-timeout', '--timeout', '-t', '--scale', '--exit-code-from', '--attach', '--no-attach')
+    for ($i = 1; $i -lt $Arguments.Count; $i++) {
+        $arg = [string]$Arguments[$i]
+        if ($arg -ceq '--') {
+            return (($i + 1) -lt $Arguments.Count)
+        }
+        if ($valueFlags -ccontains $arg) {
+            $i++
+            continue
+        }
+        if ($arg.StartsWith('-')) {
+            continue
+        }
+        return $true
+    }
+    return $false
+}
+
 function Invoke-Compose([string[]]$Arguments) {
     Push-Location $ScriptRoot
     $saved = Clear-ComposeOverrideEnvironment
+    $tunnelEnvKeys = @('OSCAR_WEBAUTHN_RP_ID', 'TUNNEL_DOMAIN', 'TUNNEL_SERVICE', 'TUNNEL_LOGIN_URL', 'TUNNEL_AUTH_KEY_FILE', 'TUNNEL_STATE_DIR')
+    $savedTunnelEnv = @{}
+    foreach ($k in $tunnelEnvKeys) {
+        if (Test-Path -LiteralPath "Env:$k") {
+            $savedTunnelEnv[$k] = (Get-Item -LiteralPath "Env:$k").Value
+            Remove-Item -LiteralPath "Env:$k"
+        }
+    }
     try {
-        Invoke-External 'docker' (@(
+        $tunnelRpId = ''
+        $tunnelEnabled = ''
+        $tunnelDomain = ''
+        $tunnelService = ''
+        $tunnelLoginUrl = ''
+        $tunnelAuthKeyFile = ''
+        $tunnelStateDir = ''
+        $archiveCfg = Get-EnvValue 'OSCAR_ARCHIVE_DIR' ''
+        $storageRoot = if (-not [string]::IsNullOrWhiteSpace($archiveCfg)) { Split-Path -Parent (Resolve-DeploymentPath $archiveCfg) } else { Join-Path (Split-Path -Parent $ScriptRoot) 'oscar-storage' }
+        $remoteAccessDir = Join-Path $storageRoot 'remote-access'
+        $tunnelEnv = Join-Path $remoteAccessDir 'tunnel.env'
+        if (Test-Path -LiteralPath $tunnelEnv) {
+            foreach ($line in [System.IO.File]::ReadAllLines($tunnelEnv)) {
+                if ($line -cmatch '^TUNNEL_ENABLED=(.*)$') { $tunnelEnabled = $Matches[1].Trim() }
+                elseif ($line -cmatch '^TUNNEL_DOMAIN=(.*)$') { $tunnelDomain = $Matches[1].Trim() }
+                elseif ($line -cmatch '^TUNNEL_SERVICE=(.*)$') { $tunnelService = $Matches[1].Trim() }
+                elseif ($line -cmatch '^TUNNEL_LOGIN_URL=(.*)$') { $tunnelLoginUrl = $Matches[1].Trim() }
+                elseif ($line -cmatch '^TUNNEL_AUTH_KEY_FILE=(.*)$') { $tunnelAuthKeyFile = $Matches[1].Trim() }
+                elseif ($line -cmatch '^TUNNEL_STATE_DIR=(.*)$') { $tunnelStateDir = $Matches[1].Trim() }
+            }
+            if ($tunnelEnabled -ceq 'true' -and -not [string]::IsNullOrWhiteSpace($tunnelDomain)) {
+                $tunnelRpId = $tunnelDomain
+            }
+        }
+        $env:OSCAR_WEBAUTHN_RP_ID = $tunnelRpId
+        $composePrefix = @(
             'compose', '--project-name', 'oscar', '--env-file', (Join-Path $ScriptRoot '.env'),
-            '--file', (Join-Path $ScriptRoot 'compose.yaml')) + $Arguments)
+            '--file', (Join-Path $ScriptRoot 'compose.yaml'))
+        $effectiveArgs = @($Arguments)
+        $tunnelComposeFile = Join-Path $ScriptRoot 'compose.tunnel.yaml'
+        if ($tunnelEnabled -ceq 'true' -and $effectiveArgs.Count -gt 0 -and $effectiveArgs[0] -ceq 'up' -and
+            (Test-Path -LiteralPath $tunnelComposeFile -PathType Leaf) -and
+            -not [string]::IsNullOrWhiteSpace($tunnelDomain) -and -not [string]::IsNullOrWhiteSpace($tunnelService)) {
+            if ([string]::IsNullOrWhiteSpace($tunnelLoginUrl)) { $tunnelLoginUrl = "https://vpn.$tunnelDomain" }
+            if ([string]::IsNullOrWhiteSpace($tunnelAuthKeyFile)) { $tunnelAuthKeyFile = Join-Path $remoteAccessDir 'tunnel-auth-key.txt' }
+            if ([string]::IsNullOrWhiteSpace($tunnelStateDir)) { $tunnelStateDir = Join-Path $remoteAccessDir 'state' }
+            $env:TUNNEL_DOMAIN = $tunnelDomain
+            $env:TUNNEL_SERVICE = $tunnelService
+            $env:TUNNEL_LOGIN_URL = $tunnelLoginUrl
+            $env:TUNNEL_AUTH_KEY_FILE = $tunnelAuthKeyFile -replace '\\', '/'
+            $env:TUNNEL_STATE_DIR = $tunnelStateDir -replace '\\', '/'
+            $composePrefix += @('--file', $tunnelComposeFile)
+            if (-not (Test-ComposeUpHasExplicitServices $effectiveArgs)) {
+                $effectiveArgs += @('postgres', 'oscar', 'gateway')
+            }
+        }
+        Invoke-External 'docker' ($composePrefix + $effectiveArgs)
     } finally {
+        foreach ($k in $tunnelEnvKeys) {
+            if ($savedTunnelEnv.ContainsKey($k)) {
+                Set-Item -LiteralPath "Env:$k" -Value $savedTunnelEnv[$k]
+            } else {
+                Remove-Item -LiteralPath "Env:$k" -ErrorAction SilentlyContinue
+            }
+        }
         Restore-ComposeOverrideEnvironment $saved
         Pop-Location
     }

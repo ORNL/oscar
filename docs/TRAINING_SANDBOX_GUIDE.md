@@ -126,9 +126,9 @@ When `OSCAR_SANDBOX_MODE=true`, `TrainingSandboxManager` starts a zero-hardware 
 
 ---
 
-## 4. Multi-Modal Guided Academy Curriculum (3 Role Tracks · 23 Guided Labs · 4 Languages)
+## 4. Multi-Modal Guided Academy Curriculum (Welcome Primer · Core Role Tracks · Optional Specialty Modules · 11 Languages)
 
-Inside `:8444` (and in Read-Only Refresher Mode via **Guided Walkthrough** on `:443`), the collapsible **Training Coach** dock (`en`, `es`, `fr`, `el` — every title, step, key term, pitfall tip, and action button fully localized) covers **23 guided labs** across three role tracks so users can master their entire role even without reading the full documentation. Every lab combines **five learning scaffolds** (`Do · Decode · Watch · Read · Auto-Verify`):
+Inside `:8444`, Multi-Tenant OSCAR Academy (`:8445` / Hub), and Read-Only Refresher Mode via **Guided Walkthrough** on `:443`, the collapsible **Training Coach** dock (localized across all `11` languages — `en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` with RTL layout for `ar` and `ur`) opens with a **30-second Welcome Primer** and organizes its **23 guided labs** into focused **Core Role Tracks** (**Operator Core**, **Supervisor Core**, and **Admin Core**) plus **Optional Specialty Modules** (for site-specific capabilities such as Cargo X-Ray WCO UFF, Mobile Detectors, Per-Lane `WebRelay-Quad`, Custom Widget Dashboards, Multi-Node Federation, NMT Handoff, and USB NVMe DR). Trainees can also open the site's active **Organization SOP & Triage Playbook** (managed under **`/extensions?tab=sop`** and persisted at `/var/lib/oscar/extensions/sop/organization-sop.json`) directly from **Help (`?`)** and Academy practice labs. Every lab combines **five learning scaffolds** (`Do · Decode · Watch · Read · Auto-Verify`):
 
 1. **Do & Troubleshoot:** Numbered step-by-step actions paired with 1-click **Inject Practice Event**, **Download Practice File**, **Copy Endpoint**, **Highlight Control on Screen**, **Split-Pane SensorHub Admin**, and per-lab **Watch Out / Common Pitfalls** tips.
 2. **Decode (Key Terms Cheat Sheet):** Expandable plain-language glossary (`<dl>`) defining radiation portal and OSCAR terminology right where learners encounter it (`NSIGMA`, `NORM`, `EML`, `HEMD`, `Z_eff`, `PARQUET_PRIMARY`, `PGDATA`, `oscar_fed_...`, `SAFE_TO_UNPLUG`, etc.).

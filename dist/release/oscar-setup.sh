@@ -1310,10 +1310,33 @@ configured() {
     esac
 }
 
+compose_up_has_explicit_services() {
+    shift || return 1
+    while (($# > 0)); do
+        case "$1" in
+            --) shift; (($# > 0)) && return 0 || return 1 ;;
+            --pull|--wait-timeout|--timeout|-t|--scale|--exit-code-from|--attach|--no-attach)
+                shift 2 || return 1
+                ;;
+            -*)
+                shift
+                ;;
+            *)
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
 compose() {
     assert_deployment_paths_safe
     require_managed_environment_bindings
     local tunnel_rp_id="" archive_dir storage_root tunnel_env
+    local tunnel_enabled=false tunnel_domain="" tunnel_service="" tunnel_login_url="" tunnel_auth_key_file="" tunnel_state_dir=""
+    local compose_files=(--file "$script_dir/compose.yaml")
+    local compose_args=("$@")
+    local extra_env=()
     archive_dir=$(get_env_value OSCAR_ARCHIVE_DIR)
     if [[ -n $archive_dir && $archive_dir == /* ]]; then
         storage_root=$(dirname "$archive_dir")
@@ -1321,8 +1344,34 @@ compose() {
         storage_root="$(CDPATH= cd -- "$script_dir/.." && pwd -P)/oscar-storage"
     fi
     tunnel_env="$storage_root/remote-access/tunnel.env"
-    if [[ -f $tunnel_env ]] && awk -F= '$1 == "TUNNEL_ENABLED" && $2 == "true" { found=1 } END { exit !found }' "$tunnel_env"; then
-        tunnel_rp_id=$(awk -F= '$1 == "TUNNEL_DOMAIN" { print substr($0, index($0, "=") + 1); exit }' "$tunnel_env" | tr -d '\r')
+    if [[ -f $tunnel_env ]] && awk -F= '$1 == "TUNNEL_ENABLED" { v=substr($0, index($0, "=") + 1); gsub(/\r/, "", v); if (v == "true") found=1 } END { exit !found }' "$tunnel_env"; then
+        tunnel_enabled=true
+        tunnel_domain=$(awk -F= '$1 == "TUNNEL_DOMAIN" { print substr($0, index($0, "=") + 1); exit }' "$tunnel_env" | tr -d '\r')
+        tunnel_service=$(awk -F= '$1 == "TUNNEL_SERVICE" { print substr($0, index($0, "=") + 1); exit }' "$tunnel_env" | tr -d '\r')
+        tunnel_login_url=$(awk -F= '$1 == "TUNNEL_LOGIN_URL" { print substr($0, index($0, "=") + 1); exit }' "$tunnel_env" | tr -d '\r')
+        tunnel_auth_key_file=$(awk -F= '$1 == "TUNNEL_AUTH_KEY_FILE" { print substr($0, index($0, "=") + 1); exit }' "$tunnel_env" | tr -d '\r')
+        tunnel_state_dir=$(awk -F= '$1 == "TUNNEL_STATE_DIR" { print substr($0, index($0, "=") + 1); exit }' "$tunnel_env" | tr -d '\r')
+        tunnel_rp_id=$tunnel_domain
+    fi
+    # Include compose.tunnel.yaml on `compose up` when Remote Access is enabled so Docker Compose
+    # recognizes oscar-tunnel-1 without warning that it is an orphan, while targeting only core
+    # services so tunnel startup/failure remains isolated inside oscar-remote-access.sh sync
+    # and genuine unexpected orphan containers are still reported.
+    if [[ $tunnel_enabled == true && ${1:-} == up && -f $script_dir/compose.tunnel.yaml && -n $tunnel_domain && -n $tunnel_service ]]; then
+        [[ -n $tunnel_login_url ]] || tunnel_login_url="https://vpn.$tunnel_domain"
+        [[ -n $tunnel_auth_key_file ]] || tunnel_auth_key_file="$storage_root/remote-access/tunnel-auth-key.txt"
+        [[ -n $tunnel_state_dir ]] || tunnel_state_dir="$storage_root/remote-access/state"
+        compose_files+=(--file "$script_dir/compose.tunnel.yaml")
+        extra_env+=(
+            "TUNNEL_DOMAIN=$tunnel_domain"
+            "TUNNEL_SERVICE=$tunnel_service"
+            "TUNNEL_LOGIN_URL=$tunnel_login_url"
+            "TUNNEL_AUTH_KEY_FILE=$tunnel_auth_key_file"
+            "TUNNEL_STATE_DIR=$tunnel_state_dir"
+        )
+        if ! compose_up_has_explicit_services "$@"; then
+            compose_args+=(postgres oscar gateway)
+        fi
     fi
     (
         cd "$script_dir"
@@ -1330,8 +1379,10 @@ compose() {
             -u OSCAR_VERSION -u OSCAR_DEPLOYMENT_ID -u OSCAR_ARCHIVE_DIR -u OSCAR_BACKUP_DIR \
             -u OSCAR_BACKUP_MODE -u OSCAR_WAL_ARCHIVE_DIR -u OSCAR_SECRETS_DIR -u OSCAR_TLS_DIR -u OSCAR_BACKUP_KEY_FILE \
             -u OSCAR_HTTPS_PORT -u OSCAR_TIMEZONE -u OSCAR_JAVA_OPTS -u OSCAR_POSTGIS_PLATFORM \
+            -u TUNNEL_DOMAIN -u TUNNEL_SERVICE -u TUNNEL_LOGIN_URL -u TUNNEL_AUTH_KEY_FILE -u TUNNEL_STATE_DIR \
             OSCAR_WEBAUTHN_RP_ID="$tunnel_rp_id" \
-            docker compose --project-name oscar --env-file "$script_dir/.env" --file "$script_dir/compose.yaml" "$@"
+            ${extra_env[@]+"${extra_env[@]}"} \
+            docker compose --project-name oscar --env-file "$script_dir/.env" "${compose_files[@]}" "${compose_args[@]}"
     )
 }
 

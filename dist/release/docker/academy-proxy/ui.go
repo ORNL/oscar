@@ -653,6 +653,10 @@ var startingTmpl = template.Must(template.New("starting").Funcs(uiTmplFuncs).Par
             window.location.replace('/');
             return;
           }
+          if (data.status === 'stopped') {
+            window.location.replace('/_academy/ended');
+            return;
+          }
           if (data.status === 'capacity_full') {
             setProgress(100);
             document.getElementById('heading').textContent = capHeading;
@@ -707,7 +711,7 @@ var endedTmpl = template.Must(template.New("ended").Funcs(uiTmplFuncs).Parse(`<!
     </div>
     <h1>{{.Loc.EndedHeading}}</h1>
     <p>{{.Loc.EndedBody}}</p>
-    <a class="btn" href="{{.RestartURL}}">{{.Loc.StartFreshButton}}</a>
+    <a class="btn" href="{{if .RestartURL}}{{.RestartURL}}{{else}}/_academy/starting{{end}}">{{.Loc.StartFreshButton}}</a>
     <div class="meta">{{.Loc.IsolationFooter}}</div>
   </main>
 </body>
