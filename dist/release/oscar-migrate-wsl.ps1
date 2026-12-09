@@ -1,12 +1,14 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('plan', 'provision', 'migrate', 'reclaim-docker-desktop', 'rollback', 'status', 'help')]
+    [ValidateSet('plan', 'provision', 'migrate', 'patch', 'reclaim-docker-desktop', 'rollback', 'status', 'help')]
     [string]$Mode = 'status',
     [string]$WslDistro = 'OSCAR-Linux',
     [string]$InstallDir = '',
     [string]$RootfsTarPath = '',
+    [string]$RootfsSha256 = '',
     [string]$DockerDebDir = '',
     [string]$Confirm = '',
+    [switch]$IncludeDocker,
     [switch]$Json
 )
 
@@ -26,7 +28,10 @@ $MigrationStatePath = if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_WSL_MIGRA
 } else {
     Join-Path $ProgramDataOscarDir 'wsl-migration-state.json'
 }
-$DefaultUbuntuRootfsUrl = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz'
+$DefaultUbuntuRootfsFileName = 'ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz'
+$DefaultUbuntuRootfsUrl = "https://cloud-images.ubuntu.com/wsl/releases/24.04/current/$DefaultUbuntuRootfsFileName"
+$DefaultUbuntuRootfsSha256Url = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current/SHA256SUMS'
+$DockerAptGpgFingerprint = '9DC858229FC7DD38854AE2D88D81803C0EBFCD88'
 
 function Show-MigrateWslHelp {
     @'
@@ -34,8 +39,9 @@ OSCAR Windows 11 Headless WSL 2 Runtime Manager (OSCAR-Linux)
 
 Usage:
   .\oscar-migrate-wsl.ps1 -Mode plan [-WslDistro OSCAR-Linux] [-InstallDir PATH] [-Json]
-  .\oscar-migrate-wsl.ps1 -Mode provision [-WslDistro OSCAR-Linux] [-InstallDir PATH] [-RootfsTarPath FILE] [-DockerDebDir DIR]
-  .\oscar-migrate-wsl.ps1 -Mode migrate [-WslDistro OSCAR-Linux] [-InstallDir PATH] [-RootfsTarPath FILE] [-DockerDebDir DIR]
+  .\oscar-migrate-wsl.ps1 -Mode provision [-WslDistro OSCAR-Linux] [-InstallDir PATH] [-RootfsTarPath FILE] [-RootfsSha256 HEX64] [-DockerDebDir DIR]
+  .\oscar-migrate-wsl.ps1 -Mode migrate [-WslDistro OSCAR-Linux] [-InstallDir PATH] [-RootfsTarPath FILE] [-RootfsSha256 HEX64] [-DockerDebDir DIR]
+  .\oscar-migrate-wsl.ps1 -Mode patch [-WslDistro OSCAR-Linux] [-IncludeDocker] [-DockerDebDir DIR]
   .\oscar-migrate-wsl.ps1 -Mode reclaim-docker-desktop -Confirm RECLAIM
   .\oscar-migrate-wsl.ps1 -Mode rollback
   .\oscar-migrate-wsl.ps1 -Mode status [-Json]
@@ -45,12 +51,17 @@ Modes:
                          existing WSL distros (never modifying user distros), .wslconfig,
                          and active container runtime.
   provision              Provision a dedicated headless Ubuntu 24.04 WSL 2 distro (OSCAR-Linux)
-                         with systemd, native docker-ce, live-restore, fstrim.timer, and a
-                         sparse-from-birth ext4.vhdx, and write runtime.json (wsl-native).
+                         with systemd, interop disabled, native docker-ce (verified GPG key,
+                         icc=false, live-restore), security-only unattended-upgrades, Docker
+                         package hold, fstrim.timer, admin-only ACLs, and a sparse-from-birth
+                         ext4.vhdx, and write runtime.json (wsl-native).
   migrate                Cleanly checkpoint and migrate an existing Docker Desktop OSCAR
                          deployment to headless OSCAR-Linux with verification parity checks
                          and conflict-free Docker Desktop quiescence (non-destructive; keeps
                          Docker Desktop VHDX intact for rollback until reclaimed).
+  patch                  Apply Ubuntu security updates inside OSCAR-Linux (online APT or
+                         offline -DockerDebDir). Docker Engine packages stay held unless
+                         -IncludeDocker is explicitly passed during a maintenance window.
   reclaim-docker-desktop Verification-gated reclamation of retired Docker Desktop VHDX space.
                          Requires -Confirm RECLAIM, verified migration receipt, and healthy
                          OSCAR-Linux containers. Never touches unrelated user WSL distros.
@@ -282,6 +293,119 @@ function Test-WslMigrationPreFlight {
     }
 }
 
+function Protect-AdminOnlyPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetPath,
+        [bool]$IsDirectory = $false,
+        [string]$OwnerSid = ''
+    )
+    $full = [IO.Path]::GetFullPath($TargetPath)
+    if (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue) {
+        Assert-OscarRuntimeNoReparse $full
+    }
+    if ($IsDirectory) {
+        if (-not (Test-Path -LiteralPath $full -PathType Container)) {
+            New-Item -ItemType Directory -Path $full -Force | Out-Null
+        }
+        if (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue) {
+            Assert-OscarRuntimeNoReparse $full
+        }
+    } elseif (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+        throw "Cannot apply admin-only ACL: file does not exist ($full)."
+    }
+
+    $systemSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
+    $adminsSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $extraOwnerSid = $null
+    if (-not [string]::IsNullOrWhiteSpace($OwnerSid)) {
+        try {
+            $parsedSid = New-Object Security.Principal.SecurityIdentifier($OwnerSid)
+            if ($parsedSid.Value -ne 'S-1-5-18' -and $parsedSid.Value -ne 'S-1-5-32-544') {
+                $extraOwnerSid = $parsedSid
+            }
+        } catch {}
+    } else {
+        try {
+            $curId = [Security.Principal.WindowsIdentity]::GetCurrent()
+            if ($null -ne $curId -and $null -ne $curId.User -and
+                $curId.User.Value -ne 'S-1-5-18' -and $curId.User.Value -ne 'S-1-5-32-544') {
+                $extraOwnerSid = $curId.User
+            }
+        } catch {}
+    }
+
+    $fullControl = [Security.AccessControl.FileSystemRights]::FullControl
+    $allow = [Security.AccessControl.AccessControlType]::Allow
+    if ($IsDirectory) {
+        $acl = New-Object Security.AccessControl.DirectorySecurity
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.SetOwner($adminsSid)
+        $inheritFlags = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+        $propFlags = [Security.AccessControl.PropagationFlags]::None
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($systemSid, $fullControl, $inheritFlags, $propFlags, $allow)))
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($adminsSid, $fullControl, $inheritFlags, $propFlags, $allow)))
+        if ($null -ne $extraOwnerSid) {
+            $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($extraOwnerSid, $fullControl, $inheritFlags, $propFlags, $allow)))
+        }
+    } else {
+        $acl = New-Object Security.AccessControl.FileSecurity
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.SetOwner($adminsSid)
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($systemSid, $fullControl, $allow)))
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($adminsSid, $fullControl, $allow)))
+        if ($null -ne $extraOwnerSid) {
+            $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($extraOwnerSid, $fullControl, $allow)))
+        }
+    }
+    Set-Acl -LiteralPath $full -AclObject $acl
+}
+
+function Parse-UbuntuWslSha256Sums {
+    param(
+        [Parameter(Mandatory = $true)][string]$SumsContent,
+        [string]$ExpectedFileName = $DefaultUbuntuRootfsFileName
+    )
+    if ([string]::IsNullOrWhiteSpace($SumsContent)) {
+        throw "Official Ubuntu SHA256SUMS payload was empty; refusing unverified rootfs download."
+    }
+    foreach ($rawLine in ($SumsContent -split "`n")) {
+        $line = $rawLine.TrimEnd("`r").Trim()
+        if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith('#')) { continue }
+        if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+            $hex = $Matches[1].ToLowerInvariant()
+            $entryName = $Matches[2].Trim()
+            $slashIdx = $entryName.LastIndexOf('/')
+            $leaf = if ($slashIdx -ge 0) { $entryName.Substring($slashIdx + 1) } else { $entryName }
+            if ($entryName.Equals($ExpectedFileName, [StringComparison]::OrdinalIgnoreCase) -or
+                $leaf.Equals($ExpectedFileName, [StringComparison]::OrdinalIgnoreCase)) {
+                return $hex
+            }
+        }
+    }
+    throw "Official Ubuntu SHA256SUMS did not contain a valid SHA-256 entry for '$ExpectedFileName'."
+}
+
+function Assert-FileSha256Match {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string]$ExpectedSha256,
+        [string]$Label = 'file'
+    )
+    $trimmedExpected = $ExpectedSha256.Trim()
+    if ($trimmedExpected -cnotmatch '^[0-9a-fA-F]{64}$') {
+        throw "Invalid SHA-256 format for $Label ('$trimmedExpected'): expected exactly 64 hexadecimal characters."
+    }
+    $expectedLower = $trimmedExpected.ToLowerInvariant()
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        throw "Cannot verify SHA-256 for $Label: file does not exist ($FilePath)."
+    }
+    $actualLower = (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualLower -cne $expectedLower) {
+        throw "SHA-256 verification failed for $Label ($FilePath): expected $expectedLower, got $actualLower."
+    }
+    return $actualLower
+}
+
 function Read-MigrationState {
     if (-not (Test-Path -LiteralPath $MigrationStatePath -PathType Leaf)) { return $null }
     if (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue) {
@@ -290,7 +414,7 @@ function Read-MigrationState {
     return ([IO.File]::ReadAllText($MigrationStatePath, $Utf8NoBom) | ConvertFrom-Json)
 }
 
-function Write-MigrationState($StateObject) {
+function Write-MigrationState($StateObject, [string]$OwnerSid = '') {
     $dir = Split-Path -Parent $MigrationStatePath
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -301,6 +425,7 @@ function Write-MigrationState($StateObject) {
     } else {
         [IO.File]::WriteAllText($MigrationStatePath, $json, $Utf8NoBom)
     }
+    Protect-AdminOnlyPath -TargetPath $MigrationStatePath -IsDirectory $false -OwnerSid $OwnerSid
 }
 
 function Test-ReclaimGateSatisfied {
@@ -444,40 +569,73 @@ function Ensure-WslConfigBeforeImport([string]$TargetRuntime = 'wsl-native') {
     }
 }
 
-function Resolve-UbuntuRootfsTarball([string]$ExplicitPath) {
+function Resolve-UbuntuRootfsTarball([string]$ExplicitPath, [string]$ExpectedSha256 = '', [string]$OwnerSid = '') {
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
+        if ($ExpectedSha256.Trim() -cnotmatch '^[0-9a-fA-F]{64}$') {
+            throw "Invalid -RootfsSha256 format ('$ExpectedSha256'): expected exactly 64 hexadecimal characters."
+        }
+    }
     if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
         $full = [IO.Path]::GetFullPath($ExplicitPath)
         if (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue) { Assert-OscarRuntimeNoReparse $full }
         if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
             throw "Specified -RootfsTarPath does not exist: $full"
         }
+        if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
+            [void](Assert-FileSha256Match -FilePath $full -ExpectedSha256 $ExpectedSha256 -Label 'Ubuntu 24.04 WSL rootfs')
+            Write-Host "Verified SHA-256 of local Ubuntu WSL rootfs ($full)." -ForegroundColor Green
+        }
         return $full
     }
+    $cacheDir = Join-Path $ProgramDataOscarDir 'cache'
     $bundledCandidates = @(
         (Join-Path $ScriptRoot 'prerequisites\ubuntu-24.04-wsl-amd64.tar.gz'),
-        (Join-Path $ScriptRoot 'prerequisites\ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz'),
-        (Join-Path $ProgramDataOscarDir 'cache\ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz')
+        (Join-Path $ScriptRoot ("prerequisites\" + $DefaultUbuntuRootfsFileName)),
+        (Join-Path $cacheDir $DefaultUbuntuRootfsFileName)
     )
     foreach ($c in $bundledCandidates) {
-        if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
+        if (Test-Path -LiteralPath $c -PathType Leaf) {
+            if (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue) { Assert-OscarRuntimeNoReparse $c }
+            if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
+                [void](Assert-FileSha256Match -FilePath $c -ExpectedSha256 $ExpectedSha256 -Label 'Ubuntu 24.04 WSL rootfs')
+            }
+            return $c
+        }
     }
-    $cacheDir = Join-Path $ProgramDataOscarDir 'cache'
-    if (-not (Test-Path -LiteralPath $cacheDir -PathType Container)) {
-        New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
-    }
-    $downloadTarget = Join-Path $cacheDir 'ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz'
-    Write-Host "Downloading official Ubuntu 24.04 LTS WSL rootfs to $downloadTarget ..." -ForegroundColor Cyan
+    Protect-AdminOnlyPath -TargetPath $cacheDir -IsDirectory $true -OwnerSid $OwnerSid
+    $downloadTarget = Join-Path $cacheDir $DefaultUbuntuRootfsFileName
+    $tmpDownload = "$downloadTarget.tmp.$([Guid]::NewGuid().ToString('N'))"
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     try {
-        Invoke-WebRequest -Uri $DefaultUbuntuRootfsUrl -OutFile $downloadTarget -UseBasicParsing -ErrorAction Stop
+        $expectedHash = ''
+        if (-not [string]::IsNullOrWhiteSpace($ExpectedSha256)) {
+            $expectedHash = $ExpectedSha256.Trim().ToLowerInvariant()
+        } else {
+            Write-Host "Fetching official Ubuntu 24.04 LTS WSL SHA256SUMS manifest..." -ForegroundColor Cyan
+            $sumsResp = Invoke-WebRequest -Uri $DefaultUbuntuRootfsSha256Url -UseBasicParsing -ErrorAction Stop
+            $expectedHash = Parse-UbuntuWslSha256Sums -SumsContent ([string]$sumsResp.Content) -ExpectedFileName $DefaultUbuntuRootfsFileName
+        }
+        Write-Host "Downloading official Ubuntu 24.04 LTS WSL rootfs to $downloadTarget ..." -ForegroundColor Cyan
+        Invoke-WebRequest -Uri $DefaultUbuntuRootfsUrl -OutFile $tmpDownload -UseBasicParsing -ErrorAction Stop
+        [void](Assert-FileSha256Match -FilePath $tmpDownload -ExpectedSha256 $expectedHash -Label 'downloaded Ubuntu 24.04 WSL rootfs')
+        if (Test-Path -LiteralPath $downloadTarget -PathType Leaf) {
+            Remove-Item -LiteralPath $downloadTarget -Force -ErrorAction SilentlyContinue
+        }
+        Move-Item -LiteralPath $tmpDownload -Destination $downloadTarget -Force
+        Protect-AdminOnlyPath -TargetPath $downloadTarget -IsDirectory $false -OwnerSid $OwnerSid
+        Write-Host "Verified SHA-256 ($expectedHash) of downloaded Ubuntu 24.04 LTS WSL rootfs." -ForegroundColor Green
     } catch {
-        throw "Could not download Ubuntu 24.04 WSL rootfs (air-gapped host? Provide -RootfsTarPath <local-tar.gz>): $($_.Exception.Message)"
+        if (Test-Path -LiteralPath $tmpDownload -PathType Leaf) {
+            Remove-Item -LiteralPath $tmpDownload -Force -ErrorAction SilentlyContinue
+        }
+        throw "Could not download/verify Ubuntu 24.04 WSL rootfs (air-gapped host? Provide -RootfsTarPath <local-tar.gz> [-RootfsSha256 <hex64>]): $($_.Exception.Message)"
     }
     return $downloadTarget
 }
 
 function Invoke-ProvisionWslDistro([bool]$WriteRuntimeManifest = $true) {
     $identity = Assert-NonSystemAdministrator
+    $ownerSid = $identity.User.Value
     Assert-ValidDistroName $WslDistro
     $resolvedDir = Resolve-TargetInstallDir $InstallDir $WslDistro
 
@@ -492,19 +650,25 @@ function Invoke-ProvisionWslDistro([bool]$WriteRuntimeManifest = $true) {
     # CRITICAL: Merge .wslconfig with sparseVhd=true BEFORE wsl --import so ext4.vhdx is born sparse!
     Ensure-WslConfigBeforeImport 'wsl-native'
 
+    $defaultWslParent = [IO.Path]::GetFullPath((Join-Path $ProgramDataOscarDir 'wsl'))
+    if ($resolvedDir.StartsWith($defaultWslParent.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -or
+        $resolvedDir.Equals($defaultWslParent, [StringComparison]::OrdinalIgnoreCase)) {
+        Protect-AdminOnlyPath -TargetPath $defaultWslParent -IsDirectory $true -OwnerSid $ownerSid
+    }
+
     $wslExe = Get-WslBinaryPath
+    $vhdxPath = Join-Path $resolvedDir 'ext4.vhdx'
     if (-not $plan.OscarDistroExists) {
-        $rootfsTar = Resolve-UbuntuRootfsTarball $RootfsTarPath
-        if (-not (Test-Path -LiteralPath $resolvedDir -PathType Container)) {
-            New-Item -ItemType Directory -Path $resolvedDir -Force | Out-Null
-        }
+        $rootfsTar = Resolve-UbuntuRootfsTarball -ExplicitPath $RootfsTarPath -ExpectedSha256 $RootfsSha256 -OwnerSid $ownerSid
+        Protect-AdminOnlyPath -TargetPath $resolvedDir -IsDirectory $true -OwnerSid $ownerSid
         Write-Host "Importing WSL 2 distro '$WslDistro' into $resolvedDir ..." -ForegroundColor Cyan
         & $wslExe --import $WslDistro $resolvedDir $rootfsTar --version 2
         if ($LASTEXITCODE -ne 0) {
             throw "wsl --import $WslDistro failed with exit code $LASTEXITCODE."
         }
-        $vhdxPath = Join-Path $resolvedDir 'ext4.vhdx'
+        Protect-AdminOnlyPath -TargetPath $resolvedDir -IsDirectory $true -OwnerSid $ownerSid
         if (Test-Path -LiteralPath $vhdxPath -PathType Leaf) {
+            Protect-AdminOnlyPath -TargetPath $vhdxPath -IsDirectory $false -OwnerSid $ownerSid
             $isSparse = if (Get-Command Test-OscarVhdxSparseFlag -ErrorAction SilentlyContinue) { Test-OscarVhdxSparseFlag $vhdxPath } else { $false }
             if (-not $isSparse) {
                 & $wslExe --terminate $WslDistro *> $null
@@ -516,17 +680,24 @@ function Invoke-ProvisionWslDistro([bool]$WriteRuntimeManifest = $true) {
             }
         }
     } else {
-        Write-Host "WSL 2 distro '$WslDistro' already exists; verifying systemd and native Docker Engine..." -ForegroundColor Cyan
+        Write-Host "WSL 2 distro '$WslDistro' already exists; verifying hardening, systemd, and native Docker Engine..." -ForegroundColor Cyan
+        if (Test-Path -LiteralPath $resolvedDir -PathType Container) {
+            Protect-AdminOnlyPath -TargetPath $resolvedDir -IsDirectory $true -OwnerSid $ownerSid
+        }
+        if (Test-Path -LiteralPath $vhdxPath -PathType Leaf) {
+            Protect-AdminOnlyPath -TargetPath $vhdxPath -IsDirectory $false -OwnerSid $ownerSid
+        }
     }
 
     $offlineDebWslPath = ''
     if (-not [string]::IsNullOrWhiteSpace($DockerDebDir)) {
         $debFull = [IO.Path]::GetFullPath($DockerDebDir)
+        if (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue) { Assert-OscarRuntimeNoReparse $debFull }
         if (-not (Test-Path -LiteralPath $debFull -PathType Container)) {
             throw "Specified -DockerDebDir does not exist: $debFull"
         }
         if (Get-Command Convert-WindowsPathToWslPath -ErrorAction SilentlyContinue) {
-            $offlineDebWslPath = Convert-WindowsPathToWslPath $debFull
+            $offlineDebWslPath = (Convert-WindowsPathToWslPath $debFull).Replace("'", "'\''")
         }
     }
 
@@ -537,11 +708,11 @@ cat >/etc/wsl.conf <<'EOF'
 systemd=true
 
 [interop]
-enabled=true
+enabled=false
 appendWindowsPath=false
 EOF
 
-mkdir -p /etc/sysctl.d /etc/docker
+mkdir -p /etc/sysctl.d /etc/docker /etc/apt/apt.conf.d
 cat >/etc/sysctl.d/99-oscar.conf <<'EOF'
 vm.vfs_cache_pressure=200
 vm.swappiness=10
@@ -549,6 +720,7 @@ EOF
 
 cat >/etc/docker/daemon.json <<'EOF'
 {
+  "icc": false,
   "live-restore": true,
   "log-driver": "json-file",
   "log-opts": {
@@ -558,29 +730,69 @@ cat >/etc/docker/daemon.json <<'EOF'
 }
 EOF
 
+cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+chmod 0644 /etc/apt/apt.conf.d/20auto-upgrades
+
+cat >/etc/apt/apt.conf.d/51oscar-unattended-upgrades <<'EOF'
+Unattended-Upgrade::Allowed-Origins {
+    "${distro_id}:${distro_codename}-security";
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+Unattended-Upgrade::SyslogEnable "true";
+EOF
+chmod 0644 /etc/apt/apt.conf.d/51oscar-unattended-upgrades
+
+OFFLINE_DEB_DIR='__OSCAR_OFFLINE_DEB_DIR__'
 if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
-    OFFLINE_DEB_DIR="__OSCAR_OFFLINE_DEB_DIR__"
     if [[ -n "$OFFLINE_DEB_DIR" && -d "$OFFLINE_DEB_DIR" ]]; then
-        dpkg -i "$OFFLINE_DEB_DIR"/*.deb || apt-get install -y -f
+        dpkg -i "$OFFLINE_DEB_DIR"/*.deb || apt-get install -y -f --no-download
     else
         export DEBIAN_FRONTEND=noninteractive
         apt-get update -qq
-        apt-get install -y -qq ca-certificates curl gnupg util-linux
+        apt-get install -y -qq ca-certificates curl gnupg util-linux unattended-upgrades
         install -m 0755 -d /etc/apt/keyrings
+        DOCKER_EXPECTED_FPR="__OSCAR_DOCKER_GPG_FPR__"
         if [[ ! -f /etc/apt/keyrings/docker.asc ]]; then
-            curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-            chmod a+r /etc/apt/keyrings/docker.asc
+            curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc.tmp
+            DOCKER_ACTUAL_FPR="$(gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc.tmp 2>/dev/null | awk -F: '$1 == "fpr" { print toupper($10); exit }')"
+            if [[ "$DOCKER_ACTUAL_FPR" != "$DOCKER_EXPECTED_FPR" ]]; then
+                rm -f /etc/apt/keyrings/docker.asc.tmp /etc/apt/keyrings/docker.asc
+                echo "ERROR: Docker APT GPG key fingerprint mismatch (expected ${DOCKER_EXPECTED_FPR}, got ${DOCKER_ACTUAL_FPR:-<empty>})." >&2
+                exit 1
+            fi
+            mv -f /etc/apt/keyrings/docker.asc.tmp /etc/apt/keyrings/docker.asc
+            chmod 0644 /etc/apt/keyrings/docker.asc
+        else
+            DOCKER_ACTUAL_FPR="$(gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc 2>/dev/null | awk -F: '$1 == "fpr" { print toupper($10); exit }')"
+            if [[ "$DOCKER_ACTUAL_FPR" != "$DOCKER_EXPECTED_FPR" ]]; then
+                rm -f /etc/apt/keyrings/docker.asc
+                echo "ERROR: Existing /etc/apt/keyrings/docker.asc fingerprint mismatch (expected ${DOCKER_EXPECTED_FPR}, got ${DOCKER_ACTUAL_FPR:-<empty>})." >&2
+                exit 1
+            fi
         fi
         . /etc/os-release
         echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME:-noble} stable" >/etc/apt/sources.list.d/docker.list
         apt-get update -qq
         apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin
     fi
+elif [[ -z "$OFFLINE_DEB_DIR" ]]; then
+    if ! dpkg -s unattended-upgrades >/dev/null 2>&1; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -qq && apt-get install -y -qq unattended-upgrades || true
+    fi
 fi
+
+apt-mark hold docker-ce docker-ce-cli containerd.io >/dev/null 2>&1 || true
+apt-mark hold docker-compose-plugin >/dev/null 2>&1 || true
 
 systemctl enable docker.service containerd.service >/dev/null 2>&1 || true
 systemctl enable fstrim.timer >/dev/null 2>&1 || true
-'@.Replace('__OSCAR_OFFLINE_DEB_DIR__', $offlineDebWslPath)
+systemctl enable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
+'@.Replace('__OSCAR_OFFLINE_DEB_DIR__', $offlineDebWslPath).Replace('__OSCAR_DOCKER_GPG_FPR__', $DockerAptGpgFingerprint)
 
     Write-Host "Configuring systemd, sysctl, fstrim.timer, and native docker-ce inside $WslDistro ..." -ForegroundColor Cyan
     $bootRes = Invoke-WslStdinBash -DistroName $WslDistro -BashScript $bootstrapScript
@@ -851,6 +1063,100 @@ MIGRATION COMPLETE AND VERIFIED:
 "@ -ForegroundColor Green
 }
 
+function Invoke-PatchOscarLinux {
+    [void](Assert-NonSystemAdministrator)
+    Assert-ValidDistroName $WslDistro
+    $inv = Get-WslDistroInventory
+    if (-not $inv.OscarDistroPresent) {
+        throw "WSL distro '$WslDistro' is not provisioned. Run '.\oscar-migrate-wsl.ps1 -Mode provision' first."
+    }
+
+    $offlineDebWslPath = ''
+    if (-not [string]::IsNullOrWhiteSpace($DockerDebDir)) {
+        $debFull = [IO.Path]::GetFullPath($DockerDebDir)
+        if (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue) { Assert-OscarRuntimeNoReparse $debFull }
+        if (-not (Test-Path -LiteralPath $debFull -PathType Container)) {
+            throw "Specified -DockerDebDir does not exist: $debFull"
+        }
+        if (Get-Command Convert-WindowsPathToWslPath -ErrorAction SilentlyContinue) {
+            $offlineDebWslPath = (Convert-WindowsPathToWslPath $debFull).Replace("'", "'\''")
+        }
+    }
+
+    $includeDockerFlag = if ($IncludeDocker) { '1' } else { '0' }
+    $patchScript = @'
+set -Eeuo pipefail
+export DEBIAN_FRONTEND=noninteractive
+OFFLINE_DEB_DIR='__OSCAR_OFFLINE_DEB_DIR__'
+INCLUDE_DOCKER='__OSCAR_INCLUDE_DOCKER__'
+
+mkdir -p /etc/apt/apt.conf.d
+cat >/etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+chmod 0644 /etc/apt/apt.conf.d/20auto-upgrades
+
+cat >/etc/apt/apt.conf.d/51oscar-unattended-upgrades <<'EOF'
+Unattended-Upgrade::Allowed-Origins {
+    "${distro_id}:${distro_codename}-security";
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+Unattended-Upgrade::SyslogEnable "true";
+EOF
+chmod 0644 /etc/apt/apt.conf.d/51oscar-unattended-upgrades
+
+if [[ -n "$OFFLINE_DEB_DIR" && -d "$OFFLINE_DEB_DIR" ]]; then
+    if [[ "$INCLUDE_DOCKER" == "1" ]] || compgen -G "$OFFLINE_DEB_DIR/docker-*.deb" >/dev/null || compgen -G "$OFFLINE_DEB_DIR/containerd.io*.deb" >/dev/null; then
+        apt-mark unhold docker-ce docker-ce-cli containerd.io docker-compose-plugin >/dev/null 2>&1 || true
+    fi
+    dpkg -i "$OFFLINE_DEB_DIR"/*.deb || apt-get install -y -f --no-download
+    apt-mark hold docker-ce docker-ce-cli containerd.io >/dev/null 2>&1 || true
+    apt-mark hold docker-compose-plugin >/dev/null 2>&1 || true
+else
+    if [[ "$INCLUDE_DOCKER" == "1" ]]; then
+        apt-mark unhold docker-ce docker-ce-cli containerd.io docker-compose-plugin >/dev/null 2>&1 || true
+    else
+        apt-mark hold docker-ce docker-ce-cli containerd.io >/dev/null 2>&1 || true
+        apt-mark hold docker-compose-plugin >/dev/null 2>&1 || true
+    fi
+    apt-get update -qq
+    apt-get upgrade -y -qq
+    apt-get autoremove -y -qq || true
+    apt-mark hold docker-ce docker-ce-cli containerd.io >/dev/null 2>&1 || true
+    apt-mark hold docker-compose-plugin >/dev/null 2>&1 || true
+fi
+
+if [[ -f /var/run/reboot-required ]]; then
+    echo "OSCAR_PATCH_REBOOT_REQUIRED=1"
+else
+    echo "OSCAR_PATCH_REBOOT_REQUIRED=0"
+fi
+'@.Replace('__OSCAR_OFFLINE_DEB_DIR__', $offlineDebWslPath).Replace('__OSCAR_INCLUDE_DOCKER__', $includeDockerFlag)
+
+    Write-Host "Applying Ubuntu security patches inside $WslDistro (includeDocker=$IncludeDocker, offline=$(-not [string]::IsNullOrWhiteSpace($offlineDebWslPath)))..." -ForegroundColor Cyan
+    $patchRes = Invoke-WslStdinBash -DistroName $WslDistro -BashScript $patchScript
+    if ($patchRes.ExitCode -ne 0) {
+        throw "Patching inside $WslDistro failed (exit $($patchRes.ExitCode)): $($patchRes.StdErr)"
+    }
+
+    $wslExe = Get-WslBinaryPath
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        & $wslExe -d $WslDistro -u root -- docker info *> $null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Docker Engine inside $WslDistro did not respond to 'docker info' after patching."
+        }
+    } finally { $ErrorActionPreference = $prev }
+
+    if ($patchRes.StdOut -match 'OSCAR_PATCH_REBOOT_REQUIRED=1') {
+        Write-Host "Patching succeeded. Ubuntu flagged /var/run/reboot-required; schedule a clean WSL restart (.\oscar.bat stop; wsl --terminate $WslDistro; .\oscar.bat start) during a maintenance window." -ForegroundColor Yellow
+    } else {
+        Write-Host "Patching inside $WslDistro completed cleanly and Docker Engine is healthy (docker-ce/containerd.io held)." -ForegroundColor Green
+    }
+}
+
 function Invoke-ReclaimDockerDesktop {
     [void](Assert-NonSystemAdministrator)
     $rt = Get-OscarWindowsRuntime
@@ -1002,6 +1308,10 @@ if ($MyInvocation.InvocationName -ne '.') {
             }
             'migrate' {
                 Invoke-MigrateFromDockerDesktop
+                exit 0
+            }
+            'patch' {
+                Invoke-PatchOscarLinux
                 exit 0
             }
             'reclaim-docker-desktop' {

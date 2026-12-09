@@ -1851,6 +1851,7 @@ SELECT 'single quote '' and $dollar';
         "'network-address-stability'",
         "'wsl2-resource-cap'",
         "'wsl2-vhdx-sparse-flag'",
+        "'wsl2-hyperv-firewall'",
         "'wsl2-vm-ownership'",
         "'wsl-maintenance-task'",
         "'defender-exclusions'",
@@ -1861,6 +1862,14 @@ SELECT 'single quote '' and $dollar';
         Assert-True ($hostPrepSource.Contains($requiredCheckId)) `
             "configure-windows-host.ps1 is missing required unattended server safeguard: $requiredCheckId"
     }
+
+    $hvNat = Test-WslMirroredHyperVFirewall -NetworkingMode 'nat'
+    Assert-True ($hvNat.Status -ceq 'PASS') "Test-WslMirroredHyperVFirewall did not PASS under nat mode: $($hvNat.Summary)"
+    $hvBlock = Test-WslMirroredHyperVFirewall -NetworkingMode 'mirrored' -VmSettingOverride ([pscustomobject]@{ DefaultInboundAction = 'Block' })
+    Assert-True ($hvBlock.Status -ceq 'PASS') "Test-WslMirroredHyperVFirewall did not PASS when DefaultInboundAction=Block: $($hvBlock.Summary)"
+    $hvAllow = Test-WslMirroredHyperVFirewall -NetworkingMode 'mirrored' -VmSettingOverride ([pscustomobject]@{ DefaultInboundAction = 'Allow' })
+    Assert-True (($hvAllow.Status -ceq 'WARN') -and $hvAllow.Summary.Contains('Set-NetFirewallHyperVVMSetting')) `
+        "Test-WslMirroredHyperVFirewall did not WARN with hardening guidance when DefaultInboundAction=Allow: $($hvAllow.Summary)"
 
     Assert-True (-not $setupSource.Contains('--accept-license')) `
         'Windows setup must never auto-accept the Docker Desktop license.'
@@ -4233,40 +4242,52 @@ public static class ZeroPollMockDocker {
         $updTokens = $null; $updErrors = $null
         $updAst = [Management.Automation.Language.Parser]::ParseFile($updateScript, [ref]$updTokens, [ref]$updErrors)
         Assert-True ($updErrors.Count -eq 0) 'oscar-update.ps1 AST parse failed.'
-        $updCleanupSrc = @('Get-KeepPriorReleasesCount', 'Get-ReleaseCleanupCandidates', 'Sync-UsbBackupReleaseRoot') | ForEach-Object {
+        $updCleanupSrc = @('Get-EnvFileValue', 'Get-KeepPriorReleasesCount', 'Test-PathEqualsOrOverlaps', 'Get-ReleaseCleanupCandidates', 'Sync-UsbBackupReleaseRoot') | ForEach-Object {
             $name = $_
             ($updAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name }, $true) | Select-Object -First 1).Extent.Text
         }
         & {
             $Utf8NoBom = $utf8NoBomV440
-            function Write-UpdateAtomicUtf8([string]$Path, [string]$Content) { [IO.File]::WriteAllText($Path, $Content, $Utf8NoBom) }
+            $relParent = Join-Path $temporaryRoot 'v440-cleanup-parent'
+            $ScriptRoot = Join-Path $relParent 'oscar-4.4.0'
+            function Write-UpdateAtomicFile([string]$Path, [string]$Content) { [IO.File]::WriteAllText($Path, $Content, $Utf8NoBom) }
             Invoke-Expression ($updCleanupSrc -join "`n")
 
-            $relParent = Join-Path $temporaryRoot 'v440-cleanup-parent'
-            foreach ($d in @('oscar-4.3.7', 'oscar-4.3.8', 'oscar-4.3.9', 'oscar-4.4.0', 'oscar-storage', 'oscar-archive', 'backups', 'secrets')) {
+            foreach ($d in @('oscar-4.3.7', 'oscar-4.3.8', 'oscar-4.3.9', 'oscar-4.4.0', 'oscar-storage', 'archive', 'backups', 'secrets', 'oscar-4.3.5')) {
                 New-Item -ItemType Directory -Path (Join-Path $relParent $d) -Force | Out-Null
             }
+            # Mark oscar-4.3.5 with .oscar-storage-root so it is protected even though its name matches a release folder.
+            [IO.File]::WriteAllText((Join-Path $relParent 'oscar-4.3.5\.oscar-storage-root'), "storage`n", $utf8NoBomV440)
+            [IO.File]::WriteAllText((Join-Path $relParent 'oscar-4.3.5\oscar-setup.ps1'), "# marker`n", $utf8NoBomV440)
             $baseTime = [DateTime]::UtcNow.AddDays(-10)
             $offset = 0
             foreach ($d in @('oscar-4.3.7', 'oscar-4.3.8', 'oscar-4.3.9', 'oscar-4.4.0')) {
                 $p = Join-Path $relParent $d
+                [IO.File]::WriteAllText((Join-Path $p 'oscar-setup.ps1'), "# setup`n", $utf8NoBomV440)
                 [IO.File]::WriteAllText((Join-Path $p 'compose.yaml'), "services: {}`n", $utf8NoBomV440)
                 [IO.File]::WriteAllText((Join-Path $p '.env.example'), "OSCAR_VERSION=4.4.0`n", $utf8NoBomV440)
                 (Get-Item -LiteralPath $p).LastWriteTimeUtc = $baseTime.AddDays($offset)
                 $offset += 2
             }
-            New-Item -ItemType Junction -Path (Join-Path $relParent 'oscar-4.3.6-link') -Target (Join-Path $relParent 'oscar-4.3.7') | Out-Null
-
-            $cands = @(Get-ReleaseCleanupCandidates -ParentDir $relParent -ActiveReleaseDir (Join-Path $relParent 'oscar-4.4.0') -KeepCount 1)
-            $candNames = @($cands | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object)
-            Assert-True (($candNames -join ',') -ceq 'oscar-4.3.7,oscar-4.3.8') "Unexpected release cleanup candidates (must keep active + 1 prior + all storage/junctions): $($candNames -join ',')"
+            $juncPath = Join-Path $relParent 'oscar-4.3.6'
+            New-Item -ItemType Junction -Path $juncPath -Target (Join-Path $relParent 'oscar-4.3.7') | Out-Null
+            try {
+                $cands = Get-ReleaseCleanupCandidates -ActiveReleaseDir (Join-Path $relParent 'oscar-4.4.0') -KeepPrior 1
+                $pruneNames = @($cands.PruneDirs | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object)
+                $keepNames = @($cands.KeepDirs | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object)
+                Assert-True (($pruneNames -join ',') -ceq 'oscar-4.3.7,oscar-4.3.8') "Unexpected release cleanup PruneDirs (must keep active + 1 prior + storage markers + junctions): $($pruneNames -join ',')"
+                Assert-True (($keepNames -join ',') -ceq 'oscar-4.3.9,oscar-4.4.0') "Unexpected release cleanup KeepDirs: $($keepNames -join ',')"
+            } finally {
+                if (Test-Path -LiteralPath $juncPath) { [IO.Directory]::Delete($juncPath) }
+            }
 
             $usbSyncCfg = Join-Path $temporaryRoot 'v440-sync-usb.json'
             [IO.File]::WriteAllText($usbSyncCfg, (@{ targetPath = 'R:\'; mode = 'continual'; releaseRoot = 'C:\oscar\oscar-4.3.9' } | ConvertTo-Json -Compress), $utf8NoBomV440)
             $prevUsbEnv = $env:OSCAR_USB_BACKUP_CONFIG
             $env:OSCAR_USB_BACKUP_CONFIG = $usbSyncCfg
             try {
-                Sync-UsbBackupReleaseRoot -NewReleaseRoot 'C:\oscar\oscar-4.4.0'
+                $syncOk = Sync-UsbBackupReleaseRoot -NewReleaseDir 'C:\oscar\oscar-4.4.0'
+                Assert-True $syncOk 'Sync-UsbBackupReleaseRoot returned false.'
                 $synced = ([IO.File]::ReadAllText($usbSyncCfg)) | ConvertFrom-Json
                 Assert-True ($synced.releaseRoot -ceq 'C:\oscar\oscar-4.4.0') "Sync-UsbBackupReleaseRoot did not update releaseRoot: $($synced.releaseRoot)"
             } finally {
@@ -4275,7 +4296,7 @@ public static class ZeroPollMockDocker {
             }
         }
 
-        # E. oscar-migrate-wsl.ps1 distro inventory, pre-flight, and fail-closed reclaim gates
+        # E. oscar-migrate-wsl.ps1 distro inventory, pre-flight, fail-closed reclaim gates, and defense-in-depth hardenings
         . $migrateWslScript -Mode help | Out-Null
         $invTest = Get-WslDistroInventory -RawNames @('docker-desktop', 'docker-desktop-data', 'OSCAR-Linux', 'Ubuntu-24.04', 'Debian')
         Assert-True ($invTest.OscarDistroPresent -and ($invTest.DockerDesktopDistros.Count -eq 2) -and (($invTest.UserDistros -join ',') -ceq 'Ubuntu-24.04,Debian')) 'Get-WslDistroInventory did not isolate user distros from Docker Desktop / OSCAR-Linux.'
@@ -4293,6 +4314,83 @@ public static class ZeroPollMockDocker {
         Assert-True (-not (Test-ReclaimGateSatisfied -ConfirmToken 'RECLAIM' -ActiveRuntime 'wsl-native' -MigrationState $unverifiedState -OscarLinuxHealthy $true).Allowed) 'Reclaim gate allowed reclaim with unverified migration state.'
         Assert-True (-not (Test-ReclaimGateSatisfied -ConfirmToken 'RECLAIM' -ActiveRuntime 'wsl-native' -MigrationState $verifiedState -OscarLinuxHealthy $false).Allowed) 'Reclaim gate allowed reclaim when OSCAR-Linux is unhealthy.'
         Assert-True ((Test-ReclaimGateSatisfied -ConfirmToken 'RECLAIM' -ActiveRuntime 'wsl-native' -MigrationState $verifiedState -OscarLinuxHealthy $true).Allowed) 'Reclaim gate rejected fully verified cutover state.'
+
+        # E2. Defense-in-depth hardenings on oscar-migrate-wsl.ps1:
+        # (1) [interop] enabled=false, (2) Rootfs SHA-256 + Docker GPG fingerprint pin,
+        # (3) Admin-only NTFS ACL stripping inherited Users, (4) daemon.json icc=false without hosts,
+        # (5) Security-only unattended-upgrades + docker apt-mark hold + -Mode patch.
+        $migrateWslTxt = [IO.File]::ReadAllText($migrateWslScript)
+        foreach ($secToken in @(
+            "enabled=false",
+            "appendWindowsPath=false",
+            '9DC858229FC7DD38854AE2D88D81803C0EBFCD88',
+            'gpg --show-keys --with-colons',
+            '"icc": false',
+            '/etc/apt/apt.conf.d/20auto-upgrades',
+            '/etc/apt/apt.conf.d/51oscar-unattended-upgrades',
+            'Unattended-Upgrade::Automatic-Reboot "false";',
+            'apt-mark hold docker-ce docker-ce-cli containerd.io',
+            'function Invoke-PatchOscarLinux',
+            "ValidateSet('plan', 'provision', 'migrate', 'patch', 'reclaim-docker-desktop', 'rollback', 'status', 'help')"
+        )) {
+            Assert-True ($migrateWslTxt.Contains($secToken)) "oscar-migrate-wsl.ps1 missing security hardening token: $secToken"
+        }
+        Assert-True (-not ($migrateWslTxt -match '(?s)\[interop\]\s*\r?\n\s*enabled=true')) 'oscar-migrate-wsl.ps1 must disable Linux-to-Windows [interop] execution (enabled=false).'
+        $daemonJsonMatch = [regex]::Match($migrateWslTxt, '(?s)/etc/docker/daemon\.json <<''EOF''(.*?)\r?\nEOF')
+        Assert-True ($daemonJsonMatch.Success -and (-not ($daemonJsonMatch.Groups[1].Value -match '"hosts"\s*:'))) 'oscar-migrate-wsl.ps1 daemon.json must not configure TCP/explicit hosts (keep systemd Unix socket only).'
+
+        # Behavioral test: Parse-UbuntuWslSha256Sums & Assert-FileSha256Match & Resolve-UbuntuRootfsTarball
+        $sampleSums = @"
+1111111111111111111111111111111111111111111111111111111111111111 *ubuntu-noble-wsl-arm64-24.04lts.rootfs.tar.gz
+aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz
+"@
+        $parsedSum = Parse-UbuntuWslSha256Sums -SumsContent $sampleSums
+        Assert-True ($parsedSum -ceq 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899') "Parse-UbuntuWslSha256Sums returned unexpected hash: $parsedSum"
+        $missingSumThrew = $false
+        try { [void](Parse-UbuntuWslSha256Sums -SumsContent "1111111111111111111111111111111111111111111111111111111111111111 *other.tar.gz") } catch { $missingSumThrew = $true }
+        Assert-True $missingSumThrew 'Parse-UbuntuWslSha256Sums did not fail closed when expected filename was absent.'
+
+        $rootfsTestFile = Join-Path $temporaryRoot 'v440-rootfs-test.tar.gz'
+        [IO.File]::WriteAllText($rootfsTestFile, "oscar-rootfs-integrity-test`n", $utf8NoBomV440)
+        $goodRootfsSha = (Get-FileHash -LiteralPath $rootfsTestFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-True ((Assert-FileSha256Match -FilePath $rootfsTestFile -ExpectedSha256 $goodRootfsSha.ToUpperInvariant() -Label 'test-rootfs') -ceq $goodRootfsSha) 'Assert-FileSha256Match failed on matching SHA-256.'
+        Assert-True ((Resolve-UbuntuRootfsTarball -ExplicitPath $rootfsTestFile -ExpectedSha256 $goodRootfsSha) -ceq [IO.Path]::GetFullPath($rootfsTestFile)) 'Resolve-UbuntuRootfsTarball failed on valid local tarball + matching SHA-256.'
+        $wrongShaThrew = $false
+        try { [void](Resolve-UbuntuRootfsTarball -ExplicitPath $rootfsTestFile -ExpectedSha256 ('0' * 64)) } catch { $wrongShaThrew = $true }
+        Assert-True $wrongShaThrew 'Resolve-UbuntuRootfsTarball did not fail closed on SHA-256 mismatch.'
+        $badFmtThrew = $false
+        try { [void](Assert-FileSha256Match -FilePath $rootfsTestFile -ExpectedSha256 'not-a-sha256') } catch { $badFmtThrew = $true }
+        Assert-True $badFmtThrew 'Assert-FileSha256Match accepted a non-64-hex SHA-256 string.'
+
+        # Behavioral test: Protect-AdminOnlyPath strips inherited BUILTIN\Users (S-1-5-32-545) ACEs from both directories and files
+        $aclTestDir = Join-Path $temporaryRoot 'v440-admin-only-wsl'
+        $aclTestFile = Join-Path $aclTestDir 'wsl-migration-state.json'
+        New-Item -ItemType Directory -Path $aclTestDir -Force | Out-Null
+        [IO.File]::WriteAllText($aclTestFile, "{}`n", $utf8NoBomV440)
+        $usersSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')
+        $seedDirAcl = Get-Acl -LiteralPath $aclTestDir
+        $seedDirAcl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+            $usersSid,
+            [Security.AccessControl.FileSystemRights]::ReadAndExecute,
+            [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',
+            [Security.AccessControl.PropagationFlags]::None,
+            [Security.AccessControl.AccessControlType]::Allow)))
+        Set-Acl -LiteralPath $aclTestDir -AclObject $seedDirAcl
+
+        Protect-AdminOnlyPath -TargetPath $aclTestDir -IsDirectory $true
+        Protect-AdminOnlyPath -TargetPath $aclTestFile -IsDirectory $false
+        $curTestSid = ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+        $allowedAdminSids = @('S-1-5-18', 'S-1-5-32-544', $curTestSid)
+        foreach ($protectedTarget in @($aclTestDir, $aclTestFile)) {
+            $verifiedAcl = Get-Acl -LiteralPath $protectedTarget
+            Assert-True $verifiedAcl.AreAccessRulesProtected "Protect-AdminOnlyPath left ACL inheritance enabled on $protectedTarget"
+            $allowRules = @($verifiedAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow })
+            Assert-True ($allowRules.Count -ge 2) "Protect-AdminOnlyPath left fewer than 2 Allow ACEs on $protectedTarget"
+            foreach ($ar in $allowRules) {
+                Assert-True ($allowedAdminSids -ccontains $ar.IdentityReference.Value) "Protect-AdminOnlyPath left unexpected principal '$($ar.IdentityReference.Value)' on $protectedTarget"
+                Assert-True ($ar.IdentityReference.Value -cne 'S-1-5-32-545') "Protect-AdminOnlyPath did not strip BUILTIN\Users (S-1-5-32-545) from $protectedTarget"
+            }
+        }
 
         # F. verify-bundle.ps1 allows post-init host-health/ and host-ipc/ runtime files on disk while rejecting them in SHA256SUMS
         $vbRoot = Join-Path $temporaryRoot 'v440-verify-bundle'

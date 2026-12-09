@@ -1520,6 +1520,59 @@ function Test-WslVhdxSparseFlag {
     return [pscustomobject]@{ Status = 'WARN'; Summary = "Active WSL VHDX ($($vhdxInfo.Path), ${sizeGiB} GiB) is NOT sparse; next pre-login restart or oscar-migrate-wsl.ps1 will enable sparse + compact automatically" }
 }
 
+function Test-WslMirroredHyperVFirewall {
+    param(
+        [string]$NetworkingMode = '',
+        [object]$VmSettingOverride = $null
+    )
+    if ([string]::IsNullOrWhiteSpace($NetworkingMode) -or (-not $NetworkingMode.Equals('mirrored', [StringComparison]::OrdinalIgnoreCase))) {
+        $modeLabel = if ([string]::IsNullOrWhiteSpace($NetworkingMode)) { 'nat' } else { $NetworkingMode }
+        return [pscustomobject]@{
+            Status  = 'PASS'
+            Summary = "WSL networkingMode is '$modeLabel'; mirrored Hyper-V Firewall inbound check not required"
+        }
+    }
+    $wslVmCreatorId = '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'
+    $vmSetting = $VmSettingOverride
+    if ($null -eq $vmSetting) {
+        if (-not (Get-Command Get-NetFirewallHyperVVMSetting -ErrorAction SilentlyContinue)) {
+            return [pscustomobject]@{
+                Status  = 'WARN'
+                Summary = "WSL networkingMode=mirrored is enabled, but Get-NetFirewallHyperVVMSetting is unavailable on this host; verify Hyper-V Firewall DefaultInboundAction=Block for $wslVmCreatorId"
+            }
+        }
+        try {
+            $vmSetting = Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore -Name $wslVmCreatorId -ErrorAction SilentlyContinue
+            if ($null -eq $vmSetting) {
+                $vmSetting = Get-NetFirewallHyperVVMSetting -Name $wslVmCreatorId -ErrorAction SilentlyContinue
+            }
+        } catch {
+            $vmSetting = $null
+        }
+    }
+    if ($null -eq $vmSetting) {
+        return [pscustomobject]@{
+            Status  = 'WARN'
+            Summary = "WSL networkingMode=mirrored is enabled, but Hyper-V Firewall VM setting $wslVmCreatorId could not be read; harden with: Set-NetFirewallHyperVVMSetting -Name '$wslVmCreatorId' -DefaultInboundAction Block"
+        }
+    }
+    $inboundAction = ''
+    if ($null -ne $vmSetting.PSObject.Properties['DefaultInboundAction']) {
+        $inboundAction = ([string]$vmSetting.DefaultInboundAction).Trim()
+    }
+    if ($inboundAction.Equals('Block', [StringComparison]::OrdinalIgnoreCase)) {
+        return [pscustomobject]@{
+            Status  = 'PASS'
+            Summary = "WSL networkingMode=mirrored Hyper-V Firewall ($wslVmCreatorId) enforces DefaultInboundAction=Block"
+        }
+    }
+    $reportedAction = if ([string]::IsNullOrWhiteSpace($inboundAction)) { 'unknown' } else { $inboundAction }
+    return [pscustomobject]@{
+        Status  = 'WARN'
+        Summary = "WSL networkingMode=mirrored Hyper-V Firewall ($wslVmCreatorId) has DefaultInboundAction='$reportedAction' (expected Block); harden with: Set-NetFirewallHyperVVMSetting -Name '$wslVmCreatorId' -DefaultInboundAction Block"
+    }
+}
+
 function Get-ActivePhysicalServerIpRecords {
     $wiredRecords = New-Object System.Collections.ArrayList
     $otherRecords = New-Object System.Collections.ArrayList
@@ -2075,6 +2128,9 @@ function Get-WindowsHostReadinessReport {
 
     $vhdxSparse = Test-WslVhdxSparseFlag
     & $addCheck 'wsl2-vhdx-sparse-flag' $vhdxSparse.Status $vhdxSparse.Summary
+
+    $hyperVFw = Test-WslMirroredHyperVFirewall -NetworkingMode $wslCfg.NetworkingMode
+    & $addCheck 'wsl2-hyperv-firewall' $hyperVFw.Status $hyperVFw.Summary
 
     $vmOwnership = Test-WslVmOwnershipSingleSid
     & $addCheck 'wsl2-vm-ownership' $vmOwnership.Status $vmOwnership.Summary
