@@ -33,6 +33,15 @@ $UsbBackupConfigFile = if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_HOST_HEA
     Join-Path $ProgramDataRoot 'OSCAR\usb-backup.json'
 }
 $TaskName = 'OSCAR-Host-Health-Monitor'
+$RuntimeHelperPath = Join-Path $ScriptRoot 'oscar-windows-runtime.ps1'
+if (Test-Path -LiteralPath $RuntimeHelperPath -PathType Leaf) {
+    $rtHelperItem = Get-Item -LiteralPath $RuntimeHelperPath -Force
+    if (($rtHelperItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        Write-Error "ERROR: Refusing reparse-point runtime helper: $RuntimeHelperPath"
+        exit 1
+    }
+    . $RuntimeHelperPath
+}
 
 function Fail([string]$Message) {
     Write-Error "ERROR: $Message"
@@ -286,7 +295,38 @@ function Get-DriveLetterFromPath([string]$TargetPath) {
     return 'C'
 }
 
+function Get-HostHealthRuntimeInfo {
+    if (Get-Command Get-OscarWindowsRuntime -ErrorAction SilentlyContinue) {
+        try { return (Get-OscarWindowsRuntime) } catch {}
+    }
+    return [pscustomobject]@{
+        SchemaVersion   = 1
+        Runtime         = 'docker-desktop'
+        WslDistro       = 'OSCAR-Linux'
+        InstallDir      = ''
+        OwnerSid        = ''
+        ManifestPresent = $false
+    }
+}
+
+function Read-SafeRegularJsonFile([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item -or $item.PSIsContainer -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        return $null
+    }
+    if ($item.Length -le 0 -or $item.Length -gt 65536) { return $null }
+    try {
+        return (([System.IO.File]::ReadAllText($Path, $Utf8NoBom)) | ConvertFrom-Json)
+    } catch {
+        return $null
+    }
+}
+
 function Collect-HostHealthSnapshot {
+    $rtInfo = Get-HostHealthRuntimeInfo
+    $containerRuntimeLabel = if ($rtInfo.Runtime -ceq 'wsl-native') { 'windows-wsl-native' } else { 'windows-docker-desktop' }
+
     $snapshot = [ordered]@{
         schemaVersion             = 1
         updatedAt                 = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
@@ -312,6 +352,19 @@ function Collect-HostHealthSnapshot {
         nicCarrierChanges         = $null
         ntpOffsetMs               = $null
         ntpSynced                 = $false
+        inodeUsedPct              = $null
+        inodeUsedCount            = $null
+        inodeTotalCount           = $null
+        maxFlatDirEntries         = $null
+        backupLastVerifiedAt      = $null
+        backupVerifyPassed        = $null
+        backupVerifyMessage       = $null
+        containerRuntime          = $containerRuntimeLabel
+        wslVhdxBytes              = $null
+        wslVhdxSparse             = $null
+        dockerBackendRssBytes     = $null
+        vmmemWslBytes             = $null
+        hostWatchdogActive        = $false
     }
 
     # 1. OS family
@@ -365,6 +418,7 @@ function Collect-HostHealthSnapshot {
         }
     } catch {}
 
+    $allPhysical = @()
     try {
         $allPhysical = @(Get-PhysicalDisk -ErrorAction Stop)
         $phys = $null
@@ -486,9 +540,9 @@ function Collect-HostHealthSnapshot {
                     }
                 }
                 $usbDiskNum = Get-SafePropValue $usbCfg 'diskNumber'
-                if ($null -ne $usbDiskNum -and [int]$usbDiskNum -ge 0) {
+                if ($null -ne $usbDiskNum -and [int]$usbDiskNum -ge 0 -and $allPhysical.Count -gt 0) {
                     try {
-                        $usbPhys = Get-PhysicalDisk -ErrorAction Stop | Where-Object { [string](Get-SafePropValue $_ 'DeviceId') -eq [string]$usbDiskNum } | Select-Object -First 1
+                        $usbPhys = $allPhysical | Where-Object { [string](Get-SafePropValue $_ 'DeviceId') -eq [string]$usbDiskNum } | Select-Object -First 1
                         if ($null -ne $usbPhys) {
                             $usbRel = Get-StorageReliabilityCounter -PhysicalDisk $usbPhys -ErrorAction Stop
                             $usbWear = Get-SafePropValue $usbRel 'Wear'
@@ -497,6 +551,30 @@ function Collect-HostHealthSnapshot {
                             }
                         }
                     } catch {}
+                }
+                # Closed-loop post-backup verification receipt (last-verify.json)
+                $verifyDoc = $null
+                if (-not [string]::IsNullOrWhiteSpace($usbTarget)) {
+                    $verifyDoc = Read-SafeRegularJsonFile (Join-Path $usbTarget 'OSCAR-Backup\last-verify.json')
+                }
+                if ($null -eq $verifyDoc) {
+                    $verifyDoc = Read-SafeRegularJsonFile (Join-Path (Split-Path -Parent $UsbBackupConfigFile) 'usb-backup-last-verify.json')
+                }
+                if ($null -ne $verifyDoc) {
+                    $vAt = Get-SafePropValue $verifyDoc 'verifiedAt'
+                    if ($null -ne $vAt -and -not [string]::IsNullOrWhiteSpace([string]$vAt)) {
+                        $snapshot.backupLastVerifiedAt = ([string]$vAt).Trim()
+                    }
+                    $vPass = Get-SafePropValue $verifyDoc 'passed'
+                    if ($null -ne $vPass) {
+                        $snapshot.backupVerifyPassed = [bool]$vPass
+                    }
+                    $vMsg = Get-SafePropValue $verifyDoc 'message'
+                    if ($null -ne $vMsg -and -not [string]::IsNullOrWhiteSpace([string]$vMsg)) {
+                        $trimmedMsg = ([string]$vMsg).Trim()
+                        if ($trimmedMsg.Length -gt 256) { $trimmedMsg = $trimmedMsg.Substring(0, 256) }
+                        $snapshot.backupVerifyMessage = $trimmedMsg
+                    }
                 }
             }
         } catch {}
@@ -586,6 +664,79 @@ function Collect-HostHealthSnapshot {
                 -not [string]::IsNullOrWhiteSpace($source) -and
                 $source -notmatch 'Local CMOS Clock|Free-running System Clock|Unspecified') {
                 $snapshot.ntpSynced = $true
+            }
+        }
+    } catch {}
+
+    # 8. WSL 2 inode utilization (only when active WSL distro is already running; never cold-starts WSL)
+    try {
+        if (Get-Command Get-OscarWslInodeStats -ErrorAction SilentlyContinue) {
+            $inodeStats = Get-OscarWslInodeStats
+            if ($null -ne $inodeStats) {
+                $snapshot.inodeUsedPct = $inodeStats.UsedPct
+                $snapshot.inodeUsedCount = $inodeStats.UsedCount
+                $snapshot.inodeTotalCount = $inodeStats.TotalCount
+            }
+        }
+    } catch {}
+
+    # 9. Active WSL VHDX physical size & real NTFS sparse flag
+    try {
+        if (Get-Command Get-OscarActiveVhdxInfo -ErrorAction SilentlyContinue) {
+            $vhdxInfo = Get-OscarActiveVhdxInfo
+            if ($null -ne $vhdxInfo -and $vhdxInfo.Found) {
+                $snapshot.wslVhdxBytes = $vhdxInfo.Bytes
+                $snapshot.wslVhdxSparse = $vhdxInfo.Sparse
+            }
+        } elseif (-not [string]::IsNullOrWhiteSpace($env:OSCAR_WSL_VHDX_PATH) -and (Test-Path -LiteralPath $env:OSCAR_WSL_VHDX_PATH -PathType Leaf)) {
+            $vItem = Get-Item -LiteralPath $env:OSCAR_WSL_VHDX_PATH -Force -ErrorAction SilentlyContinue
+            if ($vItem -and (-not $vItem.PSIsContainer) -and (($vItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                $snapshot.wslVhdxBytes = [int64]$vItem.Length
+                $fsutilExe = Join-Path $env:SystemRoot 'System32\fsutil.exe'
+                if (-not (Test-Path -LiteralPath $fsutilExe -PathType Leaf)) { $fsutilExe = 'fsutil.exe' }
+                $fsRes = Invoke-ProcessWithTimeout -FileName $fsutilExe -Arguments @('sparse', 'queryflag', $vItem.FullName) -TimeoutMs 5000
+                if (-not $fsRes.TimedOut -and $fsRes.ExitCode -eq 0) {
+                    if ($fsRes.StdOut -match 'NOT\s+set\s+as\s+sparse') { $snapshot.wslVhdxSparse = $false }
+                    elseif ($fsRes.StdOut -match 'is\s+set\s+as\s+sparse') { $snapshot.wslVhdxSparse = $true }
+                }
+            }
+        }
+    } catch {}
+
+    # 10. Windows container runtime memory footprint (vmmemWSL + com.docker.backend)
+    try {
+        $vmmemProcs = @(Get-Process -Name 'vmmemWSL', 'vmmem' -ErrorAction SilentlyContinue)
+        if ($vmmemProcs.Count -gt 0) {
+            $vmmemSum = [int64]0
+            foreach ($vp in $vmmemProcs) {
+                $ws = Get-SafePropValue $vp 'WorkingSet64'
+                if ($null -ne $ws -and [int64]$ws -gt 0) { $vmmemSum += [int64]$ws }
+            }
+            if ($vmmemSum -gt 0) { $snapshot.vmmemWslBytes = $vmmemSum }
+        }
+    } catch {}
+    if ($rtInfo.Runtime -cne 'wsl-native') {
+        try {
+            $backendProcs = @(Get-Process -Name 'com.docker.backend' -ErrorAction SilentlyContinue)
+            if ($backendProcs.Count -gt 0) {
+                $backendSum = [int64]0
+                foreach ($bp in $backendProcs) {
+                    $ws = Get-SafePropValue $bp 'WorkingSet64'
+                    if ($null -ne $ws -and [int64]$ws -gt 0) { $backendSum += [int64]$ws }
+                }
+                if ($backendSum -gt 0) { $snapshot.dockerBackendRssBytes = $backendSum }
+            }
+        } catch {}
+    }
+
+    # 11. Host crash auto-reboot watchdog (CrashControl\AutoReboot == 1)
+    try {
+        $ccKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl'
+        if (Test-Path -LiteralPath $ccKey) {
+            $ccProps = Get-ItemProperty -LiteralPath $ccKey -ErrorAction SilentlyContinue
+            $arVal = Get-SafePropValue $ccProps 'AutoReboot'
+            if ($null -ne $arVal -and [int]$arVal -eq 1) {
+                $snapshot.hostWatchdogActive = $true
             }
         }
     } catch {}
@@ -687,6 +838,12 @@ function Invoke-Status([string[]]$Tokens = @()) {
     Write-Host "CPU Thermal:        maxTemp=$(FmtVal (Get-SafePropValue $d 'cpuTempCMax') ' C'), throttleCount=$(FmtVal (Get-SafePropValue $d 'cpuThermalThrottleCount'))"
     Write-Host "Primary NIC:        speed=$(FmtVal (Get-SafePropValue $d 'nicLinkSpeedMbps') ' Mbps'), rxTxErrors=$(FmtVal (Get-SafePropValue $d 'nicRxTxErrors')), rxDropped=$(FmtVal (Get-SafePropValue $d 'nicRxDropped')), carrierChanges=$(FmtVal (Get-SafePropValue $d 'nicCarrierChanges'))"
     Write-Host "NTP Sync:           synced=$(Get-SafePropValue $d 'ntpSynced'), offset=$(FmtVal (Get-SafePropValue $d 'ntpOffsetMs') ' ms')"
+    Write-Host "Container Runtime:  $(FmtVal (Get-SafePropValue $d 'containerRuntime'))"
+    Write-Host "WSL VHDX:           bytes=$(FmtVal (Get-SafePropValue $d 'wslVhdxBytes')), sparse=$(FmtVal (Get-SafePropValue $d 'wslVhdxSparse'))"
+    Write-Host "Runtime RAM:        vmmemWSL=$(FmtVal (Get-SafePropValue $d 'vmmemWslBytes')) bytes, dockerBackend=$(FmtVal (Get-SafePropValue $d 'dockerBackendRssBytes')) bytes"
+    Write-Host "WSL Inodes:         usedPct=$(FmtVal (Get-SafePropValue $d 'inodeUsedPct') '%') ($(FmtVal (Get-SafePropValue $d 'inodeUsedCount')) / $(FmtVal (Get-SafePropValue $d 'inodeTotalCount')))"
+    Write-Host "Backup Verify:      passed=$(FmtVal (Get-SafePropValue $d 'backupVerifyPassed')), at=$(FmtVal (Get-SafePropValue $d 'backupLastVerifiedAt')), msg=$(FmtVal (Get-SafePropValue $d 'backupVerifyMessage'))"
+    Write-Host "Host Watchdog:      autoReboot=$(Get-SafePropValue $d 'hostWatchdogActive')"
 }
 
 function Invoke-Install([string[]]$Tokens = @()) {

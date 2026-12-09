@@ -21,6 +21,62 @@ $ConfigPath = if ($env:OSCAR_USB_BACKUP_CONFIG) {
 }
 $TaskName = 'OSCAR-ContinualBackup'
 
+$RuntimeHelperPath = Join-Path $ScriptRoot 'oscar-windows-runtime.ps1'
+if (Test-Path -LiteralPath $RuntimeHelperPath -PathType Leaf) {
+    . $RuntimeHelperPath
+}
+
+function Resolve-UsbDockerSpec([string[]]$DockerArgs) {
+    if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) {
+        return (Resolve-OscarDockerCommand -DockerArgs $DockerArgs)
+    }
+    return [pscustomobject]@{
+        FilePath    = 'docker'
+        Arguments   = $DockerArgs
+        IsWslNative = $false
+        Runtime     = $null
+    }
+}
+
+function Invoke-UsbDocker([string[]]$DockerArgs) {
+    $spec = Resolve-UsbDockerSpec $DockerArgs
+    if ($spec.IsWslNative) {
+        & $spec.FilePath @($spec.Arguments)
+    } else {
+        & docker @DockerArgs
+    }
+}
+
+function Write-UsbAtomicUtf8([string]$Path, [string]$Content) {
+    if (Get-Command Write-OscarAtomicUtf8File -ErrorAction SilentlyContinue) {
+        Write-OscarAtomicUtf8File -DestinationPath $Path -Content $Content
+        return
+    }
+    $dir = Split-Path -Parent $Path
+    if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    $tmp = Join-Path $dir (".$(Split-Path -Leaf $Path).tmp.$([Guid]::NewGuid().ToString('N').Substring(0,8))")
+    [System.IO.File]::WriteAllText($tmp, $Content, $Utf8NoBom)
+    Move-Item -LiteralPath $tmp -Destination $Path -Force
+}
+
+function Get-UsbHostIpcControlDir {
+    $ipcDir = Join-Path $ScriptRoot 'host-ipc\usb-backup-control'
+    if (-not (Test-Path -LiteralPath $ipcDir -PathType Container)) { return '' }
+    if (Get-Command Test-OscarHostIpcDirectory -ErrorAction SilentlyContinue) {
+        if (-not (Test-OscarHostIpcDirectory -Path $ipcDir)) {
+            Fail "Host IPC control directory is unsafe (reparse point): $ipcDir"
+        }
+    } else {
+        $item = Get-Item -LiteralPath $ipcDir -Force -ErrorAction SilentlyContinue
+        if ($null -eq $item -or (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+            Fail "Host IPC control directory is unsafe (reparse point): $ipcDir"
+        }
+    }
+    return $ipcDir
+}
+
 function Fail([string]$Message) {
     [Console]::Error.WriteLine("ERROR: $Message")
     exit 1
@@ -526,26 +582,57 @@ public static class OscarUsbBinaryPipe {
 
 function Invoke-FileToProcess([string]$InputFile, [string]$FileName, [string[]]$Arguments, [switch]$CaptureStdout, [switch]$SuppressStderr) {
     Initialize-BinaryPipeHelper
-    return [OscarUsbBinaryPipe]::RunFileToProcess($InputFile, $FileName, $Arguments, [bool]$CaptureStdout, [bool]$SuppressStderr)
+    $execFile = $FileName
+    $execArgs = $Arguments
+    if ($FileName -ceq 'docker' -and (Get-Command Resolve-UsbDockerSpec -ErrorAction SilentlyContinue)) {
+        $spec = Resolve-UsbDockerSpec $Arguments
+        $execFile = $spec.FilePath
+        $execArgs = [string[]]$spec.Arguments
+    }
+    return [OscarUsbBinaryPipe]::RunFileToProcess($InputFile, $execFile, $execArgs, [bool]$CaptureStdout, [bool]$SuppressStderr)
 }
 
 function Invoke-BytesToProcess([byte[]]$InputBytes, [string]$FileName, [string[]]$Arguments, [switch]$CaptureStdout, [switch]$SuppressStderr) {
     Initialize-BinaryPipeHelper
-    return [OscarUsbBinaryPipe]::RunBytesToProcess($InputBytes, $FileName, $Arguments, [bool]$CaptureStdout, [bool]$SuppressStderr)
+    $execFile = $FileName
+    $execArgs = $Arguments
+    if ($FileName -ceq 'docker' -and (Get-Command Resolve-UsbDockerSpec -ErrorAction SilentlyContinue)) {
+        $spec = Resolve-UsbDockerSpec $Arguments
+        $execFile = $spec.FilePath
+        $execArgs = [string[]]$spec.Arguments
+    }
+    return [OscarUsbBinaryPipe]::RunBytesToProcess($InputBytes, $execFile, $execArgs, [bool]$CaptureStdout, [bool]$SuppressStderr)
 }
 
 function Invoke-ProcessToFile([string]$FileName, [string[]]$Arguments, [string]$OutputFile) {
     Initialize-BinaryPipeHelper
-    return [OscarUsbBinaryPipe]::RunProcessToFile($FileName, $Arguments, $OutputFile)
+    $execFile = $FileName
+    $execArgs = $Arguments
+    if ($FileName -ceq 'docker' -and (Get-Command Resolve-UsbDockerSpec -ErrorAction SilentlyContinue)) {
+        $spec = Resolve-UsbDockerSpec $Arguments
+        $execFile = $spec.FilePath
+        $execArgs = [string[]]$spec.Arguments
+    }
+    return [OscarUsbBinaryPipe]::RunProcessToFile($execFile, $execArgs, $OutputFile)
 }
 
 function Invoke-ProcessPipeline([string[]]$FileNames, [object[]]$ArgVectors) {
     Initialize-BinaryPipeHelper
+    $resolvedFiles = New-Object 'string[]' $FileNames.Count
     $typedVectors = New-Object 'string[][]' $ArgVectors.Count
+    $hasResolver = (Get-Command Resolve-UsbDockerSpec -ErrorAction SilentlyContinue) -ne $null
     for ($k = 0; $k -lt $ArgVectors.Count; $k++) {
-        $typedVectors[$k] = [string[]]@($ArgVectors[$k] | ForEach-Object { [string]$_ })
+        $stageFile = [string]$FileNames[$k]
+        $stageArgs = [string[]]@($ArgVectors[$k] | ForEach-Object { [string]$_ })
+        if ($stageFile -ceq 'docker' -and $hasResolver) {
+            $spec = Resolve-UsbDockerSpec $stageArgs
+            $stageFile = $spec.FilePath
+            $stageArgs = [string[]]$spec.Arguments
+        }
+        $resolvedFiles[$k] = $stageFile
+        $typedVectors[$k] = $stageArgs
     }
-    $codes = [OscarUsbBinaryPipe]::RunPipeline($FileNames, $typedVectors)
+    $codes = [OscarUsbBinaryPipe]::RunPipeline($resolvedFiles, $typedVectors)
     foreach ($c in $codes) {
         if ($c -ne 0) { return $c }
     }
@@ -619,8 +706,80 @@ function Save-UsbConfig([string]$TargetPath, [string]$Mode, [int]$IntervalMinute
         releaseRoot     = $ScriptRoot
         updatedAt       = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     }
-    $json = $obj | ConvertTo-Json -Depth 4
-    [System.IO.File]::WriteAllText($ConfigPath, $json, $Utf8NoBom)
+    $json = ($obj | ConvertTo-Json -Depth 4).Replace("`r`n", "`n") + "`n"
+    Write-UsbAtomicUtf8 -Path $ConfigPath -Content $json
+}
+
+function Sync-UsbConfigReleaseRoot {
+    try {
+        if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { return }
+        $cfg = Read-UsbConfig
+        if ($null -eq $cfg) { return }
+        $curRoot = if ($cfg.PSObject.Properties['releaseRoot']) { [string]$cfg.releaseRoot } else { '' }
+        if ($curRoot -ceq $ScriptRoot) { return }
+        Save-UsbConfig ([string]$cfg.targetPath) ([string]$cfg.mode) ([int]$cfg.intervalMinutes) ([string]$cfg.driveLetter) ([int]$cfg.diskNumber)
+    } catch {}
+}
+
+function Write-UsbLastVerifyJson {
+    param(
+        [string]$BackupRoot = '',
+        [string]$SnapId = '',
+        [bool]$Passed = $true,
+        [string]$Mode = 'sync',
+        [string]$Message = ''
+    )
+    try {
+        $verifiedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $payload = [ordered]@{
+            schemaVersion = 1
+            verifiedAt    = $verifiedAt
+            snapshotId    = $SnapId
+            passed        = $Passed
+            mode          = $Mode
+            message       = $Message
+        }
+        $json = ($payload | ConvertTo-Json -Depth 4).Replace("`r`n", "`n") + "`n"
+        if (-not [string]::IsNullOrWhiteSpace($BackupRoot) -and (Test-Path -LiteralPath $BackupRoot -PathType Container)) {
+            Write-UsbAtomicUtf8 -Path (Join-Path $BackupRoot 'last-verify.json') -Content $json
+        }
+        $cfgDir = Split-Path -Parent $ConfigPath
+        if (-not [string]::IsNullOrWhiteSpace($cfgDir)) {
+            if (-not (Test-Path -LiteralPath $cfgDir)) {
+                New-Item -ItemType Directory -Path $cfgDir -Force | Out-Null
+            }
+            Write-UsbAtomicUtf8 -Path (Join-Path $cfgDir 'usb-backup-last-verify.json') -Content $json
+        }
+    } catch {}
+}
+
+function Remove-OrphanedUsbStageVolumes {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $vols = @(Invoke-UsbDocker @('volume', 'ls', '--format', '{{.Name}}') 2>$null)
+        if ($LASTEXITCODE -ne 0 -or $vols.Count -eq 0) { return }
+        $cutoffUtc = [DateTime]::UtcNow.AddHours(-24)
+        foreach ($v in $vols) {
+            $vName = ([string]$v).Trim()
+            if ($vName -notmatch '^oscar_usb_(pgstage|statestage|pgverify|rscratch)_[0-9a-f]+$') { continue }
+            $inUse = @(Invoke-UsbDocker @('ps', '-a', '-q', '--filter', "volume=$vName") 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+            if ($inUse.Count -gt 0) { continue }
+            $createdRaw = ([string](Invoke-UsbDocker @('volume', 'inspect', '--format', '{{.CreatedAt}}', $vName) 2>$null)).Trim()
+            $createdUtc = [DateTime]::MinValue
+            if (-not [string]::IsNullOrWhiteSpace($createdRaw)) {
+                $dto = [DateTimeOffset]::MinValue
+                if ([DateTimeOffset]::TryParse($createdRaw, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$dto)) {
+                    $createdUtc = $dto.UtcDateTime
+                }
+            }
+            if ($createdUtc -ne [DateTime]::MinValue -and $createdUtc -lt $cutoffUtc) {
+                Invoke-UsbDocker @('volume', 'rm', '-f', $vName) *> $null
+            }
+        }
+    } catch {} finally {
+        $ErrorActionPreference = $prev
+    }
 }
 
 function Protect-OscarSecretPath {
@@ -929,13 +1088,23 @@ function Invoke-Compose {
     )
     $envFile = Join-Path $ScriptRoot '.env'
     $composeFile = Join-Path $ScriptRoot 'compose.yaml'
+    $fullArgs = @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile) + $ComposeArgs
+    $dockerCmd = if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) { Resolve-OscarDockerCommand -DockerArgs $fullArgs } else { $null }
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
         if ($AllowFailure) {
-            & docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile @ComposeArgs *> $null
+            if ($null -ne $dockerCmd -and $dockerCmd.IsWslNative) {
+                & $dockerCmd.FilePath @($dockerCmd.Arguments) *> $null
+            } else {
+                & docker @fullArgs *> $null
+            }
         } else {
-            & docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile @ComposeArgs
+            if ($null -ne $dockerCmd -and $dockerCmd.IsWslNative) {
+                & $dockerCmd.FilePath @($dockerCmd.Arguments)
+            } else {
+                & docker @fullArgs
+            }
             if ($LASTEXITCODE -ne 0) {
                 Fail "docker compose $($ComposeArgs -join ' ') failed with exit code $LASTEXITCODE."
             }
@@ -1087,6 +1256,7 @@ function Invoke-PrepareDrive([string[]]$Tokens) {
             'run', '--rm',
             '--label', 'com.docker.compose.project=oscar-usb-backup',
             '--label', 'com.docker.compose.service=usb-backup-engine',
+            '--memory=512m', '--pids-limit=256',
             '-i', '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges',
             '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
             '--user', '0:0', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c',
@@ -1268,11 +1438,14 @@ function Invoke-Sync([string[]]$Tokens) {
         $tsIso = $utcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
         $todayUtc = $utcNow.ToString('yyyy-MM-dd')
         $yesterdayUtc = $utcNow.AddDays(-1).ToString('yyyy-MM-dd')
+        $sevenDaysAgoUtc = $utcNow.AddDays(-7).ToString('yyyy-MM-dd')
         $randBytes = New-Object byte[] 4
         $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
         $rng.GetBytes($randBytes); $rng.Dispose()
         $randHex = ($randBytes | ForEach-Object { $_.ToString('x2') }) -join ''
         $snapId = "$ts-$randHex"
+
+        Remove-OrphanedUsbStageVolumes
 
         $pgCid = Get-RunningPostgresContainerId
         if ([string]::IsNullOrWhiteSpace($pgCid)) {
@@ -1312,6 +1485,7 @@ function Invoke-Sync([string[]]$Tokens) {
                 'run', '--rm',
                 '--label', 'com.docker.compose.project=oscar-usb-backup',
                 '--label', 'com.docker.compose.service=usb-backup-engine',
+                '--memory=512m', '--pids-limit=256',
                 '-i', '--network', "container:$pgCid", '--read-only', '--cap-drop', 'ALL',
                 '--security-opt', 'no-new-privileges', '--user', '999:999', '--entrypoint', 'sh',
                 $pgImg, '-eu', '-c',
@@ -1375,15 +1549,23 @@ function Invoke-Sync([string[]]$Tokens) {
 
             if (-not $reusedPgPack) {
                 $pgStageVol = "oscar_usb_pgstage_$randHex"
-                & docker volume create $pgStageVol | Out-Null
+                Invoke-UsbDocker @('volume', 'create', '--label', 'com.oscar.ephemeral=usb-stage', $pgStageVol) | Out-Null
                 if ($LASTEXITCODE -ne 0) { Fail "Failed creating PostgreSQL staging volume $pgStageVol (exit $LASTEXITCODE)." }
-                & docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --user 0:0 --entrypoint sh `
-                    --volume "${pgStageVol}:/pgbackup" $pgImg -eu -c 'rm -rf /pgbackup/* && chown 999:999 /pgbackup && chmod 0700 /pgbackup'
+                Invoke-UsbDocker @(
+                    'run', '--rm',
+                    '--label', 'com.docker.compose.project=oscar-usb-backup',
+                    '--label', 'com.docker.compose.service=usb-backup-engine',
+                    '--memory=512m', '--pids-limit=256',
+                    '--network', 'none', '--user', '0:0', '--entrypoint', 'sh',
+                    '--volume', "${pgStageVol}:/pgbackup", $pgImg, '-eu', '-c',
+                    'rm -rf /pgbackup/* && chown 999:999 /pgbackup && chmod 0700 /pgbackup'
+                )
                 if ($LASTEXITCODE -ne 0) { Fail "Failed initializing PostgreSQL staging volume (exit $LASTEXITCODE)." }
                 $bbRes = Invoke-FileToProcess $pgPassFile 'docker' @(
                     'run', '--rm',
                     '--label', 'com.docker.compose.project=oscar-usb-backup',
                     '--label', 'com.docker.compose.service=usb-backup-engine',
+                    '--memory=512m', '--pids-limit=256',
                     '-i', '--network', "container:$pgCid", '--read-only', '--cap-drop', 'ALL',
                     '--cpus=1', '--cpu-shares=128', '--security-opt', 'no-new-privileges',
                     '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--user', '999:999', '--entrypoint', 'sh',
@@ -1392,11 +1574,17 @@ function Invoke-Sync([string[]]$Tokens) {
                 )
                 if ($bbRes.ExitCode -ne 0) { Fail 'Online pg_basebackup failed.' }
 
-                & docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --cap-drop ALL --cap-add DAC_READ_SEARCH `
-                    --cpus=1 --cpu-shares=128 `
-                    --security-opt no-new-privileges --user 999:999 --entrypoint pg_verifybackup `
-                    --volume "${pgStageVol}:/pgbackup:ro" `
-                    $pgImg --quiet /pgbackup
+                Invoke-UsbDocker @(
+                    'run', '--rm',
+                    '--label', 'com.docker.compose.project=oscar-usb-backup',
+                    '--label', 'com.docker.compose.service=usb-backup-engine',
+                    '--memory=512m', '--pids-limit=256',
+                    '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--cap-add', 'DAC_READ_SEARCH',
+                    '--cpus=1', '--cpu-shares=128',
+                    '--security-opt', 'no-new-privileges', '--user', '999:999', '--entrypoint', 'pg_verifybackup',
+                    '--volume', "${pgStageVol}:/pgbackup:ro",
+                    $pgImg, '--quiet', '/pgbackup'
+                )
                 if ($LASTEXITCODE -ne 0) { Fail 'pg_verifybackup check failed.' }
 
                 $pgPackName = "pg-$snapId.tar"
@@ -1407,6 +1595,7 @@ function Invoke-Sync([string[]]$Tokens) {
                     'run', '--rm',
                     '--label', 'com.docker.compose.project=oscar-usb-backup',
                     '--label', 'com.docker.compose.service=usb-backup-engine',
+                    '--memory=512m', '--pids-limit=256',
                     '--network', 'none', '--read-only', '--cpus=1', '--cpu-shares=128',
                     '--security-opt', 'no-new-privileges', '--user', '0:0', '--entrypoint', 'tar',
                     '-v', "${pgStageVol}:/pgbackup:ro", $img, '-C', '/pgbackup', '-cf', '-', '.'
@@ -1416,7 +1605,7 @@ function Invoke-Sync([string[]]$Tokens) {
                 $pgPackSha = Get-FileSha256Lower $pgTarFinal
                 [System.IO.File]::WriteAllText("$pgTarFinal.sha256", "$pgPackSha  $pgPackName`n", $Utf8NoBom)
                 [void]$createdUncommittedPacks.Add($pgPackRel)
-                & docker volume rm -f $pgStageVol 2>$null | Out-Null
+                Invoke-UsbDocker @('volume', 'rm', '-f', $pgStageVol) 2>$null | Out-Null
                 $pgStageVol = $null
             }
 
@@ -1424,7 +1613,7 @@ function Invoke-Sync([string[]]$Tokens) {
             $fullScanMarkerFile = Join-Path $statePacksDir '.last-full-scan-epoch'
             $incScanMarkerFile = Join-Path $statePacksDir '.last-inc-scan-epoch'
             $catalogSnapFile = Join-Path $statePacksDir '.catalog-snapshot-id'
-            $fullScanIntervalSec = 86400L
+            $fullScanIntervalSec = 604800L
             if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_USB_FULL_STATE_SCAN_INTERVAL_SECONDS) -and $env:OSCAR_USB_FULL_STATE_SCAN_INTERVAL_SECONDS -match '^[0-9]+$') {
                 $fullScanIntervalSec = [long]$env:OSCAR_USB_FULL_STATE_SCAN_INTERVAL_SECONDS
             }
@@ -1492,7 +1681,9 @@ function Invoke-Sync([string[]]$Tokens) {
                             -and (Test-Path -LiteralPath "$curPackPath.sha256" -PathType Leaf) `
                             -and (Test-Path -LiteralPath "$curPackPath.tree" -PathType Leaf)) {
                             $dirDirty = ($dir.LastWriteTimeUtc -ge $sinceUtc)
-                            if (-not $dirDirty) {
+                            # Historical archive days older than 7 days with committed .sha256 + .tree and unchanged
+                            # directory mtime short-circuit without enumerating profile=* children on every sync.
+                            if (-not $dirDirty -and ([string]::CompareOrdinal($dateStr, $sevenDaysAgoUtc) -ge 0)) {
                                 foreach ($subEntry in @(Get-ChildItem -LiteralPath $dir.FullName -Force -ErrorAction SilentlyContinue)) {
                                     if ($subEntry.LastWriteTimeUtc -ge $sinceUtc) {
                                         $dirDirty = $true
@@ -1601,7 +1792,7 @@ function Invoke-Sync([string[]]$Tokens) {
 
             # 3. Incremental State Volume Delta + Mutable State + Encrypted Secrets via native WSL2 staging volume (ZERO large 9p mounts!)
             $stateStageVol = "oscar_usb_statestage_$randHex"
-            & docker volume create $stateStageVol | Out-Null
+            Invoke-UsbDocker @('volume', 'create', '--label', 'com.oscar.ephemeral=usb-stage', $stateStageVol) | Out-Null
             if ($LASTEXITCODE -ne 0) { Fail "Failed creating state staging volume $stateStageVol (exit $LASTEXITCODE)." }
             $winStageIn = Join-Path $env:TEMP "oscar-usb-in-$randHex"
             $winStageOut = Join-Path $env:TEMP "oscar-usb-out-$randHex"
@@ -1631,6 +1822,8 @@ function Invoke-Sync([string[]]$Tokens) {
             foreach ($relC in @('.dockerignore', '.env.example', 'DEPLOYMENT.md', 'QUICKSTART.md', 'compose.yaml', 'compose.tunnel.yaml',
                 'oscar.sh', 'oscar.bat', 'oscar-setup.sh', 'oscar-setup.ps1', 'oscar-storage.sh', 'oscar-storage.ps1',
                 'oscar-usb-backup.sh', 'oscar-usb-backup.ps1', 'oscar-usb-backup-engine.sh',
+                'oscar-windows-runtime.ps1', 'oscar-migrate-wsl.ps1',
+                'oscar-host-admin.ps1', 'oscar-host-health.ps1', 'oscar-sandbox.ps1', 'oscar-update.ps1', 'verify-bundle.ps1',
                 'configure-ubuntu-host.sh', 'configure-windows-host.ps1', 'validate-storage-archive.sh')) {
                 $srcRel = Join-Path $ScriptRoot $relC
                 if (Test-Path -LiteralPath $srcRel -PathType Leaf) {
@@ -1658,13 +1851,43 @@ function Invoke-Sync([string[]]$Tokens) {
 set -Eeuo pipefail
 mkdir -p /stage/out /stage/work
 export TMPDIR=/stage/work
+IMMUTABLE_ROOTS=("files/dailyfiles" "files/.dailyfile-journal/segments" "files/videos/retained-media/v1/events" "files/videos/retained-media/v2/events" "files/ocr/crops" "files/adjudication" "files/reports" "extensions/maps-storage")
 if [[ -f /stage/inc-since-epoch.txt && -s /stage/prev-live-immutable-paths.txt.gz && -s /stage/catalog.tsv ]]; then
     since_epoch=$(tr -d '[:space:]' </stage/inc-since-epoch.txt)
     touch -d "@$since_epoch" /stage/work/since.marker
+    cur_ym=$(date -u +%Y/%m)
+    prev_ym=$(date -u -d '35 days ago' +%Y/%m 2>/dev/null || printf '%s' "$cur_ym")
     : >/stage/work/recent.tsv
-    for rel_root in "files/dailyfiles" "files/.dailyfile-journal/segments" "files/videos/retained-media/v1/events" "files/ocr/crops" "files/adjudication" "files/reports" "extensions/maps-storage"; do
+    for rel_root in "${IMMUTABLE_ROOTS[@]}"; do
         if [[ -d "/state/$rel_root" ]]; then
-            (cd /state && find "$rel_root" -ignore_readdir_race -type f \( -newer /stage/work/since.marker -o -cnewer /stage/work/since.marker \) -printf '%p\t%s\t%Ts\n' 2>/dev/null) >>/stage/work/recent.tsv || true
+            (
+                cd /state
+                # Scan root-level files and non-YYYY child directories normally
+                for entry in "$rel_root"/*; do
+                    [[ -e "$entry" ]] || continue
+                    base="${entry##*/}"
+                    if [[ -d "$entry" && "$base" =~ ^[0-9]{4}$ ]]; then
+                        find "$entry" -maxdepth 1 -ignore_readdir_race -type f \( -newer /stage/work/since.marker -o -cnewer /stage/work/since.marker \) -printf '%p\t%s\t%Ts\n' 2>/dev/null || true
+                        for sub in "$entry"/*; do
+                            [[ -e "$sub" ]] || continue
+                            mbase="${sub##*/}"
+                            if [[ -d "$sub" && "$mbase" =~ ^[0-9]{2}$ ]]; then
+                                ym="$base/$mbase"
+                                if [[ "$ym" < "$prev_ym" && ! "$sub" -nt /stage/work/since.marker ]]; then
+                                    # Check immediate DD subdirs before short-circuiting closed month
+                                    dirty_dd=$(find "$sub" -mindepth 1 -maxdepth 1 -type d \( -newer /stage/work/since.marker -o -cnewer /stage/work/since.marker \) -print -quit 2>/dev/null || true)
+                                    if [[ -z "$dirty_dd" ]]; then
+                                        continue
+                                    fi
+                                fi
+                            fi
+                            find "$sub" -ignore_readdir_race -type f \( -newer /stage/work/since.marker -o -cnewer /stage/work/since.marker \) -printf '%p\t%s\t%Ts\n' 2>/dev/null || true
+                        done
+                    else
+                        find "$entry" -ignore_readdir_race -type f \( -newer /stage/work/since.marker -o -cnewer /stage/work/since.marker \) -printf '%p\t%s\t%Ts\n' 2>/dev/null || true
+                    fi
+                done
+            ) >>/stage/work/recent.tsv || true
         fi
     done
     if [[ ! -s /stage/work/recent.tsv ]]; then
@@ -1715,7 +1938,7 @@ if [[ -f /stage/inc-since-epoch.txt && -s /stage/prev-live-immutable-paths.txt.g
     rm -f -- /stage/work/recent.tsv /stage/work/since.marker /stage/work/delta.paths /stage/work/new_only.paths
 else
     : >/stage/work/live.tsv
-    for rel_root in "files/dailyfiles" "files/.dailyfile-journal/segments" "files/videos/retained-media/v1/events" "files/ocr/crops" "files/adjudication" "files/reports" "extensions/maps-storage"; do
+    for rel_root in "${IMMUTABLE_ROOTS[@]}"; do
         if [[ -d "/state/$rel_root" ]]; then
             (cd /state && find "$rel_root" -ignore_readdir_race -type f -printf '%p\t%s\t%Ts\n' 2>/dev/null) >>/stage/work/live.tsv || true
         fi
@@ -1754,9 +1977,21 @@ fi
         --exclude='./documentation' --exclude='./trusted_certificates' --exclude='./config' \
         --exclude='./logback.xml' --exclude='./.cache' --exclude='./.javacpp' --exclude='./logs' \
         --exclude='./.moduledata/usb-backup-control' \
+        --exclude='./.moduledata/host-admin-control' \
+        --exclude='./.moduledata/sandbox-control' \
+        --exclude='./.moduledata/update-control' \
         --exclude='./files/videos/clips' --exclude='./files/videos/streams' \
         --exclude='./files/dailyfiles' --exclude='./files/.dailyfile-journal/segments' \
         --exclude='./files/videos/retained-media/v1/events' \
+        --exclude='./files/videos/retained-media/v1/catalog-queue' \
+        --exclude='./files/videos/retained-media/v1/pressure-queue' \
+        --exclude='./files/videos/retained-media/v1/deletion-index' \
+        --exclude='./files/videos/retained-media/v1/retention-processed-index' \
+        --exclude='./files/videos/retained-media/v2/events' \
+        --exclude='./files/videos/retained-media/v2/catalog-queue' \
+        --exclude='./files/videos/retained-media/v2/pressure-queue' \
+        --exclude='./files/videos/retained-media/v2/deletion-index' \
+        --exclude='./files/videos/retained-media/v2/retention-processed-index' \
         --exclude='./files/ocr/crops' --exclude='./files/adjudication' --exclude='./files/reports' --exclude='./extensions/maps-storage' \
         -cf /stage/out/mutable-state.tar .
 ) || { mrc=$?; ((mrc <= 1)) || exit "$mrc"; }
@@ -1781,6 +2016,8 @@ rel_files=()
 for c in .dockerignore .env.example DEPLOYMENT.md QUICKSTART.md compose.yaml compose.tunnel.yaml \
     oscar.sh oscar.bat oscar-setup.sh oscar-setup.ps1 oscar-storage.sh oscar-storage.ps1 \
     oscar-usb-backup.sh oscar-usb-backup.ps1 oscar-usb-backup-engine.sh \
+    oscar-windows-runtime.ps1 oscar-migrate-wsl.ps1 \
+    oscar-host-admin.ps1 oscar-host-health.ps1 oscar-sandbox.ps1 oscar-update.ps1 verify-bundle.ps1 \
     configure-ubuntu-host.sh configure-windows-host.ps1 validate-storage-archive.sh; do
     [[ -f "/stage/deployment/$c" ]] && rel_files+=("$c")
 done
@@ -1796,6 +2033,7 @@ tar --format=ustar -C /stage/out -cf /stage/out/meta.tar "${meta_items[@]}"
                     'run', '--rm',
                     '--label', 'com.docker.compose.project=oscar-usb-backup',
                     '--label', 'com.docker.compose.service=usb-backup-engine',
+                    '--memory=512m', '--pids-limit=256',
                     '-i', '--network', 'none', '--user', '0:0',
                     '-v', "${stateStageVol}:/stage", '--entrypoint', 'tar',
                     $img, '-C', '/stage', '-xf', '-'
@@ -1807,6 +2045,7 @@ tar --format=ustar -C /stage/out -cf /stage/out/meta.tar "${meta_items[@]}"
                 'run', '--rm',
                 '--label', 'com.docker.compose.project=oscar-usb-backup',
                 '--label', 'com.docker.compose.service=usb-backup-engine',
+                '--memory=512m', '--pids-limit=256',
                 '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges',
                 '--cpus=1', '--cpu-shares=128',
                 '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=1024m',
@@ -1815,21 +2054,21 @@ tar --format=ustar -C /stage/out -cf /stage/out/meta.tar "${meta_items[@]}"
                 '--volume', "${stateStageVol}:/stage",
                 $img, '/stage/run.sh'
             )
-            & docker @dockerArgs
+            Invoke-UsbDocker $dockerArgs
             if ($LASTEXITCODE -ne 0) { Fail 'Container state delta capture failed.' }
 
-            $copyHolderCid = ([string](& docker create --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none -v "${stateStageVol}:/stage:ro" $img)).Trim()
+            $copyHolderCid = ([string](Invoke-UsbDocker @('create', '--label', 'com.docker.compose.project=oscar-usb-backup', '--label', 'com.docker.compose.service=usb-backup-engine', '--network', 'none', '-v', "${stateStageVol}:/stage:ro", $img))).Trim()
             if ([string]::IsNullOrWhiteSpace($copyHolderCid)) { Fail 'Failed creating staging copy container.' }
             try {
                 $metaTarHost = Join-Path $winStageOut 'meta.tar'
-                & docker cp "${copyHolderCid}:/stage/out/meta.tar" $metaTarHost
+                Invoke-UsbDocker @('cp', "${copyHolderCid}:/stage/out/meta.tar", $metaTarHost)
                 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $metaTarHost)) { Fail 'Failed copying state metadata archive onto host.' }
                 & $TarExe -C (Format-TarDirectoryArg $winStageOut) -xf $metaTarHost
                 if ($LASTEXITCODE -ne 0) { Fail 'Failed extracting state metadata archive on host.' }
                 Remove-Item -LiteralPath $metaTarHost -Force -ErrorAction SilentlyContinue
 
                 $mutTarDest = Join-Path $workDir 'mutable-state.tar'
-                & docker cp "${copyHolderCid}:/stage/out/mutable-state.tar" $mutTarDest
+                Invoke-UsbDocker @('cp', "${copyHolderCid}:/stage/out/mutable-state.tar", $mutTarDest)
                 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $mutTarDest)) { Fail 'Failed copying mutable-state.tar onto USB target.' }
 
                 $keptContent = [System.IO.File]::ReadAllText((Join-Path $winStageOut 'kept.tsv'))
@@ -1843,7 +2082,7 @@ tar --format=ustar -C /stage/out -cf /stage/out/meta.tar "${meta_items[@]}"
                     $newPackDest = Join-Path $statePacksDir $newPackName
                     $newPackTmp = "$newPackDest.tmp"
                     if (Test-Path -LiteralPath $newPackTmp) { Remove-Item -LiteralPath $newPackTmp -Force }
-                    & docker cp "${copyHolderCid}:/stage/out/new-state-pack.tar" $newPackTmp
+                    Invoke-UsbDocker @('cp', "${copyHolderCid}:/stage/out/new-state-pack.tar", $newPackTmp)
                     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $newPackTmp)) { Fail 'Failed copying new-state-pack.tar onto USB target.' }
                     Move-Item -LiteralPath $newPackTmp -Destination $newPackDest -Force
                     $npSha = Get-FileSha256Lower $newPackDest
@@ -1852,9 +2091,9 @@ tar --format=ustar -C /stage/out -cf /stage/out/meta.tar "${meta_items[@]}"
                     $keptContent = $keptContent.Replace('__NEW_PACK__', $newPackName)
                 }
             } finally {
-                & docker rm -f $copyHolderCid 2>$null | Out-Null
+                Invoke-UsbDocker @('rm', '-f', $copyHolderCid) 2>$null | Out-Null
             }
-            & docker volume rm -f $stateStageVol 2>$null | Out-Null
+            Invoke-UsbDocker @('volume', 'rm', '-f', $stateStageVol) 2>$null | Out-Null
             $stateStageVol = $null
 
             # Stage updated state catalog; never mutate live catalog.tsv or delete any unreferenced
@@ -1954,6 +2193,7 @@ tar --format=ustar -C /stage/out -cf /stage/out/meta.tar "${meta_items[@]}"
                 [System.IO.File]::WriteAllText($fullScanMarkerFile, "$nowEpochSec`n", $Utf8NoBom)
             }
             [System.IO.File]::WriteAllText($catalogSnapFile, "$snapId`n", $Utf8NoBom)
+            Write-UsbLastVerifyJson -BackupRoot $backupRoot -SnapId $snapId -Passed $true -Mode 'sync' -Message "Snapshot $snapId passed pre-commit HMAC, SHA-256, secret decryption, and pg_verifybackup checks."
 
             # Post-commit GC: prune prior snapshots, stale .partial dirs, and unreferenced PG/archive/state packs
             $committedPackRelSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
@@ -2042,8 +2282,8 @@ tar --format=ustar -C /stage/out -cf /stage/out/meta.tar "${meta_items[@]}"
                 }
             }
         }
-        if ($pgStageVol) { & docker volume rm -f $pgStageVol 2>$null | Out-Null }
-        if ($stateStageVol) { & docker volume rm -f $stateStageVol 2>$null | Out-Null }
+        if ($pgStageVol) { Invoke-UsbDocker @('volume', 'rm', '-f', $pgStageVol) 2>$null | Out-Null }
+        if ($stateStageVol) { Invoke-UsbDocker @('volume', 'rm', '-f', $stateStageVol) 2>$null | Out-Null }
         if ($winStageIn) { Remove-Item -LiteralPath $winStageIn -Recurse -Force -ErrorAction SilentlyContinue }
         if ($winStageOut) { Remove-Item -LiteralPath $winStageOut -Recurse -Force -ErrorAction SilentlyContinue }
         $lockStream.Dispose()
@@ -2227,6 +2467,7 @@ function Test-UsbSnapshotPayload {
                 'run', '--rm',
                 '--label', 'com.docker.compose.project=oscar-usb-backup',
                 '--label', 'com.docker.compose.service=usb-backup-engine',
+                '--memory=512m', '--pids-limit=256',
                 '-i', '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges',
                 '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
                 '--user', '0:0', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c',
@@ -2240,26 +2481,52 @@ function Test-UsbSnapshotPayload {
 
     $pgTar = Resolve-SnapshotPostgresTarPath $BackupRoot $SnapId $SnapDir
     $pgVerifyVol = "oscar_usb_pgverify_$([Guid]::NewGuid().ToString('N').Substring(0,8))"
+    $hasDockerResolver = (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) -ne $null
     try {
-        & docker volume create $pgVerifyVol | Out-Null
+        $volCreateArgs = @('volume', 'create', '--label', 'com.oscar.ephemeral=usb-stage', $pgVerifyVol)
+        $volCreateCmd = if ($hasDockerResolver) { Resolve-OscarDockerCommand -DockerArgs $volCreateArgs } else { $null }
+        if ($null -ne $volCreateCmd -and $volCreateCmd.IsWslNative) {
+            & $volCreateCmd.FilePath @($volCreateCmd.Arguments) | Out-Null
+        } else {
+            & docker @volCreateArgs | Out-Null
+        }
         if ($LASTEXITCODE -ne 0) { Fail "Failed creating PostgreSQL verification volume $pgVerifyVol (exit $LASTEXITCODE)." }
         $pgStageRes = Invoke-FileToProcess $pgTar 'docker' @(
             'run', '--rm',
             '--label', 'com.docker.compose.project=oscar-usb-backup',
             '--label', 'com.docker.compose.service=usb-backup-engine',
+            '--memory=512m', '--pids-limit=256',
             '-i', '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges',
             '--user', '0:0', '--entrypoint', 'sh', '-v', "${pgVerifyVol}:/pgbackup",
             "oscar:$ver", '-eu', '-c',
             'tar -C /pgbackup --no-same-owner -xf - && chown -R 999:999 /pgbackup'
         )
         if ($pgStageRes.ExitCode -ne 0) { Fail 'Failed staging postgres.tar for verification.' }
-        & docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --cap-drop ALL --cap-add DAC_READ_SEARCH `
-            --security-opt no-new-privileges --user 999:999 --entrypoint pg_verifybackup `
-            --volume "${pgVerifyVol}:/pgbackup:ro" `
-            "oscar-postgis:$ver" --quiet /pgbackup
+        $verifyRunArgs = @(
+            'run', '--rm',
+            '--label', 'com.docker.compose.project=oscar-usb-backup',
+            '--label', 'com.docker.compose.service=usb-backup-engine',
+            '--memory=512m', '--pids-limit=256',
+            '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--cap-add', 'DAC_READ_SEARCH',
+            '--security-opt', 'no-new-privileges', '--user', '999:999', '--entrypoint', 'pg_verifybackup',
+            '--volume', "${pgVerifyVol}:/pgbackup:ro",
+            "oscar-postgis:$ver", '--quiet', '/pgbackup'
+        )
+        $verifyRunCmd = if ($hasDockerResolver) { Resolve-OscarDockerCommand -DockerArgs $verifyRunArgs } else { $null }
+        if ($null -ne $verifyRunCmd -and $verifyRunCmd.IsWslNative) {
+            & $verifyRunCmd.FilePath @($verifyRunCmd.Arguments)
+        } else {
+            & docker @verifyRunArgs
+        }
         if ($LASTEXITCODE -ne 0) { Fail 'pg_verifybackup check failed.' }
     } finally {
-        & docker volume rm -f $pgVerifyVol 2>$null | Out-Null
+        $volRmArgs = @('volume', 'rm', '-f', $pgVerifyVol)
+        $volRmCmd = if ($hasDockerResolver) { Resolve-OscarDockerCommand -DockerArgs $volRmArgs } else { $null }
+        if ($null -ne $volRmCmd -and $volRmCmd.IsWslNative) {
+            & $volRmCmd.FilePath @($volRmCmd.Arguments) 2>$null | Out-Null
+        } else {
+            & docker @volRmArgs 2>$null | Out-Null
+        }
     }
 }
 
@@ -2285,27 +2552,41 @@ function Invoke-Verify([string[]]$Tokens) {
     $fromPath = Assert-SafeOperatorPath $fromPath '-From'
     $backupRoot = Join-Path $fromPath 'OSCAR-Backup'
     if (-not (Test-Path -LiteralPath (Join-Path $backupRoot 'LATEST'))) {
+        Write-UsbLastVerifyJson -BackupRoot $backupRoot -SnapId '' -Passed $false -Mode $(if ($deep) { 'verify-deep' } else { 'verify' }) -Message "OSCAR-Backup\LATEST not found under $fromPath."
         Fail "OSCAR-Backup\LATEST not found under: $fromPath"
     }
     if ([string]::IsNullOrWhiteSpace($keyPath)) { $keyPath = Join-Path $ScriptRoot 'secrets\backup-key.txt' }
     $keyFull = Assert-SafeOperatorPath $keyPath '-BackupKey'
-    if (-not (Test-Path -LiteralPath $keyFull)) { Fail "Backup key file not found: $keyFull" }
+    if (-not (Test-Path -LiteralPath $keyFull)) {
+        Write-UsbLastVerifyJson -BackupRoot $backupRoot -SnapId '' -Passed $false -Mode $(if ($deep) { 'verify-deep' } else { 'verify' }) -Message "Backup key file not found: $keyFull"
+        Fail "Backup key file not found: $keyFull"
+    }
 
     # 1. Native PowerShell HMAC & SHA-256 verification (ZERO 9p overhead!)
     $latestClean = ([System.IO.File]::ReadAllText((Join-Path $backupRoot 'LATEST'))).Replace("`r`n", "`n")
     $latestLines = @($latestClean -split "`n" | Where-Object { $_ -ne '' })
-    if ($latestLines.Count -lt 4) { Fail 'Malformed LATEST pointer.' }
+    if ($latestLines.Count -lt 4) {
+        Write-UsbLastVerifyJson -BackupRoot $backupRoot -SnapId '' -Passed $false -Mode $(if ($deep) { 'verify-deep' } else { 'verify' }) -Message 'Malformed LATEST pointer.'
+        Fail 'Malformed LATEST pointer.'
+    }
     $latestBody = ($latestLines[0..2] -join "`n") + "`n"
     $snapId = Get-EnvFileValue (Join-Path $backupRoot 'LATEST') 'snapshot_id' ''
     $expectedLatestMac = Get-EnvFileValue (Join-Path $backupRoot 'LATEST') 'hmac_sha256' ''
-    if ($snapId -notmatch '^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$') { Fail "Invalid snapshot_id in LATEST: $snapId" }
+    if ($snapId -notmatch '^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$') {
+        Write-UsbLastVerifyJson -BackupRoot $backupRoot -SnapId $snapId -Passed $false -Mode $(if ($deep) { 'verify-deep' } else { 'verify' }) -Message "Invalid snapshot_id in LATEST: $snapId"
+        Fail "Invalid snapshot_id in LATEST: $snapId"
+    }
     $actualLatestMac = Get-HmacBase64 ($Utf8NoBom.GetBytes($latestBody)) $keyFull
     if ($actualLatestMac -cne $expectedLatestMac) {
+        Write-UsbLastVerifyJson -BackupRoot $backupRoot -SnapId $snapId -Passed $false -Mode $(if ($deep) { 'verify-deep' } else { 'verify' }) -Message 'LATEST pointer HMAC authentication failed.'
         Fail 'LATEST pointer HMAC authentication failed (wrong backup-key.txt or tampered pointer).'
     }
 
     $snapDir = Join-Path $backupRoot "snapshots\$snapId"
+    $verifyModeLabel = if ($deep) { 'verify-deep' } else { 'verify' }
+    Write-UsbLastVerifyJson -BackupRoot $backupRoot -SnapId $snapId -Passed $false -Mode $verifyModeLabel -Message "Verification in progress for snapshot $snapId..."
     Test-UsbSnapshotPayload -BackupRoot $backupRoot -SnapId $snapId -SnapDir $snapDir -KeyFull $keyFull -Deep:$deep
+    Write-UsbLastVerifyJson -BackupRoot $backupRoot -SnapId $snapId -Passed $true -Mode $verifyModeLabel -Message "VERIFIED OK: snapshot $snapId passed HMAC, SHA-256 manifests, packs, secrets, and pg_verifybackup."
     Write-Host "VERIFIED OK: USB incremental backup snapshot $snapId (HMAC, SHA-256 manifests, packs, secrets, and pg_verifybackup all valid)." -ForegroundColor Green
 }
 
@@ -2367,19 +2648,19 @@ function Invoke-Restore([string[]]$Tokens) {
         $prevInspect = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
         $imageInspectExit = 1
         try {
-            & docker image inspect "oscar:$ver" *> $null
+            Invoke-UsbDocker @('image', 'inspect', "oscar:$ver") *> $null
             $imageInspectExit = $LASTEXITCODE
         } catch {} finally { $ErrorActionPreference = $prevInspect }
         if ($imageInspectExit -ne 0 -and (Test-Path -LiteralPath $offlineTar)) {
             Write-Heading 'Loading offline container images on replacement host'
-            & docker load --input $offlineTar | Out-Null
+            Invoke-UsbDocker @('load', '--input', $offlineTar) | Out-Null
             if ($LASTEXITCODE -ne 0) { Fail "Failed loading offline container images from $offlineTar (exit $LASTEXITCODE)." }
         }
         foreach ($reqImg in @("oscar:$ver", "oscar-postgis:$ver")) {
             $prevReq = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
             $reqRc = 1
             try {
-                & docker image inspect $reqImg *> $null
+                Invoke-UsbDocker @('image', 'inspect', $reqImg) *> $null
                 $reqRc = $LASTEXITCODE
             } catch {} finally { $ErrorActionPreference = $prevReq }
             if ($reqRc -ne 0) { Fail "Required image $reqImg is not loaded. Run .\oscar.bat prepare-host -Offline or build/load images first." }
@@ -2406,6 +2687,7 @@ function Invoke-Restore([string[]]$Tokens) {
                 'run', '--rm',
                 '--label', 'com.docker.compose.project=oscar-usb-backup',
                 '--label', 'com.docker.compose.service=usb-backup-engine',
+                '--memory=512m', '--pids-limit=256',
                 '-i', '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges',
                 '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
                 '--user', '0:0', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c',
@@ -2475,8 +2757,8 @@ function Invoke-Restore([string[]]$Tokens) {
 
         foreach ($vol in @('oscar_oscar_state', 'oscar_postgres_data')) {
             $prevVolRm = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-            try { & docker volume rm -f $vol *> $null } catch {} finally { $ErrorActionPreference = $prevVolRm }
-            & docker volume create --label "com.botts.oscar.deployment-id=$restoredDepId" $vol | Out-Null
+            try { Invoke-UsbDocker @('volume', 'rm', '-f', $vol) *> $null } catch {} finally { $ErrorActionPreference = $prevVolRm }
+            Invoke-UsbDocker @('volume', 'create', '--label', "com.botts.oscar.deployment-id=$restoredDepId", $vol) | Out-Null
             if ($LASTEXITCODE -ne 0) { Fail "Failed creating Docker volume $vol (exit $LASTEXITCODE)." }
         }
         if (-not (Test-Path -LiteralPath $targetArchive)) {
@@ -2549,13 +2831,22 @@ function Invoke-Restore([string[]]$Tokens) {
             if ($LASTEXITCODE -ne 0) { Fail 'Failed extracting archive-recent.tar' }
         }
 
-        & docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --user 0:0 -v 'oscar_oscar_state:/state' --entrypoint sh "oscar:$ver" -eu -c 'find /state -mindepth 1 -maxdepth 1 ! -name archive -exec rm -rf -- {} +'
+        Invoke-UsbDocker @(
+            'run', '--rm',
+            '--label', 'com.docker.compose.project=oscar-usb-backup',
+            '--label', 'com.docker.compose.service=usb-backup-engine',
+            '--memory=512m', '--pids-limit=256',
+            '--network', 'none', '--user', '0:0', '-v', 'oscar_oscar_state:/state',
+            '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c',
+            'find /state -mindepth 1 -maxdepth 1 ! -name archive -exec rm -rf -- {} +'
+        )
         if ($LASTEXITCODE -ne 0) { Fail "Failed clearing target OSCAR state volume (exit $LASTEXITCODE)." }
         $mutTar = Join-Path $snapDir 'mutable-state.tar'
         $mutRes = Invoke-FileToProcess $mutTar 'docker' @(
             'run', '--rm',
             '--label', 'com.docker.compose.project=oscar-usb-backup',
             '--label', 'com.docker.compose.service=usb-backup-engine',
+            '--memory=512m', '--pids-limit=256',
             '-i', '--network', 'none', '--user', '0:0',
             '-v', 'oscar_oscar_state:/state', '--entrypoint', 'tar',
             "oscar:$ver", '-C', '/state', '--no-same-owner', '-xf', '-'
@@ -2569,6 +2860,7 @@ function Invoke-Restore([string[]]$Tokens) {
                     'run', '--rm',
                     '--label', 'com.docker.compose.project=oscar-usb-backup',
                     '--label', 'com.docker.compose.service=usb-backup-engine',
+                    '--memory=512m', '--pids-limit=256',
                     '-i', '--network', 'none', '--user', '0:0',
                     '-v', 'oscar_oscar_state:/state', '--entrypoint', 'tar',
                     "oscar:$ver", '-C', '/state', '--no-same-owner', '-xf', '-'
@@ -2578,14 +2870,14 @@ function Invoke-Restore([string[]]$Tokens) {
         }
         $liveImmGz = Join-Path $snapDir 'live-immutable-paths.txt.gz'
         $restoreScratchVol = "oscar_usb_rscratch_$([Guid]::NewGuid().ToString('N').Substring(0,8))"
-        & docker volume create $restoreScratchVol | Out-Null
+        Invoke-UsbDocker @('volume', 'create', '--label', 'com.oscar.ephemeral=usb-stage', $restoreScratchVol) | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail "Failed creating temporary restore scratch volume $restoreScratchVol (exit $LASTEXITCODE)." }
         try {
             $finalizeStateScript = @'
 export TMPDIR=/scratch
 gzip -dc | LC_ALL=C sort -u >/scratch/exp
 : >/scratch/ext
-for r in 'files/dailyfiles' 'files/.dailyfile-journal/segments' 'files/videos/retained-media/v1/events' 'files/ocr/crops' 'files/adjudication' 'files/reports' 'extensions/maps-storage'; do
+for r in 'files/dailyfiles' 'files/.dailyfile-journal/segments' 'files/videos/retained-media/v1/events' 'files/videos/retained-media/v2/events' 'files/ocr/crops' 'files/adjudication' 'files/reports' 'extensions/maps-storage'; do
     if [ -d "/state/$r" ]; then
         (cd /state && find "$r" -type f -printf '%p\n' 2>/dev/null) >>/scratch/ext || true
     fi
@@ -2605,19 +2897,20 @@ if [ -f /state/config.json ]; then chmod 0600 /state/config.json; fi
                 'run', '--rm',
                 '--label', 'com.docker.compose.project=oscar-usb-backup',
                 '--label', 'com.docker.compose.service=usb-backup-engine',
+                '--memory=512m', '--pids-limit=256',
                 '-i', '--network', 'none', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=1024m',
                 '--user', '0:0', '-v', 'oscar_oscar_state:/state', '-v', "${restoreScratchVol}:/scratch",
                 '--entrypoint', 'bash', "oscar:$ver", '-eu', '-c', $finalizeStateScript.Replace("`r`n", "`n")
             )
             if ($finRes.ExitCode -ne 0) { Fail 'Failed finalizing restored OSCAR state volume.' }
         } finally {
-            & docker volume rm -f $restoreScratchVol 2>$null | Out-Null
+            Invoke-UsbDocker @('volume', 'rm', '-f', $restoreScratchVol) 2>$null | Out-Null
         }
 
         Write-Heading 'Step 4/5 - Restoring PostgreSQL cluster & promoting onto clean timeline'
         $pgTar = Resolve-SnapshotPostgresTarPath $backupRoot $snapId
         $pgMajor = ''
-        foreach ($ev in @(& docker image inspect "oscar-postgis:$ver" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>$null)) {
+        foreach ($ev in @(Invoke-UsbDocker @('image', 'inspect', "oscar-postgis:$ver", '--format', '{{range .Config.Env}}{{println .}}{{end}}') 2>$null)) {
             if (([string]$ev).Trim() -match '^PG_MAJOR=([1-9][0-9]*)$') { $pgMajor = $Matches[1]; break }
         }
         if (-not $pgMajor) { Fail "Could not determine PG_MAJOR from oscar-postgis:$ver" }
@@ -2626,21 +2919,28 @@ if [ -f /state/config.json ]; then chmod 0600 /state/config.json; fi
             'run', '--rm',
             '--label', 'com.docker.compose.project=oscar-usb-backup',
             '--label', 'com.docker.compose.service=usb-backup-engine',
+            '--memory=512m', '--pids-limit=256',
             '-i', '--network', 'none', '--read-only', '--security-opt', 'no-new-privileges',
             '--user', '0:0', '-v', 'oscar_postgres_data:/var/lib/postgresql',
             '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c', $pgExtractCmd
         )
         if ($pgExtRes.ExitCode -ne 0) { Fail 'Failed extracting PostgreSQL base backup.' }
-        $srcTlOut = @(& docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --cap-drop ALL --security-opt no-new-privileges `
-            --user 999:999 --entrypoint /usr/local/bin/oscar-prepare-restore `
-            --volume 'oscar_postgres_data:/var/lib/postgresql' `
-            "oscar-postgis:$ver" "/var/lib/postgresql/$pgMajor/docker")
+        $srcTlOut = @(Invoke-UsbDocker @(
+            'run', '--rm',
+            '--label', 'com.docker.compose.project=oscar-usb-backup',
+            '--label', 'com.docker.compose.service=usb-backup-engine',
+            '--memory=512m', '--pids-limit=256',
+            '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+            '--user', '999:999', '--entrypoint', '/usr/local/bin/oscar-prepare-restore',
+            '--volume', 'oscar_postgres_data:/var/lib/postgresql',
+            "oscar-postgis:$ver", "/var/lib/postgresql/$pgMajor/docker"
+        ))
         if ($LASTEXITCODE -ne 0) { Fail 'Failed preparing PostgreSQL restore directory.' }
         $srcTl = (($srcTlOut -join '') -replace '\s+', '')
         if ($srcTl -notmatch '^[1-9][0-9]*$') { Fail "Invalid source PostgreSQL timeline: $srcTl" }
 
         Invoke-Compose @('up', '--detach', '--no-deps', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300', 'postgres')
-        $pgCid = ([string](& docker compose --project-name oscar --project-directory $ScriptRoot --env-file (Join-Path $ScriptRoot '.env') --file (Join-Path $ScriptRoot 'compose.yaml') ps --quiet postgres)).Trim()
+        $pgCid = ([string](Invoke-UsbDocker @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', (Join-Path $ScriptRoot '.env'), '--file', (Join-Path $ScriptRoot 'compose.yaml'), 'ps', '--quiet', 'postgres'))).Trim()
         if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($pgCid)) { Fail 'Could not resolve running PostgreSQL container ID after restore startup.' }
         $pgPassFile = Join-Path $ScriptRoot 'secrets\postgres-bootstrap-password.txt'
         $resetRecoveryCmd = @'
@@ -2655,6 +2955,7 @@ psql -h 127.0.0.1 -p 5432 -U oscar_bootstrap -d gis -q -c 'CHECKPOINT; SELECT pg
             'run', '--rm',
             '--label', 'com.docker.compose.project=oscar-usb-backup',
             '--label', 'com.docker.compose.service=usb-backup-engine',
+            '--memory=512m', '--pids-limit=256',
             '-i', '--network', "container:$pgCid", '--read-only', '--cap-drop', 'ALL',
             '--security-opt', 'no-new-privileges', '--user', '999:999',
             '--entrypoint', 'sh', "oscar-postgis:$ver", '-eu', '-c', $resetRecoveryCmd.Replace("`r`n", "`n")
@@ -2662,6 +2963,29 @@ psql -h 127.0.0.1 -p 5432 -U oscar_bootstrap -d gis -q -c 'CHECKPOINT; SELECT pg
         if ($resetRecRes.ExitCode -ne 0) { Fail 'Failed resetting PostgreSQL recovery parameters after restore.' }
         Invoke-Compose @('stop', 'postgres')
         Invoke-Compose @('up', '--detach', '--no-deps', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300', 'postgres')
+
+        # Refresh PostgreSQL planner statistics in stages so restored queries do not hit cold-statistics plans.
+        try {
+            $pgCidAfter = ([string](Invoke-UsbDocker @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', (Join-Path $ScriptRoot '.env'), '--file', (Join-Path $ScriptRoot 'compose.yaml'), 'ps', '--quiet', 'postgres'))).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($pgCidAfter) -and (Test-Path -LiteralPath $pgPassFile -PathType Leaf)) {
+                Write-Host 'Refreshing PostgreSQL planner statistics (vacuumdb --analyze-in-stages --jobs=2)...' -ForegroundColor Cyan
+                $analyzeRes = Invoke-FileToProcess $pgPassFile 'docker' @(
+                    'run', '--rm',
+                    '--label', 'com.docker.compose.project=oscar-usb-backup',
+                    '--label', 'com.docker.compose.service=usb-backup-engine',
+                    '--memory=512m', '--pids-limit=256',
+                    '-i', '--network', "container:$pgCidAfter", '--read-only', '--cap-drop', 'ALL',
+                    '--security-opt', 'no-new-privileges', '--user', '999:999',
+                    '--entrypoint', 'sh', "oscar-postgis:$ver", '-eu', '-c',
+                    'IFS= read -r PGPASSWORD || true; export PGPASSWORD; exec vacuumdb -h 127.0.0.1 -p 5432 --username=oscar_bootstrap --dbname=gis --analyze-in-stages --jobs=2'
+                )
+                if ($analyzeRes.ExitCode -ne 0) {
+                    Write-Host "WARNING: Post-restore vacuumdb --analyze-in-stages exited $($analyzeRes.ExitCode); autovacuum will complete statistics refresh." -ForegroundColor Yellow
+                }
+            }
+        } catch {
+            Write-Host "WARNING: Post-restore vacuumdb --analyze-in-stages skipped: $($_.Exception.Message)" -ForegroundColor Yellow
+        }
 
         Write-Heading 'Step 5/5 - Starting OSCAR application & HTTPS gateway'
         Invoke-Compose @('up', '--detach', '--no-deps', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300', 'oscar', 'gateway')
@@ -2679,7 +3003,13 @@ function Get-RunningOscarContainerId {
     $ErrorActionPreference = 'Continue'
     try {
         $global:LASTEXITCODE = 0
-        $lines = @(& docker ps --quiet --filter 'label=com.docker.compose.project=oscar' --filter 'label=com.docker.compose.service=oscar' --filter 'status=running' 2>$null)
+        $psArgs = @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'label=com.docker.compose.service=oscar', '--filter', 'status=running')
+        $dockerCmd = if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) { Resolve-OscarDockerCommand -DockerArgs $psArgs } else { $null }
+        $lines = if ($null -ne $dockerCmd -and $dockerCmd.IsWslNative) {
+            @(& $dockerCmd.FilePath @($dockerCmd.Arguments) 2>$null)
+        } else {
+            @(& docker @psArgs 2>$null)
+        }
         if ($LASTEXITCODE -ne 0) { return '' }
         $first = $lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1
         if ($null -eq $first) { return '' }
@@ -2696,7 +3026,13 @@ function Get-RunningPostgresContainerId {
     $ErrorActionPreference = 'Continue'
     try {
         $global:LASTEXITCODE = 0
-        $lines = @(& docker ps --quiet --filter 'label=com.docker.compose.project=oscar' --filter 'label=com.docker.compose.service=postgres' --filter 'status=running' 2>$null)
+        $psArgs = @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'label=com.docker.compose.service=postgres', '--filter', 'status=running')
+        $dockerCmd = if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) { Resolve-OscarDockerCommand -DockerArgs $psArgs } else { $null }
+        $lines = if ($null -ne $dockerCmd -and $dockerCmd.IsWslNative) {
+            @(& $dockerCmd.FilePath @($dockerCmd.Arguments) 2>$null)
+        } else {
+            @(& docker @psArgs 2>$null)
+        }
         if ($LASTEXITCODE -ne 0) { return '' }
         $first = $lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1
         if ($null -eq $first) { return '' }
@@ -2719,7 +3055,7 @@ function Invoke-ControlDirSh([string]$ShCmd, [string]$StdinText = '') {
                 ) -CaptureStdout -SuppressStderr
                 return $res.StdOut
             }
-            return ([string](& docker exec $oscarCid sh -eu -c $ShCmd 2>$null))
+            return ([string](Invoke-UsbDocker @('exec', $oscarCid, 'sh', '-eu', '-c', $ShCmd) 2>$null))
         }
         $ver = Get-OscarVersion
         if (-not [string]::IsNullOrEmpty($StdinText)) {
@@ -2727,13 +3063,22 @@ function Invoke-ControlDirSh([string]$ShCmd, [string]$StdinText = '') {
                 'run', '--rm',
                 '--label', 'com.docker.compose.project=oscar-usb-backup',
                 '--label', 'com.docker.compose.service=usb-backup-engine',
+                '--memory=512m', '--pids-limit=256',
                 '-i', '--network', 'none', '--user', '10001:10001',
                 '-v', 'oscar_oscar_state:/var/lib/oscar', '--entrypoint', 'sh',
                 "oscar:$ver", '-eu', '-c', $ShCmd
             ) -CaptureStdout -SuppressStderr
             return $res.StdOut
         }
-        return ([string](& docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --user 10001:10001 -v oscar_oscar_state:/var/lib/oscar --entrypoint sh "oscar:$ver" -eu -c $ShCmd 2>$null))
+        return ([string](Invoke-UsbDocker @(
+            'run', '--rm',
+            '--label', 'com.docker.compose.project=oscar-usb-backup',
+            '--label', 'com.docker.compose.service=usb-backup-engine',
+            '--memory=512m', '--pids-limit=256',
+            '--network', 'none', '--user', '10001:10001',
+            '-v', 'oscar_oscar_state:/var/lib/oscar', '--entrypoint', 'sh',
+            "oscar:$ver", '-eu', '-c', $ShCmd
+        ) 2>$null))
     } finally { $ErrorActionPreference = $prev }
 }
 
@@ -2771,8 +3116,21 @@ function Get-CandidateDrivesArray($Cfg) {
 
 function Write-AgentStatusJson($OverrideJob) {
     try {
+        $ipcDir = if (Get-Command Get-UsbHostIpcControlDir -ErrorAction SilentlyContinue) { Get-UsbHostIpcControlDir } else { '' }
+        $useHostIpc = -not [string]::IsNullOrWhiteSpace($ipcDir)
         $cfg = Read-UsbConfig
-        $prevRaw = Invoke-ControlDirSh 'cat /var/lib/oscar/.moduledata/usb-backup-control/status.json 2>/dev/null || true'
+        $prevRaw = ''
+        if ($useHostIpc) {
+            $statusPath = Join-Path $ipcDir 'status.json'
+            if (Test-Path -LiteralPath $statusPath -PathType Leaf) {
+                $stItem = Get-Item -LiteralPath $statusPath -Force -ErrorAction SilentlyContinue
+                if ($stItem -and (-not $stItem.PSIsContainer) -and (($stItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                    $prevRaw = [System.IO.File]::ReadAllText($statusPath, $Utf8NoBom)
+                }
+            }
+        } else {
+            $prevRaw = Invoke-ControlDirSh 'cat /var/lib/oscar/.moduledata/usb-backup-control/status.json 2>/dev/null || true'
+        }
         $activeJob = $OverrideJob
         $cachedSnap = $null
         if (-not [string]::IsNullOrWhiteSpace($prevRaw)) {
@@ -2859,19 +3217,49 @@ function Write-AgentStatusJson($OverrideJob) {
             candidateDrives  = @(Get-CandidateDrivesArray $cfg)
             activeJob        = $activeJob
         }
-        $json = $statusObj | ConvertTo-Json -Depth 6
-        Invoke-ControlDirSh 'mkdir -p /var/lib/oscar/.moduledata/usb-backup-control && cat >/var/lib/oscar/.moduledata/usb-backup-control/.status.tmp && mv -f /var/lib/oscar/.moduledata/usb-backup-control/.status.tmp /var/lib/oscar/.moduledata/usb-backup-control/status.json' $json | Out-Null
+        $json = ($statusObj | ConvertTo-Json -Depth 6).Replace("`r`n", "`n") + "`n"
+        if ($useHostIpc) {
+            Write-UsbAtomicUtf8 -Path (Join-Path $ipcDir 'status.json') -Content $json
+        } else {
+            Invoke-ControlDirSh 'mkdir -p /var/lib/oscar/.moduledata/usb-backup-control && cat >/var/lib/oscar/.moduledata/usb-backup-control/.status.tmp && mv -f /var/lib/oscar/.moduledata/usb-backup-control/.status.tmp /var/lib/oscar/.moduledata/usb-backup-control/status.json' $json | Out-Null
+        }
     } catch {}
 }
 
 function Invoke-AgentTick([switch]$StatusOnly) {
     Assert-Administrator
-    if ([string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
-        return
-    }
-    Invoke-ControlDirSh 'mkdir -p /var/lib/oscar/.moduledata/usb-backup-control && find /var/lib/oscar/.moduledata/usb-backup-control -maxdepth 1 -type f -name "escrow-*.key" -mmin +1 -delete 2>/dev/null || true' | Out-Null
+    $ipcDir = if (Get-Command Get-UsbHostIpcControlDir -ErrorAction SilentlyContinue) { Get-UsbHostIpcControlDir } else { '' }
+    $useHostIpc = -not [string]::IsNullOrWhiteSpace($ipcDir)
+    $reqRaw = ''
+    if ($useHostIpc) {
+        # Zero-idle-poll native NTFS host-ipc mode: ZERO docker ps / docker exec when idle!
+        $cutoffUtc = [DateTime]::UtcNow.AddMinutes(-1)
+        foreach ($esc in @(Get-ChildItem -LiteralPath $ipcDir -File -Filter 'escrow-*.key' -ErrorAction SilentlyContinue)) {
+            if ($esc -and (($esc.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) -and $esc.LastWriteTimeUtc -lt $cutoffUtc) {
+                Remove-Item -LiteralPath $esc.FullName -Force -ErrorAction SilentlyContinue
+            }
+        }
+        $reqPath = Join-Path $ipcDir 'request.json'
+        $procPath = Join-Path $ipcDir '.processing.json'
+        if (Test-Path -LiteralPath $reqPath -PathType Leaf) {
+            $reqItem = Get-Item -LiteralPath $reqPath -Force -ErrorAction SilentlyContinue
+            if ($reqItem -and (-not $reqItem.PSIsContainer) -and (($reqItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                try {
+                    if (Test-Path -LiteralPath $procPath) { Remove-Item -LiteralPath $procPath -Force -ErrorAction SilentlyContinue }
+                    Move-Item -LiteralPath $reqPath -Destination $procPath -Force
+                    $reqRaw = [System.IO.File]::ReadAllText($procPath, $Utf8NoBom)
+                    Remove-Item -LiteralPath $procPath -Force -ErrorAction SilentlyContinue
+                } catch {}
+            }
+        }
+    } else {
+        if ([string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
+            return
+        }
+        Invoke-ControlDirSh 'mkdir -p /var/lib/oscar/.moduledata/usb-backup-control && find /var/lib/oscar/.moduledata/usb-backup-control -maxdepth 1 -type f -name "escrow-*.key" -mmin +1 -delete 2>/dev/null || true' | Out-Null
 
-    $reqRaw = Invoke-ControlDirSh 'if [ -f /var/lib/oscar/.moduledata/usb-backup-control/request.json ]; then mv -f /var/lib/oscar/.moduledata/usb-backup-control/request.json /var/lib/oscar/.moduledata/usb-backup-control/.processing.json && cat /var/lib/oscar/.moduledata/usb-backup-control/.processing.json && rm -f /var/lib/oscar/.moduledata/usb-backup-control/.processing.json; fi'
+        $reqRaw = Invoke-ControlDirSh 'if [ -f /var/lib/oscar/.moduledata/usb-backup-control/request.json ]; then mv -f /var/lib/oscar/.moduledata/usb-backup-control/request.json /var/lib/oscar/.moduledata/usb-backup-control/.processing.json && cat /var/lib/oscar/.moduledata/usb-backup-control/.processing.json && rm -f /var/lib/oscar/.moduledata/usb-backup-control/.processing.json; fi'
+    }
     if ([string]::IsNullOrWhiteSpace($reqRaw)) {
         if ($StatusOnly) { Write-AgentStatusJson $null }
         return
@@ -2900,7 +3288,11 @@ function Invoke-AgentTick([switch]$StatusOnly) {
             }
             $keyPath = Ensure-BackupKey
             $keyText = [System.IO.File]::ReadAllText($keyPath)
-            Invoke-ControlDirSh "cat >/var/lib/oscar/.moduledata/usb-backup-control/.escrow.tmp && mv -f /var/lib/oscar/.moduledata/usb-backup-control/.escrow.tmp /var/lib/oscar/.moduledata/usb-backup-control/escrow-$reqId.key" $keyText | Out-Null
+            if ($useHostIpc) {
+                Write-UsbAtomicUtf8 -Path (Join-Path $ipcDir "escrow-$reqId.key") -Content $keyText
+            } else {
+                Invoke-ControlDirSh "cat >/var/lib/oscar/.moduledata/usb-backup-control/.escrow.tmp && mv -f /var/lib/oscar/.moduledata/usb-backup-control/.escrow.tmp /var/lib/oscar/.moduledata/usb-backup-control/escrow-$reqId.key" $keyText | Out-Null
+            }
             Write-AgentStatusJson $null
         }
         return
@@ -2977,21 +3369,57 @@ function Invoke-AgentTick([switch]$StatusOnly) {
 
 function Invoke-AgentWatch {
     Assert-Administrator
-    $lastStatusAt = [DateTime]::MinValue
-    while ($true) {
-        if (-not [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
-            $doStatus = (((Get-Date) - $lastStatusAt).TotalSeconds -ge 15)
-            try {
-                Invoke-AgentTick -StatusOnly:$doStatus
-                if ($doStatus) { $lastStatusAt = Get-Date }
-            } catch {}
+    $pidLock = $null
+    if (Get-Command Enter-OscarAgentPidLock -ErrorAction SilentlyContinue) {
+        $pidLock = Enter-OscarAgentPidLock -AgentName 'oscar-usb-backup-watch' -MatchPattern 'oscar-usb-backup\.ps1.*agent-watch'
+        if ($null -ne $pidLock -and (-not $pidLock.Acquired)) {
+            return
         }
-        Start-Sleep -Seconds 2
+    }
+    if (Get-Command Sync-UsbConfigReleaseRoot -ErrorAction SilentlyContinue) {
+        Sync-UsbConfigReleaseRoot
+    }
+    try {
+        $lastStatusAt = [DateTime]::MinValue
+        while ($true) {
+            $ipcDir = if (Get-Command Get-UsbHostIpcControlDir -ErrorAction SilentlyContinue) { Get-UsbHostIpcControlDir } else { '' }
+            if (-not [string]::IsNullOrWhiteSpace($ipcDir)) {
+                $doStatus = (((Get-Date) - $lastStatusAt).TotalSeconds -ge 60)
+                $hasRequest = Test-Path -LiteralPath (Join-Path $ipcDir 'request.json') -PathType Leaf
+                if ($hasRequest -or $doStatus) {
+                    try {
+                        Invoke-AgentTick -StatusOnly:$doStatus
+                        if ($doStatus) { $lastStatusAt = Get-Date }
+                    } catch {}
+                }
+                if (Get-Command Wait-OscarDirectoryChange -ErrorAction SilentlyContinue) {
+                    [void](Wait-OscarDirectoryChange -DirectoryPath $ipcDir -TimeoutMs 15000 -Filter '*.json')
+                } else {
+                    Start-Sleep -Seconds 2
+                }
+            } else {
+                if (-not [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
+                    $doStatus = (((Get-Date) - $lastStatusAt).TotalSeconds -ge 15)
+                    try {
+                        Invoke-AgentTick -StatusOnly:$doStatus
+                        if ($doStatus) { $lastStatusAt = Get-Date }
+                    } catch {}
+                }
+                Start-Sleep -Seconds 2
+            }
+        }
+    } finally {
+        if ($null -ne $pidLock -and (Get-Command Exit-OscarAgentPidLock -ErrorAction SilentlyContinue)) {
+            Exit-OscarAgentPidLock $pidLock.PidFile
+        }
     }
 }
 
 function Invoke-InstallAgent {
     Assert-Administrator
+    if (Get-Command Sync-UsbConfigReleaseRoot -ErrorAction SilentlyContinue) {
+        Sync-UsbConfigReleaseRoot
+    }
     $agentTaskName = 'OSCAR-UsbBackupAgent'
     if ($env:OSCAR_USB_BACKUP_SKIP_TASK -ne '1') {
         if (Get-ScheduledTask -TaskName $agentTaskName -ErrorAction SilentlyContinue) {

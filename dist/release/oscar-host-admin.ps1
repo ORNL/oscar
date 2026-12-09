@@ -28,6 +28,15 @@ if (($SelfItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
 
 $ScriptRoot = [System.IO.Path]::GetFullPath((Split-Path -Parent $SelfScriptPath))
 $SelfScript = Join-Path $ScriptRoot 'oscar-host-admin.ps1'
+$RuntimeHelperPath = Join-Path $ScriptRoot 'oscar-windows-runtime.ps1'
+if (Test-Path -LiteralPath $RuntimeHelperPath -PathType Leaf) {
+    $rtHelperItem = Get-Item -LiteralPath $RuntimeHelperPath -Force
+    if (($rtHelperItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        Write-Error "ERROR: Refusing reparse-point runtime helper: $RuntimeHelperPath"
+        exit 1
+    }
+    . $RuntimeHelperPath
+}
 $ProgramDataRoot = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
 $AgentTaskName = 'OSCAR-HostAdminAgent'
 $DisabledMarker = Join-Path $ProgramDataRoot 'OSCAR\host-admin-bridge.disabled'
@@ -381,12 +390,46 @@ function Remove-LocalSecretFileSecure([string]$Path) {
     Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
 }
 
+function Resolve-HostAdminLocalControlDir {
+    if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_HOST_ADMIN_CONTROL_DIR)) {
+        return [System.IO.Path]::GetFullPath($env:OSCAR_HOST_ADMIN_CONTROL_DIR)
+    }
+    if (Get-Command Test-OscarHostIpcDirectory -ErrorAction SilentlyContinue) {
+        return (Test-OscarHostIpcDirectory -DeploymentRoot $ScriptRoot -ControlName 'host-admin-control')
+    }
+    $ipcBase = Join-Path $ScriptRoot 'host-ipc'
+    $ipcBaseItem = Get-Item -LiteralPath $ipcBase -Force -ErrorAction SilentlyContinue
+    if (-not $ipcBaseItem) { return $null }
+    if (-not $ipcBaseItem.PSIsContainer -or ($ipcBaseItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing unsafe host-ipc root: $ipcBase"
+    }
+    $ctrlPath = Join-Path $ipcBase 'host-admin-control'
+    $ctrlItem = Get-Item -LiteralPath $ctrlPath -Force -ErrorAction SilentlyContinue
+    if (-not $ctrlItem) { return $null }
+    if (-not $ctrlItem.PSIsContainer -or ($ctrlItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing unsafe host-ipc control directory: $ctrlPath"
+    }
+    Assert-NoReparseComponents $ctrlPath
+    return [System.IO.Path]::GetFullPath($ctrlPath)
+}
+
 function Test-LocalControlDirMode {
-    return (-not [string]::IsNullOrWhiteSpace($env:OSCAR_HOST_ADMIN_CONTROL_DIR))
+    return (-not [string]::IsNullOrWhiteSpace((Resolve-HostAdminLocalControlDir)))
 }
 
 function Get-LocalControlDir {
-    return [System.IO.Path]::GetFullPath($env:OSCAR_HOST_ADMIN_CONTROL_DIR)
+    $resolved = Resolve-HostAdminLocalControlDir
+    if ([string]::IsNullOrWhiteSpace($resolved)) {
+        throw 'Local host-admin control directory is not available.'
+    }
+    return $resolved
+}
+
+function Resolve-HostAdminDockerInvocation([string[]]$DockerArgs) {
+    if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) {
+        return (Resolve-OscarDockerCommand -DockerArgs $DockerArgs)
+    }
+    return [pscustomobject]@{ FilePath = 'docker'; Arguments = @($DockerArgs); IsWslNative = $false }
 }
 
 function Get-RunningOscarContainerId {
@@ -394,7 +437,8 @@ function Get-RunningOscarContainerId {
     $ErrorActionPreference = 'Continue'
     try {
         $global:LASTEXITCODE = 0
-        $lines = @(& docker ps --quiet --filter 'label=com.docker.compose.project=oscar' --filter 'label=com.docker.compose.service=oscar' --filter 'status=running' 2>$null)
+        $cmd = Resolve-HostAdminDockerInvocation @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'label=com.docker.compose.service=oscar', '--filter', 'status=running')
+        $lines = @(& $cmd.FilePath @($cmd.Arguments) 2>$null)
         if ($LASTEXITCODE -ne 0) { return '' }
         $first = $lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1
         if ($null -eq $first) { return '' }
@@ -419,21 +463,26 @@ function Invoke-HostAdminControlSh {
         $OutputEncoding = $Utf8NoBom
         if (-not [string]::IsNullOrWhiteSpace($oscarCid)) {
             if (-not [string]::IsNullOrEmpty($StdinBase64)) {
-                $out = $StdinBase64 | & docker exec -i $oscarCid sh -eu -c $ShCmd 2>$null
+                $cmd = Resolve-HostAdminDockerInvocation @('exec', '-i', $oscarCid, 'sh', '-eu', '-c', $ShCmd)
+                $out = $StdinBase64 | & $cmd.FilePath @($cmd.Arguments) 2>$null
             } else {
-                $out = & docker exec $oscarCid sh -eu -c $ShCmd 2>$null
+                $cmd = Resolve-HostAdminDockerInvocation @('exec', $oscarCid, 'sh', '-eu', '-c', $ShCmd)
+                $out = & $cmd.FilePath @($cmd.Arguments) 2>$null
             }
             return @{ ExitCode = $LASTEXITCODE; Output = ($out -join "`n") }
         }
         $ver = Get-OscarVersion
-        $imgCheck = & docker image inspect "oscar:$ver" 2>$null
+        $imgCmd = Resolve-HostAdminDockerInvocation @('image', 'inspect', "oscar:$ver")
+        $imgCheck = & $imgCmd.FilePath @($imgCmd.Arguments) 2>$null
         if ($LASTEXITCODE -ne 0) {
             return @{ ExitCode = 2; Output = '' }
         }
         if (-not [string]::IsNullOrEmpty($StdinBase64)) {
-            $out = $StdinBase64 | & docker run --rm --label com.docker.compose.project=oscar-host-admin-bridge -i --network none --user 10001:10001 -v oscar_oscar_state:/var/lib/oscar --entrypoint sh "oscar:$ver" -eu -c $ShCmd 2>$null
+            $cmd = Resolve-HostAdminDockerInvocation @('run', '--rm', '--label', 'com.docker.compose.project=oscar-host-admin-bridge', '-i', '--network', 'none', '--user', '10001:10001', '-v', 'oscar_oscar_state:/var/lib/oscar', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c', $ShCmd)
+            $out = $StdinBase64 | & $cmd.FilePath @($cmd.Arguments) 2>$null
         } else {
-            $out = & docker run --rm --label com.docker.compose.project=oscar-host-admin-bridge --network none --user 10001:10001 -v oscar_oscar_state:/var/lib/oscar --entrypoint sh "oscar:$ver" -eu -c $ShCmd 2>$null
+            $cmd = Resolve-HostAdminDockerInvocation @('run', '--rm', '--label', 'com.docker.compose.project=oscar-host-admin-bridge', '--network', 'none', '--user', '10001:10001', '-v', 'oscar_oscar_state:/var/lib/oscar', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c', $ShCmd)
+            $out = & $cmd.FilePath @($cmd.Arguments) 2>$null
         }
         return @{ ExitCode = $LASTEXITCODE; Output = ($out -join "`n") }
     } finally {
@@ -1430,7 +1479,7 @@ function Invoke-BridgeTick {
     if (-not (Test-LocalControlDirMode) -and (-not $AllowOfflineStatusWrite) -and [string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
         return
     }
-    $mutexName = if (Test-LocalControlDirMode) {
+    $mutexName = if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_HOST_ADMIN_CONTROL_DIR)) {
         'Local\OSCAR-HostAdminAgent-Test'
     } elseif (Test-Administrator) {
         'Global\OSCAR-HostAdminAgent'
@@ -1587,10 +1636,15 @@ function Invoke-BridgeTick {
                             if (Test-Path "Env:$ek") { $savedEnv[$ek] = (Get-Item "Env:$ek").Value; Remove-Item "Env:$ek" -ErrorAction SilentlyContinue }
                         }
                         try {
-                            $dockerCmd = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue
-                            $dockerExe = if ($dockerCmd) { $dockerCmd.Source } else { 'docker.exe' }
                             $composeArgs = @('compose', '--project-name', 'oscar', '--env-file', (Join-Path $ScriptRoot '.env'), '--file', (Join-Path $ScriptRoot 'compose.yaml'), 'logs', '--no-color', '--tail', ([string]$step.Tail), $step.Service)
-                            $r = Invoke-HostManagedProcess -FilePath $dockerExe -Arguments $composeArgs -WorkingDirectory $ScriptRoot -TimeoutSeconds $actionTimeoutSec -OnHeartbeat $heartbeatCallback -HeartbeatIntervalSeconds $heartbeatIntervalSec -DisplayName 'docker compose logs'
+                            $dockerInv = Resolve-HostAdminDockerInvocation $composeArgs
+                            $execFile = if ($dockerInv.IsWslNative) {
+                                $dockerInv.FilePath
+                            } else {
+                                $dockerCmd = Get-Command docker -CommandType Application -ErrorAction SilentlyContinue
+                                if ($dockerCmd) { $dockerCmd.Source } else { 'docker.exe' }
+                            }
+                            $r = Invoke-HostManagedProcess -FilePath $execFile -Arguments $dockerInv.Arguments -WorkingDirectory $ScriptRoot -TimeoutSeconds $actionTimeoutSec -OnHeartbeat $heartbeatCallback -HeartbeatIntervalSeconds $heartbeatIntervalSec -DisplayName 'docker compose logs'
                             $stepRc = $r.ExitCode
                             $stepOut = $r.Output
                             if ($r.TimedOut) { $timedOut = $true }
@@ -1681,12 +1735,42 @@ function Invoke-BridgeTick {
 
 function Invoke-AgentWatch {
     Assert-Administrator
-    while ($true) {
-        if (Test-Path -LiteralPath $DisabledMarker -PathType Leaf) { return }
-        try {
-            Invoke-BridgeTick -HeartbeatOnly:$false -AgentActive:$true
-        } catch {}
-        Start-Sleep -Seconds 5
+    $pidLock = $null
+    if (Get-Command Enter-OscarAgentPidLock -ErrorAction SilentlyContinue) {
+        $pidLock = Enter-OscarAgentPidLock -AgentName 'oscar-host-admin-watch' -MatchPattern 'oscar-host-admin\.ps1.*agent-watch'
+        if (-not $pidLock.Acquired) { return }
+    }
+    try {
+        $lastHeartbeatAt = [DateTime]::MinValue
+        while ($true) {
+            if (Test-Path -LiteralPath $DisabledMarker -PathType Leaf) { return }
+            $localDir = Resolve-HostAdminLocalControlDir
+            if (-not [string]::IsNullOrWhiteSpace($localDir)) {
+                $reqPath = Join-Path $localDir 'request.json'
+                $hasReq = Test-Path -LiteralPath $reqPath
+                $needHeartbeat = (((Get-Date) - $lastHeartbeatAt).TotalSeconds -ge 30)
+                if ($hasReq -or $needHeartbeat) {
+                    try {
+                        Invoke-BridgeTick -HeartbeatOnly:$false -AgentActive:$true
+                        $lastHeartbeatAt = Get-Date
+                    } catch {}
+                }
+                if (Get-Command Wait-OscarDirectoryChange -ErrorAction SilentlyContinue) {
+                    [void](Wait-OscarDirectoryChange -DirectoryPath $localDir -TimeoutMs 5000 -Filter '*.json')
+                } else {
+                    Start-Sleep -Seconds 5
+                }
+            } else {
+                try {
+                    Invoke-BridgeTick -HeartbeatOnly:$false -AgentActive:$true
+                } catch {}
+                Start-Sleep -Seconds 5
+            }
+        }
+    } finally {
+        if ($null -ne $pidLock -and (Get-Command Exit-OscarAgentPidLock -ErrorAction SilentlyContinue)) {
+            Exit-OscarAgentPidLock $pidLock.PidFile
+        }
     }
 }
 

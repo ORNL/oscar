@@ -1,0 +1,951 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+OSCAR Shared Windows Runtime, Bind-Mounted Host IPC, Non-Destructive .wslconfig Merge,
+VHDX Sparse Verification, and Single-Instance Agent Lock Helpers (PowerShell 5.1).
+#>
+
+Set-StrictMode -Version 2.0
+
+$script:OscarRuntimeUtf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+function Initialize-OscarRuntimeNativeMethods {
+    if ('OscarWindowsRuntimeNative' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class OscarWindowsRuntimeNative {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool MoveFileEx(string existingName, string newName, uint flags);
+}
+'@
+}
+
+function Assert-OscarRuntimeNoReparse([string]$CandidatePath) {
+    if ([string]::IsNullOrWhiteSpace($CandidatePath)) { return }
+    $full = [System.IO.Path]::GetFullPath($CandidatePath)
+    $rootPart = [System.IO.Path]::GetPathRoot($full)
+    $current = $rootPart
+    foreach ($part in @($full.Substring($rootPart.Length) -split '[\\/]' | Where-Object { $_ })) {
+        $current = Join-Path $current $part
+        $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+        if (-not $item) { break }
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refusing reparse point or symbolic link component: $current"
+        }
+    }
+}
+
+function Format-OscarWindowsArg([string]$Value) {
+    if ($null -eq $Value -or $Value.Length -eq 0) { return '""' }
+    if ($Value -notmatch '[\s"]') { return $Value }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"')
+    $bsCount = 0
+    for ($i = 0; $i -lt $Value.Length; $i++) {
+        $ch = $Value[$i]
+        if ($ch -eq '\') {
+            $bsCount++
+        } elseif ($ch -eq '"') {
+            [void]$sb.Append('\', ($bsCount * 2) + 1)
+            [void]$sb.Append('"')
+            $bsCount = 0
+        } else {
+            if ($bsCount -gt 0) {
+                [void]$sb.Append('\', $bsCount)
+                $bsCount = 0
+            }
+            [void]$sb.Append($ch)
+        }
+    }
+    if ($bsCount -gt 0) {
+        [void]$sb.Append('\', $bsCount * 2)
+    }
+    [void]$sb.Append('"')
+    return $sb.ToString()
+}
+
+function Invoke-OscarProcessDirect {
+    param(
+        [Parameter(Mandatory = $true)][string]$FileName,
+        [string[]]$Arguments = @(),
+        [string]$WorkingDirectory = '',
+        [string]$StdinText = '',
+        [int]$TimeoutMs = 30000
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FileName
+    $psi.Arguments = ((@($Arguments | ForEach-Object { Format-OscarWindowsArg ([string]$_) })) -join ' ')
+    if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory) -and (Test-Path -LiteralPath $WorkingDirectory -PathType Container)) {
+        $psi.WorkingDirectory = $WorkingDirectory
+    }
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardInput = (-not [string]::IsNullOrEmpty($StdinText))
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    try {
+        [void]$proc.Start()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if ($psi.RedirectStandardInput) {
+            try {
+                $bytes = $script:OscarRuntimeUtf8NoBom.GetBytes($StdinText)
+                $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+                $proc.StandardInput.BaseStream.Flush()
+            } catch {} finally {
+                try { $proc.StandardInput.Close() } catch {}
+            }
+        }
+        $exited = if ($TimeoutMs -gt 0) { $proc.WaitForExit($TimeoutMs) } else { $proc.WaitForExit(); $true }
+        if (-not $exited) {
+            try { $proc.Kill() } catch {}
+            return [pscustomobject]@{ ExitCode = -1; TimedOut = $true; StdOut = ''; StdErr = 'Timed out' }
+        }
+        [void]$outTask.Wait(3000)
+        [void]$errTask.Wait(3000)
+        return [pscustomobject]@{
+            ExitCode = $proc.ExitCode
+            TimedOut = $false
+            StdOut   = if ($outTask.IsCompleted) { ([string]$outTask.Result).Replace([string][char]0, '') } else { '' }
+            StdErr   = if ($errTask.IsCompleted) { ([string]$errTask.Result).Replace([string][char]0, '') } else { '' }
+        }
+    } catch {
+        return [pscustomobject]@{ ExitCode = -1; TimedOut = $false; StdOut = ''; StdErr = $_.Exception.Message }
+    } finally {
+        $proc.Dispose()
+    }
+}
+
+function Write-OscarAtomicUtf8File {
+    param(
+        [Parameter(Mandatory = $true)][string]$DestinationPath,
+        [Parameter(Mandatory = $true)][string]$Content
+    )
+    $parentDir = Split-Path -Parent $DestinationPath
+    if (-not [string]::IsNullOrWhiteSpace($parentDir)) {
+        Assert-OscarRuntimeNoReparse $parentDir
+        if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+        }
+    }
+    $existing = Get-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
+    if ($existing) {
+        if ($existing.PSIsContainer -or ($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Destination file is unsafe (directory or reparse point): $DestinationPath"
+        }
+    }
+    $leaf = Split-Path -Leaf $DestinationPath
+    $tmpPath = Join-Path $parentDir (".$leaf.tmp." + [Guid]::NewGuid().ToString('N'))
+    try {
+        $bytes = $script:OscarRuntimeUtf8NoBom.GetBytes($Content)
+        $stream = [System.IO.FileStream]::new(
+            $tmpPath,
+            [System.IO.FileMode]::CreateNew,
+            [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::None,
+            4096,
+            [System.IO.FileOptions]::WriteThrough
+        )
+        try {
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally {
+            $stream.Dispose()
+        }
+        $existingNow = Get-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
+        if ($existingNow -and ($existingNow.PSIsContainer -or ($existingNow.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+            throw "Destination path became unsafe before atomic publish: $DestinationPath"
+        }
+        if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+            Initialize-OscarRuntimeNativeMethods
+            $moveFlags = if ($existingNow) { [uint32]0x9 } else { [uint32]0x8 }
+            if (-not [OscarWindowsRuntimeNative]::MoveFileEx($tmpPath, $DestinationPath, $moveFlags)) {
+                $code = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                throw "Atomic file publish failed for $DestinationPath (Win32 error $code)."
+            }
+        } else {
+            Move-Item -LiteralPath $tmpPath -Destination $DestinationPath -Force
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tmpPath) {
+            Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Get-OscarRuntimeManifestPath {
+    if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_RUNTIME_MANIFEST_PATH)) {
+        return [System.IO.Path]::GetFullPath($env:OSCAR_RUNTIME_MANIFEST_PATH)
+    }
+    $progData = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
+    return (Join-Path $progData 'OSCAR\runtime.json')
+}
+
+function Get-OscarWindowsRuntime {
+    param([string]$ManifestPath = '')
+    $path = if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) { [System.IO.Path]::GetFullPath($ManifestPath) } else { Get-OscarRuntimeManifestPath }
+    $defaultObj = [pscustomobject]@{
+        SchemaVersion   = 1
+        Runtime         = 'docker-desktop'
+        WslDistro       = 'OSCAR-Linux'
+        InstallDir      = ''
+        OwnerSid        = ''
+        UpdatedAtUtc    = ''
+        ManifestPath    = $path
+        ManifestPresent = $false
+    }
+    $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if (-not $item) { return $defaultObj }
+    if ($item.PSIsContainer -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "OSCAR runtime manifest must be a regular non-reparse file: $path"
+    }
+    Assert-OscarRuntimeNoReparse $path
+    if ($item.Length -le 0 -or $item.Length -gt 65536) {
+        throw "OSCAR runtime manifest is empty or oversized: $path"
+    }
+    $raw = [System.IO.File]::ReadAllText($path, $script:OscarRuntimeUtf8NoBom)
+    $parsed = $raw | ConvertFrom-Json
+    if ($null -eq $parsed) { return $defaultObj }
+
+    $schemaProp = $parsed.PSObject.Properties['schemaVersion']
+    $schemaVer = if ($null -ne $schemaProp -and $null -ne $schemaProp.Value) { [int]$schemaProp.Value } else { 1 }
+    if ($schemaVer -ne 1) {
+        throw "Unsupported OSCAR runtime manifest schemaVersion '$schemaVer' in $path."
+    }
+
+    $rtProp = $parsed.PSObject.Properties['runtime']
+    $rtRaw = if ($null -ne $rtProp -and $null -ne $rtProp.Value) { ([string]$rtProp.Value).Trim().ToLowerInvariant() } else { 'docker-desktop' }
+    if ($rtRaw -cnotin @('docker-desktop', 'wsl-native')) {
+        throw "Invalid OSCAR runtime value '$rtRaw' in $path (expected docker-desktop or wsl-native)."
+    }
+
+    $distroProp = $parsed.PSObject.Properties['wslDistro']
+    $distroRaw = if ($null -ne $distroProp -and -not [string]::IsNullOrWhiteSpace([string]$distroProp.Value)) { ([string]$distroProp.Value).Trim() } else { 'OSCAR-Linux' }
+    if ($distroRaw -cnotmatch '^[A-Za-z0-9._-]{1,64}$') {
+        throw "Invalid OSCAR runtime wslDistro '$distroRaw' in $path."
+    }
+
+    $installProp = $parsed.PSObject.Properties['installDir']
+    $installRaw = if ($null -ne $installProp -and $null -ne $installProp.Value) { ([string]$installProp.Value).Trim() } else { '' }
+
+    $sidProp = $parsed.PSObject.Properties['ownerSid']
+    $sidRaw = if ($null -ne $sidProp -and $null -ne $sidProp.Value) { ([string]$sidProp.Value).Trim() } else { '' }
+    if (-not [string]::IsNullOrWhiteSpace($sidRaw) -and $sidRaw -cnotmatch '^S-1-[0-9-]+$') {
+        throw "Invalid OSCAR runtime ownerSid '$sidRaw' in $path."
+    }
+
+    $updProp = $parsed.PSObject.Properties['updatedAtUtc']
+    $updRaw = if ($null -ne $updProp -and $null -ne $updProp.Value) { ([string]$updProp.Value).Trim() } else { '' }
+
+    return [pscustomobject]@{
+        SchemaVersion   = $schemaVer
+        Runtime         = $rtRaw
+        WslDistro       = $distroRaw
+        InstallDir      = $installRaw
+        OwnerSid        = $sidRaw
+        UpdatedAtUtc    = $updRaw
+        ManifestPath    = $path
+        ManifestPresent = $true
+    }
+}
+
+function Write-OscarWindowsRuntime {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('docker-desktop', 'wsl-native')][string]$Runtime,
+        [string]$WslDistro = 'OSCAR-Linux',
+        [string]$OwnerSid = '',
+        [string]$InstallDir = '',
+        [string]$ManifestPath = ''
+    )
+    if ($WslDistro -cnotmatch '^[A-Za-z0-9._-]{1,64}$') {
+        throw "Invalid WSL distro name: $WslDistro"
+    }
+    if ([string]::IsNullOrWhiteSpace($OwnerSid) -and [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        try {
+            $curSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            if ($curSid -and $curSid -ne 'S-1-5-18') {
+                $OwnerSid = $curSid
+            }
+        } catch {}
+    }
+    if (-not [string]::IsNullOrWhiteSpace($OwnerSid) -and $OwnerSid -cnotmatch '^S-1-[0-9-]+$') {
+        throw "Invalid owner SID: $OwnerSid"
+    }
+    $path = if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) { [System.IO.Path]::GetFullPath($ManifestPath) } else { Get-OscarRuntimeManifestPath }
+    $parentDir = Split-Path -Parent $path
+    Assert-OscarRuntimeNoReparse $parentDir
+    if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+    }
+    $doc = [ordered]@{
+        schemaVersion = 1
+        runtime       = $Runtime
+        wslDistro     = $WslDistro
+        ownerSid      = $OwnerSid
+        updatedAtUtc  = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($InstallDir)) {
+        $doc['installDir'] = [System.IO.Path]::GetFullPath($InstallDir)
+    }
+    $json = ($doc | ConvertTo-Json -Depth 4) + "`n"
+    Write-OscarAtomicUtf8File -DestinationPath $path -Content $json
+
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        try {
+            $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+            if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+                $systemSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
+                $adminsSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+                $acl = New-Object Security.AccessControl.FileSecurity
+                $acl.SetAccessRuleProtection($true, $false)
+                $acl.SetOwner($adminsSid)
+                $full = [Security.AccessControl.FileSystemRights]::FullControl
+                $allow = [Security.AccessControl.AccessControlType]::Allow
+                $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($systemSid, $full, $allow)))
+                $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($adminsSid, $full, $allow)))
+                Set-Acl -LiteralPath $path -AclObject $acl
+            }
+        } catch {}
+    }
+    return (Get-OscarWindowsRuntime -ManifestPath $path)
+}
+
+function Convert-WindowsPathToWslPath([string]$WinPath) {
+    if ([string]::IsNullOrWhiteSpace($WinPath)) { return $WinPath }
+    if ($WinPath -cmatch '^([A-Za-z]):([\\/].*)?$') {
+        $drive = $Matches[1].ToLowerInvariant()
+        $rest = if ($null -ne $Matches[2]) { $Matches[2].Replace('\', '/') } else { '' }
+        if ([string]::IsNullOrEmpty($rest)) { return "/mnt/$drive" }
+        return "/mnt/$drive$rest"
+    }
+    return $WinPath
+}
+
+function Convert-DockerArgsForWsl([string[]]$DockerArgs) {
+    $out = New-Object System.Collections.Generic.List[string]
+    $pathValueFlags = @('--env-file', '--file', '-f', '--project-directory', '--input', '-i')
+    $isLoadCmd = ($DockerArgs.Count -gt 0 -and $DockerArgs[0] -ceq 'load')
+    $isSaveCmd = ($DockerArgs.Count -gt 0 -and $DockerArgs[0] -ceq 'save')
+    $isCpCmd = ($DockerArgs.Count -gt 0 -and $DockerArgs[0] -ceq 'cp')
+    $inVolumeFlag = $false
+    $inPathFlag = $false
+
+    for ($idx = 0; $idx -lt $DockerArgs.Count; $idx++) {
+        $tok = [string]$DockerArgs[$idx]
+        if ($inVolumeFlag) {
+            $inVolumeFlag = $false
+            if ($tok -cmatch '^([A-Za-z]:[\\/][^:]*):(.*)$') {
+                $hostPart = Convert-WindowsPathToWslPath $Matches[1]
+                $out.Add("${hostPart}:$($Matches[2])")
+            } else {
+                $out.Add($tok)
+            }
+            continue
+        }
+        if ($inPathFlag) {
+            $inPathFlag = $false
+            $out.Add((Convert-WindowsPathToWslPath $tok))
+            continue
+        }
+        if ($tok -ceq '-v' -or $tok -ceq '--volume') {
+            $inVolumeFlag = $true
+            $out.Add($tok)
+            continue
+        }
+        if ($tok -cmatch '^(--volume|-v)=([A-Za-z]:[\\/][^:]*):(.*)$') {
+            $hostPart = Convert-WindowsPathToWslPath $Matches[2]
+            $out.Add("$($Matches[1])=${hostPart}:$($Matches[3])")
+            continue
+        }
+        if (($tok -ceq '--env-file' -or $tok -ceq '--file' -or $tok -ceq '-f' -or $tok -ceq '--project-directory') -or
+            ($isLoadCmd -and ($tok -ceq '--input' -or $tok -ceq '-i')) -or
+            ($isSaveCmd -and ($tok -ceq '--output' -or $tok -ceq '-o'))) {
+            $inPathFlag = $true
+            $out.Add($tok)
+            continue
+        }
+        if ($tok -cmatch '^(--env-file|--file|--project-directory|--input|--output)=([A-Za-z]:[\\/].*)$') {
+            $out.Add("$($Matches[1])=$(Convert-WindowsPathToWslPath $Matches[2])")
+            continue
+        }
+        if ($isCpCmd -and $idx -ge 1 -and $tok -cmatch '^[A-Za-z]:[\\/]') {
+            $out.Add((Convert-WindowsPathToWslPath $tok))
+            continue
+        }
+        $out.Add($tok)
+    }
+    return @($out.ToArray())
+}
+
+function Resolve-OscarDockerCommand {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$DockerArgs,
+        [string]$ManifestPath = ''
+    )
+    $rt = Get-OscarWindowsRuntime -ManifestPath $ManifestPath
+    if ($rt.Runtime -ceq 'wsl-native') {
+        $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
+        if (-not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { $wslExe = 'wsl.exe' }
+        $translated = @(Convert-DockerArgsForWsl $DockerArgs)
+        return [pscustomobject]@{
+            FilePath    = $wslExe
+            Arguments   = @('-d', $rt.WslDistro, '-u', 'root', '--', 'docker') + $translated
+            IsWslNative = $true
+            Runtime     = $rt
+        }
+    }
+    return [pscustomobject]@{
+        FilePath    = 'docker'
+        Arguments   = @($DockerArgs)
+        IsWslNative = $false
+        Runtime     = $rt
+    }
+}
+
+function Invoke-OscarDocker {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$DockerArgs,
+        [switch]$AllowFailure,
+        [switch]$PassThruOutput,
+        [string]$ManifestPath = ''
+    )
+    $cmd = Resolve-OscarDockerCommand -DockerArgs $DockerArgs -ManifestPath $ManifestPath
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $global:LASTEXITCODE = 0
+        if ($PassThruOutput) {
+            $out = @(& $cmd.FilePath @($cmd.Arguments) 2>$null)
+            $rc = $LASTEXITCODE
+            if (-not $AllowFailure -and $rc -ne 0) {
+                throw "$($cmd.FilePath) $($cmd.Arguments -join ' ') exited with code $rc."
+            }
+            return $out
+        }
+        if ($AllowFailure) {
+            & $cmd.FilePath @($cmd.Arguments) *> $null
+        } else {
+            & $cmd.FilePath @($cmd.Arguments)
+            if ($LASTEXITCODE -ne 0) {
+                throw "$($cmd.FilePath) $($cmd.Arguments -join ' ') exited with code $LASTEXITCODE."
+            }
+        }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Test-OscarHostIpcDirectory {
+    param(
+        [Parameter(Mandatory = $true)][string]$DeploymentRoot,
+        [Parameter(Mandatory = $true)][string]$ControlName
+    )
+    if ($ControlName -cnotmatch '^[a-z0-9-]+$') {
+        throw "Invalid host-ipc control name: $ControlName"
+    }
+    $ipcBase = Join-Path $DeploymentRoot 'host-ipc'
+    $ipcBaseItem = Get-Item -LiteralPath $ipcBase -Force -ErrorAction SilentlyContinue
+    if (-not $ipcBaseItem) { return $null }
+    if (-not $ipcBaseItem.PSIsContainer -or ($ipcBaseItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Host IPC root must be a regular non-reparse directory: $ipcBase"
+    }
+    $ctrlDir = Join-Path $ipcBase $ControlName
+    $ctrlItem = Get-Item -LiteralPath $ctrlDir -Force -ErrorAction SilentlyContinue
+    if (-not $ctrlItem) { return $null }
+    if (-not $ctrlItem.PSIsContainer -or ($ctrlItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Host IPC control directory must be a regular non-reparse directory: $ctrlDir"
+    }
+    Assert-OscarRuntimeNoReparse $ctrlDir
+    return [System.IO.Path]::GetFullPath($ctrlDir)
+}
+
+function Initialize-OscarHostIpcDirectories {
+    param(
+        [Parameter(Mandatory = $true)][string]$DeploymentRoot,
+        [ValidateSet('None', 'RX', 'M', 'F')][string]$DockerUsersPermission = 'M'
+    )
+    Assert-OscarRuntimeNoReparse $DeploymentRoot
+    $ipcBase = Join-Path $DeploymentRoot 'host-ipc'
+    $subDirs = @(
+        $ipcBase,
+        (Join-Path $ipcBase 'usb-backup-control'),
+        (Join-Path $ipcBase 'sandbox-control'),
+        (Join-Path $ipcBase 'host-admin-control'),
+        (Join-Path $ipcBase 'host-admin-control\results'),
+        (Join-Path $ipcBase 'host-admin-control\secrets'),
+        (Join-Path $ipcBase 'update-control'),
+        (Join-Path $ipcBase 'update-control\staged')
+    )
+    foreach ($dir in $subDirs) {
+        $existing = Get-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+        if ($existing) {
+            if (-not $existing.PSIsContainer -or ($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Host IPC path is unsafe (non-directory or reparse point): $dir"
+            }
+        } else {
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        }
+        Assert-OscarRuntimeNoReparse $dir
+    }
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+            if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+                $identityName = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+                $grants = @(
+                    $ipcBase,
+                    '/inheritance:r',
+                    '/grant:r',
+                    '*S-1-5-18:(OI)(CI)F',
+                    '*S-1-5-32-544:(OI)(CI)F',
+                    "${identityName}:(OI)(CI)F"
+                )
+                if ($DockerUsersPermission -ne 'None') {
+                    & net.exe localgroup docker-users *> $null
+                    if ($LASTEXITCODE -eq 0) {
+                        $grants += "docker-users:(OI)(CI)$DockerUsersPermission"
+                    }
+                }
+                $grants += '/Q'
+                & icacls.exe @grants *> $null
+            }
+        } catch {} finally {
+            $ErrorActionPreference = $prev
+        }
+    }
+    return $ipcBase
+}
+
+function Wait-OscarDirectoryChange {
+    param(
+        [Parameter(Mandatory = $true)][string]$DirectoryPath,
+        [int]$TimeoutMs = 5000,
+        [string]$Filter = '*.*'
+    )
+    if ($TimeoutMs -le 0) { return $false }
+    if (-not (Test-Path -LiteralPath $DirectoryPath -PathType Container)) {
+        Start-Sleep -Milliseconds $TimeoutMs
+        return $false
+    }
+    $watcher = $null
+    try {
+        $watcher = New-Object System.IO.FileSystemWatcher
+        $watcher.Path = $DirectoryPath
+        $watcher.Filter = $Filter
+        $watcher.IncludeSubdirectories = $false
+        $watcher.NotifyFilter = [System.IO.NotifyFilters]::FileName -bor [System.IO.NotifyFilters]::LastWrite -bor [System.IO.NotifyFilters]::CreationTime
+        $changes = [System.IO.WatcherChangeTypes]::Created -bor [System.IO.WatcherChangeTypes]::Changed -bor [System.IO.WatcherChangeTypes]::Renamed
+        $waitResult = $watcher.WaitForChanged($changes, $TimeoutMs)
+        return (-not $waitResult.TimedOut)
+    } catch {
+        Start-Sleep -Milliseconds $TimeoutMs
+        return $false
+    } finally {
+        if ($null -ne $watcher) {
+            try { $watcher.Dispose() } catch {}
+        }
+    }
+}
+
+function Merge-WslConfigIniContent {
+    param(
+        [string]$ExistingContent = '',
+        [System.Collections.IDictionary]$Wsl2Values = @{},
+        [System.Collections.IDictionary]$ExperimentalValues = @{},
+        [string[]]$AlwaysEnsureWsl2Keys = @(),
+        [string[]]$AlwaysEnsureExperimentalKeys = @('sparseVhd', 'autoMemoryReclaim'),
+        [bool]$ForceOverride = $false
+    )
+    $rawLines = if ([string]::IsNullOrEmpty($ExistingContent)) {
+        New-Object 'System.Collections.Generic.List[string]'
+    } else {
+        $norm = $ExistingContent.Replace("`r`n", "`n").Replace("`r", "`n")
+        $split = @($norm -split "`n")
+        if ($split.Count -gt 0 -and $split[$split.Count - 1] -eq '') {
+            if ($split.Count -eq 1) {
+                New-Object 'System.Collections.Generic.List[string]'
+            } else {
+                $lst = New-Object 'System.Collections.Generic.List[string]'
+                for ($i = 0; $i -lt ($split.Count - 1); $i++) { [void]$lst.Add([string]$split[$i]) }
+                $lst
+            }
+        } else {
+            $lst = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($s in $split) { [void]$lst.Add([string]$s) }
+            $lst
+        }
+    }
+
+    # Parse into ordered section blocks while preserving all comments, blank lines,
+    # and unrelated sections/keys verbatim.
+    $sectionOrder = New-Object 'System.Collections.Generic.List[string]'
+    $sectionLines = @{}
+    $sectionHeaders = @{}
+    $preamble = New-Object 'System.Collections.Generic.List[string]'
+    $curSec = ''
+
+    foreach ($line in $rawLines) {
+        $trimmed = $line.Trim()
+        if ($trimmed -match '^\[([^\]]+)\]$') {
+            $secKey = $Matches[1].Trim().ToLowerInvariant()
+            $curSec = $secKey
+            if (-not $sectionLines.ContainsKey($secKey)) {
+                [void]$sectionOrder.Add($secKey)
+                $sectionHeaders[$secKey] = $trimmed
+                $sectionLines[$secKey] = New-Object 'System.Collections.Generic.List[string]'
+            }
+            continue
+        }
+        if ([string]::IsNullOrEmpty($curSec)) {
+            [void]$preamble.Add($line)
+        } else {
+            [void]$sectionLines[$curSec].Add($line)
+        }
+    }
+
+    $applySectionMerge = {
+        param([string]$SecName, [System.Collections.IDictionary]$Desired, [string[]]$ForceKeys)
+        if ($null -eq $Desired -or $Desired.Count -eq 0) { return }
+        if (-not $sectionLines.ContainsKey($SecName)) {
+            [void]$sectionOrder.Add($SecName)
+            $sectionHeaders[$SecName] = "[$SecName]"
+            $sectionLines[$SecName] = New-Object 'System.Collections.Generic.List[string]'
+        }
+        $linesList = $sectionLines[$SecName]
+        $forceSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($fk in @($ForceKeys)) {
+            if (-not [string]::IsNullOrWhiteSpace($fk)) { [void]$forceSet.Add($fk) }
+        }
+        foreach ($desiredKey in @($Desired.Keys)) {
+            $desiredVal = [string]$Desired[$desiredKey]
+            if ([string]::IsNullOrWhiteSpace($desiredVal)) { continue }
+            $foundIdx = -1
+            for ($li = 0; $li -lt $linesList.Count; $li++) {
+                $t = $linesList[$li].Trim()
+                if ([string]::IsNullOrWhiteSpace($t) -or $t.StartsWith('#') -or $t.StartsWith(';')) { continue }
+                $eq = $t.IndexOf('=')
+                if ($eq -gt 0) {
+                    $k = $t.Substring(0, $eq).Trim()
+                    if ([String]::Equals($k, $desiredKey, [StringComparison]::OrdinalIgnoreCase)) {
+                        $foundIdx = $li
+                        break
+                    }
+                }
+            }
+            if ($foundIdx -ge 0) {
+                $existingLine = $linesList[$foundIdx].Trim()
+                $eq = $existingLine.IndexOf('=')
+                $existingVal = ($existingLine.Substring($eq + 1) -replace '\s*[#;].*$', '').Trim()
+                $mustUpdate = $ForceOverride -or $forceSet.Contains($desiredKey) -or [string]::IsNullOrWhiteSpace($existingVal)
+                if ($mustUpdate -and (-not [String]::Equals($existingVal, $desiredVal, [StringComparison]::OrdinalIgnoreCase))) {
+                    $linesList[$foundIdx] = "${desiredKey}=${desiredVal}"
+                }
+            } else {
+                # Insert before trailing blank lines inside the section for tidy INI formatting.
+                $insertAt = $linesList.Count
+                while ($insertAt -gt 0 -and [string]::IsNullOrWhiteSpace($linesList[$insertAt - 1])) {
+                    $insertAt--
+                }
+                $linesList.Insert($insertAt, "${desiredKey}=${desiredVal}")
+            }
+        }
+    }
+
+    & $applySectionMerge 'wsl2' $Wsl2Values $AlwaysEnsureWsl2Keys
+    & $applySectionMerge 'experimental' $ExperimentalValues $AlwaysEnsureExperimentalKeys
+
+    $outLines = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($pLine in $preamble) { [void]$outLines.Add($pLine) }
+    for ($si = 0; $si -lt $sectionOrder.Count; $si++) {
+        $secKey = $sectionOrder[$si]
+        if ($outLines.Count -gt 0 -and (-not [string]::IsNullOrWhiteSpace($outLines[$outLines.Count - 1]))) {
+            [void]$outLines.Add('')
+        }
+        [void]$outLines.Add($sectionHeaders[$secKey])
+        $secBody = $sectionLines[$secKey]
+        # Trim trailing blank lines on the final section only.
+        $limit = $secBody.Count
+        if ($si -eq ($sectionOrder.Count - 1)) {
+            while ($limit -gt 0 -and [string]::IsNullOrWhiteSpace($secBody[$limit - 1])) { $limit-- }
+        }
+        for ($bi = 0; $bi -lt $limit; $bi++) {
+            [void]$outLines.Add($secBody[$bi])
+        }
+    }
+    $mergedContent = (($outLines.ToArray() -join "`r`n") + "`r`n")
+    $existingNormalized = if ([string]::IsNullOrEmpty($ExistingContent)) { '' } else { $ExistingContent.Replace("`r`n", "`n").Replace("`r", "`n") }
+    $mergedNormalized = $mergedContent.Replace("`r`n", "`n")
+    $changed = ($existingNormalized -cne $mergedNormalized)
+
+    return [pscustomobject]@{
+        Content = $mergedContent
+        Changed = $changed
+    }
+}
+
+function Get-OscarProfilePathForSid([string]$Sid) {
+    if ([string]::IsNullOrWhiteSpace($Sid) -or $Sid -cnotmatch '^S-1-[0-9-]+$') { return $null }
+    $regPath = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$Sid"
+    if (-not (Test-Path -LiteralPath $regPath)) { return $null }
+    try {
+        $props = Get-ItemProperty -LiteralPath $regPath -ErrorAction Stop
+        $p = [string]$props.ProfileImagePath
+        if (-not [string]::IsNullOrWhiteSpace($p) -and (Test-Path -LiteralPath $p -PathType Container)) {
+            return [System.IO.Path]::GetFullPath($p)
+        }
+    } catch {}
+    return $null
+}
+
+function Get-OscarCandidateUserProfiles([string]$PreferredOwnerSid = '') {
+    $profiles = New-Object 'System.Collections.Generic.List[string]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $addProfile = {
+        param([string]$PathCandidate)
+        if ([string]::IsNullOrWhiteSpace($PathCandidate)) { return }
+        try {
+            $full = [System.IO.Path]::GetFullPath($PathCandidate)
+            $sysRoot = $env:SystemRoot
+            if (-not [string]::IsNullOrWhiteSpace($sysRoot)) {
+                $fullSys = [System.IO.Path]::GetFullPath($sysRoot).TrimEnd('\') + '\'
+                if ($full.StartsWith($fullSys, [StringComparison]::OrdinalIgnoreCase)) { return }
+            }
+            if ((Test-Path -LiteralPath $full -PathType Container) -and $seen.Add($full)) {
+                [void]$profiles.Add($full)
+            }
+        } catch {}
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($PreferredOwnerSid)) {
+        & $addProfile (Get-OscarProfilePathForSid $PreferredOwnerSid)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        & $addProfile $env:USERPROFILE
+    }
+    $listRoot = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+    if (Test-Path -LiteralPath $listRoot) {
+        try {
+            foreach ($subKey in @(Get-ChildItem -LiteralPath $listRoot -ErrorAction SilentlyContinue)) {
+                if ($subKey.PSChildName -cmatch '^S-1-5-21-') {
+                    $props = Get-ItemProperty -LiteralPath $subKey.PSPath -ErrorAction SilentlyContinue
+                    if ($null -ne $props -and $null -ne $props.PSObject.Properties['ProfileImagePath']) {
+                        & $addProfile ([string]$props.ProfileImagePath)
+                    }
+                }
+            }
+        } catch {}
+    }
+    return @($profiles.ToArray())
+}
+
+function Test-OscarVhdxSparseFlag([string]$VhdxPath) {
+    if ([string]::IsNullOrWhiteSpace($VhdxPath) -or (-not (Test-Path -LiteralPath $VhdxPath -PathType Leaf))) {
+        return $null
+    }
+    $item = Get-Item -LiteralPath $VhdxPath -Force -ErrorAction SilentlyContinue
+    if (-not $item -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        return $null
+    }
+    $fsutilExe = Join-Path $env:SystemRoot 'System32\fsutil.exe'
+    if (-not (Test-Path -LiteralPath $fsutilExe -PathType Leaf)) { $fsutilExe = 'fsutil.exe' }
+    $res = Invoke-OscarProcessDirect -FileName $fsutilExe -Arguments @('sparse', 'queryflag', $VhdxPath) -TimeoutMs 5000
+    if ($res.TimedOut -or $res.ExitCode -ne 0) {
+        return $null
+    }
+    $txt = [string]$res.StdOut
+    if ($txt -match 'NOT\s+set\s+as\s+sparse') { return $false }
+    if ($txt -match 'is\s+set\s+as\s+sparse') { return $true }
+    return $null
+}
+
+function Get-OscarActiveVhdxInfo {
+    param([string]$ManifestPath = '')
+    $rt = Get-OscarWindowsRuntime -ManifestPath $ManifestPath
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
+
+    if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_WSL_VHDX_PATH)) {
+        [void]$candidates.Add($env:OSCAR_WSL_VHDX_PATH)
+    }
+
+    $profiles = @(Get-OscarCandidateUserProfiles $rt.OwnerSid)
+    if ($rt.Runtime -ceq 'wsl-native') {
+        if (-not [string]::IsNullOrWhiteSpace($rt.InstallDir)) {
+            [void]$candidates.Add((Join-Path $rt.InstallDir 'ext4.vhdx'))
+        }
+        $progData = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
+        [void]$candidates.Add((Join-Path $progData ("OSCAR\wsl\" + $rt.WslDistro + '\ext4.vhdx')))
+        foreach ($prof in $profiles) {
+            [void]$candidates.Add((Join-Path $prof ("AppData\Local\OSCAR\wsl\" + $rt.WslDistro + '\ext4.vhdx')))
+        }
+        $lxssKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
+        if (Test-Path -LiteralPath $lxssKey) {
+            try {
+                foreach ($k in @(Get-ChildItem -LiteralPath $lxssKey -ErrorAction SilentlyContinue)) {
+                    $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
+                    if ($null -ne $p -and $null -ne $p.PSObject.Properties['DistributionName'] -and
+                        [String]::Equals([string]$p.DistributionName, $rt.WslDistro, [StringComparison]::OrdinalIgnoreCase) -and
+                        $null -ne $p.PSObject.Properties['BasePath']) {
+                        $bp = ([string]$p.BasePath) -replace '^\\\\\?\\', ''
+                        if (-not [string]::IsNullOrWhiteSpace($bp)) {
+                            [void]$candidates.Add((Join-Path $bp 'ext4.vhdx'))
+                        }
+                    }
+                }
+            } catch {}
+        }
+    } else {
+        foreach ($prof in $profiles) {
+            [void]$candidates.Add((Join-Path $prof 'AppData\Local\Docker\wsl\disk\docker_data.vhdx'))
+            [void]$candidates.Add((Join-Path $prof 'AppData\Local\Docker\wsl\data\ext4.vhdx'))
+        }
+    }
+
+    $bestFile = $null
+    $seenPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($cand in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($cand)) { continue }
+        try {
+            $full = [System.IO.Path]::GetFullPath($cand)
+            if (-not $seenPaths.Add($full)) { continue }
+            $item = Get-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
+            if ($item -and (-not $item.PSIsContainer) -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                if ($null -eq $bestFile -or $item.Length -gt $bestFile.Length) {
+                    $bestFile = $item
+                }
+            }
+        } catch {}
+    }
+
+    if ($null -eq $bestFile) {
+        return [pscustomobject]@{
+            Found     = $false
+            Path      = ''
+            Bytes     = $null
+            Sparse    = $null
+            Runtime   = $rt.Runtime
+            WslDistro = $rt.WslDistro
+        }
+    }
+    return [pscustomobject]@{
+        Found     = $true
+        Path      = $bestFile.FullName
+        Bytes     = [int64]$bestFile.Length
+        Sparse    = (Test-OscarVhdxSparseFlag $bestFile.FullName)
+        Runtime   = $rt.Runtime
+        WslDistro = $rt.WslDistro
+    }
+}
+
+function Get-OscarWslInodeStats {
+    param([string]$ManifestPath = '')
+    $empty = [pscustomobject]@{ UsedPct = $null; UsedCount = $null; TotalCount = $null }
+    try {
+        $rt = Get-OscarWindowsRuntime -ManifestPath $ManifestPath
+        $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
+        if (-not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { return $empty }
+
+        # Never cold-start WSL during a health snapshot; query only if already running.
+        $runningRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('--list', '--running', '--quiet') -TimeoutMs 3000
+        if ($runningRes.TimedOut -or $runningRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($runningRes.StdOut)) {
+            return $empty
+        }
+        $runningDistros = @($runningRes.StdOut -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+        $targetDistro = if ($rt.Runtime -ceq 'wsl-native') { $rt.WslDistro } else { 'docker-desktop' }
+        $isRunning = $false
+        foreach ($d in $runningDistros) {
+            if ([String]::Equals($d, $targetDistro, [StringComparison]::OrdinalIgnoreCase)) {
+                $isRunning = $true
+                break
+            }
+        }
+        if (-not $isRunning) { return $empty }
+
+        $dfTarget = if ($rt.Runtime -ceq 'wsl-native') { '/var/lib/docker' } else { '/' }
+        $dfRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $targetDistro, '--', 'sh', '-c', "df -P -i $dfTarget 2>/dev/null || df -P -i /") -TimeoutMs 5000
+        if ($dfRes.TimedOut -or $dfRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($dfRes.StdOut)) {
+            return $empty
+        }
+        $lines = @($dfRes.StdOut -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($lines.Count -lt 2) { return $empty }
+        $cols = @($lines[1].Trim() -split '\s+')
+        if ($cols.Count -ge 5 -and $cols[1] -match '^\d+$' -and $cols[2] -match '^\d+$') {
+            $total = [int64]$cols[1]
+            $used = [int64]$cols[2]
+            if ($total -gt 0) {
+                $pct = [Math]::Round(([double]$used / [double]$total) * 100.0, 2)
+                return [pscustomobject]@{ UsedPct = $pct; UsedCount = $used; TotalCount = $total }
+            }
+        }
+    } catch {}
+    return $empty
+}
+
+function Enter-OscarAgentPidLock {
+    param(
+        [Parameter(Mandatory = $true)][string]$AgentName,
+        [string]$MatchPattern = ''
+    )
+    if ($AgentName -cnotmatch '^[A-Za-z0-9._-]{1,64}$') {
+        throw "Invalid agent lock name: $AgentName"
+    }
+    $lockDir = if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_AGENT_LOCK_DIR)) {
+        [System.IO.Path]::GetFullPath($env:OSCAR_AGENT_LOCK_DIR)
+    } else {
+        $progData = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
+        Join-Path $progData 'OSCAR\locks'
+    }
+    Assert-OscarRuntimeNoReparse $lockDir
+    if (-not (Test-Path -LiteralPath $lockDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $lockDir -Force | Out-Null
+    }
+    Assert-OscarRuntimeNoReparse $lockDir
+    $pidFile = Join-Path $lockDir "$AgentName.pid"
+    $existing = Get-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+    if ($existing) {
+        if ($existing.PSIsContainer -or ($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Agent PID lock path is unsafe: $pidFile"
+        }
+        try {
+            $rawPid = ([System.IO.File]::ReadAllText($pidFile, $script:OscarRuntimeUtf8NoBom)).Trim()
+            $oldPid = 0
+            if ([int]::TryParse($rawPid, [ref]$oldPid) -and $oldPid -gt 0 -and $oldPid -ne $PID) {
+                $proc = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
+                if ($null -ne $proc) {
+                    $isSameAgent = $true
+                    if (-not [string]::IsNullOrWhiteSpace($MatchPattern)) {
+                        try {
+                            $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $oldPid" -ErrorAction SilentlyContinue
+                            if ($null -ne $cim -and (-not ([string]$cim.CommandLine -match $MatchPattern))) {
+                                $isSameAgent = $false
+                            }
+                        } catch {}
+                    }
+                    if ($isSameAgent) {
+                        return [pscustomobject]@{ Acquired = $false; PidFile = $pidFile; ExistingPid = $oldPid }
+                    }
+                }
+            }
+        } catch {}
+    }
+    Write-OscarAtomicUtf8File -DestinationPath $pidFile -Content "$PID`n"
+    return [pscustomobject]@{ Acquired = $true; PidFile = $pidFile; ExistingPid = 0 }
+}
+
+function Exit-OscarAgentPidLock([string]$PidFile) {
+    if ([string]::IsNullOrWhiteSpace($PidFile)) { return }
+    try {
+        $item = Get-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
+        if ($item -and (-not $item.PSIsContainer) -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+            $raw = ([System.IO.File]::ReadAllText($PidFile, $script:OscarRuntimeUtf8NoBom)).Trim()
+            if ($raw -ceq [string]$PID) {
+                Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } catch {}
+}

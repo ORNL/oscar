@@ -27,6 +27,14 @@ $ErrorActionPreference = 'Stop'
 
 $ScriptRoot = (Resolve-Path -LiteralPath $PSScriptRoot).ProviderPath
 $SelfScript = Join-Path $ScriptRoot 'oscar-update.ps1'
+$RuntimeHelperPath = Join-Path $ScriptRoot 'oscar-windows-runtime.ps1'
+if (Test-Path -LiteralPath $RuntimeHelperPath -PathType Leaf) {
+    $rtHelperItem = Get-Item -LiteralPath $RuntimeHelperPath -Force
+    if (($rtHelperItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing reparse-point runtime helper: $RuntimeHelperPath"
+    }
+    . $RuntimeHelperPath
+}
 $AgentTaskName = 'OSCAR-UpdateAgent'
 $DisabledMarker = Join-Path $env:ProgramData 'OSCAR\update-bridge.disabled'
 $DefaultGitHubBase = 'https://github.com/ORNL/oscar'
@@ -136,9 +144,71 @@ function Assert-ChannelArg {
     return $norm
 }
 
+function Resolve-UpdateDockerInvocation([string[]]$DockerArgs) {
+    if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) {
+        return (Resolve-OscarDockerCommand -DockerArgs $DockerArgs)
+    }
+    return [pscustomobject]@{ FilePath = 'docker'; Arguments = @($DockerArgs); IsWslNative = $false }
+}
+
+function Resolve-UpdateHostIpcDir {
+    if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_UPDATE_CONTROL_DIR)) {
+        $full = [System.IO.Path]::GetFullPath($env:OSCAR_UPDATE_CONTROL_DIR)
+        $item = Get-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
+        if ($item -and $item.PSIsContainer -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+            return $full
+        }
+        return $null
+    }
+    if (Get-Command Test-OscarHostIpcDirectory -ErrorAction SilentlyContinue) {
+        return (Test-OscarHostIpcDirectory -DeploymentRoot $ScriptRoot -ControlName 'update-control')
+    }
+    $ipcBase = Join-Path $ScriptRoot 'host-ipc'
+    $ipcBaseItem = Get-Item -LiteralPath $ipcBase -Force -ErrorAction SilentlyContinue
+    if (-not $ipcBaseItem) { return $null }
+    if (-not $ipcBaseItem.PSIsContainer -or (($ipcBaseItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        throw "Refusing unsafe host-ipc directory: $ipcBase"
+    }
+    $ctrlDir = Join-Path $ipcBase 'update-control'
+    $ctrlItem = Get-Item -LiteralPath $ctrlDir -Force -ErrorAction SilentlyContinue
+    if (-not $ctrlItem) { return $null }
+    if (-not $ctrlItem.PSIsContainer -or (($ctrlItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        throw "Refusing unsafe host-ipc update-control directory: $ctrlDir"
+    }
+    return [System.IO.Path]::GetFullPath($ctrlDir)
+}
+
+function Write-UpdateAtomicFile([string]$Path, [string]$Content) {
+    if (Get-Command Write-OscarAtomicUtf8File -ErrorAction SilentlyContinue) {
+        Write-OscarAtomicUtf8File -DestinationPath $Path -Content $Content
+        return
+    }
+    $parent = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+    $tmp = Join-Path $parent ('.upd-tmp-' + [Guid]::NewGuid().ToString('N'))
+    try {
+        [System.IO.File]::WriteAllText($tmp, $Content, $Utf8NoBom)
+        Move-Item -LiteralPath $tmp -Destination $Path -Force
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 function Get-PersistedReleaseChannel {
     try {
-        $raw = Invoke-UpdateControlSh 'cat /var/lib/oscar/.moduledata/update-control/channel.json 2>/dev/null || true'
+        $ipcDir = Resolve-UpdateHostIpcDir
+        $raw = ''
+        if (-not [string]::IsNullOrWhiteSpace($ipcDir)) {
+            $chPath = Join-Path $ipcDir 'channel.json'
+            $chItem = Get-Item -LiteralPath $chPath -Force -ErrorAction SilentlyContinue
+            if ($chItem -and (-not $chItem.PSIsContainer) -and (($chItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) -and $chItem.Length -le 16384) {
+                $raw = [System.IO.File]::ReadAllText($chPath, $Utf8NoBom)
+            }
+        } else {
+            $raw = Invoke-UpdateControlSh 'cat /var/lib/oscar/.moduledata/update-control/channel.json 2>/dev/null || true'
+        }
         if (-not [string]::IsNullOrWhiteSpace($raw)) {
             $parsed = $raw | ConvertFrom-Json
             if ($null -ne $parsed -and $parsed.channel) {
@@ -161,6 +231,15 @@ function Set-PersistedReleaseChannel {
         updatedBy = 'cli'
     }
     $jsonText = ($payload | ConvertTo-Json -Compress) + "`n"
+    $ipcDir = Resolve-UpdateHostIpcDir
+    if (-not [string]::IsNullOrWhiteSpace($ipcDir)) {
+        $stagedDir = Join-Path $ipcDir 'staged'
+        if (-not (Test-Path -LiteralPath $stagedDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $stagedDir -Force | Out-Null
+        }
+        Write-UpdateAtomicFile (Join-Path $ipcDir 'channel.json') $jsonText
+        return $ch
+    }
     [void](Invoke-UpdateControlSh 'mkdir -p /var/lib/oscar/.moduledata/update-control/staged && cat > /var/lib/oscar/.moduledata/update-control/channel.json.tmp && mv -f /var/lib/oscar/.moduledata/update-control/channel.json.tmp /var/lib/oscar/.moduledata/update-control/channel.json' $jsonText)
     return $ch
 }
@@ -216,7 +295,8 @@ function Get-RunningOscarContainerId {
     $ErrorActionPreference = 'Continue'
     try {
         $global:LASTEXITCODE = 0
-        $lines = @(& docker ps --quiet --filter 'label=com.docker.compose.project=oscar' --filter 'label=com.docker.compose.service=oscar' --filter 'status=running' 2>$null)
+        $inv = Resolve-UpdateDockerInvocation @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'label=com.docker.compose.service=oscar', '--filter', 'status=running')
+        $lines = @(& $inv.FilePath @($inv.Arguments) 2>$null)
         if ($LASTEXITCODE -ne 0) { return '' }
         $first = $lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1
         if ($null -eq $first) { return '' }
@@ -228,32 +308,77 @@ function Get-RunningOscarContainerId {
     }
 }
 
+function Invoke-UpdateProcessWithStdin {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [string]$StdinText = ''
+    )
+    if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+        $res = Invoke-OscarProcessDirect -FileName $FilePath -Arguments $Arguments -WorkingDirectory $ScriptRoot -StdinText $StdinText -TimeoutMs 30000
+        return [string]$res.StdOut
+    }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    $quoted = @($Arguments | ForEach-Object {
+        $v = [string]$_
+        if ([string]::IsNullOrEmpty($v)) { '""' }
+        elseif ($v -notmatch '[\s"]') { $v }
+        else { '"' + ($v -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+    })
+    $psi.Arguments = ($quoted -join ' ')
+    $psi.WorkingDirectory = $ScriptRoot
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = (-not [string]::IsNullOrEmpty($StdinText))
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    try {
+        [void]$proc.Start()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if ($psi.RedirectStandardInput) {
+            try {
+                $bytes = $Utf8NoBom.GetBytes($StdinText)
+                $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+                $proc.StandardInput.BaseStream.Flush()
+            } catch {} finally {
+                try { $proc.StandardInput.Close() } catch {}
+            }
+        }
+        [void]$proc.WaitForExit(30000)
+        [void]$outTask.Wait(3000)
+        [void]$errTask.Wait(3000)
+        if ($outTask.IsCompleted) { return [string]$outTask.Result }
+        return ''
+    } finally {
+        $proc.Dispose()
+    }
+}
+
 function Invoke-UpdateControlSh {
     param([string]$ShCmd, [string]$StdinText = '')
     $oscarCid = Get-RunningOscarContainerId
-    $tmpIn = $null
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        if (-not [string]::IsNullOrEmpty($StdinText)) {
-            $tmpIn = Join-Path $env:TEMP "oscar-updctrl-in-$([Guid]::NewGuid().ToString('N')).tmp"
-            [System.IO.File]::WriteAllText($tmpIn, $StdinText, $Utf8NoBom)
+        if (-not [string]::IsNullOrWhiteSpace($oscarCid)) {
+            if (-not [string]::IsNullOrEmpty($StdinText)) {
+                $inv = Resolve-UpdateDockerInvocation @('exec', '-i', $oscarCid, 'sh', '-eu', '-c', $ShCmd)
+                return (Invoke-UpdateProcessWithStdin -FilePath $inv.FilePath -Arguments $inv.Arguments -StdinText $StdinText)
+            }
+            $inv = Resolve-UpdateDockerInvocation @('exec', $oscarCid, 'sh', '-eu', '-c', $ShCmd)
+            return ([string](& $inv.FilePath @($inv.Arguments) 2>$null))
         }
-        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        try {
-            if (-not [string]::IsNullOrWhiteSpace($oscarCid)) {
-                if ($tmpIn) {
-                    return ([string](& cmd.exe /c "type `"$tmpIn`" | docker exec -i $oscarCid sh -eu -c `"$ShCmd`" 2>nul"))
-                }
-                return ([string](& docker exec $oscarCid sh -eu -c $ShCmd 2>$null))
-            }
-            $ver = Get-OscarVersion
-            if ($tmpIn) {
-                return ([string](& cmd.exe /c "type `"$tmpIn`" | docker run --rm --label com.docker.compose.project=oscar-update-bridge -i --network none --user 10001:10001 -v oscar_oscar_state:/var/lib/oscar --entrypoint sh oscar:$ver -eu -c `"$ShCmd`" 2>nul"))
-            }
-            return ([string](& docker run --rm --label com.docker.compose.project=oscar-update-bridge --network none --user 10001:10001 -v oscar_oscar_state:/var/lib/oscar --entrypoint sh "oscar:$ver" -eu -c $ShCmd 2>$null))
-        } finally { $ErrorActionPreference = $prev }
-    } finally {
-        if ($tmpIn) { Remove-Item -LiteralPath $tmpIn -Force -ErrorAction SilentlyContinue }
-    }
+        $ver = Get-OscarVersion
+        if (-not [string]::IsNullOrEmpty($StdinText)) {
+            $inv = Resolve-UpdateDockerInvocation @('run', '--rm', '--memory=256m', '--pids-limit=128', '--label', 'com.docker.compose.project=oscar-update-bridge', '-i', '--network', 'none', '--user', '10001:10001', '-v', 'oscar_oscar_state:/var/lib/oscar', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c', $ShCmd)
+            return (Invoke-UpdateProcessWithStdin -FilePath $inv.FilePath -Arguments $inv.Arguments -StdinText $StdinText)
+        }
+        $inv = Resolve-UpdateDockerInvocation @('run', '--rm', '--memory=256m', '--pids-limit=128', '--label', 'com.docker.compose.project=oscar-update-bridge', '--network', 'none', '--user', '10001:10001', '-v', 'oscar_oscar_state:/var/lib/oscar', '--entrypoint', 'sh', "oscar:$ver", '-eu', '-c', $ShCmd)
+        return ([string](& $inv.FilePath @($inv.Arguments) 2>$null))
+    } finally { $ErrorActionPreference = $prev }
 }
 
 function Test-BridgeAgentActive {
@@ -328,7 +453,16 @@ function Write-BridgeStatusJson {
             updatedAt = $nowIso
         }
     }
-    $jsonText = $payload | ConvertTo-Json -Depth 5 -Compress
+    $jsonText = ($payload | ConvertTo-Json -Depth 5 -Compress) + "`n"
+    $ipcDir = Resolve-UpdateHostIpcDir
+    if (-not [string]::IsNullOrWhiteSpace($ipcDir)) {
+        $stagedDir = Join-Path $ipcDir 'staged'
+        if (-not (Test-Path -LiteralPath $stagedDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $stagedDir -Force | Out-Null
+        }
+        Write-UpdateAtomicFile (Join-Path $ipcDir 'status.json') $jsonText
+        return
+    }
     [void](Invoke-UpdateControlSh 'mkdir -p /var/lib/oscar/.moduledata/update-control/staged && cat > /var/lib/oscar/.moduledata/update-control/status.json.tmp && mv -f /var/lib/oscar/.moduledata/update-control/status.json.tmp /var/lib/oscar/.moduledata/update-control/status.json' $jsonText)
 }
 
@@ -921,64 +1055,59 @@ function Invoke-ContainerOpensslVerifyStdin {
         return @{ ExitCode = -1; Diag = 'Invalid container stdin verification parameters.' }
     }
     $shCmd = 'printf %s $OSCAR_PUB_B64 | base64 -d > /tmp/pub.pem && printf %s $OSCAR_SIG_B64 | base64 -d > /tmp/sig.bin && cat > /tmp/bundle.zip && exec openssl pkeyutl -verify -pubin -inkey /tmp/pub.pem -rawin -in /tmp/bundle.zip -sigfile /tmp/sig.bin'
-    $prevPub = $env:OSCAR_PUB_B64
-    $prevSig = $env:OSCAR_SIG_B64
+    $dockerArgs = @('run', '--rm', '--memory=256m', '--pids-limit=128', '-i', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--workdir', '/', '--user', '10001:10001', '-e', 'OSCAR_PUB_B64', '-e', 'OSCAR_SIG_B64', '--entrypoint', 'sh', "oscar:$OscarVersion", '-eu', '-c', $shCmd)
+    $inv = Resolve-UpdateDockerInvocation $dockerArgs
+    $quotedArgs = @($inv.Arguments | ForEach-Object {
+        $v = [string]$_
+        if ([string]::IsNullOrEmpty($v)) { '""' }
+        elseif ($v -notmatch '[\s"]') { $v }
+        else { '"' + ($v -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+    })
     try {
-        try {
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = 'docker'
-            $psi.Arguments = "run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev --workdir / --user 10001:10001 -e OSCAR_PUB_B64 -e OSCAR_SIG_B64 --entrypoint sh `"oscar:$OscarVersion`" -eu -c `"$shCmd`""
-            $psi.UseShellExecute = $false
-            $psi.CreateNoWindow = $true
-            $psi.RedirectStandardInput = $true
-            $psi.RedirectStandardOutput = $true
-            $psi.RedirectStandardError = $true
-            $psi.EnvironmentVariables['OSCAR_PUB_B64'] = $PublicKeyPemB64
-            $psi.EnvironmentVariables['OSCAR_SIG_B64'] = $SignatureB64
-            $proc = New-Object System.Diagnostics.Process
-            $proc.StartInfo = $psi
-            try {
-                [void]$proc.Start()
-                $outTask = $proc.StandardOutput.ReadToEndAsync()
-                $errTask = $proc.StandardError.ReadToEndAsync()
-                $inFs = [IO.File]::Open($ZipPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-                try {
-                    try {
-                        $inFs.CopyTo($proc.StandardInput.BaseStream, 1048576)
-                        $proc.StandardInput.BaseStream.Flush()
-                    } catch [IO.IOException] {}
-                } finally {
-                    $inFs.Dispose()
-                    try { $proc.StandardInput.Close() } catch {}
-                }
-                $proc.WaitForExit()
-                [void]$outTask.Wait(10000)
-                [void]$errTask.Wait(10000)
-                $combined = ((@(
-                    if ($outTask.IsCompleted) { $outTask.Result }
-                    if ($errTask.IsCompleted) { $errTask.Result }
-                ) -join ' ') -replace '\s+', ' ').Trim()
-                if ($combined.Length -gt 240) { $combined = $combined.Substring(0, 240) }
-                return @{ ExitCode = $proc.ExitCode; Diag = $combined }
-            } finally {
-                $proc.Dispose()
-            }
-        } catch {
-            if ($ZipPath -match '["%!^&|<>]') {
-                return @{ ExitCode = -1; Diag = "Zero-9p stdin fallback skipped unsafe path characters ($($_.Exception.Message))" }
-            }
-            $env:OSCAR_PUB_B64 = $PublicKeyPemB64
-            $env:OSCAR_SIG_B64 = $SignatureB64
-            $cmdLine = "docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev --workdir / --user 10001:10001 -e OSCAR_PUB_B64 -e OSCAR_SIG_B64 --entrypoint sh `"oscar:$OscarVersion`" -eu -c `"$shCmd`" < `"$ZipPath`""
-            $out = & cmd.exe /c $cmdLine 2>&1
-            $rc = $LASTEXITCODE
-            $diag = (($out | ForEach-Object { [string]$_ }) -join ' ').Trim()
-            if ($diag.Length -gt 240) { $diag = $diag.Substring(0, 240) }
-            return @{ ExitCode = $rc; Diag = $diag }
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $inv.FilePath
+        $psi.Arguments = ($quotedArgs -join ' ')
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.EnvironmentVariables['OSCAR_PUB_B64'] = $PublicKeyPemB64
+        $psi.EnvironmentVariables['OSCAR_SIG_B64'] = $SignatureB64
+        if ($inv.IsWslNative) {
+            $prevWslEnv = $psi.EnvironmentVariables['WSLENV']
+            $psi.EnvironmentVariables['WSLENV'] = if ([string]::IsNullOrWhiteSpace($prevWslEnv)) { 'OSCAR_PUB_B64:OSCAR_SIG_B64' } else { "$prevWslEnv:OSCAR_PUB_B64:OSCAR_SIG_B64" }
         }
-    } finally {
-        if ($null -eq $prevPub) { Remove-Item Env:OSCAR_PUB_B64 -ErrorAction SilentlyContinue } else { $env:OSCAR_PUB_B64 = $prevPub }
-        if ($null -eq $prevSig) { Remove-Item Env:OSCAR_SIG_B64 -ErrorAction SilentlyContinue } else { $env:OSCAR_SIG_B64 = $prevSig }
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        try {
+            [void]$proc.Start()
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $inFs = [IO.File]::Open($ZipPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+            try {
+                try {
+                    $inFs.CopyTo($proc.StandardInput.BaseStream, 1048576)
+                    $proc.StandardInput.BaseStream.Flush()
+                } catch [IO.IOException] {}
+            } finally {
+                $inFs.Dispose()
+                try { $proc.StandardInput.Close() } catch {}
+            }
+            $proc.WaitForExit()
+            [void]$outTask.Wait(10000)
+            [void]$errTask.Wait(10000)
+            $combined = ((@(
+                if ($outTask.IsCompleted) { $outTask.Result }
+                if ($errTask.IsCompleted) { $errTask.Result }
+            ) -join ' ') -replace '\s+', ' ').Trim()
+            if ($combined.Length -gt 240) { $combined = $combined.Substring(0, 240) }
+            return @{ ExitCode = $proc.ExitCode; Diag = $combined }
+        } finally {
+            $proc.Dispose()
+        }
+    } catch {
+        return @{ ExitCode = -1; Diag = "Container stdin verification failed: $($_.Exception.Message)" }
     }
 }
 
@@ -1162,11 +1291,14 @@ function Assert-ReleaseSignature {
     try {
         foreach ($keyPath in $keyFiles) {
             $keyLeaf = Split-Path -Leaf $keyPath
-            $verifyOut = & docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges `
-                --tmpfs /tmp:rw,noexec,nosuid,nodev --workdir / --user 10001:10001 `
-                -v "${verifyDir}:/verify:ro" -v "${zipDir}:/bundle:ro" `
-                --entrypoint openssl "oscar:$ver" `
-                pkeyutl -verify -pubin -inkey "/verify/$keyLeaf" -rawin -in "/bundle/$zipLeaf" -sigfile /verify/release.sig.bin 2>&1
+            $verifyInv = Resolve-UpdateDockerInvocation @(
+                'run', '--rm', '--memory=256m', '--pids-limit=128', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+                '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--workdir', '/', '--user', '10001:10001',
+                '-v', "${verifyDir}:/verify:ro", '-v', "${zipDir}:/bundle:ro",
+                '--entrypoint', 'openssl', "oscar:$ver",
+                'pkeyutl', '-verify', '-pubin', '-inkey', "/verify/$keyLeaf", '-rawin', '-in', "/bundle/$zipLeaf", '-sigfile', '/verify/release.sig.bin'
+            )
+            $verifyOut = & $verifyInv.FilePath @($verifyInv.Arguments) 2>&1
             $lastExit = $LASTEXITCODE
             if ($lastExit -eq 0) {
                 return
@@ -1404,6 +1536,280 @@ function Copy-DeploymentStateToTarget {
     }
 }
 
+function Sync-UsbBackupReleaseRoot {
+    param([Parameter(Mandatory = $true)][string]$NewReleaseDir)
+    $usbCfgPath = if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_USB_BACKUP_CONFIG)) {
+        $env:OSCAR_USB_BACKUP_CONFIG
+    } else {
+        Join-Path $env:ProgramData 'OSCAR\usb-backup.json'
+    }
+    $item = Get-Item -LiteralPath $usbCfgPath -Force -ErrorAction SilentlyContinue
+    if (-not $item -or $item.PSIsContainer -or (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        return $false
+    }
+    try {
+        $raw = [IO.File]::ReadAllText($usbCfgPath, $Utf8NoBom)
+        $cfg = $raw | ConvertFrom-Json
+        if ($null -eq $cfg) { return $false }
+        $resolvedNew = [IO.Path]::GetFullPath($NewReleaseDir)
+        $updated = [ordered]@{}
+        foreach ($prop in @($cfg.PSObject.Properties)) {
+            $updated[[string]$prop.Name] = $prop.Value
+        }
+        $updated['releaseRoot'] = $resolvedNew
+        $updated['updatedAt'] = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+        $json = ($updated | ConvertTo-Json -Depth 6) + "`n"
+        Write-UpdateAtomicFile $usbCfgPath $json
+        return $true
+    } catch {
+        Write-Warning "Could not sync usb-backup.json releaseRoot to ${NewReleaseDir}: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+function Get-KeepPriorReleasesCount([string]$EnvDir) {
+    $raw = $env:OSCAR_KEEP_PRIOR_RELEASES
+    if ([string]::IsNullOrWhiteSpace($raw) -and (-not [string]::IsNullOrWhiteSpace($EnvDir))) {
+        $raw = Get-EnvFileValue -Key 'OSCAR_KEEP_PRIOR_RELEASES' -DefaultValue '1' -FilePath (Join-Path $EnvDir '.env')
+    }
+    $val = 1
+    if (-not [string]::IsNullOrWhiteSpace($raw) -and [int]::TryParse($raw.Trim(), [ref]$val)) {
+        if ($val -lt 0) { $val = 0 }
+        if ($val -gt 10) { $val = 10 }
+    }
+    return $val
+}
+
+function Test-PathEqualsOrOverlaps([string]$PathA, [string]$PathB) {
+    if ([string]::IsNullOrWhiteSpace($PathA) -or [string]::IsNullOrWhiteSpace($PathB)) { return $false }
+    $a = [IO.Path]::GetFullPath($PathA).TrimEnd('\', '/')
+    $b = [IO.Path]::GetFullPath($PathB).TrimEnd('\', '/')
+    if ($a.Equals($b, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if ($a.StartsWith($b + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if ($b.StartsWith($a + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    return $false
+}
+
+function Get-ReleaseCleanupCandidates {
+    param(
+        [Parameter(Mandatory = $true)][string]$ActiveReleaseDir,
+        [string]$PreviousReleaseDir = '',
+        [int]$KeepPrior = 1
+    )
+    $activeFull = [IO.Path]::GetFullPath($ActiveReleaseDir)
+    $parentDir = Split-Path -Parent $activeFull
+    $parentLeaf = Split-Path -Leaf $parentDir
+    $isNestedLayout = ($parentLeaf -match '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$')
+    $scanRoot = if ($isNestedLayout) { Split-Path -Parent $parentDir } else { $parentDir }
+    if ([string]::IsNullOrWhiteSpace($scanRoot) -or (-not (Test-Path -LiteralPath $scanRoot -PathType Container))) {
+        return [pscustomobject]@{ KeepDirs = @($activeFull); PruneDirs = @() }
+    }
+
+    $protectedRoots = New-Object 'System.Collections.Generic.List[string]'
+    [void]$protectedRoots.Add($activeFull)
+    if ($isNestedLayout) { [void]$protectedRoots.Add([IO.Path]::GetFullPath($parentDir)) }
+    foreach ($envKey in @('OSCAR_ARCHIVE_DIR', 'OSCAR_BACKUP_DIR')) {
+        $ev = Get-EnvFileValue -Key $envKey -DefaultValue '' -FilePath (Join-Path $activeFull '.env')
+        if (-not [string]::IsNullOrWhiteSpace($ev)) {
+            $resolvedEv = if ([IO.Path]::IsPathRooted($ev)) { [IO.Path]::GetFullPath($ev) } else { [IO.Path]::GetFullPath((Join-Path $activeFull $ev)) }
+            [void]$protectedRoots.Add($resolvedEv)
+            $evParent = Split-Path -Parent $resolvedEv
+            if (-not [string]::IsNullOrWhiteSpace($evParent)) { [void]$protectedRoots.Add($evParent) }
+        }
+    }
+    $protectedNames = @('oscar-storage', 'archive', 'backups', 'secrets', 'tls', 'oscar-update-work', 'remote-access', 'host-ipc', 'host-health', 'ups')
+
+    $priorCandidates = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($entry in @(Get-ChildItem -LiteralPath $scanRoot -Directory -Force -ErrorAction SilentlyContinue)) {
+        if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+        if ($protectedNames -contains $entry.Name.ToLowerInvariant()) { continue }
+        if (Test-Path -LiteralPath (Join-Path $entry.FullName '.oscar-storage-root')) { continue }
+
+        $releaseDir = $null
+        $deleteTarget = $null
+        $verStr = ''
+        if ($entry.Name -cmatch '^oscar-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:-r[0-9]+)?$') {
+            if (Test-Path -LiteralPath (Join-Path $entry.FullName 'oscar-setup.ps1') -PathType Leaf) {
+                $releaseDir = [IO.Path]::GetFullPath($entry.FullName)
+                $deleteTarget = $releaseDir
+                $verStr = $Matches[1]
+            }
+        } elseif ($entry.Name -cmatch '^(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
+            $verStr = $Matches[1]
+            $nestedChild = Join-Path $entry.FullName ("oscar-" + $verStr)
+            if ((Test-Path -LiteralPath $nestedChild -PathType Container) -and
+                (Test-Path -LiteralPath (Join-Path $nestedChild 'oscar-setup.ps1') -PathType Leaf)) {
+                $childItems = @(Get-ChildItem -LiteralPath $entry.FullName -Force -ErrorAction SilentlyContinue)
+                if ($childItems.Count -eq 1) {
+                    $releaseDir = [IO.Path]::GetFullPath($nestedChild)
+                    $deleteTarget = [IO.Path]::GetFullPath($entry.FullName)
+                }
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($releaseDir)) { continue }
+        if ($releaseDir.Equals($activeFull, [StringComparison]::OrdinalIgnoreCase)) { continue }
+
+        $overlapsProtected = $false
+        foreach ($pr in $protectedRoots) {
+            if (Test-PathEqualsOrOverlaps $deleteTarget $pr) {
+                $overlapsProtected = $true
+                break
+            }
+        }
+        if ($overlapsProtected) { continue }
+
+        $isPrev = (-not [string]::IsNullOrWhiteSpace($PreviousReleaseDir)) -and
+            $releaseDir.Equals([IO.Path]::GetFullPath($PreviousReleaseDir), [StringComparison]::OrdinalIgnoreCase)
+        [void]$priorCandidates.Add([pscustomobject]@{
+            ReleaseDir   = $releaseDir
+            DeleteTarget = $deleteTarget
+            Version      = $verStr
+            IsPrevious   = $isPrev
+            LastWriteUtc = $entry.LastWriteTimeUtc
+        })
+    }
+
+    $sortedPrior = @($priorCandidates.ToArray() | Sort-Object -Property @{ Expression = 'IsPrevious'; Descending = $true }, @{ Expression = 'LastWriteUtc'; Descending = $true })
+    $keepDirs = New-Object 'System.Collections.Generic.List[string]'
+    [void]$keepDirs.Add($activeFull)
+    $pruneDirs = New-Object 'System.Collections.Generic.List[string]'
+    for ($idx = 0; $idx -lt $sortedPrior.Count; $idx++) {
+        if ($idx -lt $KeepPrior) {
+            [void]$keepDirs.Add($sortedPrior[$idx].ReleaseDir)
+        } else {
+            [void]$pruneDirs.Add($sortedPrior[$idx].DeleteTarget)
+        }
+    }
+    return [pscustomobject]@{
+        KeepDirs  = @($keepDirs.ToArray())
+        PruneDirs = @($pruneDirs.ToArray())
+    }
+}
+
+function Invoke-PostUpgradeCleanup {
+    param(
+        [Parameter(Mandatory = $true)][string]$ActiveReleaseDir,
+        [string]$PreviousReleaseDir = ''
+    )
+    if ($env:OSCAR_UPDATE_SKIP_PRUNE -eq '1') { return }
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $activeVer = Get-EnvFileValue -Key 'OSCAR_VERSION' -DefaultValue '' -FilePath (Join-Path $ActiveReleaseDir '.env')
+        # Guard: refuse cleanup if a PostgreSQL side-by-side rollback directory is still present.
+        if (-not [string]::IsNullOrWhiteSpace($activeVer)) {
+            $rbCheckInv = Resolve-UpdateDockerInvocation @(
+                'run', '--rm', '--memory=128m', '--pids-limit=64', '--network', 'none', '--read-only',
+                '--user', '999:999', '-v', 'oscar_postgres_data:/var/lib/postgresql:ro',
+                '--entrypoint', 'sh', "oscar-postgis:$activeVer", '-c',
+                'for d in /var/lib/postgresql/.oscar-rollback-*; do [ -e "$d" ] && echo ROLLBACK_PRESENT && break; done'
+            )
+            $rbOut = (@(& $rbCheckInv.FilePath @($rbCheckInv.Arguments) 2>$null) -join '').Trim()
+            if ($rbOut -match 'ROLLBACK_PRESENT') {
+                Write-Warning 'Skipping post-upgrade cleanup because a PostgreSQL .oscar-rollback-* directory is still present.'
+                return
+            }
+        }
+
+        $keepPrior = Get-KeepPriorReleasesCount $ActiveReleaseDir
+        $plan = Get-ReleaseCleanupCandidates -ActiveReleaseDir $ActiveReleaseDir -PreviousReleaseDir $PreviousReleaseDir -KeepPrior $keepPrior
+
+        # 1. Collect Docker images referenced by active + retained prior releases plus running containers.
+        $protectedImages = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($relDir in @($plan.KeepDirs)) {
+            $composePath = Join-Path $relDir 'compose.yaml'
+            $envPath = Join-Path $relDir '.env'
+            if ((Test-Path -LiteralPath $composePath -PathType Leaf) -and (Test-Path -LiteralPath $envPath -PathType Leaf)) {
+                $cfgInv = Resolve-UpdateDockerInvocation @('compose', '--project-name', 'oscar', '--project-directory', $relDir, '--env-file', $envPath, '--file', $composePath, 'config', '--images')
+                foreach ($imgLine in @(& $cfgInv.FilePath @($cfgInv.Arguments) 2>$null)) {
+                    $trimmed = ([string]$imgLine).Trim()
+                    if (-not [string]::IsNullOrWhiteSpace($trimmed)) { [void]$protectedImages.Add($trimmed) }
+                }
+            }
+            $rVer = Get-EnvFileValue -Key 'OSCAR_VERSION' -DefaultValue '' -FilePath $envPath
+            if (-not [string]::IsNullOrWhiteSpace($rVer)) {
+                foreach ($repo in @('oscar', 'oscar-postgis', 'oscar-tunnel', 'oscar-rpm-proxy', 'oscar-academy-proxy')) {
+                    [void]$protectedImages.Add("${repo}:${rVer}")
+                }
+            }
+        }
+        $psInv = Resolve-UpdateDockerInvocation @('ps', '-a', '--format', '{{.Image}}')
+        foreach ($runImg in @(& $psInv.FilePath @($psInv.Arguments) 2>$null)) {
+            $trimmed = ([string]$runImg).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($trimmed)) { [void]$protectedImages.Add($trimmed) }
+        }
+
+        # 2. Prune older unpacked release folders beyond KeepPrior (never touching oscar-storage/secrets/backups).
+        foreach ($pruneDir in @($plan.PruneDirs)) {
+            if (Test-Path -LiteralPath $pruneDir -PathType Container) {
+                $pItem = Get-Item -LiteralPath $pruneDir -Force -ErrorAction SilentlyContinue
+                if ($pItem -and (($pItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                    Write-Host "Pruning superseded OSCAR release directory: $pruneDir"
+                    Remove-Item -LiteralPath $pruneDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+
+        # 3. Prune older unreferenced OSCAR-repo images ONLY (never third-party images).
+        $oscarRepos = @('oscar', 'oscar-postgis', 'oscar-tunnel', 'oscar-rpm-proxy', 'oscar-academy-proxy', 'oscar-sandbox')
+        $imgListInv = Resolve-UpdateDockerInvocation @('images', '--format', '{{.Repository}}:{{.Tag}}')
+        foreach ($imgRef in @(& $imgListInv.FilePath @($imgListInv.Arguments) 2>$null)) {
+            $ref = ([string]$imgRef).Trim()
+            if ([string]::IsNullOrWhiteSpace($ref) -or $ref -match ':<none>$') { continue }
+            $colonIdx = $ref.LastIndexOf(':')
+            if ($colonIdx -le 0) { continue }
+            $repoName = $ref.Substring(0, $colonIdx)
+            $leafRepo = if ($repoName.Contains('/')) { $repoName.Substring($repoName.LastIndexOf('/') + 1) } else { $repoName }
+            if ($oscarRepos -notcontains $leafRepo) { continue }
+            if ($protectedImages.Contains($ref)) { continue }
+            $rmiInv = Resolve-UpdateDockerInvocation @('image', 'rm', $ref)
+            & $rmiInv.FilePath @($rmiInv.Arguments) *> $null
+        }
+
+        # 4. Prune Docker build cache and dangling layers older than 168h (7 days).
+        $builderPruneInv = Resolve-UpdateDockerInvocation @('builder', 'prune', '--force', '--filter', 'until=168h')
+        & $builderPruneInv.FilePath @($builderPruneInv.Arguments) *> $null
+        $imgPruneInv = Resolve-UpdateDockerInvocation @('image', 'prune', '--force', '--filter', 'until=168h')
+        & $imgPruneInv.FilePath @($imgPruneInv.Arguments) *> $null
+
+        # 5. Sweep orphaned ephemeral USB backup staging volumes older than 24h.
+        $volListInv = Resolve-UpdateDockerInvocation @('volume', 'ls', '--quiet')
+        $cutoffUtc = [DateTime]::UtcNow.AddHours(-24)
+        foreach ($volLine in @(& $volListInv.FilePath @($volListInv.Arguments) 2>$null)) {
+            $volName = ([string]$volLine).Trim()
+            if ($volName -cnotmatch '^oscar_usb_(?:pg|state)stage_[0-9a-f]+$' -and
+                $volName -cnotmatch '^oscar_usb_(?:pgverify|rscratch)_[0-9a-f]+$') { continue }
+            $inspInv = Resolve-UpdateDockerInvocation @('volume', 'inspect', '--format', '{{.CreatedAt}}', $volName)
+            $createdRaw = ((@(& $inspInv.FilePath @($inspInv.Arguments) 2>$null)) -join '').Trim()
+            $parsedDt = [DateTimeOffset]::MinValue
+            if (-not [string]::IsNullOrWhiteSpace($createdRaw) -and
+                [DateTimeOffset]::TryParse($createdRaw, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$parsedDt)) {
+                if ($parsedDt.UtcDateTime -lt $cutoffUtc) {
+                    $rmVolInv = Resolve-UpdateDockerInvocation @('volume', 'rm', '-f', $volName)
+                    & $rmVolInv.FilePath @($rmVolInv.Arguments) *> $null
+                }
+            }
+        }
+
+        # 6. Tier 1 Docker Desktop VHDX sparse flag check: arm pre-login sparse+compact if non-sparse.
+        if (Get-Command Get-OscarActiveVhdxInfo -ErrorAction SilentlyContinue) {
+            $vhdxInfo = Get-OscarActiveVhdxInfo
+            if ($null -ne $vhdxInfo -and $vhdxInfo.Found -and $vhdxInfo.Runtime -ceq 'docker-desktop' -and $vhdxInfo.Sparse -eq $false) {
+                $markerDir = Join-Path $env:ProgramData 'OSCAR'
+                if (-not (Test-Path -LiteralPath $markerDir -PathType Container)) {
+                    New-Item -ItemType Directory -Path $markerDir -Force | Out-Null
+                }
+                Write-UpdateAtomicFile (Join-Path $markerDir 'compact-docker-vhdx.pending') ("vhdx=$($vhdxInfo.Path)`narmedAt=$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))`n")
+                Write-Warning "Detected non-sparse Docker Desktop VHDX ($($vhdxInfo.Path)); armed automatic sparse activation and compaction on next pre-login boot."
+            }
+        }
+    } catch {
+        Write-Warning "Post-upgrade cleanup encountered a non-fatal warning: $($_.Exception.Message)"
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
+}
+
 function Test-LocalHttpsReady {
     param([string]$TargetDir)
     $port = Get-EnvFileValue -Key 'OSCAR_HTTPS_PORT' -DefaultValue '443' -FilePath (Join-Path $TargetDir '.env')
@@ -1593,6 +1999,8 @@ function Invoke-SystemUpgrade {
             if ($prevBackup -and (Test-Path -LiteralPath $prevBackup)) {
                 Remove-Item -LiteralPath $prevBackup -Recurse -Force -ErrorAction SilentlyContinue
             }
+            [void](Sync-UsbBackupReleaseRoot -NewReleaseDir $targetDir)
+            Invoke-PostUpgradeCleanup -ActiveReleaseDir $targetDir -PreviousReleaseDir $ScriptRoot
             $newUpdateScript = Join-Path $targetDir 'oscar-update.ps1'
             if (Test-Path -LiteralPath $newUpdateScript) {
                 & $psExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $newUpdateScript write-completed-status -Version $TargetVer | Out-Null
@@ -1659,7 +2067,17 @@ function Enable-UiBridge {
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1)
     # Register-ScheduledTask -Force updates the definition cleanly without killing any currently running upgrade process.
     Register-ScheduledTask -TaskName $AgentTaskName -Action $taskAction -Trigger @($triggerBoot, $triggerRepeat) -Settings $settings -User 'SYSTEM' -Force | Out-Null
-    $existingStatus = Invoke-UpdateControlSh 'cat /var/lib/oscar/.moduledata/update-control/status.json 2>/dev/null || true'
+    $ipcDir = Resolve-UpdateHostIpcDir
+    $existingStatus = ''
+    if (-not [string]::IsNullOrWhiteSpace($ipcDir)) {
+        $stPath = Join-Path $ipcDir 'status.json'
+        $stItem = Get-Item -LiteralPath $stPath -Force -ErrorAction SilentlyContinue
+        if ($stItem -and (-not $stItem.PSIsContainer) -and (($stItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+            $existingStatus = [IO.File]::ReadAllText($stPath, $Utf8NoBom)
+        }
+    } else {
+        $existingStatus = Invoke-UpdateControlSh 'cat /var/lib/oscar/.moduledata/update-control/status.json 2>/dev/null || true'
+    }
     if (-not $AutoInstall -or [string]::IsNullOrWhiteSpace($existingStatus) -or $existingStatus -notmatch '"state"\s*:\s*"(RUNNING|COMPLETED|FAILED|ROLLED_BACK)"') {
         Write-BridgeStatusJson -State 'IDLE' -Stage 'IDLE' -Pct 0 -Message 'GUI System Update agent active.'
     }
@@ -1679,69 +2097,124 @@ function Disable-UiBridge {
 
 function Invoke-PollBridge {
     Assert-Administrator
-    if ([string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
-        return
+    $pidLock = $null
+    if (Get-Command Enter-OscarAgentPidLock -ErrorAction SilentlyContinue) {
+        $pidLock = Enter-OscarAgentPidLock -AgentName 'oscar-update-poll' -MatchPattern 'oscar-update\.ps1.*(?:poll-bridge|run-once)'
+        if (-not $pidLock.Acquired) { return }
     }
-    $raw = Invoke-UpdateControlSh 'if [ -f /var/lib/oscar/.moduledata/update-control/request.json ]; then mv -f /var/lib/oscar/.moduledata/update-control/request.json /var/lib/oscar/.moduledata/update-control/request.processing && cat /var/lib/oscar/.moduledata/update-control/request.processing && rm -f /var/lib/oscar/.moduledata/update-control/request.processing; fi'
-    if ([string]::IsNullOrWhiteSpace($raw)) {
-        $hasStatus = Invoke-UpdateControlSh 'if [ -f /var/lib/oscar/.moduledata/update-control/status.json ]; then echo yes; fi'
-        if ($hasStatus.Trim() -ne 'yes') {
-            Write-BridgeStatusJson -State 'IDLE' -Stage 'IDLE' -Pct 0
-        }
-        return
-    }
-    $reqId = ''
-    $reqAction = 'poll-bridge'
-    $targetVer = ''
-    $jsonValidated = $false
-    $statusWritten = $false
-
     try {
-        $trimmedRaw = $raw.TrimStart([char]0xFEFF).TrimStart()
-        $req = $trimmedRaw | ConvertFrom-Json
-        if (-not $trimmedRaw.StartsWith('{') -or $null -eq $req -or -not ($req -is [System.Management.Automation.PSCustomObject])) {
-            $statusWritten = $true
-            Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer '' -ReqId '' -JobAction 'poll-bridge' -Message 'Rejected malformed JSON update request.'
-            throw 'Rejected malformed JSON update request.'
+        $ipcDir = Resolve-UpdateHostIpcDir
+        $raw = ''
+        if (-not [string]::IsNullOrWhiteSpace($ipcDir)) {
+            # Zero-idle-poll bind-mounted IPC path (./host-ipc/update-control):
+            # ZERO docker ps and ZERO docker exec calls when idle!
+            $reqPath = Join-Path $ipcDir 'request.json'
+            $reqItem = Get-Item -LiteralPath $reqPath -Force -ErrorAction SilentlyContinue
+            if ($reqItem) {
+                if ($reqItem.PSIsContainer -or (($reqItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or $reqItem.Length -gt 65536) {
+                    Remove-Item -LiteralPath $reqPath -Force -ErrorAction SilentlyContinue
+                    Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer '' -ReqId '' -JobAction 'poll-bridge' -Message 'Rejected unsafe or oversized update request.'
+                    return
+                }
+                $procPath = Join-Path $ipcDir ('.request-processing-' + [Guid]::NewGuid().ToString('N'))
+                try {
+                    Move-Item -LiteralPath $reqPath -Destination $procPath -Force -ErrorAction Stop
+                    try {
+                        $raw = [IO.File]::ReadAllText($procPath, $Utf8NoBom)
+                    } finally {
+                        Remove-Item -LiteralPath $procPath -Force -ErrorAction SilentlyContinue
+                    }
+                } catch {}
+            }
+            if ([string]::IsNullOrWhiteSpace($raw)) {
+                $statusPath = Join-Path $ipcDir 'status.json'
+                if (-not (Test-Path -LiteralPath $statusPath -PathType Leaf)) {
+                    Write-BridgeStatusJson -State 'IDLE' -Stage 'IDLE' -Pct 0
+                }
+                return
+            }
+        } else {
+            if ([string]::IsNullOrWhiteSpace((Get-RunningOscarContainerId))) {
+                return
+            }
+            $raw = Invoke-UpdateControlSh 'if [ -f /var/lib/oscar/.moduledata/update-control/request.json ]; then mv -f /var/lib/oscar/.moduledata/update-control/request.json /var/lib/oscar/.moduledata/update-control/request.processing && cat /var/lib/oscar/.moduledata/update-control/request.processing && rm -f /var/lib/oscar/.moduledata/update-control/request.processing; fi'
+            if ([string]::IsNullOrWhiteSpace($raw)) {
+                $hasStatus = Invoke-UpdateControlSh 'if [ -f /var/lib/oscar/.moduledata/update-control/status.json ]; then echo yes; fi'
+                if ($hasStatus.Trim() -ne 'yes') {
+                    Write-BridgeStatusJson -State 'IDLE' -Stage 'IDLE' -Pct 0
+                }
+                return
+            }
         }
+        $reqId = ''
+        $reqAction = 'poll-bridge'
+        $targetVer = ''
+        $jsonValidated = $false
+        $statusWritten = $false
 
-        $reqIdProp = $req.PSObject.Properties['requestId']
-        $reqActionProp = $req.PSObject.Properties['action']
-        $targetVerProp = $req.PSObject.Properties['targetVersion']
-        $expectedShaProp = $req.PSObject.Properties['expectedSha256']
-        $backupFirstProp = $req.PSObject.Properties['createBackupFirst']
-
-        $reqId = if ($null -ne $reqIdProp -and $null -ne $reqIdProp.Value -and ($reqIdProp.Value -is [string] -or $reqIdProp.Value -is [ValueType])) { ([string]$reqIdProp.Value) -replace '[\r\n]', '' } else { '' }
-        $reqAction = if ($null -ne $reqActionProp -and $null -ne $reqActionProp.Value -and ($reqActionProp.Value -is [string] -or $reqActionProp.Value -is [ValueType])) { ([string]$reqActionProp.Value) -replace '[\r\n]', '' } else { '' }
-        $targetVer = if ($null -ne $targetVerProp -and $null -ne $targetVerProp.Value -and ($targetVerProp.Value -is [string] -or $targetVerProp.Value -is [ValueType])) { ([string]$targetVerProp.Value) -replace '[\r\n]', '' } else { '' }
-        $expectedSha = if ($null -ne $expectedShaProp -and $null -ne $expectedShaProp.Value -and ($expectedShaProp.Value -is [string] -or $expectedShaProp.Value -is [ValueType])) { ([string]$expectedShaProp.Value) -replace '[\r\n]', '' } else { '' }
-        $backupFirst = ($null -ne $backupFirstProp -and ($backupFirstProp.Value -is [bool]) -and $backupFirstProp.Value)
-        $jsonValidated = $true
-
-        if ($reqAction -eq 'upgrade-github') {
-            $statusWritten = $true
-            Invoke-SystemUpgrade -TargetVer $targetVer -ExpectedSha $expectedSha -CreateBackupFirst $backupFirst -ReqId $reqId -JobAction $reqAction
-        } elseif ($reqAction -eq 'upgrade-staged') {
-            $bundleProp = $req.PSObject.Properties['bundleFileName']
-            $rawBundleName = if ($null -ne $bundleProp -and $null -ne $bundleProp.Value -and ($bundleProp.Value -is [string] -or $bundleProp.Value -is [ValueType])) { ([string]$bundleProp.Value) -replace '[\r\n]', '' } else { '' }
-            if ([string]::IsNullOrWhiteSpace($rawBundleName) -or ($rawBundleName -cnotmatch '^oscar-[0-9A-Za-z._-]+\.zip$') -or $rawBundleName.Contains('..')) {
+        try {
+            $trimmedRaw = $raw.TrimStart([char]0xFEFF).TrimStart()
+            $req = $trimmedRaw | ConvertFrom-Json
+            if (-not $trimmedRaw.StartsWith('{') -or $null -eq $req -or -not ($req -is [System.Management.Automation.PSCustomObject])) {
                 $statusWritten = $true
-                Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $reqAction -Message 'Rejected invalid staged bundle filename.'
-                throw "Rejected invalid staged bundle filename: $rawBundleName"
+                Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer '' -ReqId '' -JobAction 'poll-bridge' -Message 'Rejected malformed JSON update request.'
+                throw 'Rejected malformed JSON update request.'
             }
-            if (-not (Test-ValidSha256Hex $expectedSha)) {
+
+            $reqIdProp = $req.PSObject.Properties['requestId']
+            $reqActionProp = $req.PSObject.Properties['action']
+            $targetVerProp = $req.PSObject.Properties['targetVersion']
+            $expectedShaProp = $req.PSObject.Properties['expectedSha256']
+            $backupFirstProp = $req.PSObject.Properties['createBackupFirst']
+
+            $reqId = if ($null -ne $reqIdProp -and $null -ne $reqIdProp.Value -and ($reqIdProp.Value -is [string] -or $reqIdProp.Value -is [ValueType])) { ([string]$reqIdProp.Value) -replace '[\r\n]', '' } else { '' }
+            $reqAction = if ($null -ne $reqActionProp -and $null -ne $reqActionProp.Value -and ($reqActionProp.Value -is [string] -or $reqActionProp.Value -is [ValueType])) { ([string]$reqActionProp.Value) -replace '[\r\n]', '' } else { '' }
+            $targetVer = if ($null -ne $targetVerProp -and $null -ne $targetVerProp.Value -and ($targetVerProp.Value -is [string] -or $targetVerProp.Value -is [ValueType])) { ([string]$targetVerProp.Value) -replace '[\r\n]', '' } else { '' }
+            $expectedSha = if ($null -ne $expectedShaProp -and $null -ne $expectedShaProp.Value -and ($expectedShaProp.Value -is [string] -or $expectedShaProp.Value -is [ValueType])) { ([string]$expectedShaProp.Value) -replace '[\r\n]', '' } else { '' }
+            $backupFirst = ($null -ne $backupFirstProp -and ($backupFirstProp.Value -is [bool]) -and $backupFirstProp.Value)
+            $jsonValidated = $true
+
+            if ($reqAction -eq 'upgrade-github') {
                 $statusWritten = $true
-                Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $reqAction -Message 'Staged update rejected: a valid 64-character SHA-256 expectedSha256 is required.'
-                throw 'Staged update rejected: a valid 64-character hexadecimal expectedSha256 is required.'
-            }
-            $bundleLeaf = $rawBundleName
-            $stagedTmpDir = Join-Path $env:TEMP "oscar-staged-$([Guid]::NewGuid().ToString('N'))"
-            New-Item -ItemType Directory -Path $stagedTmpDir -Force | Out-Null
-            Protect-OscarSecretPath -Path $stagedTmpDir -DockerUsersAccess 'F'
-            $tmpStaged = Join-Path $stagedTmpDir $bundleLeaf
-            try {
-                $ver = Get-OscarVersion
-                $copyScript = @'
+                Invoke-SystemUpgrade -TargetVer $targetVer -ExpectedSha $expectedSha -CreateBackupFirst $backupFirst -ReqId $reqId -JobAction $reqAction
+            } elseif ($reqAction -eq 'upgrade-staged') {
+                $bundleProp = $req.PSObject.Properties['bundleFileName']
+                $rawBundleName = if ($null -ne $bundleProp -and $null -ne $bundleProp.Value -and ($bundleProp.Value -is [string] -or $bundleProp.Value -is [ValueType])) { ([string]$bundleProp.Value) -replace '[\r\n]', '' } else { '' }
+                if ([string]::IsNullOrWhiteSpace($rawBundleName) -or ($rawBundleName -cnotmatch '^oscar-[0-9A-Za-z._-]+\.zip$') -or $rawBundleName.Contains('..')) {
+                    $statusWritten = $true
+                    Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $reqAction -Message 'Rejected invalid staged bundle filename.'
+                    throw "Rejected invalid staged bundle filename: $rawBundleName"
+                }
+                if (-not (Test-ValidSha256Hex $expectedSha)) {
+                    $statusWritten = $true
+                    Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $reqAction -Message 'Staged update rejected: a valid 64-character SHA-256 expectedSha256 is required.'
+                    throw 'Staged update rejected: a valid 64-character hexadecimal expectedSha256 is required.'
+                }
+                $bundleLeaf = $rawBundleName
+                $stagedTmpDir = Join-Path (Resolve-UpdateWorkRoot) "oscar-staged-$([Guid]::NewGuid().ToString('N'))"
+                New-Item -ItemType Directory -Path $stagedTmpDir -Force | Out-Null
+                Protect-OscarSecretPath -Path $stagedTmpDir -DockerUsersAccess 'F'
+                $tmpStaged = Join-Path $stagedTmpDir $bundleLeaf
+                try {
+                    $copiedLocally = $false
+                    if (-not [string]::IsNullOrWhiteSpace($ipcDir)) {
+                        $localStagedSrc = Join-Path (Join-Path $ipcDir 'staged') $bundleLeaf
+                        $lsItem = Get-Item -LiteralPath $localStagedSrc -Force -ErrorAction SilentlyContinue
+                        if ($lsItem -and (-not $lsItem.PSIsContainer) -and (($lsItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                            Copy-Item -LiteralPath $localStagedSrc -Destination $tmpStaged -Force
+                            foreach ($ext in @('sig', 'minisig')) {
+                                $sigSrc = "$localStagedSrc.$ext"
+                                $sigItem = Get-Item -LiteralPath $sigSrc -Force -ErrorAction SilentlyContinue
+                                if ($sigItem -and (-not $sigItem.PSIsContainer) -and (($sigItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                                    Copy-Item -LiteralPath $sigSrc -Destination "$tmpStaged.$ext" -Force
+                                }
+                            }
+                            $copiedLocally = $true
+                        }
+                    }
+                    if (-not $copiedLocally) {
+                        $ver = Get-OscarVersion
+                        $copyScript = @'
 set -eu
 bundle_leaf="$1"
 src="/var/lib/oscar/.moduledata/update-control/staged/${bundle_leaf}"
@@ -1753,33 +2226,42 @@ for ext in sig minisig; do
     fi
 done
 '@ -replace "`r`n", "`n"
-                & docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --user 10001:10001 `
-                    -v oscar_oscar_state:/var/lib/oscar:ro -v "${stagedTmpDir}:/hosttmp" `
-                    --entrypoint sh "oscar:$ver" -c $copyScript -- $bundleLeaf
-                if ($LASTEXITCODE -ne 0 -or (-not (Test-Path -LiteralPath $tmpStaged))) {
+                        $copyInv = Resolve-UpdateDockerInvocation @(
+                            'run', '--rm', '--memory=256m', '--pids-limit=128', '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', '10001:10001',
+                            '-v', 'oscar_oscar_state:/var/lib/oscar:ro', '-v', "${stagedTmpDir}:/hosttmp",
+                            '--entrypoint', 'sh', "oscar:$ver", '-c', $copyScript, '--', $bundleLeaf
+                        )
+                        & $copyInv.FilePath @($copyInv.Arguments)
+                    }
+                    if ((-not $copiedLocally -and $LASTEXITCODE -ne 0) -or (-not (Test-Path -LiteralPath $tmpStaged))) {
+                        $statusWritten = $true
+                        Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $reqAction -Message "Staged bundle not found: $bundleLeaf"
+                        throw "Staged bundle not found: $bundleLeaf"
+                    }
+                    Protect-OscarSecretPath -Path $stagedTmpDir -DockerUsersAccess 'RX'
                     $statusWritten = $true
-                    Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $reqAction -Message "Staged bundle not found: $bundleLeaf"
-                    throw "Staged bundle not found: $bundleLeaf"
+                    Invoke-SystemUpgrade -TargetVer $targetVer -ZipSource $tmpStaged -ExpectedSha $expectedSha -CreateBackupFirst $backupFirst -ReqId $reqId -JobAction $reqAction
+                } finally {
+                    Remove-Item -LiteralPath $stagedTmpDir -Recurse -Force -ErrorAction SilentlyContinue
                 }
-                Protect-OscarSecretPath -Path $stagedTmpDir -DockerUsersAccess 'RX'
+            } else {
                 $statusWritten = $true
-                Invoke-SystemUpgrade -TargetVer $targetVer -ZipSource $tmpStaged -ExpectedSha $expectedSha -CreateBackupFirst $backupFirst -ReqId $reqId -JobAction $reqAction
-            } finally {
-                Remove-Item -LiteralPath $stagedTmpDir -Recurse -Force -ErrorAction SilentlyContinue
+                $effectiveAction = if ([string]::IsNullOrWhiteSpace($reqAction)) { 'poll-bridge' } else { $reqAction }
+                Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $effectiveAction -Message 'Rejected malformed or unsupported JSON update request.'
+                throw "Rejected malformed or unsupported JSON update request (action='$reqAction')."
             }
-        } else {
-            $statusWritten = $true
-            $effectiveAction = if ([string]::IsNullOrWhiteSpace($reqAction)) { 'poll-bridge' } else { $reqAction }
-            Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $effectiveAction -Message 'Rejected malformed or unsupported JSON update request.'
-            throw "Rejected malformed or unsupported JSON update request (action='$reqAction')."
+        } catch {
+            if (-not $statusWritten) {
+                $effectiveAction = if ([string]::IsNullOrWhiteSpace($reqAction)) { 'poll-bridge' } else { $reqAction }
+                $failMsg = if (-not $jsonValidated) { 'Rejected malformed JSON update request.' } else { $_.Exception.Message }
+                Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $effectiveAction -Message $failMsg
+            }
+            Write-Warning "Poll-bridge job $reqId ended with failure: $($_.Exception.Message)"
         }
-    } catch {
-        if (-not $statusWritten) {
-            $effectiveAction = if ([string]::IsNullOrWhiteSpace($reqAction)) { 'poll-bridge' } else { $reqAction }
-            $failMsg = if (-not $jsonValidated) { 'Rejected malformed JSON update request.' } else { $_.Exception.Message }
-            Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $effectiveAction -Message $failMsg
+    } finally {
+        if ($null -ne $pidLock -and (Get-Command Exit-OscarAgentPidLock -ErrorAction SilentlyContinue)) {
+            Exit-OscarAgentPidLock $pidLock.PidFile
         }
-        Write-Warning "Poll-bridge job $reqId ended with failure: $($_.Exception.Message)"
     }
 }
 

@@ -21,12 +21,14 @@ $hostAdminScript = Join-Path $repoRoot 'dist\release\oscar-host-admin.ps1'
 $setupScript = Join-Path $repoRoot 'dist\release\oscar-setup.ps1'
 $hostPrepScript = Join-Path $repoRoot 'dist\release\configure-windows-host.ps1'
 $verifyScript = Join-Path $repoRoot 'dist\release\verify-bundle.ps1'
+$windowsRuntimeScript = Join-Path $repoRoot 'dist\release\oscar-windows-runtime.ps1'
+$migrateWslScript = Join-Path $repoRoot 'dist\release\oscar-migrate-wsl.ps1'
 $autoinstallUsbScript = Join-Path $repoRoot 'dist\release\ubuntu\create-autoinstall-usb.ps1'
 $offlineBuilderScript = Join-Path $repoRoot 'tools\offline\build-offline-bundle.ps1'
 $composeFile = Join-Path $repoRoot 'dist\release\compose.yaml'
 $oscarDockerfile = Join-Path $repoRoot 'dist\release\docker\oscar\Dockerfile'
 $oscarEntrypoint = Join-Path $repoRoot 'dist\release\docker\oscar\entrypoint.sh'
-$releasePowerShellScripts = @($storageScript, $usbBackupScript, $sandboxScript, $updateScript, $remoteAccessScript, $rpmProxyScript, $upsScript, $hostHealthScript, $hostAdminScript, $setupScript, $hostPrepScript, $verifyScript, $autoinstallUsbScript, $offlineBuilderScript)
+$releasePowerShellScripts = @($storageScript, $usbBackupScript, $sandboxScript, $updateScript, $remoteAccessScript, $rpmProxyScript, $upsScript, $hostHealthScript, $hostAdminScript, $setupScript, $hostPrepScript, $verifyScript, $windowsRuntimeScript, $migrateWslScript, $autoinstallUsbScript, $offlineBuilderScript)
 $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ('oscar-storage-ps5-' + [Guid]::NewGuid().ToString('N'))
 $createdDockerGroup = $false
 
@@ -1688,17 +1690,20 @@ SELECT 'single quote '' and $dollar';
         $fakeAppData = Join-Path $temporaryRoot 'appdata'
         $fakeDockerDir = Join-Path $fakeAppData 'Docker'
         New-Item -ItemType Directory -Path $fakeDockerDir -Force | Out-Null
-        [IO.File]::WriteAllText((Join-Path $fakeDockerDir 'settings-store.json'), '{"AutoStart":false,"UseResourceSaver":true}', [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $fakeDockerDir 'settings-store.json'), '{"AutoStart":false,"UseResourceSaver":true,"EnableScout":true,"OpenUIOnStartupDisabled":false,"AnalyticsEnabled":true,"CustomUserKey":"keep-me"}', [Text.UTF8Encoding]::new($false))
         $env:APPDATA = $fakeAppData
         $appliedSettings = Ensure-DockerDesktopAutoStart $true
         Assert-True ($appliedSettings.Present -and $appliedSettings.AutoStart -and $appliedSettings.ResourceSaverOff) `
             'Windows host readiness did not enforce AutoStart=true and UseResourceSaver=false in settings-store.json.'
+        $settingsAfter = ([IO.File]::ReadAllText((Join-Path $fakeDockerDir 'settings-store.json'))) | ConvertFrom-Json
+        Assert-True ((-not [bool]$settingsAfter.EnableScout) -and [bool]$settingsAfter.OpenUIOnStartupDisabled -and (-not [bool]$settingsAfter.AnalyticsEnabled) -and $settingsAfter.CustomUserKey -ceq 'keep-me') `
+            'Ensure-DockerDesktopAutoStart did not harden EnableScout/OpenUIOnStartupDisabled/AnalyticsEnabled while preserving custom user keys.'
     } finally {
         $env:APPDATA = $savedAppData
     }
 
     $limits32g8c = Get-RecommendedWslResourceLimits 31.78 8
-    Assert-True ($limits32g8c.MemoryGb -eq 12 -and $limits32g8c.Processors -eq 6 -and $limits32g8c.SwapGb -eq 4) `
+    Assert-True ($limits32g8c.MemoryGb -eq 12 -and $limits32g8c.Processors -eq 6 -and $limits32g8c.SwapGb -eq 2) `
         "Unexpected WSL sizing for 32 GiB / 8 logical CPUs: $($limits32g8c | ConvertTo-Json -Compress)"
     $limits64g16c = Get-RecommendedWslResourceLimits 64.0 16
     Assert-True ($limits64g16c.MemoryGb -eq 24 -and $limits64g16c.Processors -eq 14) `
@@ -1716,11 +1721,18 @@ SELECT 'single quote '' and $dollar';
     Assert-True ($createdWslCfg.Present -and $createdWslCfg.Bounded -and $createdWslCfg.WroteFile -and
         $createdWslCfg.SparseVhdEnabled -and $createdWslCfg.AutoMemoryReclaim -ceq 'gradual') `
         "Ensure-BoundedWslConfig did not create a bounded .wslconfig with sparseVhd=true when absent: $($createdWslCfg.Detail)"
-    [IO.File]::WriteAllText($wslFixturePath, "[wsl2]`r`nmemory=10GB`r`nprocessors=5`r`n", [Text.UTF8Encoding]::new($false))
-    $preservedWslCfg = Ensure-BoundedWslConfig $true $wslFixturePath
-    Assert-True ($preservedWslCfg.Bounded -and -not $preservedWslCfg.WroteFile -and -not $preservedWslCfg.SparseVhdEnabled -and
-        $preservedWslCfg.Memory -ceq '10GB' -and $preservedWslCfg.Processors -ceq '5') `
-        'Ensure-BoundedWslConfig overwrote an existing operator .wslconfig without -ForceWslConfig.'
+    # Non-destructive INI merge (#257): preserve custom comments, sections, and operator memory/processors while adding missing sparseVhd/autoMemoryReclaim/swap.
+    [IO.File]::WriteAllText($wslFixturePath, "# operator custom comment`r`n[wsl2]`r`nmemory=10GB`r`nprocessors=5`r`n`r`n[user]`r`ncustomFlag=keep`r`n", [Text.UTF8Encoding]::new($false))
+    $mergedWslCfg = Ensure-BoundedWslConfig $true $wslFixturePath
+    $mergedWslRaw = [IO.File]::ReadAllText($wslFixturePath)
+    Assert-True ($mergedWslCfg.Bounded -and $mergedWslCfg.WroteFile -and $mergedWslCfg.SparseVhdEnabled -and
+        $mergedWslCfg.AutoMemoryReclaim -ceq 'gradual' -and
+        $mergedWslCfg.Memory -ceq '10GB' -and $mergedWslCfg.Processors -ceq '5' -and
+        $mergedWslRaw.Contains('# operator custom comment') -and $mergedWslRaw.Contains('[user]') -and $mergedWslRaw.Contains('customFlag=keep')) `
+        "Ensure-BoundedWslConfig did not non-destructively merge .wslconfig while preserving operator limits/comments/sections: $mergedWslRaw"
+    $idempotentWslCfg = Ensure-BoundedWslConfig $true $wslFixturePath
+    Assert-True ($idempotentWslCfg.Bounded -and (-not $idempotentWslCfg.WroteFile)) `
+        'Ensure-BoundedWslConfig was not idempotent on second apply run.'
     [IO.File]::WriteAllText($wslFixturePath, "[wsl2]`r`nnetworkingMode=nat`r`n", [Text.UTF8Encoding]::new($false))
     $unboundedWslCfg = Ensure-BoundedWslConfig $false $wslFixturePath
     Assert-True ($unboundedWslCfg.Present -and -not $unboundedWslCfg.Bounded) `
@@ -1758,6 +1770,12 @@ SELECT 'single quote '' and $dollar';
         'Pre-login Session-0 Docker script does not use docker desktop start --detach.'
     Set-ProtectedSystemAdminScript $preloginScriptPath $preloginContent
     Assert-ScriptParses $preloginScriptPath
+    $wslMaintTestPath = Join-Path $preloginScriptDir 'wsl-maintenance.ps1'
+    Set-ProtectedSystemAdminScript $wslMaintTestPath (Get-WslMaintenanceScriptContent)
+    Assert-ScriptParses $wslMaintTestPath
+    $wslBootTestPath = Join-Path $preloginScriptDir 'start-oscar-wsl-boot.ps1'
+    Set-ProtectedSystemAdminScript $wslBootTestPath (Get-WslBootStartScriptContent 'OSCAR-Linux')
+    Assert-ScriptParses $wslBootTestPath
     $preloginDirAcl = Test-ProtectedSystemAdminAcl $preloginScriptDir $true
     $preloginFileAcl = Test-ProtectedSystemAdminAcl $preloginScriptPath $false
     Assert-True ($preloginDirAcl.Present -and $preloginDirAcl.Compliant -and
@@ -1832,7 +1850,14 @@ SELECT 'single quote '' and $dollar';
         "'crash-autoreboot'",
         "'network-address-stability'",
         "'wsl2-resource-cap'",
-        'OSCAR-DockerDesktop-BootStart')) {
+        "'wsl2-vhdx-sparse-flag'",
+        "'wsl2-vm-ownership'",
+        "'wsl-maintenance-task'",
+        "'defender-exclusions'",
+        "'search-indexer-exclusions'",
+        'OSCAR-DockerDesktop-BootStart',
+        'OSCAR-WSL-BootStart',
+        'OSCAR-WslMaintenance')) {
         Assert-True ($hostPrepSource.Contains($requiredCheckId)) `
             "configure-windows-host.ps1 is missing required unattended server safeguard: $requiredCheckId"
     }
@@ -3141,6 +3166,7 @@ exit 0
         $recentIso = [DateTimeOffset]::UtcNow.AddMinutes(-30).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
         [IO.File]::WriteAllText((Join-Path $hhUsbRoot 'OSCAR-Backup\LATEST'), "snapshot_id=snap-20261203T013000Z`n", $utf8NoBomHh)
         [IO.File]::WriteAllText((Join-Path $hhSnapDir 'epoch.json'), "{`"snapshotId`":`"snap-20261203T013000Z`",`"createdAt`":`"$recentIso`"}`n", $utf8NoBomHh)
+        [IO.File]::WriteAllText((Join-Path $hhUsbRoot 'OSCAR-Backup\last-verify.json'), "{`"schemaVersion`":1,`"verifiedAt`":`"$recentIso`",`"snapshotId`":`"snap-20261203T013000Z`",`"passed`":true,`"mode`":`"sync`",`"message`":`"Verified OK`"}`n", $utf8NoBomHh)
         $usbCfgJson = ([ordered]@{ mode = 'continual'; targetPath = $hhUsbRoot; diskNumber = -1 } | ConvertTo-Json -Compress)
         [IO.File]::WriteAllText($hhUsbCfg, $usbCfgJson, $utf8NoBomHh)
 
@@ -3173,7 +3199,11 @@ exit 0
                 'diskUsedPct', 'diskUsedBytes', 'diskTotalBytes',
                 'cpuTempCMax', 'cpuThermalThrottleCount',
                 'nicLinkSpeedMbps', 'nicRxTxErrors', 'nicRxDropped', 'nicCarrierChanges',
-                'ntpOffsetMs', 'ntpSynced'
+                'ntpOffsetMs', 'ntpSynced',
+                'inodeUsedPct', 'inodeUsedCount', 'inodeTotalCount', 'maxFlatDirEntries',
+                'backupLastVerifiedAt', 'backupVerifyPassed', 'backupVerifyMessage',
+                'containerRuntime', 'wslVhdxBytes', 'wslVhdxSparse',
+                'dockerBackendRssBytes', 'vmmemWslBytes', 'hostWatchdogActive'
             )
             $actualHhKeys = @($parsedHh.PSObject.Properties | ForEach-Object { $_.Name })
             Assert-True ($actualHhKeys.Count -eq $expectedHhKeys.Count) "Host health snapshot expected $($expectedHhKeys.Count) keys, found $($actualHhKeys.Count)."
@@ -3185,6 +3215,8 @@ exit 0
             Assert-True (-not [string]::IsNullOrWhiteSpace([string]$parsedHh.osFamily)) 'Host health osFamily was empty.'
             Assert-True ([bool]$parsedHh.backupEnabled -eq $true) 'Host health backupEnabled should be true for continual USB backup fixture.'
             Assert-True ($null -ne $parsedHh.hoursSinceVerifiedBackup -and [double]$parsedHh.hoursSinceVerifiedBackup -ge 0.2 -and [double]$parsedHh.hoursSinceVerifiedBackup -le 1.0) "Unexpected hoursSinceVerifiedBackup: $($parsedHh.hoursSinceVerifiedBackup)."
+            Assert-True ([string]$parsedHh.backupLastVerifiedAt -ceq $recentIso -and $parsedHh.backupVerifyPassed -eq $true -and [string]$parsedHh.backupVerifyMessage -ceq 'Verified OK') 'Host health did not surface last-verify.json closed-loop backup verification fields.'
+            Assert-True ([string]$parsedHh.containerRuntime -in @('windows-docker-desktop', 'windows-wsl-native')) "Unexpected host health containerRuntime: $($parsedHh.containerRuntime)."
             Assert-True ([int64]$parsedHh.diskTotalBytes -gt 0 -and [int64]$parsedHh.diskUsedBytes -ge 0) 'Host health disk byte totals were not populated.'
             Assert-True ([double]$parsedHh.diskUsedPct -ge 0.0 -and [double]$parsedHh.diskUsedPct -le 100.0) "Invalid diskUsedPct: $($parsedHh.diskUsedPct)."
             Assert-True ($parsedHh.ntpSynced -is [bool]) 'Host health ntpSynced must be a boolean.'
@@ -4060,6 +4092,225 @@ public static class Program {
             Assert-True (-not $res.Args.Contains('compose.tunnel.yaml')) "[$($probe.Name)] config --images must not include compose.tunnel.yaml: $($res.Args)"
             $res = & $runProbe $probe.Script $probe.Name @('stop', 'gateway')
             Assert-True (-not $res.Args.Contains('compose.tunnel.yaml')) "[$($probe.Name)] compose stop must not include compose.tunnel.yaml: $($res.Args)"
+        }
+    }
+
+    # --------------------------------------------------------------------------
+    # v4.4.0 (Gelato): Windows runtime helper, zero-idle-poll ./host-ipc/ agents,
+    # post-upgrade cleanup safety, headless OSCAR-Linux cutover gates, verify-bundle
+    # host-ipc/host-health allowlist, and shard-legacy-buckets / vacuumdb guards.
+    # --------------------------------------------------------------------------
+    & {
+        $utf8NoBomV440 = New-Object Text.UTF8Encoding($false)
+
+        # A. Pure 7-bit ASCII, no BOM, and zero cmd.exe /c across all v4.4.0 Windows runtime/agent scripts
+        foreach ($strictScript in @($windowsRuntimeScript, $migrateWslScript, $hostHealthScript, $hostAdminScript, $sandboxScript, $updateScript)) {
+            $sBytes = [IO.File]::ReadAllBytes($strictScript)
+            Assert-True (-not ($sBytes.Length -ge 3 -and $sBytes[0] -eq 0xEF -and $sBytes[1] -eq 0xBB -and $sBytes[2] -eq 0xBF)) "$strictScript must not have a UTF-8 BOM."
+            foreach ($b in $sBytes) {
+                Assert-True ($b -lt 128) "$strictScript must be pure 7-bit ASCII."
+            }
+            $sTxt = [IO.File]::ReadAllText($strictScript)
+            Assert-True (-not $sTxt.Contains('cmd.exe /c')) "$strictScript must never invoke cmd.exe /c."
+        }
+
+        # B. oscar-windows-runtime.ps1 manifest round-trip, WSL path translation, INI merge, PID lockfile
+        . $windowsRuntimeScript
+        $rtManifestTest = Join-Path $temporaryRoot 'v440-runtime\runtime.json'
+        $defRt = Get-OscarWindowsRuntime -ManifestPath $rtManifestTest
+        Assert-True ($defRt.Runtime -ceq 'docker-desktop' -and (-not $defRt.ManifestPresent)) 'Default missing runtime.json must resolve to docker-desktop.'
+        $writtenRt = Write-OscarWindowsRuntime -Runtime 'wsl-native' -WslDistro 'OSCAR-Linux' -OwnerSid 'S-1-5-21-1000-2000-3000-1001' -InstallDir (Join-Path $temporaryRoot 'v440-wsl') -ManifestPath $rtManifestTest
+        Assert-True ($writtenRt.ManifestPresent -and $writtenRt.Runtime -ceq 'wsl-native' -and $writtenRt.WslDistro -ceq 'OSCAR-Linux' -and $writtenRt.OwnerSid -ceq 'S-1-5-21-1000-2000-3000-1001') 'Write-OscarWindowsRuntime round-trip failed.'
+
+        $wslSpec = Resolve-OscarDockerCommand -DockerArgs @('compose', '--env-file', 'C:\oscar\.env', '--file', 'C:\oscar\compose.yaml', 'run', '-v', 'D:\Data\dir:/mnt/data:ro', '-v', 'oscar_postgres_data:/var/lib/postgresql', 'oscar') -ManifestPath $rtManifestTest
+        Assert-True ($wslSpec.IsWslNative -and $wslSpec.FilePath -match 'wsl\.exe$' -and
+            ($wslSpec.Arguments -contains '/mnt/c/oscar/.env') -and
+            ($wslSpec.Arguments -contains '/mnt/c/oscar/compose.yaml') -and
+            ($wslSpec.Arguments -contains '/mnt/d/Data/dir:/mnt/data:ro') -and
+            ($wslSpec.Arguments -contains 'oscar_postgres_data:/var/lib/postgresql')) `
+            "Resolve-OscarDockerCommand failed wsl-native path translation: $($wslSpec.Arguments -join ' ')"
+
+        $pidLockDir = Join-Path $temporaryRoot 'v440-locks'
+        $prevAgentLockDir = $env:OSCAR_AGENT_LOCK_DIR
+        $env:OSCAR_AGENT_LOCK_DIR = $pidLockDir
+        try {
+            $lk1 = Enter-OscarAgentPidLock -AgentName 'v440-test-agent'
+            Assert-True ($lk1.Acquired -and (Test-Path -LiteralPath $lk1.PidFile -PathType Leaf)) 'Enter-OscarAgentPidLock failed initial acquisition.'
+            Exit-OscarAgentPidLock $lk1.PidFile
+            Assert-True (-not (Test-Path -LiteralPath $lk1.PidFile)) 'Exit-OscarAgentPidLock did not remove PID file.'
+        } finally {
+            if ($null -eq $prevAgentLockDir) { Remove-Item Env:OSCAR_AGENT_LOCK_DIR -ErrorAction SilentlyContinue }
+            else { $env:OSCAR_AGENT_LOCK_DIR = $prevAgentLockDir }
+        }
+
+        # C. Zero-idle-poll ./host-ipc/ test across host-admin, sandbox, and update with compiled failing mock docker.exe
+        $zeroRoot = Join-Path $temporaryRoot 'v440-zero-poll'
+        $zeroBin = Join-Path $zeroRoot 'bin'
+        $zeroRel = Join-Path $zeroRoot 'release'
+        $zeroLog = Join-Path $zeroRoot 'docker.log'
+        New-Item -ItemType Directory -Path $zeroBin, $zeroRel, `
+            (Join-Path $zeroRel 'host-ipc\host-admin-control'), `
+            (Join-Path $zeroRel 'host-ipc\sandbox-control'), `
+            (Join-Path $zeroRel 'host-ipc\update-control\staged'), `
+            (Join-Path $zeroRel 'secrets') -Force | Out-Null
+        foreach ($srcFile in @($windowsRuntimeScript, $hostAdminScript, $sandboxScript, $updateScript)) {
+            Copy-Item -LiteralPath $srcFile -Destination (Join-Path $zeroRel (Split-Path -Leaf $srcFile)) -Force
+        }
+        [IO.File]::WriteAllText((Join-Path $zeroRel '.env'), "OSCAR_VERSION=4.4.0`nOSCAR_HTTPS_PORT=443`nOSCAR_HOSTNAME=oscar.local`n", $utf8NoBomV440)
+        [IO.File]::WriteAllText((Join-Path $zeroRel '.env.example'), "OSCAR_VERSION=4.4.0`n", $utf8NoBomV440)
+        [IO.File]::WriteAllText((Join-Path $zeroRel 'compose.yaml'), "services:`n  oscar:`n    image: oscar:4.4.0`n", $utf8NoBomV440)
+
+        $failDockerExe = Join-Path $zeroBin 'docker.exe'
+        Add-Type -OutputAssembly $failDockerExe -OutputType ConsoleApplication -TypeDefinition @'
+using System;
+using System.IO;
+public static class ZeroPollMockDocker {
+    public static int Main(string[] args) {
+        string logPath = Environment.GetEnvironmentVariable("OSCAR_ZERO_POLL_DOCKER_LOG");
+        if (!string.IsNullOrEmpty(logPath)) {
+            File.AppendAllText(logPath, string.Join(" ", args) + Environment.NewLine);
+        }
+        return 99;
+    }
+}
+'@
+        $savedZeroEnv = @{
+            PATH                             = $env:PATH
+            OSCAR_ZERO_POLL_DOCKER_LOG       = $env:OSCAR_ZERO_POLL_DOCKER_LOG
+            OSCAR_HOST_ADMIN_ALLOW_NONADMIN  = $env:OSCAR_HOST_ADMIN_ALLOW_NONADMIN
+            OSCAR_HOST_ADMIN_SKIP_TASK       = $env:OSCAR_HOST_ADMIN_SKIP_TASK
+            OSCAR_SANDBOX_ALLOW_NONADMIN     = $env:OSCAR_SANDBOX_ALLOW_NONADMIN
+            OSCAR_SANDBOX_RUNTIME_DIR        = $env:OSCAR_SANDBOX_RUNTIME_DIR
+            OSCAR_UPDATE_ALLOW_NONADMIN      = $env:OSCAR_UPDATE_ALLOW_NONADMIN
+            OSCAR_AGENT_LOCK_DIR             = $env:OSCAR_AGENT_LOCK_DIR
+            OSCAR_RUNTIME_MANIFEST_PATH      = $env:OSCAR_RUNTIME_MANIFEST_PATH
+        }
+        try {
+            $env:PATH = "$zeroBin;$($savedZeroEnv.PATH)"
+            $env:OSCAR_ZERO_POLL_DOCKER_LOG = $zeroLog
+            $env:OSCAR_HOST_ADMIN_ALLOW_NONADMIN = '1'
+            $env:OSCAR_HOST_ADMIN_SKIP_TASK = '1'
+            $env:OSCAR_SANDBOX_ALLOW_NONADMIN = '1'
+            $env:OSCAR_SANDBOX_RUNTIME_DIR = Join-Path $zeroRoot 'sandbox-runtime'
+            $env:OSCAR_UPDATE_ALLOW_NONADMIN = '1'
+            $env:OSCAR_AGENT_LOCK_DIR = Join-Path $zeroRoot 'locks'
+            $env:OSCAR_RUNTIME_MANIFEST_PATH = Join-Path $zeroRoot 'absent-runtime.json'
+
+            # C1: oscar-host-admin.ps1 process-once via ./host-ipc/host-admin-control -> 0 docker spawns
+            if (Test-Path -LiteralPath $zeroLog) { Remove-Item -LiteralPath $zeroLog -Force }
+            $pHa = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', (Join-Path $zeroRel 'oscar-host-admin.ps1'), 'process-once') -Wait -PassThru -WindowStyle Hidden
+            Assert-True ($pHa.ExitCode -eq 0) "oscar-host-admin.ps1 process-once exited $($pHa.ExitCode) under ./host-ipc/."
+            Assert-True (-not (Test-Path -LiteralPath $zeroLog)) "oscar-host-admin.ps1 spawned docker while idle on ./host-ipc/: $(if (Test-Path -LiteralPath $zeroLog) { [IO.File]::ReadAllText($zeroLog) })"
+            Assert-True (Test-Path -LiteralPath (Join-Path $zeroRel 'host-ipc\host-admin-control\status.json') -PathType Leaf) 'oscar-host-admin.ps1 did not write host-ipc status.json.'
+
+            # C2: oscar-sandbox.ps1 poll-bridge via ./host-ipc/sandbox-control -> 0 docker spawns
+            if (Test-Path -LiteralPath $zeroLog) { Remove-Item -LiteralPath $zeroLog -Force }
+            $pSb = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', (Join-Path $zeroRel 'oscar-sandbox.ps1'), 'poll-bridge') -Wait -PassThru -WindowStyle Hidden
+            Assert-True ($pSb.ExitCode -eq 0) "oscar-sandbox.ps1 poll-bridge exited $($pSb.ExitCode) under ./host-ipc/."
+            Assert-True (-not (Test-Path -LiteralPath $zeroLog)) "oscar-sandbox.ps1 spawned docker while idle on ./host-ipc/: $(if (Test-Path -LiteralPath $zeroLog) { [IO.File]::ReadAllText($zeroLog) })"
+            Assert-True (Test-Path -LiteralPath (Join-Path $zeroRel 'host-ipc\sandbox-control\status.json') -PathType Leaf) 'oscar-sandbox.ps1 did not write host-ipc status.json.'
+
+            # C3: oscar-update.ps1 poll-bridge via ./host-ipc/update-control -> 0 docker spawns
+            if (Test-Path -LiteralPath $zeroLog) { Remove-Item -LiteralPath $zeroLog -Force }
+            $pUp = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', (Join-Path $zeroRel 'oscar-update.ps1'), 'poll-bridge') -Wait -PassThru -WindowStyle Hidden
+            Assert-True ($pUp.ExitCode -eq 0) "oscar-update.ps1 poll-bridge exited $($pUp.ExitCode) under ./host-ipc/."
+            Assert-True (-not (Test-Path -LiteralPath $zeroLog)) "oscar-update.ps1 spawned docker while idle on ./host-ipc/: $(if (Test-Path -LiteralPath $zeroLog) { [IO.File]::ReadAllText($zeroLog) })"
+            Assert-True (Test-Path -LiteralPath (Join-Path $zeroRel 'host-ipc\update-control\status.json') -PathType Leaf) 'oscar-update.ps1 did not write host-ipc status.json.'
+        } finally {
+            foreach ($ek in $savedZeroEnv.Keys) {
+                if ($null -eq $savedZeroEnv[$ek]) { Remove-Item "Env:$ek" -ErrorAction SilentlyContinue }
+                else { Set-Item "Env:$ek" -Value $savedZeroEnv[$ek] }
+            }
+        }
+
+        # D. oscar-update.ps1 post-upgrade cleanup candidate protection & usb-backup.json releaseRoot sync
+        $updTokens = $null; $updErrors = $null
+        $updAst = [Management.Automation.Language.Parser]::ParseFile($updateScript, [ref]$updTokens, [ref]$updErrors)
+        Assert-True ($updErrors.Count -eq 0) 'oscar-update.ps1 AST parse failed.'
+        $updCleanupSrc = @('Get-KeepPriorReleasesCount', 'Get-ReleaseCleanupCandidates', 'Sync-UsbBackupReleaseRoot') | ForEach-Object {
+            $name = $_
+            ($updAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name }, $true) | Select-Object -First 1).Extent.Text
+        }
+        & {
+            $Utf8NoBom = $utf8NoBomV440
+            function Write-UpdateAtomicUtf8([string]$Path, [string]$Content) { [IO.File]::WriteAllText($Path, $Content, $Utf8NoBom) }
+            Invoke-Expression ($updCleanupSrc -join "`n")
+
+            $relParent = Join-Path $temporaryRoot 'v440-cleanup-parent'
+            foreach ($d in @('oscar-4.3.7', 'oscar-4.3.8', 'oscar-4.3.9', 'oscar-4.4.0', 'oscar-storage', 'oscar-archive', 'backups', 'secrets')) {
+                New-Item -ItemType Directory -Path (Join-Path $relParent $d) -Force | Out-Null
+            }
+            $baseTime = [DateTime]::UtcNow.AddDays(-10)
+            $offset = 0
+            foreach ($d in @('oscar-4.3.7', 'oscar-4.3.8', 'oscar-4.3.9', 'oscar-4.4.0')) {
+                $p = Join-Path $relParent $d
+                [IO.File]::WriteAllText((Join-Path $p 'compose.yaml'), "services: {}`n", $utf8NoBomV440)
+                [IO.File]::WriteAllText((Join-Path $p '.env.example'), "OSCAR_VERSION=4.4.0`n", $utf8NoBomV440)
+                (Get-Item -LiteralPath $p).LastWriteTimeUtc = $baseTime.AddDays($offset)
+                $offset += 2
+            }
+            New-Item -ItemType Junction -Path (Join-Path $relParent 'oscar-4.3.6-link') -Target (Join-Path $relParent 'oscar-4.3.7') | Out-Null
+
+            $cands = @(Get-ReleaseCleanupCandidates -ParentDir $relParent -ActiveReleaseDir (Join-Path $relParent 'oscar-4.4.0') -KeepCount 1)
+            $candNames = @($cands | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object)
+            Assert-True (($candNames -join ',') -ceq 'oscar-4.3.7,oscar-4.3.8') "Unexpected release cleanup candidates (must keep active + 1 prior + all storage/junctions): $($candNames -join ',')"
+
+            $usbSyncCfg = Join-Path $temporaryRoot 'v440-sync-usb.json'
+            [IO.File]::WriteAllText($usbSyncCfg, (@{ targetPath = 'R:\'; mode = 'continual'; releaseRoot = 'C:\oscar\oscar-4.3.9' } | ConvertTo-Json -Compress), $utf8NoBomV440)
+            $prevUsbEnv = $env:OSCAR_USB_BACKUP_CONFIG
+            $env:OSCAR_USB_BACKUP_CONFIG = $usbSyncCfg
+            try {
+                Sync-UsbBackupReleaseRoot -NewReleaseRoot 'C:\oscar\oscar-4.4.0'
+                $synced = ([IO.File]::ReadAllText($usbSyncCfg)) | ConvertFrom-Json
+                Assert-True ($synced.releaseRoot -ceq 'C:\oscar\oscar-4.4.0') "Sync-UsbBackupReleaseRoot did not update releaseRoot: $($synced.releaseRoot)"
+            } finally {
+                if ($null -eq $prevUsbEnv) { Remove-Item Env:OSCAR_USB_BACKUP_CONFIG -ErrorAction SilentlyContinue }
+                else { $env:OSCAR_USB_BACKUP_CONFIG = $prevUsbEnv }
+            }
+        }
+
+        # E. oscar-migrate-wsl.ps1 distro inventory, pre-flight, and fail-closed reclaim gates
+        . $migrateWslScript -Mode help | Out-Null
+        $invTest = Get-WslDistroInventory -RawNames @('docker-desktop', 'docker-desktop-data', 'OSCAR-Linux', 'Ubuntu-24.04', 'Debian')
+        Assert-True ($invTest.OscarDistroPresent -and ($invTest.DockerDesktopDistros.Count -eq 2) -and (($invTest.UserDistros -join ',') -ceq 'Ubuntu-24.04,Debian')) 'Get-WslDistroInventory did not isolate user distros from Docker Desktop / OSCAR-Linux.'
+
+        $badPlan = Test-WslMigrationPreFlight -DistroName 'OSCAR-Linux' -TargetInstallDir (Join-Path $temporaryRoot 'wsl-plan') -LiveVolumeBytes 20GB -AvailableFreeBytes 5GB -WslVersionOverride ([pscustomobject]@{ Available = $true; VersionString = '2.4.0'; Major = 2; Minor = 4; MeetsMinimum = $true }) -InventoryOverride $invTest
+        Assert-True (-not $badPlan.Passed -and $badPlan.Warnings.Count -ge 1) 'Test-WslMigrationPreFlight accepted insufficient free space or missed user-distro warning.'
+
+        $goodPlan = Test-WslMigrationPreFlight -DistroName 'OSCAR-Linux' -TargetInstallDir (Join-Path $temporaryRoot 'wsl-plan') -LiveVolumeBytes 2GB -AvailableFreeBytes 100GB -WslVersionOverride ([pscustomobject]@{ Available = $true; VersionString = '2.4.0'; Major = 2; Minor = 4; MeetsMinimum = $true }) -InventoryOverride $invTest
+        Assert-True ($goodPlan.Passed) "Test-WslMigrationPreFlight rejected valid plan: $($goodPlan.Issues -join '; ')"
+
+        $verifiedState = [pscustomobject]@{ verified = $true }
+        $unverifiedState = [pscustomobject]@{ verified = $false }
+        Assert-True (-not (Test-ReclaimGateSatisfied -ConfirmToken 'WRONG' -ActiveRuntime 'wsl-native' -MigrationState $verifiedState -OscarLinuxHealthy $true).Allowed) 'Reclaim gate accepted wrong confirmation token.'
+        Assert-True (-not (Test-ReclaimGateSatisfied -ConfirmToken 'RECLAIM' -ActiveRuntime 'docker-desktop' -MigrationState $verifiedState -OscarLinuxHealthy $true).Allowed) 'Reclaim gate allowed reclaim while active runtime is docker-desktop.'
+        Assert-True (-not (Test-ReclaimGateSatisfied -ConfirmToken 'RECLAIM' -ActiveRuntime 'wsl-native' -MigrationState $unverifiedState -OscarLinuxHealthy $true).Allowed) 'Reclaim gate allowed reclaim with unverified migration state.'
+        Assert-True (-not (Test-ReclaimGateSatisfied -ConfirmToken 'RECLAIM' -ActiveRuntime 'wsl-native' -MigrationState $verifiedState -OscarLinuxHealthy $false).Allowed) 'Reclaim gate allowed reclaim when OSCAR-Linux is unhealthy.'
+        Assert-True ((Test-ReclaimGateSatisfied -ConfirmToken 'RECLAIM' -ActiveRuntime 'wsl-native' -MigrationState $verifiedState -OscarLinuxHealthy $true).Allowed) 'Reclaim gate rejected fully verified cutover state.'
+
+        # F. verify-bundle.ps1 allows post-init host-health/ and host-ipc/ runtime files on disk while rejecting them in SHA256SUMS
+        $vbRoot = Join-Path $temporaryRoot 'v440-verify-bundle'
+        New-Item -ItemType Directory -Path $vbRoot, (Join-Path $vbRoot 'host-health'), (Join-Path $vbRoot 'host-ipc\usb-backup-control') -Force | Out-Null
+        Copy-Item -LiteralPath $verifyScript -Destination (Join-Path $vbRoot 'verify-bundle.ps1') -Force
+        [IO.File]::WriteAllText((Join-Path $vbRoot 'payload.txt'), "ok`n", $utf8NoBomV440)
+        Write-TestManifest $vbRoot
+        [IO.File]::WriteAllText((Join-Path $vbRoot 'host-health\status.json'), "{}`n", $utf8NoBomV440)
+        [IO.File]::WriteAllText((Join-Path $vbRoot 'host-ipc\usb-backup-control\status.json'), "{}`n", $utf8NoBomV440)
+        Assert-True ((Invoke-Verifier $vbRoot) -eq 0) 'verify-bundle.ps1 rejected post-init host-health/ or host-ipc/ runtime files.'
+        $badSha = (Get-FileHash -LiteralPath (Join-Path $vbRoot 'host-ipc\usb-backup-control\status.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+        [IO.File]::AppendAllText((Join-Path $vbRoot 'SHA256SUMS'), "$badSha *host-ipc/usb-backup-control/status.json`n", $utf8NoBomV440)
+        Assert-True ((Invoke-Verifier $vbRoot) -ne 0) 'verify-bundle.ps1 accepted a reserved host-ipc/ path declared inside SHA256SUMS.'
+
+        # G. oscar-storage.ps1 v4.4.0 guards (post-restore vacuumdb + shard-legacy-buckets)
+        $storageTxtV440 = [IO.File]::ReadAllText($storageScript)
+        foreach ($tok in @('Invoke-PostRestorePostgresAnalyze', 'vacuumdb --username=oscar_bootstrap --dbname=gis --analyze-in-stages --jobs=2', 'Invoke-ShardLegacyBuckets', 'shard-legacy-buckets')) {
+            Assert-True ($storageTxtV440.Contains($tok)) "oscar-storage.ps1 missing v4.4.0 feature token: $tok"
         }
     }
 
