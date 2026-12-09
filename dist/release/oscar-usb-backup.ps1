@@ -1142,7 +1142,7 @@ function Configure-ScheduledTask([string]$Mode, [int]$IntervalMinutes) {
             -RepetitionDuration (New-TimeSpan -Days 3650)
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
             -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4) -Priority 8
-        $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $principal = if (Get-Command Get-OscarAgentTaskPrincipal -ErrorAction SilentlyContinue) { Get-OscarAgentTaskPrincipal } else { New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest }
         Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($triggerBoot, $triggerRepeat) `
             -Settings $settings -Principal $principal -Force | Out-Null
     }
@@ -3444,15 +3444,15 @@ function Invoke-InstallAgent {
         $triggerBoot = New-ScheduledTaskTrigger -AtStartup
         $triggerKeepAlive = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 8
-        $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $principal = if (Get-Command Get-OscarAgentTaskPrincipal -ErrorAction SilentlyContinue) { Get-OscarAgentTaskPrincipal } else { New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest }
         Register-ScheduledTask -TaskName $agentTaskName -Action $action -Trigger @($triggerBoot, $triggerKeepAlive) -Settings $settings -Principal $principal -Force | Out-Null
         Start-ScheduledTask -TaskName $agentTaskName -ErrorAction SilentlyContinue
         # Also repoint an existing continual-backup scheduled task to the active release directory
-        # so upgrades do not leave OSCAR-ContinualBackup invoking a retired release path.
+        # and synchronize its principal with the active Windows container runtime.
         $existingContinual = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
         if ($existingContinual) {
             $continualAction = New-ScheduledTaskAction -Execute $psExe -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$selfScript`" sync -IfAttached -Scheduled" -WorkingDirectory $ScriptRoot
-            Set-ScheduledTask -TaskName $TaskName -Action $continualAction | Out-Null
+            Set-ScheduledTask -TaskName $TaskName -Action $continualAction -Principal $principal | Out-Null
         }
     }
     Invoke-AgentTick -StatusOnly

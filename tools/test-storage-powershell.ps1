@@ -4147,12 +4147,18 @@ public static class Program {
             TUNNEL_STATE_DIR = $env:TUNNEL_STATE_DIR
             TUNNEL_AUTH_KEY_FILE = $env:TUNNEL_AUTH_KEY_FILE
             OSCAR_SANDBOX_RUNTIME_DIR = $env:OSCAR_SANDBOX_RUNTIME_DIR
+            OSCAR_SANDBOX_INITIAL_TRACK = $env:OSCAR_SANDBOX_INITIAL_TRACK
+            OSCAR_SANDBOX_TTL_MINUTES = $env:OSCAR_SANDBOX_TTL_MINUTES
+            OSCAR_RPM_PROXY_WATCHDOG_SECONDS = $env:OSCAR_RPM_PROXY_WATCHDOG_SECONDS
         }
         try {
             $env:TUNNEL_DOMAIN = 'hub.example.test'
             $env:TUNNEL_STATE_DIR = 'C:\oscar\oscar-storage\remote-access\state'
             $env:TUNNEL_AUTH_KEY_FILE = 'C:\oscar\oscar-storage\remote-access\tunnel-auth-key.txt'
             $env:OSCAR_SANDBOX_RUNTIME_DIR = 'C:\ProgramData\OSCAR\sandbox-runtime'
+            $env:OSCAR_SANDBOX_INITIAL_TRACK = 'operator'
+            $env:OSCAR_SANDBOX_TTL_MINUTES = '90'
+            $env:OSCAR_RPM_PROXY_WATCHDOG_SECONDS = '45'
             $wslComposeEnvSpec = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--env-file', $wslEnvFile, '--file', 'C:\oscar\compose.yaml', 'up', '-d') -ManifestPath $rtManifestTest
             Assert-True ($wslComposeEnvSpec.IsWslNative -and
                 ($wslComposeEnvSpec.Arguments -contains 'env') -and
@@ -4161,13 +4167,27 @@ public static class Program {
                 ($wslComposeEnvSpec.Arguments -contains 'TUNNEL_DOMAIN=hub.example.test') -and
                 ($wslComposeEnvSpec.Arguments -contains 'TUNNEL_STATE_DIR=/mnt/c/oscar/oscar-storage/remote-access/state') -and
                 ($wslComposeEnvSpec.Arguments -contains 'TUNNEL_AUTH_KEY_FILE=/mnt/c/oscar/oscar-storage/remote-access/tunnel-auth-key.txt') -and
-                ($wslComposeEnvSpec.Arguments -contains 'OSCAR_SANDBOX_RUNTIME_DIR=/mnt/c/ProgramData/OSCAR/sandbox-runtime')) `
+                ($wslComposeEnvSpec.Arguments -contains 'OSCAR_SANDBOX_RUNTIME_DIR=/mnt/c/ProgramData/OSCAR/sandbox-runtime') -and
+                ($wslComposeEnvSpec.Arguments -contains 'OSCAR_SANDBOX_INITIAL_TRACK=operator') -and
+                ($wslComposeEnvSpec.Arguments -contains 'OSCAR_SANDBOX_TTL_MINUTES=90') -and
+                ($wslComposeEnvSpec.Arguments -contains 'OSCAR_RPM_PROXY_WATCHDOG_SECONDS=45')) `
                 "Resolve-OscarDockerCommand failed WSL compose env translation/forwarding: $($wslComposeEnvSpec.Arguments -join ' ')"
         } finally {
             foreach ($k in $savedWslEnv.Keys) {
                 if ($null -eq $savedWslEnv[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
                 else { Set-Item "Env:$k" -Value $savedWslEnv[$k] }
             }
+        }
+
+        # B3. Runtime-aware Scheduled Task principal selection: docker-desktop -> SYSTEM; wsl-native -> owning Admin S4U
+        $ddPrincipalSpec = Resolve-OscarAgentTaskPrincipalSpec -ManifestPath (Join-Path $temporaryRoot 'absent-rt-manifest.json')
+        Assert-True ($ddPrincipalSpec.Runtime -ceq 'docker-desktop' -and $ddPrincipalSpec.UserId -ceq 'SYSTEM' -and $ddPrincipalSpec.LogonType -ceq 'ServiceAccount') 'docker-desktop agent principal must stay SYSTEM ServiceAccount.'
+        $wslPrincipalSpec = Resolve-OscarAgentTaskPrincipalSpec -ManifestPath $rtManifestTest
+        Assert-True ($wslPrincipalSpec.Runtime -ceq 'wsl-native' -and $wslPrincipalSpec.LogonType -ceq 'S4U' -and $wslPrincipalSpec.RunLevel -ceq 'Highest' -and (-not [string]::IsNullOrWhiteSpace($wslPrincipalSpec.UserId)) -and $wslPrincipalSpec.UserId -cne 'SYSTEM') "wsl-native agent principal must resolve to owning non-SYSTEM Admin S4U: $($wslPrincipalSpec | ConvertTo-Json -Compress)"
+
+        foreach ($agentTaskScript in @($hostAdminScript, $hostHealthScript, $sandboxScript, $updateScript, (Join-Path $repoRoot 'dist\release\oscar-ups.ps1'), (Join-Path $repoRoot 'dist\release\oscar-usb-backup.ps1'))) {
+            $atTxt = [IO.File]::ReadAllText($agentTaskScript)
+            Assert-True ($atTxt.Contains('Get-OscarAgentTaskPrincipal')) "$agentTaskScript must use Get-OscarAgentTaskPrincipal so Scheduled Tasks work under wsl-native."
         }
 
         $wslBuildSpec = Resolve-OscarDockerCommand -DockerArgs @('build', '--tag', 'oscar:4.4.1', '--file', 'C:\oscar\docker\oscar\Dockerfile', 'C:\oscar') -ManifestPath $rtManifestTest

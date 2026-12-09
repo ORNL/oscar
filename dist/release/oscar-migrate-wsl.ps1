@@ -671,6 +671,34 @@ function Resolve-UbuntuRootfsTarball([string]$ExplicitPath, [string]$ExpectedSha
     return $downloadTarget
 }
 
+function Sync-OscarInstalledAgentTasks {
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return }
+    if (-not (Get-Command Get-OscarAgentTaskPrincipal -ErrorAction SilentlyContinue)) { return }
+    $principal = Get-OscarAgentTaskPrincipal
+    $longRunningWatchers = @('OSCAR-HostAdminAgent', 'OSCAR-SandboxAgent', 'OSCAR-UPS-Monitor', 'OSCAR-UsbBackupAgent')
+    $allTasks = @(
+        'OSCAR-HostAdminAgent', 'OSCAR-HostHealth', 'OSCAR-SandboxAgent', 'OSCAR-Sandbox-Expiry',
+        'OSCAR-SystemUpdateAgent', 'OSCAR-UPS-Monitor', 'OSCAR-UsbBackupAgent', 'OSCAR-ContinualBackup'
+    )
+    foreach ($tn in $allTasks) {
+        try {
+            $existing = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
+            if ($null -eq $existing) { continue }
+            $wasWatcher = ($longRunningWatchers -ccontains $tn)
+            if ($wasWatcher) {
+                try { Stop-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue } catch {}
+                Start-Sleep -Milliseconds 300
+            }
+            Set-ScheduledTask -TaskName $tn -Principal $principal | Out-Null
+            if ($wasWatcher) {
+                try { Start-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue } catch {}
+            }
+        } catch {
+            Write-Warning "Could not synchronize Scheduled Task '$tn' principal: $($_.Exception.Message)"
+        }
+    }
+}
+
 function Invoke-ProvisionWslDistro([bool]$WriteRuntimeManifest = $true) {
     $identity = Assert-NonSystemAdministrator
     $ownerSid = $identity.User.Value
@@ -869,6 +897,7 @@ systemctl enable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
         if (Test-Path -LiteralPath $hostPrep -PathType Leaf) {
             & $hostPrep -Mode apply -Runtime 'wsl-native'
         }
+        Sync-OscarInstalledAgentTasks
     }
     return $resolvedDir
 }
@@ -1073,6 +1102,7 @@ function Invoke-MigrateFromDockerDesktop {
     if (Test-Path -LiteralPath $hostPrep -PathType Leaf) {
         & $hostPrep -Mode apply -Runtime 'wsl-native'
     }
+    Sync-OscarInstalledAgentTasks
 
     # Step 6: Start OSCAR stack inside OSCAR-Linux and verify live health + PostgreSQL parity.
     Write-Host "Starting OSCAR inside $WslDistro ..." -ForegroundColor Cyan
@@ -1311,6 +1341,7 @@ function Invoke-RollbackToDockerDesktop {
     if (Test-Path -LiteralPath $hostPrep -PathType Leaf) {
         & $hostPrep -Mode apply -Runtime 'docker-desktop'
     }
+    Sync-OscarInstalledAgentTasks
     Write-Host 'Rolled back Windows runtime manifest and boot tasks to docker-desktop. Start OSCAR with .\oscar.bat start.' -ForegroundColor Green
 }
 

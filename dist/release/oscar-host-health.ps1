@@ -865,10 +865,10 @@ function Invoke-Install([string[]]$Tokens = @()) {
         $triggerBoot = New-ScheduledTaskTrigger -AtStartup
         $triggerPeriodic = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -Priority 7
-        $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        $principal = if (Get-Command Get-OscarAgentTaskPrincipal -ErrorAction SilentlyContinue) { Get-OscarAgentTaskPrincipal } else { New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest }
         Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($triggerBoot, $triggerPeriodic) -Settings $settings -Principal $principal -Force | Out-Null
         if (-not $quiet) {
-            Write-Host "Installed Scheduled Task '$TaskName' (5-minute SYSTEM snapshot)." -ForegroundColor Green
+            Write-Host "Installed Scheduled Task '$TaskName' (5-minute host health snapshot)." -ForegroundColor Green
         }
     }
 

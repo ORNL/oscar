@@ -489,8 +489,9 @@ function Get-WslComposeEnvOverrides([string[]]$DockerArgs) {
         'OSCAR_ARCHIVE_DIR', 'OSCAR_BACKUP_DIR', 'OSCAR_WAL_ARCHIVE_DIR',
         'OSCAR_SECRETS_DIR', 'OSCAR_TLS_DIR', 'OSCAR_HOST_IPC_DIR', 'OSCAR_WEBAUTHN_RP_ID',
         'OSCAR_SANDBOX_PORT', 'OSCAR_SANDBOX_RUNTIME_DIR', 'OSCAR_SANDBOX_TLS_CERT_FILE', 'OSCAR_SANDBOX_TLS_KEY_FILE',
+        'OSCAR_SANDBOX_INITIAL_TRACK', 'OSCAR_SANDBOX_JAVA_OPTS', 'OSCAR_SANDBOX_STARTED_EPOCH_SEC', 'OSCAR_SANDBOX_TTL_MINUTES',
         'TUNNEL_DOMAIN', 'TUNNEL_SERVICE', 'TUNNEL_LOGIN_URL', 'TUNNEL_AUTH_KEY_FILE', 'TUNNEL_STATE_DIR',
-        'OSCAR_RPM_PROXY_CONFIG_FILE', 'OSCAR_RPM_PROXY_STATUS_CHECK_HOST', 'OSCAR_RPM_PROXY_STATUS_PORT'
+        'OSCAR_RPM_PROXY_CONFIG_FILE', 'OSCAR_RPM_PROXY_STATUS_CHECK_HOST', 'OSCAR_RPM_PROXY_STATUS_PORT', 'OSCAR_RPM_PROXY_WATCHDOG_SECONDS'
     )
     foreach ($fk in $forwardKeys) {
         if (Test-Path "Env:$fk") {
@@ -507,6 +508,49 @@ function Get-WslComposeEnvOverrides([string[]]$DockerArgs) {
         [void]$pairs.Add("${k}=$($overrides[$k])")
     }
     return @($pairs.ToArray())
+}
+
+function Resolve-OscarAgentTaskPrincipalSpec {
+    param([string]$ManifestPath = '')
+    $rt = Get-OscarWindowsRuntime -ManifestPath $ManifestPath
+    if ($rt.Runtime -ceq 'wsl-native') {
+        $ownerAccount = ''
+        if (-not [string]::IsNullOrWhiteSpace($rt.OwnerSid)) {
+            try {
+                $sidObj = New-Object Security.Principal.SecurityIdentifier($rt.OwnerSid)
+                $ownerAccount = $sidObj.Translate([Security.Principal.NTAccount]).Value
+            } catch {}
+        }
+        if ([string]::IsNullOrWhiteSpace($ownerAccount)) {
+            try {
+                $curId = [Security.Principal.WindowsIdentity]::GetCurrent()
+                if ($null -ne $curId -and $null -ne $curId.User -and $curId.User.Value -ne 'S-1-5-18') {
+                    $ownerAccount = $curId.Name
+                }
+            } catch {}
+        }
+        if ([string]::IsNullOrWhiteSpace($ownerAccount)) {
+            throw "Cannot resolve owning Windows Administrator account for wsl-native Scheduled Task (ownerSid='$($rt.OwnerSid)')."
+        }
+        return [pscustomobject]@{
+            UserId    = $ownerAccount
+            LogonType = 'S4U'
+            RunLevel  = 'Highest'
+            Runtime   = 'wsl-native'
+        }
+    }
+    return [pscustomobject]@{
+        UserId    = 'SYSTEM'
+        LogonType = 'ServiceAccount'
+        RunLevel  = 'Highest'
+        Runtime   = 'docker-desktop'
+    }
+}
+
+function Get-OscarAgentTaskPrincipal {
+    param([string]$ManifestPath = '')
+    $spec = Resolve-OscarAgentTaskPrincipalSpec -ManifestPath $ManifestPath
+    return (New-ScheduledTaskPrincipal -UserId $spec.UserId -LogonType $spec.LogonType -RunLevel $spec.RunLevel)
 }
 
 function Resolve-OscarDockerCommand {
