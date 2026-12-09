@@ -463,7 +463,7 @@ try {
     foreach ($astFixture in @(
         @{ Path = $setupScript; ExpectedShellRuns = 3 },
         @{ Path = $hostPrepScript; ExpectedShellRuns = 0 },
-        @{ Path = $storageScript; ExpectedShellRuns = 25 })) {
+        @{ Path = $storageScript; ExpectedShellRuns = 26 })) {
         $tokens = $null
         $parseErrors = $null
         $ast = [Management.Automation.Language.Parser]::ParseFile($astFixture.Path, [ref]$tokens, [ref]$parseErrors)

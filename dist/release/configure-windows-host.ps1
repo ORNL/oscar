@@ -1045,8 +1045,8 @@ $tuneLines = @(
     'reclaim_kb=$(awk ''/^(Buffers|SReclaimable):/ { s += $2 } END { print s + 0 }'' /proc/meminfo 2>/dev/null || echo 0)',
     'if [ "${reclaim_kb:-0}" -gt 2097152 ] && [ -w /proc/sys/vm/drop_caches ]; then sync; echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true; fi'
 )
-$tuneCmd = ($tuneLines -join "`n")
-& $wslExe -d $targetDistro -u root -- sh -c $tuneCmd *> $null
+$tuneCmd = ($tuneLines -join "`n") + "`n"
+$tuneCmd | & $wslExe -d $targetDistro -u root -- sh -s *> $null
 
 # Trigger online fstrim at most once every 24 hours so sparse ext4.vhdx returns freed blocks to NTFS.
 $trimMarker = Join-Path $progDataOscar 'last-fstrim-epoch.txt'
@@ -1058,8 +1058,8 @@ if (Test-Path -LiteralPath $trimMarker -PathType Leaf) {
     if ($rawEpoch -match '^[0-9]+$') { $lastTrim = [long]$rawEpoch }
 }
 if (($nowEpoch - $lastTrim) -ge 86400L) {
-    $trimCmd = 'if command -v fstrim >/dev/null 2>&1; then fstrim /var/lib/docker >/dev/null 2>&1 || fstrim /mnt/host/wsl/docker-desktop-data >/dev/null 2>&1 || fstrim -a >/dev/null 2>&1 || true; fi'
-    & $wslExe -d $targetDistro -u root -- sh -c $trimCmd *> $null
+    $trimCmd = "if command -v fstrim >/dev/null 2>&1; then fstrim /var/lib/docker >/dev/null 2>&1 || fstrim /mnt/host/wsl/docker-desktop-data >/dev/null 2>&1 || fstrim -a >/dev/null 2>&1 || true; fi`n"
+    $trimCmd | & $wslExe -d $targetDistro -u root -- sh -s *> $null
     try {
         [System.IO.File]::WriteAllText($trimMarker, "$nowEpoch`n", (New-Object System.Text.UTF8Encoding($false)))
     } catch {}
@@ -2166,7 +2166,8 @@ function Get-WindowsHostReadinessReport {
             if (-not [string]::IsNullOrWhiteSpace($pgCid)) {
                 $xidSql = "SELECT age(datfrozenxid)::text, pg_size_pretty(pg_database_size('gis')) FROM pg_database WHERE datname = 'gis';"
                 $xidLine = if ($rtInfo.Runtime -ceq 'wsl-native') {
-                    ([string]($xidSql | & wsl.exe -d $rtInfo.WslDistro -u root -- docker exec -i $pgCid sh -c 'IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true; export PGPASSWORD; exec psql -U oscar_bootstrap -d gis -tA' 2>$null)).Trim()
+                    $xidWslScript = "IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true`nexport PGPASSWORD`npsql -U oscar_bootstrap -d gis -tA <<'EOSQL'`n$xidSql`nEOSQL`n"
+                    ([string]($xidWslScript | & wsl.exe -d $rtInfo.WslDistro -u root -- docker exec -i $pgCid sh -s 2>$null)).Trim()
                 } else {
                     ([string]($xidSql | & docker exec -i $pgCid sh -c 'IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true; export PGPASSWORD; exec psql -U oscar_bootstrap -d gis -tA' 2>$null)).Trim()
                 }
