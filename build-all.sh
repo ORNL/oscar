@@ -15,7 +15,7 @@ node --test tools/update-version.test.js tools/collect-release-contributors.test
 
 (
     cd web/oscar-viewer
-    npm ci
+    npm ci --include=dev
     npm run audit:dependencies
     npm run lint
     npm run test:component
