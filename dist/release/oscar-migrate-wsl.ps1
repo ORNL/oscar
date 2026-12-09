@@ -211,9 +211,14 @@ function Get-FreeBytesForPath([string]$TargetPath) {
     }
 }
 
-function Get-DockerDesktopLiveVolumeBytes {
+function Get-DockerDesktopLiveVolumeEstimate {
+    param([int]$PerVolumeDuTimeoutSeconds = 5)
     $total = 0L
-    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { return $total }
+    $dfUpper = 0L
+    $usedFallback = $false
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        return [pscustomobject]@{ Bytes = 0L; Method = 'exact-du' }
+    }
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
@@ -221,16 +226,30 @@ function Get-DockerDesktopLiveVolumeBytes {
         if ([string]::IsNullOrWhiteSpace($ver)) {
             $ver = Get-EnvKeyFromFile (Join-Path $ScriptRoot '.env.example') 'OSCAR_VERSION' 'local'
         }
+        $timeoutSec = [Math]::Max(1, [Math]::Min(60, $PerVolumeDuTimeoutSeconds))
+        $probeSh = "if out=`$(timeout -k 2 $timeoutSec du -sb /data 2>/dev/null); then printf 'EXACT:%s\n' `"`$(printf '%s\n' `"`$out`" | cut -f1)`"; else printf 'DF_UPPER:%s\n' `"`$(df -B1 -P /data 2>/dev/null | awk 'NR==2 {print `$3}')`"; fi"
         foreach ($vol in @('oscar_postgres_data', 'oscar_oscar_state')) {
             & docker volume inspect $vol *> $null
             if ($LASTEXITCODE -ne 0) { continue }
-            $duOut = ([string](& docker run --rm --network none --memory=256m --pids-limit=128 --user 0:0 -v "${vol}:/data:ro" --entrypoint sh "oscar:$ver" -c 'du -sb /data 2>/dev/null | cut -f1' 2>$null)).Trim()
-            if ($LASTEXITCODE -eq 0 -and $duOut -match '^[0-9]+$') {
-                $total += [long]$duOut
+            $probeOut = ([string](& docker run --rm --network none --memory=256m --pids-limit=128 --user 0:0 -v "${vol}:/data:ro" --entrypoint sh "oscar:$ver" -c $probeSh 2>$null)).Trim()
+            if ($LASTEXITCODE -eq 0 -and $probeOut -cmatch '^EXACT:([0-9]+)$') {
+                $total += [long]$Matches[1]
+            } elseif ($LASTEXITCODE -eq 0 -and $probeOut -cmatch '^DF_UPPER:([0-9]+)$') {
+                $usedFallback = $true
+                $cand = [long]$Matches[1]
+                if ($cand -gt $dfUpper) { $dfUpper = $cand }
             }
         }
     } catch {} finally { $ErrorActionPreference = $prev }
-    return $total
+    if ($usedFallback -and $dfUpper -gt 0L) {
+        $est = [Math]::Max($total, $dfUpper)
+        return [pscustomobject]@{ Bytes = $est; Method = 'df-upper-bound' }
+    }
+    return [pscustomobject]@{ Bytes = $total; Method = 'exact-du' }
+}
+
+function Get-DockerDesktopLiveVolumeBytes {
+    return (Get-DockerDesktopLiveVolumeEstimate).Bytes
 }
 
 function Test-WslMigrationPreFlight {
@@ -238,6 +257,7 @@ function Test-WslMigrationPreFlight {
         [string]$DistroName = $WslDistro,
         [string]$TargetInstallDir = '',
         [long]$LiveVolumeBytes = -1L,
+        [string]$LiveVolumeSizeMethod = '',
         [long]$AvailableFreeBytes = -1L,
         [object]$WslVersionOverride = $null,
         [object]$InventoryOverride = $null
@@ -246,10 +266,27 @@ function Test-WslMigrationPreFlight {
     $resolvedDir = Resolve-TargetInstallDir $TargetInstallDir $DistroName
     $wslVer = if ($null -ne $WslVersionOverride) { $WslVersionOverride } else { Get-WslVersionInfo }
     $inv = if ($null -ne $InventoryOverride) { $InventoryOverride } else { Get-WslDistroInventory }
-    $liveBytes = if ($LiveVolumeBytes -ge 0L) { $LiveVolumeBytes } else { Get-DockerDesktopLiveVolumeBytes }
+    $sizeMethod = $LiveVolumeSizeMethod
+    if ($LiveVolumeBytes -ge 0L) {
+        $liveBytes = $LiveVolumeBytes
+        if ([string]::IsNullOrWhiteSpace($sizeMethod)) { $sizeMethod = 'exact-du' }
+    } else {
+        $est = Get-DockerDesktopLiveVolumeEstimate
+        $liveBytes = [long]$est.Bytes
+        $sizeMethod = [string]$est.Method
+    }
     $freeBytes = if ($AvailableFreeBytes -ge 0L) { $AvailableFreeBytes } else { Get-FreeBytesForPath $resolvedDir }
 
-    $minRequiredBytes = [long][Math]::Max(10737418240L, [Math]::Ceiling([double]$liveBytes * 2.2) + 4294967296L)
+    # Streamed tar migration writes ~1.15x live volume bytes directly into sparse
+    # ext4.vhdx with zero intermediate NTFS tarballs. When the fast df-upper-bound
+    # fallback is used (covering the entire Docker Desktop ext4 disk including images
+    # and build cache), require 1.15x + 12 GiB headroom; for exact volume sums, keep
+    # the conservative 2.2x + 4 GiB margin.
+    $minRequiredBytes = if ($sizeMethod -ceq 'df-upper-bound') {
+        [long][Math]::Max(10737418240L, [Math]::Ceiling([double]$liveBytes * 1.15) + 12884901888L)
+    } else {
+        [long][Math]::Max(10737418240L, [Math]::Ceiling([double]$liveBytes * 2.2) + 4294967296L)
+    }
     $issues = New-Object 'System.Collections.Generic.List[string]'
     $warnings = New-Object 'System.Collections.Generic.List[string]'
 
@@ -288,6 +325,7 @@ function Test-WslMigrationPreFlight {
         DockerDesktopDistros    = @($inv.DockerDesktopDistros)
         UserDistros             = @($inv.UserDistros)
         LiveVolumeBytes         = $liveBytes
+        LiveVolumeSizeMethod    = $sizeMethod
         RequiredFreeBytes       = $minRequiredBytes
         AvailableFreeBytes      = $freeBytes
     }
@@ -707,6 +745,10 @@ cat >/etc/wsl.conf <<'EOF'
 [boot]
 systemd=true
 
+[automount]
+enabled=true
+options="metadata,dmask=000,fmask=111"
+
 [interop]
 enabled=false
 appendWindowsPath=false
@@ -964,6 +1006,10 @@ function Invoke-MigrateFromDockerDesktop {
             'CHECKPOINT;' | & docker exec -i $pgCid sh -c 'IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true; export PGPASSWORD; exec psql -U oscar_bootstrap -d gis -q' *> $null
         }
     } finally { $ErrorActionPreference = $prev }
+    $remoteStopScript = Join-Path $ScriptRoot 'oscar-remote-access.ps1'
+    if (Test-Path -LiteralPath $remoteStopScript -PathType Leaf) {
+        try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $remoteStopScript stop-if-enabled *> $null } catch {}
+    }
     & docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile stop
     if ($LASTEXITCODE -ne 0) { throw "Failed stopping OSCAR Compose stack on Docker Desktop (exit $LASTEXITCODE)." }
 
@@ -977,7 +1023,19 @@ function Invoke-MigrateFromDockerDesktop {
         if ($LASTEXITCODE -ne 0) { throw "Failed loading offline-images.tar inside $WslDistro (exit $LASTEXITCODE)." }
     } else {
         Write-Host "Streaming local OSCAR images from Docker Desktop to $WslDistro ..." -ForegroundColor Cyan
-        $imgList = @(& docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile config --images 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+        $imgList = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($img in @(& docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile config --images 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)) {
+            [void]$imgList.Add(([string]$img).Trim())
+        }
+        $prevOptImg = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            foreach ($optImg in @("oscar-tunnel:$ver", "oscar-rpm-proxy:$ver")) {
+                & docker image inspect $optImg *> $null
+                if ($LASTEXITCODE -eq 0 -and (-not ($imgList -ccontains $optImg))) {
+                    [void]$imgList.Add($optImg)
+                }
+            }
+        } finally { $ErrorActionPreference = $prevOptImg }
         foreach ($imgName in $imgList) {
             $imgTrim = ([string]$imgName).Trim()
             $saveRes = Invoke-BinaryStreamTransfer `
@@ -1047,6 +1105,23 @@ function Invoke-MigrateFromDockerDesktop {
 
     if (-not $parityOk) {
         throw "PostgreSQL parity verification failed after cutover into $WslDistro. Docker Desktop data is untouched; inspect logs or run '.\oscar-migrate-wsl.ps1 -Mode rollback'."
+    }
+
+    # Re-sync optional WireGuard remote-access sidecar and refresh host-health telemetry
+    # so the migrated OSCAR-Linux stack comes back online with full parity.
+    $remoteAccessScript = Join-Path $ScriptRoot 'oscar-remote-access.ps1'
+    if (Test-Path -LiteralPath $remoteAccessScript -PathType Leaf) {
+        try {
+            & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $remoteAccessScript sync
+        } catch {
+            Write-Warning "Remote-access tunnel sync reported a warning after migration: $($_.Exception.Message)"
+        }
+    }
+    $hostHealthScript = Join-Path $ScriptRoot 'oscar-host-health.ps1'
+    if (Test-Path -LiteralPath $hostHealthScript -PathType Leaf) {
+        try {
+            & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hostHealthScript snapshot *> $null
+        } catch {}
     }
 
     Write-Host @"

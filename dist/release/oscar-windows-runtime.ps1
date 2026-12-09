@@ -331,10 +331,26 @@ function Convert-WindowsPathToWslPath([string]$WinPath) {
 
 function Convert-DockerArgsForWsl([string[]]$DockerArgs) {
     $out = New-Object System.Collections.Generic.List[string]
-    $pathValueFlags = @('--env-file', '--file', '-f', '--project-directory', '--input', '-i')
-    $isLoadCmd = ($DockerArgs.Count -gt 0 -and $DockerArgs[0] -ceq 'load')
-    $isSaveCmd = ($DockerArgs.Count -gt 0 -and $DockerArgs[0] -ceq 'save')
-    $isCpCmd = ($DockerArgs.Count -gt 0 -and $DockerArgs[0] -ceq 'cp')
+    $subCmd = ''
+    $skipNextForSubCmd = $false
+    for ($si = 0; $si -lt $DockerArgs.Count; $si++) {
+        $st = [string]$DockerArgs[$si]
+        if ($skipNextForSubCmd) {
+            $skipNextForSubCmd = $false
+            continue
+        }
+        if ($st -ceq '--config' -or $st -ceq '-H' -or $st -ceq '--host' -or $st -ceq '--context' -or $st -ceq '-c' -or $st -ceq '-l' -or $st -ceq '--log-level') {
+            $skipNextForSubCmd = $true
+            continue
+        }
+        if ($st.StartsWith('-')) { continue }
+        $subCmd = $st
+        break
+    }
+    $isLoadCmd = ($subCmd -ceq 'load')
+    $isSaveCmd = ($subCmd -ceq 'save')
+    $isCpCmd = ($subCmd -ceq 'cp')
+    $isBuildCmd = ($subCmd -ceq 'build')
     $inVolumeFlag = $false
     $inPathFlag = $false
 
@@ -365,24 +381,132 @@ function Convert-DockerArgsForWsl([string[]]$DockerArgs) {
             $out.Add("$($Matches[1])=${hostPart}:$($Matches[3])")
             continue
         }
-        if (($tok -ceq '--env-file' -or $tok -ceq '--file' -or $tok -ceq '-f' -or $tok -ceq '--project-directory') -or
+        if (($tok -ceq '--env-file' -or $tok -ceq '--file' -or $tok -ceq '-f' -or $tok -ceq '--project-directory' -or $tok -ceq '--config') -or
             ($isLoadCmd -and ($tok -ceq '--input' -or $tok -ceq '-i')) -or
             ($isSaveCmd -and ($tok -ceq '--output' -or $tok -ceq '-o'))) {
             $inPathFlag = $true
             $out.Add($tok)
             continue
         }
-        if ($tok -cmatch '^(--env-file|--file|--project-directory|--input|--output)=([A-Za-z]:[\\/].*)$') {
+        if ($tok -cmatch '^(--env-file|--file|--project-directory|--config|--input|--output)=([A-Za-z]:[\\/].*)$') {
             $out.Add("$($Matches[1])=$(Convert-WindowsPathToWslPath $Matches[2])")
             continue
         }
-        if ($isCpCmd -and $idx -ge 1 -and $tok -cmatch '^[A-Za-z]:[\\/]') {
+        if (($isCpCmd -or $isBuildCmd) -and $idx -ge 1 -and $tok -cmatch '^[A-Za-z]:[\\/]') {
             $out.Add((Convert-WindowsPathToWslPath $tok))
             continue
         }
         $out.Add($tok)
     }
     return @($out.ToArray())
+}
+
+function Convert-OscarEnvPathValueForWsl([string]$Key, [string]$RawValue) {
+    if ([string]::IsNullOrEmpty($RawValue)) { return $RawValue }
+    $val = $RawValue
+    if ($val.Length -ge 2 -and (($val.StartsWith('"') -and $val.EndsWith('"')) -or ($val.StartsWith("'") -and $val.EndsWith("'")))) {
+        $val = $val.Substring(1, $val.Length - 2)
+    }
+    if ($val -cmatch '^[A-Za-z]:[\\/]') {
+        return (Convert-WindowsPathToWslPath $val)
+    }
+    $pathKeys = @(
+        'OSCAR_ARCHIVE_DIR', 'OSCAR_BACKUP_DIR', 'OSCAR_WAL_ARCHIVE_DIR',
+        'OSCAR_SECRETS_DIR', 'OSCAR_TLS_DIR', 'OSCAR_HOST_IPC_DIR',
+        'TUNNEL_STATE_DIR', 'TUNNEL_AUTH_KEY_FILE',
+        'OSCAR_SANDBOX_RUNTIME_DIR', 'OSCAR_SANDBOX_TLS_CERT_FILE', 'OSCAR_SANDBOX_TLS_KEY_FILE',
+        'OSCAR_RPM_PROXY_CONFIG_FILE'
+    )
+    if (($pathKeys -ccontains $Key) -and $val.Contains('\')) {
+        return ($val -replace '\\', '/')
+    }
+    return $val
+}
+
+function Get-WslComposeEnvOverrides([string[]]$DockerArgs) {
+    $isCompose = $false
+    $skipNext = $false
+    for ($si = 0; $si -lt $DockerArgs.Count; $si++) {
+        $st = [string]$DockerArgs[$si]
+        if ($skipNext) { $skipNext = $false; continue }
+        if ($st -ceq '--config' -or $st -ceq '-H' -or $st -ceq '--host' -or $st -ceq '--context' -or $st -ceq '-c' -or $st -ceq '-l' -or $st -ceq '--log-level') {
+            $skipNext = $true; continue
+        }
+        if ($st.StartsWith('-')) { continue }
+        $isCompose = ($st -ceq 'compose')
+        break
+    }
+    if (-not $isCompose) { return @() }
+
+    $overrides = @{}
+    $envFiles = New-Object 'System.Collections.Generic.List[string]'
+    for ($idx = 0; $idx -lt $DockerArgs.Count; $idx++) {
+        $tok = [string]$DockerArgs[$idx]
+        if ($tok -ceq '--env-file' -and ($idx + 1) -lt $DockerArgs.Count) {
+            [void]$envFiles.Add([string]$DockerArgs[$idx + 1])
+            $idx++
+        } elseif ($tok -cmatch '^--env-file=(.+)$') {
+            [void]$envFiles.Add($Matches[1])
+        }
+    }
+
+    $knownPathKeys = @(
+        'OSCAR_ARCHIVE_DIR', 'OSCAR_BACKUP_DIR', 'OSCAR_WAL_ARCHIVE_DIR',
+        'OSCAR_SECRETS_DIR', 'OSCAR_TLS_DIR', 'OSCAR_HOST_IPC_DIR',
+        'TUNNEL_STATE_DIR', 'TUNNEL_AUTH_KEY_FILE',
+        'OSCAR_SANDBOX_RUNTIME_DIR', 'OSCAR_SANDBOX_TLS_CERT_FILE', 'OSCAR_SANDBOX_TLS_KEY_FILE',
+        'OSCAR_RPM_PROXY_CONFIG_FILE'
+    )
+    foreach ($ef in $envFiles) {
+        if ([string]::IsNullOrWhiteSpace($ef)) { continue }
+        if (-not (Test-Path -LiteralPath $ef -PathType Leaf)) { continue }
+        try {
+            foreach ($line in [System.IO.File]::ReadAllLines($ef)) {
+                $t = $line.Trim()
+                if ([string]::IsNullOrWhiteSpace($t) -or $t.StartsWith('#')) { continue }
+                $eq = $t.IndexOf('=')
+                if ($eq -le 0) { continue }
+                $k = $t.Substring(0, $eq).Trim()
+                if ($k -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*$') { continue }
+                $rawVal = $t.Substring($eq + 1).Trim()
+                $unquoted = if ($rawVal.Length -ge 2 -and (($rawVal.StartsWith('"') -and $rawVal.EndsWith('"')) -or ($rawVal.StartsWith("'") -and $rawVal.EndsWith("'")))) {
+                    $rawVal.Substring(1, $rawVal.Length - 2)
+                } else {
+                    $rawVal
+                }
+                if ($unquoted -cmatch '^[A-Za-z]:[\\/]' -or (($knownPathKeys -ccontains $k) -and $unquoted.Contains('\'))) {
+                    $overrides[$k] = Convert-OscarEnvPathValueForWsl $k $rawVal
+                }
+            }
+        } catch {}
+    }
+
+    # Forward caller-set Windows process env overrides used by compose.yaml,
+    # compose.tunnel.yaml, compose.sandbox.yaml, and compose.rpm-proxy.yaml,
+    # because wsl.exe does not propagate Windows environment variables by default.
+    $forwardKeys = @(
+        'OSCAR_VERSION', 'OSCAR_TIMEZONE', 'OSCAR_HTTPS_PORT', 'OSCAR_POSTGIS_PLATFORM', 'OSCAR_JAVA_OPTS',
+        'OSCAR_ARCHIVE_DIR', 'OSCAR_BACKUP_DIR', 'OSCAR_WAL_ARCHIVE_DIR',
+        'OSCAR_SECRETS_DIR', 'OSCAR_TLS_DIR', 'OSCAR_HOST_IPC_DIR', 'OSCAR_WEBAUTHN_RP_ID',
+        'OSCAR_SANDBOX_PORT', 'OSCAR_SANDBOX_RUNTIME_DIR', 'OSCAR_SANDBOX_TLS_CERT_FILE', 'OSCAR_SANDBOX_TLS_KEY_FILE',
+        'TUNNEL_DOMAIN', 'TUNNEL_SERVICE', 'TUNNEL_LOGIN_URL', 'TUNNEL_AUTH_KEY_FILE', 'TUNNEL_STATE_DIR',
+        'OSCAR_RPM_PROXY_CONFIG_FILE', 'OSCAR_RPM_PROXY_STATUS_CHECK_HOST', 'OSCAR_RPM_PROXY_STATUS_PORT'
+    )
+    foreach ($fk in $forwardKeys) {
+        if (Test-Path "Env:$fk") {
+            $envVal = [string](Get-Item "Env:$fk").Value
+            if (-not [string]::IsNullOrEmpty($envVal)) {
+                $overrides[$fk] = Convert-OscarEnvPathValueForWsl $fk $envVal
+            }
+        }
+    }
+
+    if ($overrides.Count -eq 0) { return @() }
+    $pairs = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($k in ($overrides.Keys | Sort-Object)) {
+        [void]$pairs.Add("${k}=$($overrides[$k])")
+    }
+    return @($pairs.ToArray())
 }
 
 function Resolve-OscarDockerCommand {
@@ -395,9 +519,15 @@ function Resolve-OscarDockerCommand {
         $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
         if (-not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { $wslExe = 'wsl.exe' }
         $translated = @(Convert-DockerArgsForWsl $DockerArgs)
+        $envOverrides = @(Get-WslComposeEnvOverrides $DockerArgs)
+        $execPrefix = if ($envOverrides.Count -gt 0) {
+            @('env') + $envOverrides + @('docker')
+        } else {
+            @('docker')
+        }
         return [pscustomobject]@{
             FilePath    = $wslExe
-            Arguments   = @('-d', $rt.WslDistro, '-u', 'root', '--', 'docker') + $translated
+            Arguments   = @('-d', $rt.WslDistro, '-u', 'root', '--') + $execPrefix + $translated
             IsWslNative = $true
             Runtime     = $rt
         }

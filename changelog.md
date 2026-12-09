@@ -1,6 +1,17 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.4.1 — 2026-12-09
+
+**OSCAR 4.4.1** is a focused Windows 11 headless `OSCAR-Linux` (`wsl-native`) runtime parity and migration preflight patch on top of `v4.4.0 (Gelato)`.
+
+### Fixed & Improved
+
+- **Automatic WSL `.env` & Process Env Path Translation (`dist/release/oscar-windows-runtime.ps1`):** Updated `Resolve-OscarDockerCommand` to automatically translate Windows drive-letter paths inside `--env-file` (such as `OSCAR_ARCHIVE_DIR=C:\oscar\oscar-storage\archive`) and forward allowlisted caller-set Compose environment variables (`TUNNEL_*`, `OSCAR_SANDBOX_*`, `OSCAR_RPM_PROXY_*`, `OSCAR_*`) into `wsl.exe` via `env KEY=/mnt/<drive>/... docker compose ...` without modifying `.env` on NTFS (keeping Docker Desktop rollback 100% intact). Also extended `Convert-DockerArgsForWsl` to translate `--config` and trailing `docker build` context paths.
+- **Full `wsl-native` Routing for Remote Access Tunnel, UPS Shutdown & RPM Edge Proxy (`dist/release/oscar-remote-access.ps1`, `oscar-ups.ps1`, `oscar-rpm-proxy.ps1`, `oscar-migrate-wsl.ps1`):** Wired all Docker calls in `oscar-remote-access.ps1`, `oscar-ups.ps1`, and `oscar-rpm-proxy.ps1` through `Resolve-OscarDockerCommand` with explicit `--project-directory`, added `[automount] enabled=true` with `options="metadata,dmask=000,fmask=111"` to `OSCAR-Linux` `/etc/wsl.conf` so non-root container UIDs (`10001`/`10002`) can write cleanly to `:rw` bind-mounted NTFS archive/IPC/tunnel state directories, and updated `oscar-migrate-wsl.ps1 -Mode migrate` to cleanly stop, stream (`oscar-tunnel:4.4.1`, `oscar-rpm-proxy:4.4.1`), and re-sync the WireGuard remote-access sidecar and host-health snapshot across cutover.
+- **Fast `< 6 s` WSL Migration Preflight Volume Size Estimation (closes `#268`, `dist/release/oscar-migrate-wsl.ps1`):** Replaced the unbounded `du -sb /data` walk in `Get-DockerDesktopLiveVolumeBytes` (which took `20+ minutes` on pre-`4.4.0` 10-year 6M-file Docker Desktop volumes) with a 5-second bounded `timeout du -sb` probe that falls back instantaneously to an ext4 `df -B1` upper-bound estimate (`LiveVolumeSizeMethod: df-upper-bound`) while preserving conservative NTFS free-space protection.
+- **Domain-Named Test & Docs Hygiene (`#267`, `oscar-viewer#139`, `AGENTS.md`):** Renamed legacy release-codename test files to domain names (`tools/test-scada-linux-hardening.sh`, `ScadaHealthAndN42Guards.cy.tsx`) and aligned `AGENTS.md` `ArchiveCompactionManager` full-tree partial-sweep cadence (`7 days`).
+
 ## 4.4.0 (Gelato) — 2026-12-09
 
 **OSCAR 4.4.0 (Gelato)** (Milestone `#16`) delivers holistic **SCADA-grade unattended field robustness** across Ubuntu Server LTS and Windows 11: date-sharded `YYYY/MM/` bucket storage with `-40%` retained-media inodes and dual-read compatibility (`#255`), zero-idle-poll bind-mounted host IPC (`#256`), hands-off Windows 11 flat RAM/VHDX maintenance plus a hardened headless WSL 2 native `docker-ce` runtime (`OSCAR-Linux`, `#257`), self-maintaining release/image/volume retention and post-restore `vacuumdb` (`#258`), PostgreSQL 19 `commandstatus` zero-spill text search and constant-size `~32 KiB` `BRIN(reporttime)` (`#259`), national-statistics seal-window isolation (`#248`), extended SCADA `/health` telemetry and fault containment (`#260`), and gateway N42 buffering plus deleted-datastream and retired-lane fixes (`#261`).
