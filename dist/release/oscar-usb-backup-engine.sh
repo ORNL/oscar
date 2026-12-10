@@ -632,7 +632,7 @@ cmd_pack_sync() {
                     find_prune+=(\) -prune -o)
                 fi
                 (cd "$STATE_MOUNT" && find "$rel_root" -ignore_readdir_race "${find_prune[@]}" -type f \
-                    \( -newer "$scratch/since.marker" -o -cnewer "$scratch/since.marker" \) \
+                    -newer "$scratch/since.marker" \
                     -printf '%p\t%s\t%Ts\n' 2>/dev/null) >>"$scratch/recent.tsv" || true
             fi
         done

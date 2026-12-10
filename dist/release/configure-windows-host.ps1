@@ -1496,6 +1496,89 @@ function Test-WslVmOwnershipSingleSid {
     return [pscustomobject]@{ Status = 'WARN'; Summary = 'No S4U WSL startup/maintenance tasks registered yet (run -Mode apply)' }
 }
 
+function Test-WslNativeOwnerAccount([object]$RuntimeInfo) {
+    $ownerSid = if ($null -ne $RuntimeInfo -and -not [string]::IsNullOrWhiteSpace([string]$RuntimeInfo.OwnerSid)) {
+        [string]$RuntimeInfo.OwnerSid
+    } else {
+        ''
+    }
+    if ([string]::IsNullOrWhiteSpace($ownerSid)) {
+        return [pscustomobject]@{ Status = 'WARN'; Summary = 'runtime.json does not record an ownerSid; re-run oscar-migrate-wsl.ps1 under a dedicated local Administrator account' }
+    }
+    $resolvedName = ''
+    try {
+        $sidObj = New-Object System.Security.Principal.SecurityIdentifier($ownerSid)
+        $resolvedName = $sidObj.Translate([System.Security.Principal.NTAccount]).Value
+    } catch {
+        return [pscustomobject]@{ Status = 'WARN'; Summary = "Owning WSL SID '$ownerSid' could not be translated to a local account; verify the owning Administrator account has not been deleted" }
+    }
+    $isAdminMember = $null
+    if (Get-Command Get-LocalGroupMember -ErrorAction SilentlyContinue) {
+        try {
+            $members = @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop)
+            $isAdminMember = $false
+            foreach ($m in $members) {
+                if (($null -ne $m.SID -and [string]$m.SID.Value -eq $ownerSid) -or
+                    ([string]$m.Name -ieq $resolvedName)) {
+                    $isAdminMember = $true
+                    break
+                }
+            }
+        } catch {
+            $isAdminMember = $null
+        }
+    }
+    if ($isAdminMember -eq $false) {
+        return [pscustomobject]@{ Status = 'FAIL'; Summary = "Owning WSL account '$resolvedName' ($ownerSid) is no longer in local Administrators; S4U OSCAR tasks and headless runtime management will fail" }
+    }
+    if ($resolvedName -match '^(MicrosoftAccount|AzureAD)\\') {
+        return [pscustomobject]@{ Status = 'WARN'; Summary = "OSCAR-Linux is owned by cloud/interactive account '$resolvedName'; prefer a dedicated local Administrator service account separated from daily Standard operator logins" }
+    }
+    return [pscustomobject]@{ Status = 'PASS'; Summary = "OSCAR-Linux owned by Administrator '$resolvedName' ($ownerSid); keep daily workstation operators on a separate Standard account and keep BitLocker enabled" }
+}
+
+function Test-WslNativeGuestPatchPosture([object]$RuntimeInfo, [bool]$DockerEngineOk) {
+    if (-not $DockerEngineOk) {
+        return [pscustomobject]@{ Status = 'WARN'; Summary = "Guest patch posture skipped because $($RuntimeInfo.WslDistro) Docker Engine is not currently reachable" }
+    }
+    $distro = [string]$RuntimeInfo.WslDistro
+    if ([string]::IsNullOrWhiteSpace($distro) -or ($distro -cnotmatch '^[A-Za-z0-9._-]{1,64}$')) {
+        return [pscustomobject]@{ Status = 'WARN'; Summary = 'Invalid WSL distro name in runtime manifest' }
+    }
+    $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
+    if (-not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { $wslExe = 'wsl.exe' }
+    $probeSh = @'
+ua=$(systemctl is-enabled apt-daily-upgrade.timer 2>/dev/null || echo unknown)
+rb=0
+[ -f /var/run/reboot-required ] && rb=1
+dv=$(dpkg-query -W -f='${Version}' docker-ce 2>/dev/null || echo unknown)
+printf 'ua=%s|rb=%s|dv=%s\n' "$ua" "$rb" "$dv"
+'@ -replace "`r`n", "`n"
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $raw = ''
+    try {
+        $raw = (($probeSh | & $wslExe -d $distro -u root -- sh -s 2>$null) -join "`n").Trim()
+    } catch {
+        $raw = ''
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    if ($raw -notmatch 'ua=([^|]+)\|rb=([01])\|dv=([^\r\n]+)') {
+        return [pscustomobject]@{ Status = 'WARN'; Summary = "Could not query unattended-upgrades and docker-ce state inside $distro" }
+    }
+    $uaState = $Matches[1].Trim()
+    $rebootReq = ($Matches[2].Trim() -eq '1')
+    $dockerVer = $Matches[3].Trim()
+    if ($uaState -cne 'enabled') {
+        return [pscustomobject]@{ Status = 'WARN'; Summary = "apt-daily-upgrade.timer is '$uaState' inside $distro (docker-ce=$dockerVer); run .\oscar-migrate-wsl.ps1 -Mode patch to restore automatic security updates" }
+    }
+    if ($rebootReq) {
+        return [pscustomobject]@{ Status = 'WARN'; Summary = "Guest security updates inside $distro require a planned distro restart (/var/run/reboot-required present; docker-ce=$dockerVer); run .\oscar-migrate-wsl.ps1 -Mode patch during a maintenance window" }
+    }
+    return [pscustomobject]@{ Status = 'PASS'; Summary = "unattended-upgrades enabled in $distro, no guest reboot pending, docker-ce=$dockerVer (held; run -Mode patch -UpgradeDocker and wsl --update quarterly)" }
+}
+
 function Test-WslVhdxSparseFlag {
     $rtInfo = Get-EffectiveWindowsRuntime
     $vhdxInfo = $null
@@ -1771,6 +1854,9 @@ function Invoke-WindowsHostApply([string[]]$ResolvedSshKeys) {
     if ($rtInfo.Runtime -ceq 'wsl-native') {
         # Headless OSCAR-Linux runtime: NEVER re-enable Docker Desktop services, tasks, or settings-store AutoStart.
         $wslBootState = Ensure-WslBootStartTask $true $rtInfo.WslDistro
+        if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) {
+            [void](Remove-StaleVhdxPendingMarker)
+        }
         $keepalivePausePath = if (Get-Command Get-OscarWslKeepalivePausePath -ErrorAction SilentlyContinue) {
             Get-OscarWslKeepalivePausePath
         } else {
@@ -2160,6 +2246,10 @@ function Get-WindowsHostReadinessReport {
         } else {
             & $addCheck 'docker-runtime' 'WARN' "Headless WSL Docker Engine not currently reachable inside $($rtInfo.WslDistro) ($($wslBootTask.Detail))"
         }
+        $ownerAcctCheck = Test-WslNativeOwnerAccount -RuntimeInfo $rtInfo
+        & $addCheck 'wsl-native-owner-account' $ownerAcctCheck.Status $ownerAcctCheck.Summary
+        $guestPatchCheck = Test-WslNativeGuestPatchPosture -RuntimeInfo $rtInfo -DockerEngineOk ([bool]$dockerEngineOk)
+        & $addCheck 'wsl-native-guest-patching' $guestPatchCheck.Status $guestPatchCheck.Summary
     } else {
         $dockerAutoStart = Ensure-DockerDesktopAutoStart $false
         $dockerBootTask = Ensure-DockerDesktopBootStartTask $false

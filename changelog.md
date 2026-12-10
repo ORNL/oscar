@@ -1,6 +1,28 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.4.3 — 2026-12-10
+
+**OSCAR 4.4.3** delivers full Windows WSL 2 VHDX storage-reality visibility and guided, cancelable wait-for-idle compaction in both the Viewer GUI and CLI (`#271`), refreshes pinned container base images (`#227`, `#228`, `#229`), hardens OSCAR Viewer against React `#185` render loops, and resolves operational backup, storage, and Windows Task Scheduler edge cases uncovered during multi-host `v4.4.2` hardware runs.
+
+### Added & Improved
+
+- **Windows WSL 2 VHDX Storage Reality & Guided Cancelable Compaction (`#271`, `osh-oakridge-modules`, `oscar-viewer`, `oscar-regression`):**
+  - Extended `dist/release/oscar-windows-runtime.ps1` and `oscar-host-health.ps1` to sample active `ext4` usage in the same single `wsl.exe` `df -P -i && df -P -k` call (zero cold-start overhead, GNU + BusyBox safe) and emit `wslVhdxExt4UsedBytes` and `wslVhdxSlackBytes` (`max(0, wslVhdxBytes - wslVhdxExt4UsedBytes)`), omitted cleanly on Linux.
+  - Surfaced `wslVhdxExt4UsedBytes` and `wslVhdxSlackBytes` through `HostHealthStatusInspector`, `SubsystemHealthManager`, `HostStorageThermalRule`, `HostAndUpsDiagnosticAdvisor` (distinguishing reclaimable slack compaction from genuine `ext4` data growth), and `/health?tab=infrastructure` (`HostHardwareHealthCard`) across all 11 locales (including RTL `ar`/`ur`).
+  - Added bounded, cancelable wait-for-idle queueing to `dist/release/oscar-migrate-wsl.ps1 -Mode compact` (`-WaitForIdleSeconds 0..3600`, `-CancelFile`, `-ProgressFile`) that waits safely for active `OSCAR-ContinualBackup` jobs or storage/update locks to clear, emits `WAITING_FOR_IDLE` progress snapshots, exits cleanly with code `130` (`CANCELLED`) if cancelled before stopping OSCAR, and fail-closed re-validates cancel state, AC/UPS power, non-reparse VHDX safety, and zero active backup containers immediately before stopping the stack.
+  - Wired Windows-only `wsl-vhdx-compact` and `POST /sensorhub/oscar/host-admin/cancel` (`POST /results/{requestId}/cancel`) through `HostAdminBridge`, `HostAdminServlet`, `dist/release/oscar-host-admin.ps1` (with 3-second heartbeat progress reporting and extended `1800 + waitForIdleSeconds` timeout), and `HostAdminConsole` (admin-only **WSL 2 Virtual Disk Compaction** panel with storage reality chips, wait-for-idle selector, typed `COMPACT` modal, live **Cancel Wait** button, and restart-resilient polling; strictly excluded from Linux `supportedActions` and `queueAction`).
+- **Pinned Container Base Image Security Refreshes (`#227`, `#228`, `#229`):**
+  - Updated `postgis/postgis` to `19-3.7@sha256:094e684e5fb28521c4a476bb8507653ecfc03bcea54a696cd0d827f4cc08065a` (`dist/release/postgis/Dockerfile`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `tools/postgis-test/Dockerfile`, `docs/STORAGE_INTERNALS.md`).
+  - Updated `docker.io/tailscale/tailscale` to `v1.106.4` (`dist/release/docker/tunnel/Dockerfile`).
+  - Updated `eclipse-temurin` to `25.0.5.1_2-jre-resolute@sha256:1e7c7628a7039379d9c207e91f9532e13cfae43482c2f5c82b6efc901a0d853f` across both stages of `dist/release/docker/oscar/Dockerfile` and `tools/test-duckdb-native-temp.sh` while keeping Java 25 LTS and `mediamtx:1.12.2` strictly pinned.
+- **Operational Reliability & React `#185` Hardening (`oscar-viewer`, `dist/release/`, `oscar-regression`):**
+  - Eliminated per-render MUI `DataGrid` array/object re-allocations (`sortModel`, `pageSizeOptions`, `slots`, `localeText`) and unchanged-selection re-dispatches in `EventTable.tsx`, stabilized `!laneMapReady` return references and zero-occupancy timers in `useLaneHealth.ts`, and memoized `healthTabItems` / gated 1 s ticks in `health/page.tsx`.
+  - Replaced `find -cnewer` with `find -newer` in `dist/release/oscar-usb-backup-engine.sh` and `dist/release/oscar-usb-backup.ps1` (plus replaced per-directory `v1/events` `find` loops with a single `-prune` pass), preventing multi-hour backup rescan storms after storage/WSL migrations where `ctime` resets.
+  - Updated `dist/release/oscar-usb-backup.sh install-agent` to preserve an administrator-paused `oscar-continual-backup.timer` across `oscar.sh start`, excluded large non-journal media/state subtrees (`files/ocr`, `files/adjudication`, `files/reports`, `.moduledata`, `.javacpp`) from `.journal-confirm-*` staging in `oscar-storage.{sh,ps1}`, cleaned stale pre-4.4.2 `compact-docker-vhdx.pending` markers in `configure-windows-host.ps1` / `oscar-setup.ps1` / `oscar-migrate-wsl.ps1`, removed all remaining 3650-day (`10-year`) Task Scheduler repetition caps across Windows PowerShell agents, and removed redundant per-lock `Set-Acl` / SID-resolution overhead in `oscar-usb-backup.ps1`.
+  - Added a Windows `wsl-native` (`OSCAR-Linux`) dedicated-admin-account security notice in `oscar-migrate-wsl.ps1` (`plan`/`provision`/`migrate`), live `wsl-native-owner-account` and `wsl-native-guest-patching` checks in `configure-windows-host.ps1` `host-check`, and a dedicated Windows `wsl-native` security and ongoing maintenance matrix in `dist/release/DEPLOYMENT.md` and `dist/release/QUICKSTART.md`.
+  - Batched Windows `wsl-native` metrics collection into 1 single `wsl.exe` call in `ORNL/oscar-regression`, added async stdin EOF + 4-hour max TTL to Windows remote suite leases, and added `#271` VHDX storage-reality and Windows-only host-admin regression oracles.
+
 ## 4.4.2 — 2026-12-09
 
 **OSCAR 4.4.2** is a Windows 11 + WSL `2.5.6+` / `2.7.3` stabilization, non-sparse VHDX hardening, operator maintenance compaction, and Windows build reliability release on top of `v4.4.1 (Gelato)`.

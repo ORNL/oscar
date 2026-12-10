@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.4.2'
+  RELEASE_VERSION: '4.4.3'
   RELEASE_CODENAME: 'Gelato'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
@@ -114,7 +114,7 @@ jobs:
     services:
       postgis:
         # Keep the release gate on the exact base image shipped by the release.
-        image: postgis/postgis:19-3.7@sha256:fb3b0686833282d392a6af200c6c5234ed2d671ef372fa245106ec39b5c95945
+        image: postgis/postgis:19-3.7@sha256:094e684e5fb28521c4a476bb8507653ecfc03bcea54a696cd0d827f4cc08065a
         env:
           POSTGRES_DB: gis
           POSTGRES_USER: postgres

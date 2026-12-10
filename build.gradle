@@ -2,7 +2,7 @@ apply from: gradle.oshCoreDir + '/common.gradle'
 description = ''
 
 allprojects {
-    version = "4.4.2"
+    version = "4.4.3"
 }
 
 subprojects {

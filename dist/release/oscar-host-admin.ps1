@@ -76,7 +76,8 @@ $SupportedActions = @(
     'remote-access-enroll',
     'rpm-proxy-status',
     'rpm-proxy-restart',
-    'rpm-proxy-stop'
+    'rpm-proxy-stop',
+    'wsl-vhdx-compact'
 )
 
 $HostCliOnlyActions = @(
@@ -859,13 +860,17 @@ function Read-AndConsumeSecretKey([string]$RequestId) {
     return @{ Key = $cleanKey; Error = $null }
 }
 
-function Get-ActionTimeoutSeconds([string]$ActionName) {
+function Get-ActionTimeoutSeconds([string]$ActionName, [int]$WaitForIdleSeconds = 0) {
     $override = $env:OSCAR_HOST_ADMIN_CMD_TIMEOUT_SEC
     if (-not [string]::IsNullOrWhiteSpace($override) -and ($override -cmatch '^[1-9][0-9]*$')) {
         $parsed = 0
         if ([int]::TryParse($override, [ref]$parsed) -and $parsed -gt 0) {
             return $parsed
         }
+    }
+    if ($ActionName -ceq 'wsl-vhdx-compact') {
+        $waitSec = [Math]::Max(0, [Math]::Min(3600, $WaitForIdleSeconds))
+        return [Math]::Min(5400, 1800 + $waitSec)
     }
     if ($ActionName -ceq 'archive-verify') { return 1800 }
     return 300
@@ -1398,6 +1403,28 @@ function Test-ValidateActionParams([string]$ActionName, $ParamsObj, [string]$Req
             if ($err) { return @{ Error = $err } }
             return @{ Steps = @(@{ Kind = 'script'; Script = 'oscar-rpm-proxy.ps1'; Args = @('stop') }); Meta = [ordered]@{} }
         }
+        'wsl-vhdx-compact' {
+            $err = Test-AllowedKeys $ParamsObj @('confirm', 'waitForIdleSeconds')
+            if ($err) { return @{ Error = $err } }
+            $confirmVal = Get-SafePropValue $ParamsObj 'confirm' $null
+            if (-not ($confirmVal -is [string]) -or ($confirmVal -cne 'COMPACT')) {
+                return @{ Error = "confirm must equal 'COMPACT' to authorize WSL 2 VHDX compaction." }
+            }
+            $waitSec = 0
+            if (Test-HasProp $ParamsObj 'waitForIdleSeconds') {
+                $rawWait = $ParamsObj.waitForIdleSeconds
+                if ($null -ne $rawWait) {
+                    if (-not (Test-ExactInt $rawWait) -or ([int]$rawWait -lt 0) -or ([int]$rawWait -gt 3600)) {
+                        return @{ Error = 'waitForIdleSeconds must be an integer between 0 and 3600.' }
+                    }
+                    $waitSec = [int]$rawWait
+                }
+            }
+            return @{
+                Steps = @(@{ Kind = 'wsl-vhdx-compact'; WaitForIdleSeconds = $waitSec })
+                Meta  = [ordered]@{ waitForIdleSeconds = $waitSec }
+            }
+        }
         default {
             return @{ Error = "Unsupported action: $ActionName" }
         }
@@ -1619,9 +1646,42 @@ function Invoke-BridgeTick {
         $secretsToScrub = @()
         $extraData = [ordered]@{}
         foreach ($k in $validation.Meta.Keys) { $extraData[$k] = $validation.Meta[$k] }
-        $actionTimeoutSec = Get-ActionTimeoutSeconds $rawAction
-        $heartbeatIntervalSec = Get-HeartbeatIntervalSeconds
+        $waitParamSec = if ($extraData.Contains('waitForIdleSeconds')) { [int]$extraData['waitForIdleSeconds'] } else { 0 }
+        $actionTimeoutSec = Get-ActionTimeoutSeconds $rawAction $waitParamSec
+        $heartbeatIntervalSec = if ($rawAction -ceq 'wsl-vhdx-compact') { 3 } else { Get-HeartbeatIntervalSeconds }
+        $resolvedLocalCtrlDir = Resolve-HostAdminLocalControlDir
+        $cancelFlagPath = if (-not [string]::IsNullOrWhiteSpace($resolvedLocalCtrlDir)) { Join-Path $resolvedLocalCtrlDir "cancel-$safeReqId.flag" } else { '' }
+        $progressFilePath = if (-not [string]::IsNullOrWhiteSpace($resolvedLocalCtrlDir)) { Join-Path $resolvedLocalCtrlDir "progress-$safeReqId.json" } else { '' }
         $heartbeatCallback = {
+            if (-not [string]::IsNullOrWhiteSpace($progressFilePath) -and (Test-Path -LiteralPath $progressFilePath -PathType Leaf)) {
+                try {
+                    $pItem = Get-Item -LiteralPath $progressFilePath -Force -ErrorAction SilentlyContinue
+                    if ($pItem -and (-not $pItem.PSIsContainer) -and (($pItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                        $pObj = [System.IO.File]::ReadAllText($progressFilePath, $Utf8NoBom) | ConvertFrom-Json
+                        $pState = Get-SafePropValue $pObj 'state' 'RUNNING'
+                        $pSummary = Get-SafePropValue $pObj 'summary' "Executing $rawAction..."
+                        $pCancellable = [bool](Get-SafePropValue $pObj 'cancellable' $false)
+                        if ($pState -in @('WAITING_FOR_IDLE', 'RUNNING')) {
+                            $progDoc = [ordered]@{
+                                schemaVersion  = 1
+                                requestId      = $safeReqId
+                                action         = $rawAction
+                                state          = $pState
+                                cancellable    = $pCancellable
+                                requestedBy    = $requestedBy
+                                requestedAtUtc = $requestedAt
+                                startedAtUtc   = $startedAt
+                                completedAtUtc = $null
+                                exitCode       = $null
+                                summary        = $pSummary
+                                data           = $extraData
+                                redactedOutput = ''
+                            }
+                            Write-ResultDoc $safeReqId $progDoc
+                        }
+                    }
+                } catch {}
+            }
             Write-StatusDoc -AgentActive $AgentActive -Busy $true -ActiveRequestId $safeReqId -ActiveAction $rawAction
         }
 
@@ -1685,6 +1745,24 @@ function Invoke-BridgeTick {
                             Remove-Item -LiteralPath $tmpKeyDir -Recurse -Force -ErrorAction SilentlyContinue
                         }
                     }
+                    'wsl-vhdx-compact' {
+                        $compactArgs = @(
+                            '-Mode', 'compact',
+                            '-Confirm', 'COMPACT',
+                            '-WaitForIdleSeconds', ([string]$step.WaitForIdleSeconds),
+                            '-Json'
+                        )
+                        if (-not [string]::IsNullOrWhiteSpace($cancelFlagPath)) {
+                            $compactArgs += @('-CancelFile', $cancelFlagPath)
+                        }
+                        if (-not [string]::IsNullOrWhiteSpace($progressFilePath)) {
+                            $compactArgs += @('-ProgressFile', $progressFilePath)
+                        }
+                        $r = Invoke-HostPowerShellScript -ScriptName 'oscar-migrate-wsl.ps1' -Arguments $compactArgs -TimeoutSeconds $actionTimeoutSec -OnHeartbeat $heartbeatCallback -HeartbeatIntervalSeconds $heartbeatIntervalSec
+                        $stepRc = $r.ExitCode
+                        $stepOut = $r.Output
+                        if ($r.TimedOut) { $timedOut = $true }
+                    }
                 }
                 if (-not [string]::IsNullOrEmpty($stepOut)) { $chunks.Add($stepOut.TrimEnd("`r", "`n")) }
                 $exitCode = $stepRc
@@ -1697,11 +1775,23 @@ function Invoke-BridgeTick {
             $secretsToScrub = if ($ephemeralSecret) { @($ephemeralSecret) } else { @() }
             $ephemeralSecret = $null
             Remove-ControlSecretKey $safeReqId
+            if (-not [string]::IsNullOrWhiteSpace($cancelFlagPath)) {
+                Remove-Item -LiteralPath $cancelFlagPath -Force -ErrorAction SilentlyContinue
+            }
+            if (-not [string]::IsNullOrWhiteSpace($progressFilePath)) {
+                Remove-Item -LiteralPath $progressFilePath -Force -ErrorAction SilentlyContinue
+            }
         }
 
         $combined = ($chunks.ToArray() -join "`n")
         $redacted = Invoke-RedactOutput -Text $combined -ExtraSecrets $secretsToScrub
-        $finalState = if ($exitCode -eq 0) { 'SUCCEEDED' } else { 'FAILED' }
+        $finalState = if ($exitCode -eq 0) {
+            'SUCCEEDED'
+        } elseif ($rawAction -ceq 'wsl-vhdx-compact' -and $exitCode -eq 130) {
+            'CANCELLED'
+        } else {
+            'FAILED'
+        }
         $completedAt = Get-NowUtcIso
 
         if ($rawAction -ceq 'host-check') {
@@ -1713,9 +1803,29 @@ function Invoke-BridgeTick {
             if ($redacted -match 'Retention hold created:\s*([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') {
                 $extraData['holdId'] = $Matches[1]
             }
+        } elseif ($rawAction -ceq 'wsl-vhdx-compact' -and $finalState -ceq 'SUCCEEDED') {
+            try {
+                $jsonStart = $redacted.LastIndexOf('{')
+                if ($jsonStart -ge 0) {
+                    $cObj = $redacted.Substring($jsonStart) | ConvertFrom-Json
+                    if ($null -ne $cObj) {
+                        foreach ($ck in @('beforeBytes', 'afterBytes', 'reclaimedBytes', 'beforeGiB', 'afterGiB', 'reclaimedGiB', 'healthzOk', 'pgParityOk')) {
+                            if (Test-HasProp $cObj $ck) { $extraData[$ck] = $cObj.$ck }
+                        }
+                    }
+                }
+            } catch {}
         }
 
-        $fallbackSummary = if ($timedOut) { "Action '$rawAction' timed out after ${actionTimeoutSec}s." } else { '' }
+        $fallbackSummary = if ($timedOut) {
+            "Action '$rawAction' timed out after ${actionTimeoutSec}s."
+        } elseif ($finalState -ceq 'CANCELLED') {
+            'WSL 2 VHDX compaction was cancelled before OSCAR shutdown.'
+        } elseif ($rawAction -ceq 'wsl-vhdx-compact' -and $finalState -ceq 'SUCCEEDED' -and $extraData.Contains('beforeGiB') -and $extraData.Contains('afterGiB') -and $extraData.Contains('reclaimedGiB')) {
+            "Compacted WSL 2 VHDX: $($extraData['beforeGiB']) GiB -> $($extraData['afterGiB']) GiB (reclaimed $($extraData['reclaimedGiB']) GiB)."
+        } else {
+            ''
+        }
         $summary = Get-ResultSummary $rawAction $finalState $exitCode $redacted $fallbackSummary
         $finalDoc = [ordered]@{
             schemaVersion  = 1
@@ -1803,7 +1913,7 @@ function Invoke-InstallAgent {
         $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $taskAction = New-ScheduledTaskAction -Execute $psExe -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$SelfScript`" agent-watch" -WorkingDirectory $ScriptRoot
         $triggerBoot = New-ScheduledTaskTrigger -AtStartup
-        $triggerKeepAlive = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+        $triggerKeepAlive = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 7
         $principal = if (Get-Command Get-OscarAgentTaskPrincipal -ErrorAction SilentlyContinue) { Get-OscarAgentTaskPrincipal } else { New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest }
         Register-ScheduledTask -TaskName $AgentTaskName -Action $taskAction -Trigger @($triggerBoot, $triggerKeepAlive) -Settings $settings -Principal $principal -Force | Out-Null

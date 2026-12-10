@@ -204,7 +204,7 @@ Run the real-PostgreSQL tiered storage & multi-tier compaction integration suite
 docker run -d --rm --name oscar-pg-it \
   -e POSTGRES_DB=gis -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
   -p 127.0.0.1:5432:5432 \
-  postgis/postgis:19-3.7@sha256:fb3b0686833282d392a6af200c6c5234ed2d671ef372fa245106ec39b5c95945
+  postgis/postgis:19-3.7@sha256:094e684e5fb28521c4a476bb8507653ecfc03bcea54a696cd0d827f4cc08065a
 
 # 2. Execute the disposable PostgreSQL & multi-tier Parquet compaction suites
 TZ=UTC OSCAR_IT_EXPECTED_ZONE=UTC OSCAR_IT_ARCHIVE_DIR=/tmp/oscar-tiered-it \

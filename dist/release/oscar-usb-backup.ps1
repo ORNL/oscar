@@ -976,7 +976,7 @@ function Assert-AdministratorLockFile([string]$Path, [string]$Description) {
     }
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { return }
     $acl = Get-Acl -LiteralPath $Path
-    $ownerSid = ([Security.Principal.NTAccount]$acl.Owner).Translate([Security.Principal.SecurityIdentifier]).Value
+    $ownerSid = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $adminSids = New-Object 'System.Collections.Generic.List[string]'
     foreach ($baseSid in @($currentSid, 'S-1-5-18', 'S-1-5-32-544')) {
@@ -1044,7 +1044,20 @@ function Acquire-StorageLock {
         New-Item -ItemType Directory -Path $lockDir -Force | Out-Null
     }
     $lockDir = Assert-SafeOperatorPath $lockDir 'Storage lock directory'
-    Protect-AdministratorLockPath -Path $lockDir -IsDirectory
+    $dirAlreadyProtected = $false
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        try {
+            $dirAcl = Get-Acl -LiteralPath $lockDir
+            $dirOwnerSid = $dirAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+            $curSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            if ($dirAcl.AreAccessRulesProtected -and ($dirOwnerSid -in @($curSid, 'S-1-5-18', 'S-1-5-32-544'))) {
+                $dirAlreadyProtected = $true
+            }
+        } catch {}
+    }
+    if (-not $dirAlreadyProtected) {
+        Protect-AdministratorLockPath -Path $lockDir -IsDirectory
+    }
 
     $lockPath = Join-Path $lockDir "$depId.lock"
     $deadline = (Get-Date).AddSeconds($waitSec)
@@ -1138,8 +1151,7 @@ function Configure-ScheduledTask([string]$Mode, [int]$IntervalMinutes) {
         $action = New-ScheduledTaskAction -Execute $psExe -Argument $argStr -WorkingDirectory $ScriptRoot
         $triggerBoot = New-ScheduledTaskTrigger -AtStartup
         $triggerRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
-            -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes) `
-            -RepetitionDuration (New-TimeSpan -Days 3650)
+            -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
             -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4) -Priority 8
         $principal = if (Get-Command Get-OscarAgentTaskPrincipal -ErrorAction SilentlyContinue) { Get-OscarAgentTaskPrincipal } else { New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest }
@@ -1864,31 +1876,36 @@ if [[ -f /stage/inc-since-epoch.txt && -s /stage/prev-live-immutable-paths.txt.g
         if [[ -d "/state/$rel_root" ]]; then
             (
                 cd /state
-                # Scan root-level files and non-YYYY child directories normally
-                for entry in "$rel_root"/*; do
-                    [[ -e "$entry" ]] || continue
-                    base="${entry##*/}"
-                    if [[ -d "$entry" && "$base" =~ ^[0-9]{4}$ ]]; then
-                        find "$entry" -maxdepth 1 -ignore_readdir_race -type f \( -newer /stage/work/since.marker -o -cnewer /stage/work/since.marker \) -printf '%p\t%s\t%Ts\n' 2>/dev/null || true
-                        for sub in "$entry"/*; do
-                            [[ -e "$sub" ]] || continue
-                            mbase="${sub##*/}"
-                            if [[ -d "$sub" && "$mbase" =~ ^[0-9]{2}$ ]]; then
-                                ym="$base/$mbase"
-                                if [[ "$ym" < "$prev_ym" && ! "$sub" -nt /stage/work/since.marker ]]; then
-                                    # Check immediate DD subdirs before short-circuiting closed month
-                                    dirty_dd=$(find "$sub" -mindepth 1 -maxdepth 1 -type d \( -newer /stage/work/since.marker -o -cnewer /stage/work/since.marker \) -print -quit 2>/dev/null || true)
-                                    if [[ -z "$dirty_dd" ]]; then
-                                        continue
-                                    fi
-                                fi
-                            fi
-                            find "$sub" -ignore_readdir_race -type f \( -newer /stage/work/since.marker -o -cnewer /stage/work/since.marker \) -printf '%p\t%s\t%Ts\n' 2>/dev/null || true
-                        done
-                    else
-                        find "$entry" -ignore_readdir_race -type f \( -newer /stage/work/since.marker -o -cnewer /stage/work/since.marker \) -printf '%p\t%s\t%Ts\n' 2>/dev/null || true
-                    fi
+                prune_paths=()
+                find_prune=()
+                shopt -s nullglob
+                for yr_dir in "$rel_root"/[0-9][0-9][0-9][0-9]; do
+                    [[ -d $yr_dir && ! -L $yr_dir ]] || continue
+                    yr="${yr_dir##*/}"
+                    for mm_dir in "$yr_dir"/[0-9][0-9]; do
+                        [[ -d $mm_dir && ! -L $mm_dir ]] || continue
+                        mm="${mm_dir##*/}"
+                        [[ $mm =~ ^(0[1-9]|1[0-2])$ ]] || continue
+                        ym="${yr}/${mm}"
+                        if [[ "$ym" < "$prev_ym" && /stage/work/since.marker -nt "$mm_dir" ]]; then
+                            prune_paths+=("${rel_root}/${yr}/${mm}")
+                        fi
+                    done
                 done
+                shopt -u nullglob
+                if ((${#prune_paths[@]} > 0)); then
+                    find_prune+=(\()
+                    first_p=true
+                    for p in "${prune_paths[@]}"; do
+                        $first_p || find_prune+=(-o)
+                        first_p=false
+                        find_prune+=(-path "$p")
+                    done
+                    find_prune+=(\) -prune -o)
+                fi
+                find "$rel_root" -ignore_readdir_race "${find_prune[@]}" -type f \
+                    -newer /stage/work/since.marker \
+                    -printf '%p\t%s\t%Ts\n' 2>/dev/null || true
             ) >>/stage/work/recent.tsv || true
         fi
     done
@@ -3442,7 +3459,7 @@ function Invoke-InstallAgent {
         $selfScript = Join-Path $ScriptRoot 'oscar-usb-backup.ps1'
         $action = New-ScheduledTaskAction -Execute $psExe -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$selfScript`" agent-watch" -WorkingDirectory $ScriptRoot
         $triggerBoot = New-ScheduledTaskTrigger -AtStartup
-        $triggerKeepAlive = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+        $triggerKeepAlive = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 8
         $principal = if (Get-Command Get-OscarAgentTaskPrincipal -ErrorAction SilentlyContinue) { Get-OscarAgentTaskPrincipal } else { New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest }
         Register-ScheduledTask -TaskName $agentTaskName -Action $action -Trigger @($triggerBoot, $triggerKeepAlive) -Settings $settings -Principal $principal -Force | Out-Null

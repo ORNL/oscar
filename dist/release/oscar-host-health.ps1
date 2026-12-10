@@ -362,6 +362,8 @@ function Collect-HostHealthSnapshot {
         containerRuntime          = $containerRuntimeLabel
         wslVhdxBytes              = $null
         wslVhdxSparse             = $null
+        wslVhdxExt4UsedBytes      = $null
+        wslVhdxSlackBytes         = $null
         dockerBackendRssBytes     = $null
         vmmemWslBytes             = $null
         hostWatchdogActive        = $false
@@ -668,7 +670,7 @@ function Collect-HostHealthSnapshot {
         }
     } catch {}
 
-    # 8. WSL 2 inode utilization (only when active WSL distro is already running; never cold-starts WSL)
+    # 8. WSL 2 inode and ext4 block utilization (only when active WSL distro is already running; never cold-starts WSL)
     try {
         if (Get-Command Get-OscarWslInodeStats -ErrorAction SilentlyContinue) {
             $inodeStats = Get-OscarWslInodeStats
@@ -676,11 +678,14 @@ function Collect-HostHealthSnapshot {
                 $snapshot.inodeUsedPct = $inodeStats.UsedPct
                 $snapshot.inodeUsedCount = $inodeStats.UsedCount
                 $snapshot.inodeTotalCount = $inodeStats.TotalCount
+                if ($null -ne $inodeStats.PSObject.Properties['Ext4UsedBytes'] -and $null -ne $inodeStats.Ext4UsedBytes) {
+                    $snapshot.wslVhdxExt4UsedBytes = [int64]$inodeStats.Ext4UsedBytes
+                }
             }
         }
     } catch {}
 
-    # 9. Active WSL VHDX physical size & real NTFS sparse flag
+    # 9. Active WSL VHDX physical size, real NTFS sparse flag & reclaimable slack
     try {
         if (Get-Command Get-OscarActiveVhdxInfo -ErrorAction SilentlyContinue) {
             $vhdxInfo = Get-OscarActiveVhdxInfo
@@ -704,6 +709,9 @@ function Collect-HostHealthSnapshot {
                     elseif ($fsRes.StdOut -match 'is\s+set\s+as\s+sparse') { $snapshot.wslVhdxSparse = $true }
                 }
             }
+        }
+        if ($null -ne $snapshot.wslVhdxBytes -and $null -ne $snapshot.wslVhdxExt4UsedBytes) {
+            $snapshot.wslVhdxSlackBytes = [Math]::Max([int64]0, [int64]$snapshot.wslVhdxBytes - [int64]$snapshot.wslVhdxExt4UsedBytes)
         }
     } catch {}
 
@@ -843,7 +851,7 @@ function Invoke-Status([string[]]$Tokens = @()) {
     Write-Host "Primary NIC:        speed=$(FmtVal (Get-SafePropValue $d 'nicLinkSpeedMbps') ' Mbps'), rxTxErrors=$(FmtVal (Get-SafePropValue $d 'nicRxTxErrors')), rxDropped=$(FmtVal (Get-SafePropValue $d 'nicRxDropped')), carrierChanges=$(FmtVal (Get-SafePropValue $d 'nicCarrierChanges'))"
     Write-Host "NTP Sync:           synced=$(Get-SafePropValue $d 'ntpSynced'), offset=$(FmtVal (Get-SafePropValue $d 'ntpOffsetMs') ' ms')"
     Write-Host "Container Runtime:  $(FmtVal (Get-SafePropValue $d 'containerRuntime'))"
-    Write-Host "WSL VHDX:           bytes=$(FmtVal (Get-SafePropValue $d 'wslVhdxBytes')), sparse=$(FmtVal (Get-SafePropValue $d 'wslVhdxSparse'))"
+    Write-Host "WSL VHDX:           bytes=$(FmtVal (Get-SafePropValue $d 'wslVhdxBytes')), ext4Used=$(FmtVal (Get-SafePropValue $d 'wslVhdxExt4UsedBytes')), slack=$(FmtVal (Get-SafePropValue $d 'wslVhdxSlackBytes')), sparse=$(FmtVal (Get-SafePropValue $d 'wslVhdxSparse'))"
     Write-Host "Runtime RAM:        vmmemWSL=$(FmtVal (Get-SafePropValue $d 'vmmemWslBytes')) bytes, dockerBackend=$(FmtVal (Get-SafePropValue $d 'dockerBackendRssBytes')) bytes"
     Write-Host "WSL Inodes:         usedPct=$(FmtVal (Get-SafePropValue $d 'inodeUsedPct') '%') ($(FmtVal (Get-SafePropValue $d 'inodeUsedCount')) / $(FmtVal (Get-SafePropValue $d 'inodeTotalCount')))"
     Write-Host "Backup Verify:      passed=$(FmtVal (Get-SafePropValue $d 'backupVerifyPassed')), at=$(FmtVal (Get-SafePropValue $d 'backupLastVerifiedAt')), msg=$(FmtVal (Get-SafePropValue $d 'backupVerifyMessage'))"
@@ -867,7 +875,7 @@ function Invoke-Install([string[]]$Tokens = @()) {
         $selfScript = Join-Path $ScriptRoot 'oscar-host-health.ps1'
         $action = New-ScheduledTaskAction -Execute $psExe -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$selfScript`" snapshot -Quiet" -WorkingDirectory $ScriptRoot
         $triggerBoot = New-ScheduledTaskTrigger -AtStartup
-        $triggerPeriodic = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+        $triggerPeriodic = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -Priority 7
         $principal = if (Get-Command Get-OscarAgentTaskPrincipal -ErrorAction SilentlyContinue) { Get-OscarAgentTaskPrincipal } else { New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest }
         Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($triggerBoot, $triggerPeriodic) -Settings $settings -Principal $principal -Force | Out-Null

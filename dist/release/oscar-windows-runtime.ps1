@@ -1109,9 +1109,28 @@ function Get-OscarActiveVhdxInfo {
     }
 }
 
+function Remove-StaleVhdxPendingMarker {
+    $progData = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
+    $markerPath = [System.IO.Path]::Combine($progData, 'OSCAR', 'compact-docker-vhdx.pending')
+    try {
+        $item = Get-Item -LiteralPath $markerPath -Force -ErrorAction SilentlyContinue
+        if ($item -and (-not $item.PSIsContainer) -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+            Remove-Item -LiteralPath $markerPath -Force -ErrorAction SilentlyContinue
+            return $true
+        }
+    } catch {}
+    return $false
+}
+
 function Get-OscarWslInodeStats {
     param([string]$ManifestPath = '')
-    $empty = [pscustomobject]@{ UsedPct = $null; UsedCount = $null; TotalCount = $null }
+    $empty = [pscustomobject]@{
+        UsedPct        = $null
+        UsedCount      = $null
+        TotalCount     = $null
+        Ext4UsedBytes  = $null
+        Ext4TotalBytes = $null
+    }
     try {
         $rt = Get-OscarWindowsRuntime -ManifestPath $ManifestPath
         $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
@@ -1122,7 +1141,8 @@ function Get-OscarWslInodeStats {
         if ($runningRes.TimedOut -or $runningRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($runningRes.StdOut)) {
             return $empty
         }
-        $runningDistros = @($runningRes.StdOut -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+        $cleanRunning = $runningRes.StdOut.Replace([string][char]0, '').Replace([string][char]0xFEFF, '')
+        $runningDistros = @($cleanRunning -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
         $targetDistro = if ($rt.Runtime -ceq 'wsl-native') { $rt.WslDistro } else { 'docker-desktop' }
         $isRunning = $false
         foreach ($d in $runningDistros) {
@@ -1133,21 +1153,53 @@ function Get-OscarWslInodeStats {
         }
         if (-not $isRunning) { return $empty }
 
-        $dfTarget = if ($rt.Runtime -ceq 'wsl-native') { '/var/lib/docker' } else { '/' }
-        $dfRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $targetDistro, '--', 'sh', '-c', "df -P -i $dfTarget 2>/dev/null || df -P -i /") -TimeoutMs 5000
+        # Quote-free, awk-free, variable-free POSIX df command (GNU coreutils + BusyBox safe)
+        $shCmd = if ($rt.Runtime -ceq 'wsl-native') {
+            'echo INODE; (df -P -i /var/lib/docker 2>/dev/null || df -P -i /); echo BLOCK; (df -P -k /var/lib/docker 2>/dev/null || df -P -k /)'
+        } else {
+            'echo INODE; df -P -i /; echo BLOCK; df -P -k /'
+        }
+        $dfRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $targetDistro, '-u', 'root', '--', 'sh', '-c', $shCmd) -TimeoutMs 5000
         if ($dfRes.TimedOut -or $dfRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($dfRes.StdOut)) {
             return $empty
         }
-        $lines = @($dfRes.StdOut -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-        if ($lines.Count -lt 2) { return $empty }
-        $cols = @($lines[1].Trim() -split '\s+')
-        if ($cols.Count -ge 5 -and $cols[1] -match '^\d+$' -and $cols[2] -match '^\d+$') {
-            $total = [int64]$cols[1]
-            $used = [int64]$cols[2]
-            if ($total -gt 0) {
-                $pct = [Math]::Round(([double]$used / [double]$total) * 100.0, 2)
-                return [pscustomobject]@{ UsedPct = $pct; UsedCount = $used; TotalCount = $total }
+        $usedPct = $null
+        $usedCount = $null
+        $totalCount = $null
+        $ext4UsedBytes = $null
+        $ext4TotalBytes = $null
+        $section = ''
+        $cleanDf = $dfRes.StdOut.Replace([string][char]0, '').Replace([string][char]0xFEFF, '')
+        foreach ($rawLine in @($cleanDf -split '\r?\n')) {
+            $line = $rawLine.Trim()
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            if ($line -ceq 'INODE') { $section = 'INODE'; continue }
+            if ($line -ceq 'BLOCK') { $section = 'BLOCK'; continue }
+            if ($line -match '^Filesystem\s+') { continue }
+            $cols = @($line -split '\s+')
+            if ($section -ceq 'INODE' -and $null -eq $totalCount -and $cols.Count -ge 4 -and $cols[1] -match '^\d+$' -and $cols[2] -match '^\d+$') {
+                $tInodes = [int64]$cols[1]
+                $uInodes = [int64]$cols[2]
+                if ($tInodes -gt 0) {
+                    $totalCount = $tInodes
+                    $usedCount = $uInodes
+                    $usedPct = [Math]::Round(([double]$uInodes / [double]$tInodes) * 100.0, 2)
+                }
+            } elseif ($section -ceq 'BLOCK' -and $null -eq $ext4TotalBytes -and $cols.Count -ge 4 -and $cols[1] -match '^\d+$' -and $cols[2] -match '^\d+$') {
+                $tKib = [int64]$cols[1]
+                $uKib = [int64]$cols[2]
+                if ($tKib -gt 0) {
+                    $ext4TotalBytes = [int64]($tKib * [int64]1024)
+                    $ext4UsedBytes = [int64]($uKib * [int64]1024)
+                }
             }
+        }
+        return [pscustomobject]@{
+            UsedPct        = $usedPct
+            UsedCount      = $usedCount
+            TotalCount     = $totalCount
+            Ext4UsedBytes  = $ext4UsedBytes
+            Ext4TotalBytes = $ext4TotalBytes
         }
     } catch {}
     return $empty

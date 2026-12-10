@@ -5,7 +5,7 @@ script_path=${BASH_SOURCE[0]}
 repo_root=$(CDPATH= cd -- "${script_path%/*}/.." && pwd -P)
 fixture="$repo_root/tools/test-fixtures/DuckDBNativeTempSmoke.java"
 duckdb_jar=${1:-}
-probe_image=${OSCAR_JAVA_PROBE_IMAGE:-eclipse-temurin:25.0.5.1_2-jre-resolute@sha256:a0862ac8790c648f6b5db8a113b9990d24fbe8e65f3c4ba8d68b0302d270c1e6}
+probe_image=${OSCAR_JAVA_PROBE_IMAGE:-eclipse-temurin:25.0.5.1_2-jre-resolute@sha256:1e7c7628a7039379d9c207e91f9532e13cfae43482c2f5c82b6efc901a0d853f}
 test_root=$(mktemp -d "$repo_root/.duckdb-native-test.XXXXXX")
 fixture_root="$test_root/fixture"
 

@@ -2564,7 +2564,7 @@ confirm_daily_journal_backup() (
         umask 077
         gz_dec="gzip -dc"
         if command -v pigz >/dev/null 2>&1; then gz_dec="pigz -dc"; fi
-        tar --no-same-owner -C /snapshot -I "$gz_dec" -xf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff
+        tar --no-same-owner -C /snapshot -I "$gz_dec" -xf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff --exclude=./files/ocr --exclude=files/ocr --exclude=./files/adjudication --exclude=files/adjudication --exclude=./files/reports --exclude=files/reports --exclude=./.moduledata --exclude=.moduledata --exclude=./.javacpp --exclude=.javacpp
         find /snapshot -type d -exec chmod 0700 {} +
         find /snapshot -type f -exec chmod 0600 {} +
     '

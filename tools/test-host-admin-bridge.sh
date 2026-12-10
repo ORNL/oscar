@@ -98,6 +98,10 @@ for act in expected_19:
     assert f'"{act}"' in sh_text, f"Action missing in oscar-host-admin.sh: {act}"
     assert f"'{act}'" in ps1_text, f"Action missing in oscar-host-admin.ps1: {act}"
 
+# Windows-only WSL 2 VHDX compaction action must exist in oscar-host-admin.ps1 and stay absent in Linux .sh
+assert "'wsl-vhdx-compact'" in ps1_text, "Windows-only action wsl-vhdx-compact missing in oscar-host-admin.ps1"
+assert '"wsl-vhdx-compact"' not in sh_text, "Windows-only action wsl-vhdx-compact must not appear in Linux oscar-host-admin.sh"
+
 # Verify balanced braces/parens outside strings/comments in PowerShell script (basic static check)
 stripped = re.sub(r"<#[\s\S]*?#>", "", ps1_text)
 depth_brace = 0
