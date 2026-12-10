@@ -1141,7 +1141,8 @@ function Get-OscarWslInodeStats {
         if ($runningRes.TimedOut -or $runningRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($runningRes.StdOut)) {
             return $empty
         }
-        $runningDistros = @($runningRes.StdOut -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+        $cleanRunning = $runningRes.StdOut.Replace([string][char]0, '').Replace([string][char]0xFEFF, '')
+        $runningDistros = @($cleanRunning -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
         $targetDistro = if ($rt.Runtime -ceq 'wsl-native') { $rt.WslDistro } else { 'docker-desktop' }
         $isRunning = $false
         foreach ($d in $runningDistros) {
@@ -1152,8 +1153,12 @@ function Get-OscarWslInodeStats {
         }
         if (-not $isRunning) { return $empty }
 
-        $dfTarget = if ($rt.Runtime -ceq 'wsl-native') { '/var/lib/docker' } else { '/' }
-        $shCmd = "t=$dfTarget; [ -d `"`$t`" ] || t=/; df -P -i `"`$t`" 2>/dev/null | awk 'NR==2 {print `"INODE`",`$2,`$3}'; df -P -k `"`$t`" 2>/dev/null | awk 'NR==2 {print `"BLOCK`",`$2,`$3}'"
+        # Quote-free, awk-free, variable-free POSIX df command (GNU coreutils + BusyBox safe)
+        $shCmd = if ($rt.Runtime -ceq 'wsl-native') {
+            'echo INODE; (df -P -i /var/lib/docker 2>/dev/null || df -P -i /); echo BLOCK; (df -P -k /var/lib/docker 2>/dev/null || df -P -k /)'
+        } else {
+            'echo INODE; df -P -i /; echo BLOCK; df -P -k /'
+        }
         $dfRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $targetDistro, '-u', 'root', '--', 'sh', '-c', $shCmd) -TimeoutMs 5000
         if ($dfRes.TimedOut -or $dfRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($dfRes.StdOut)) {
             return $empty
@@ -1163,11 +1168,16 @@ function Get-OscarWslInodeStats {
         $totalCount = $null
         $ext4UsedBytes = $null
         $ext4TotalBytes = $null
-        foreach ($rawLine in @($dfRes.StdOut -split '\r?\n')) {
+        $section = ''
+        $cleanDf = $dfRes.StdOut.Replace([string][char]0, '').Replace([string][char]0xFEFF, '')
+        foreach ($rawLine in @($cleanDf -split '\r?\n')) {
             $line = $rawLine.Trim()
             if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            if ($line -ceq 'INODE') { $section = 'INODE'; continue }
+            if ($line -ceq 'BLOCK') { $section = 'BLOCK'; continue }
+            if ($line -match '^Filesystem\s+') { continue }
             $cols = @($line -split '\s+')
-            if ($cols.Count -ge 3 -and $cols[0] -ceq 'INODE' -and $cols[1] -match '^\d+$' -and $cols[2] -match '^\d+$') {
+            if ($section -ceq 'INODE' -and $null -eq $totalCount -and $cols.Count -ge 4 -and $cols[1] -match '^\d+$' -and $cols[2] -match '^\d+$') {
                 $tInodes = [int64]$cols[1]
                 $uInodes = [int64]$cols[2]
                 if ($tInodes -gt 0) {
@@ -1175,7 +1185,7 @@ function Get-OscarWslInodeStats {
                     $usedCount = $uInodes
                     $usedPct = [Math]::Round(([double]$uInodes / [double]$tInodes) * 100.0, 2)
                 }
-            } elseif ($cols.Count -ge 3 -and $cols[0] -ceq 'BLOCK' -and $cols[1] -match '^\d+$' -and $cols[2] -match '^\d+$') {
+            } elseif ($section -ceq 'BLOCK' -and $null -eq $ext4TotalBytes -and $cols.Count -ge 4 -and $cols[1] -match '^\d+$' -and $cols[2] -match '^\d+$') {
                 $tKib = [int64]$cols[1]
                 $uKib = [int64]$cols[2]
                 if ($tKib -gt 0) {
