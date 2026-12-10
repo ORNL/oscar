@@ -3725,7 +3725,7 @@ Write-Output "UPS monitoring: ONLINE ($Sub)"
                 'ConvertTo-Win32ArgString did not encode Win32 argv edge cases cleanly.'
             Assert-True ((Get-ActionTimeoutSeconds 'archive-verify') -eq 1800) 'archive-verify timeout must default to 1800s.'
             Assert-True ((Get-ActionTimeoutSeconds 'archive-status') -eq 300) 'archive-status timeout must default to 300s.'
-            Assert-True ((Get-ActionTimeoutSeconds 'wsl-vhdx-compact' @{ waitForIdleSeconds = 600 }) -eq 2400) 'wsl-vhdx-compact timeout must include waitForIdleSeconds (1800 + 600 = 2400).'
+            Assert-True ((Get-ActionTimeoutSeconds 'wsl-vhdx-compact' 600) -eq 2400) 'wsl-vhdx-compact timeout must include waitForIdleSeconds (1800 + 600 = 2400).'
 
             $noisyRes = Invoke-HostPowerShellScript -ScriptName 'stub-noisy.ps1' -Arguments @('space "arg" test') -TimeoutSeconds 30
             Assert-True ($noisyRes.ExitCode -eq 0 -and (-not $noisyRes.TimedOut) -and
