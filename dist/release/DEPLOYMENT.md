@@ -115,8 +115,28 @@ conflicting corporate VPNs/Hyper-V switches), DHCP-reservation acknowledgement (
 .\oscar-migrate-wsl.ps1 -Mode migrate
 .\oscar-migrate-wsl.ps1 -Mode compact -Confirm COMPACT -WaitForIdleSeconds 1800
 .\oscar-migrate-wsl.ps1 -Mode patch
+.\oscar-migrate-wsl.ps1 -Mode patch -UpgradeDocker
 .\oscar-migrate-wsl.ps1 -Mode reclaim-docker-desktop -Confirm RECLAIM
 ```
+
+#### Windows 11 `wsl-native` (`OSCAR-Linux`) Security Posture, Account Separation & Ongoing Maintenance
+
+Switching Windows 11 from Docker Desktop to headless `dockerd` inside `OSCAR-Linux` removes Docker Desktop's Electron UI, updater daemon, and `docker-users` pipe. However, it changes the host account boundary and splits Docker Desktop's bundled VM updates into explicit maintenance responsibilities:
+
+- **Provision under a dedicated local Windows Administrator account:** WSL 2 distributions live per Windows user SID (`HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss`), not under `SYSTEM`. Any unelevated process running under the owning Windows user can invoke `wsl.exe -d OSCAR-Linux -u root` without a UAC prompt and gain full Docker, PostgreSQL, and container secret access. Create a dedicated local Administrator service account (for example `oscar-svc`) solely for OSCAR administration, and never use it for web browsing, email, or daily desktop work.
+- **Keep daily operators on a separate Standard Windows account:** Sign workstation operators into a Standard (non-Administrator) account (for example `oscar-operator`) and access OSCAR only through HTTPS in the browser. That Standard account cannot see `OSCAR-Linux` (`HKCU` isolation) and is blocked from `ext4.vhdx`, `C:\ProgramData\OSCAR\runtime.json`, and `C:\oscar` by `SYSTEM`/`Administrators`-only NTFS ACLs. Because all 8 OSCAR Scheduled Tasks run under the owning Administrator's elevated `S4U` principal, `oscar-svc` does not need to stay interactively signed in after provisioning.
+- **BitLocker & NTFS mount hygiene:** Enable BitLocker full-disk encryption on `C:\` and any archive drive so `ext4.vhdx` and NTFS secrets remain encrypted at rest. `OSCAR-Linux` mounts NTFS with `[automount] options="metadata,dmask=000,fmask=111"` so non-root containers can write to bind-mounted archive and IPC folders, while Windows NTFS ACLs continue bounding access to the owning account's token.
+- **Automated `host-check` security & patch audits:** On `wsl-native`, `.\oscar.bat host-check` audits `wsl-native-owner-account` (verifying the owning SID stays in local `Administrators` and flagging cloud/interactive logins) and `wsl-native-guest-patching` (verifying `apt-daily-upgrade.timer` is enabled, flagging `/var/run/reboot-required`, and reporting the held `docker-ce` version).
+
+| Maintenance Responsibility | Owner | Required Cadence & Procedure |
+| --- | --- | --- |
+| **WSL 2 platform & Linux kernel (`wsl --update`)** | Site admin / Windows Update | Audit `wsl --version` quarterly or on kernel CVEs. During maintenance, run `oscar.bat stop`, `wsl --update` (or offline Microsoft WSL `.msi` on air-gapped sites), and `oscar.bat start`. |
+| **`OSCAR-Linux` Ubuntu 24.04 security patches** | Automated (connected) / Admin (air-gapped) | Connected hosts apply security-only updates daily via `unattended-upgrades` (`Automatic-Reboot "false"`). Air-gapped sites patch offline via `-Mode patch`; if `host-check` flags `/var/run/reboot-required`, restart the distro during maintenance (`-Mode patch` or `oscar.bat stop` -> `wsl --terminate OSCAR-Linux` -> `oscar.bat start`). |
+| **Docker Engine CE & `containerd.io` CVEs** | Site admin (deliberately held) | `docker-ce`, `docker-ce-cli`, `containerd.io`, and `docker-compose-plugin` are `apt-mark hold`-pinned so unattended upgrades never restart OSCAR mid-shift. Run `.\oscar-migrate-wsl.ps1 -Mode patch -UpgradeDocker` (or pass `-OfflineDebDir`) quarterly or on `runc`/`containerd`/`dockerd` CVEs. |
+| **Windows 11 OS patches & planned reboots** | Site admin | Because `prepare-host` blocks surprise mid-shift Windows Update reboots (`NoAutoRebootWithLoggedOnUsers=1`), schedule planned monthly or quarterly Windows reboots. |
+| **Owning admin account & BitLocker** | Site admin | Never delete, rename, or remove local Administrator rights from the owning `OSCAR-Linux` account (doing so breaks all 8 `S4U` Scheduled Tasks); keep BitLocker active on all storage volumes. |
+| **WSL slab memory, image pruning & VHDX compaction** | Mostly automated / Admin on demand | Automated: 6-hour `OSCAR-WslMaintenance` slab reclaim and `OSCAR_KEEP_PRIOR_RELEASES=1` image cleanup. On demand: inspect Active `ext4` vs. Reclaimable slack on `/health?tab=infrastructure` and compact only when needed on AC power. |
+| **Ubuntu 24.04 guest LTS lifecycle (May 2029)** | Long-term OSCAR release / Admin | `OSCAR-Linux` runs Ubuntu 24.04 LTS (`noble`, standard security support through May 2029). Re-provisioning onto a newer LTS rootfs before 2029 leaves 10-year NTFS Parquet archives untouched. |
 
 - **Zero-idle-poll host IPC & bounded lifecycle retention:** Host agents (`oscar-usb-backup`, `oscar-sandbox`, `oscar-host-admin`, `oscar-update`) watch bind-mounted `./host-ipc/` directories directly (`0` idle `docker` spawns on Windows and Linux). After verified upgrades, `oscar-update` retains the active release plus `OSCAR_KEEP_PRIOR_RELEASES` (default `1`) rollback release, pruning older release directories, unused OSCAR images, stale build cache, and orphaned backup staging volumes automatically.
 

@@ -79,7 +79,7 @@ On a graphical Ubuntu installation, double-click `oscar.sh` to open the interact
 .\oscar.bat host-check
 ```
 
-   Pass `-ConfigureLanHttpsFirewall` for trusted LANs where remote workstations connect to HTTPS `443`, and `-AllowDhcpAddress` when using router DHCP reservations.
+   Pass `-ConfigureLanHttpsFirewall` for trusted LANs where remote workstations connect to HTTPS `443`, and `-AllowDhcpAddress` when using router DHCP reservations. When running headless `wsl-native` (`OSCAR-Linux`) instead of Docker Desktop, provision under a dedicated local Administrator service account (separated from daily Standard operator logins), enable BitLocker, and review the ongoing patching checklist in [`DEPLOYMENT.md`](DEPLOYMENT.md#windows-11-wsl-native-oscar-linux-security-posture-account-separation--ongoing-maintenance).
 
 4. For offline media, verify the bundle before initializing (`init` and `upgrade` re-hash `SHA256SUMS` on every mutating run and reload `offline-images.tar`; for publisher authenticity, verify the detached `.sig` against `release-signing-pubkey.pem` before transfer):
 

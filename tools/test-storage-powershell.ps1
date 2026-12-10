@@ -4567,8 +4567,18 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
             Assert-True ($healthTxt443.Contains($tok)) "oscar-host-health.ps1 missing v4.4.3 token: $tok"
         }
         $migrateTxt443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-migrate-wsl.ps1'))
-        foreach ($tok in @('$WaitForIdleSeconds', '$CancelFile', '$ProgressFile', 'Test-CompactCancelRequested', 'Write-CompactProgressState', 'WAITING_FOR_IDLE')) {
+        foreach ($tok in @('$WaitForIdleSeconds', '$CancelFile', '$ProgressFile', 'Test-CompactCancelRequested', 'Write-CompactProgressState', 'WAITING_FOR_IDLE', 'Get-OscarWslOwnerAccountSummary', 'Write-OscarWslOwnerAccountSecurityNotice')) {
             Assert-True ($migrateTxt443.Contains($tok)) "oscar-migrate-wsl.ps1 missing v4.4.3 token: $tok"
+        }
+        $localOwner = Get-OscarWslOwnerAccountSummary -AccountName 'WINHOST\oscar-svc' -SidValue 'S-1-5-21-1-2-3-1001'
+        Assert-True (-not $localOwner.IsCloudInteractive -and $localOwner.AccountName -ceq 'WINHOST\oscar-svc') 'Local admin service account must not trigger cloud-interactive warning.'
+        $cloudOwner = Get-OscarWslOwnerAccountSummary -AccountName 'MicrosoftAccount\user@example.com' -SidValue 'S-1-5-21-1-2-3-1002'
+        Assert-True ($cloudOwner.IsCloudInteractive) 'MicrosoftAccount login must trigger cloud-interactive account warning.'
+        $aadOwner = Get-OscarWslOwnerAccountSummary -AccountName 'AzureAD\Operator' -SidValue 'S-1-5-21-1-2-3-1003'
+        Assert-True ($aadOwner.IsCloudInteractive) 'AzureAD login must trigger cloud-interactive account warning.'
+        $cfgWinTxt443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\configure-windows-host.ps1'))
+        foreach ($tok in @('Test-WslNativeOwnerAccount', 'Test-WslNativeGuestPatchPosture', 'wsl-native-owner-account', 'wsl-native-guest-patching')) {
+            Assert-True ($cfgWinTxt443.Contains($tok)) "configure-windows-host.ps1 missing v4.4.3 token: $tok"
         }
         $hostAdminTxt443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-host-admin.ps1'))
         foreach ($tok in @("'wsl-vhdx-compact'", 'waitForIdleSeconds', 'cancel-', 'CANCELLED', 'WAITING_FOR_IDLE')) {

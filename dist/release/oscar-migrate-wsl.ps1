@@ -106,6 +106,50 @@ function Assert-NonSystemAdministrator {
     return $identity
 }
 
+function Get-OscarWslOwnerAccountSummary([string]$AccountName = '', [string]$SidValue = '') {
+    $resolvedName = $AccountName
+    $resolvedSid = $SidValue
+    if ([string]::IsNullOrWhiteSpace($resolvedName) -or [string]::IsNullOrWhiteSpace($resolvedSid)) {
+        try {
+            $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+            if ([string]::IsNullOrWhiteSpace($resolvedName) -and -not [string]::IsNullOrWhiteSpace($id.Name)) {
+                $resolvedName = [string]$id.Name
+            }
+            if ([string]::IsNullOrWhiteSpace($resolvedSid) -and $null -ne $id.User) {
+                $resolvedSid = [string]$id.User.Value
+            }
+        } catch {}
+    }
+    $isCloud = $false
+    if (-not [string]::IsNullOrWhiteSpace($resolvedName)) {
+        if ($resolvedName -match '^(MicrosoftAccount|AzureAD)\\') {
+            $isCloud = $true
+        }
+    }
+    $guidance = 'Use a dedicated local Administrator service account (for example oscar-svc) for OSCAR-Linux and sign daily operators into a separate Standard (non-admin) Windows account.'
+    return [pscustomobject]@{
+        AccountName        = $resolvedName
+        Sid                = $resolvedSid
+        IsCloudInteractive = $isCloud
+        Guidance           = $guidance
+    }
+}
+
+function Write-OscarWslOwnerAccountSecurityNotice([object]$Identity = $null) {
+    $acctName = if ($null -ne $Identity -and -not [string]::IsNullOrWhiteSpace([string]$Identity.Name)) { [string]$Identity.Name } else { '' }
+    $sidVal = if ($null -ne $Identity -and $null -ne $Identity.User) { [string]$Identity.User.Value } else { '' }
+    $summary = Get-OscarWslOwnerAccountSummary -AccountName $acctName -SidValue $sidVal
+    Write-Host ''
+    Write-Host '== Windows wsl-native Security & Maintenance Notice ==' -ForegroundColor Cyan
+    Write-Host "Owning Account:      $($summary.AccountName) ($($summary.Sid))"
+    Write-Host 'Security Posture:    WSL 2 distros are registered per Windows user SID. Any unelevated process under this account can invoke wsl.exe -d OSCAR-Linux -u root without a UAC prompt.'
+    Write-Host "Recommendation:      $($summary.Guidance)"
+    Write-Host 'Ongoing Maintenance: Enable BitLocker, run wsl --update and oscar-migrate-wsl.ps1 -Mode patch -UpgradeDocker quarterly, and keep this owning Administrator account active.'
+    if ($summary.IsCloudInteractive) {
+        Write-Host "WARNING: '$($summary.AccountName)' appears to be a cloud/interactive user account rather than a dedicated local Administrator service account." -ForegroundColor Yellow
+    }
+}
+
 function Resolve-TargetInstallDir([string]$ExplicitDir, [string]$DistroName) {
     $raw = if (-not [string]::IsNullOrWhiteSpace($ExplicitDir)) {
         $ExplicitDir
@@ -783,6 +827,7 @@ function Sync-OscarInstalledAgentTasks {
 
 function Invoke-ProvisionWslDistro([bool]$WriteRuntimeManifest = $true) {
     $identity = Assert-NonSystemAdministrator
+    Write-OscarWslOwnerAccountSecurityNotice -Identity $identity
     $ownerSid = $identity.User.Value
     Assert-ValidDistroName $WslDistro
     $resolvedDir = Resolve-TargetInstallDir $InstallDir $WslDistro
@@ -1118,6 +1163,7 @@ function Wait-WslDockerEngineReady([string]$DistroName, [int]$TimeoutSeconds = 6
 
 function Invoke-MigrateFromDockerDesktop {
     $identity = Assert-NonSystemAdministrator
+    Write-OscarWslOwnerAccountSecurityNotice -Identity $identity
     Assert-ValidDistroName $WslDistro
     $envFile = Join-Path $ScriptRoot '.env'
     $composeFile = Join-Path $ScriptRoot 'compose.yaml'
@@ -2117,6 +2163,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                     Write-Host "Network Mode:        $($planObj.RecommendedNetworkMode)"
                     Write-Host "Free Space:          $([Math]::Round($planObj.AvailableFreeBytes / 1GB, 2)) GiB (required >= $([Math]::Round($planObj.RequiredFreeBytes / 1GB, 2)) GiB)"
                     Write-Host "User WSL Distros:    $(if ($planObj.UserDistros.Count -gt 0) { $planObj.UserDistros -join ', ' } else { 'none' })"
+                    Write-OscarWslOwnerAccountSecurityNotice
                     foreach ($w in $planObj.Warnings) { Write-Host "WARNING: $w" -ForegroundColor Yellow }
                     foreach ($iss in $planObj.Issues) { Write-Host "ISSUE:   $iss" -ForegroundColor Red }
                 }
