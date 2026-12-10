@@ -1,10 +1,12 @@
-# OSCAR 4.4.1 Native UPS Monitoring & Graceful Controlled Shutdown Guide
+# OSCAR 4.4.2 Native UPS Monitoring & Graceful Controlled Shutdown Guide
 
-OSCAR 4.4.1 includes a native host **Uninterruptible Power Supply (UPS)** monitoring and database-safe controlled shutdown subsystem for both **Ubuntu Server 24.04 / 26.04 LTS** and **Windows 11 + WSL 2**. It monitors utility power transitions, battery charge, estimated runtime, load, and input voltage directly on the deployment host, surfaces live power alerts inside **OSCAR Viewer**, and executes an ordered **PostgreSQL `CHECKPOINT;`-protected shutdown** before battery exhaustion.
+OSCAR 4.4.2 includes a native host **Uninterruptible Power Supply (UPS)** monitoring and database-safe controlled shutdown subsystem for both **Ubuntu Server 24.04 / 26.04 LTS** and **Windows 11 + WSL 2**. It monitors utility power transitions, battery charge, estimated runtime, load, and input voltage directly on the deployment host, surfaces live power alerts inside **OSCAR Viewer**, and executes an ordered **PostgreSQL `CHECKPOINT;`-protected shutdown** before battery exhaustion.
 
 > **Companion Video Guide:** Watch [Module 36 — Configure Native UPS Monitoring, Power-Loss Alerts & Graceful Controlled Shutdown (`36-ups-monitoring-and-controlled-shutdown.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/36-ups-monitoring-and-controlled-shutdown.mp4) ([WebVTT captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/36-ups-monitoring-and-controlled-shutdown.vtt)) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md#36-ups-monitoring-and-controlled-shutdown).
 >
 > **Zero-Clutter Shipped Default:** UPS monitoring ships **unconfigured** (`enabled = false`). Until an administrator enables it on the host, **zero** host polling timers run, **zero** extra JVM background threads are started, `GET /sensorhub/oscar/diagnostics/ups-status` returns `200 OK` with `"configured": false`, and **OSCAR Viewer** renders nothing on `/health` or in the global navigation bar.
+>
+> **Storage Power-Loss Durability & Hardware Guidance:** PostgreSQL WAL (`fsync=on`, `full_page_writes=on`, `data_checksums=on`), atomic Parquet/state publication, and `ext4` journaling protect against sudden power cuts only as far as the underlying storage hardware honors disk flushes. On consumer or client NVMe drives lacking capacitor-backed Power-Loss Protection (PLP), an abrupt power pull during heavy writes — particularly through Windows' extra NTFS and Hyper-V VHDX translation layers — carries higher corruption risk than bare-metal Linux. For harsh or unreliable-power field deployments, always pair OSCAR with a supported UPS, prefer bare-metal Ubuntu Server LTS with `oscar-ups.sh` where possible, and on Windows 11 enable `oscar-ups.ps1` while keeping disk write-cache buffer flushing intact.
 
 ---
 

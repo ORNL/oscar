@@ -1805,17 +1805,10 @@ function Invoke-PostUpgradeCleanup {
             }
         }
 
-        # 6. Tier 1 Docker Desktop VHDX sparse flag check: arm pre-login sparse+compact if non-sparse.
-        if (Get-Command Get-OscarActiveVhdxInfo -ErrorAction SilentlyContinue) {
-            $vhdxInfo = Get-OscarActiveVhdxInfo
-            if ($null -ne $vhdxInfo -and $vhdxInfo.Found -and $vhdxInfo.Runtime -ceq 'docker-desktop' -and $vhdxInfo.Sparse -eq $false) {
-                $markerDir = Join-Path $env:ProgramData 'OSCAR'
-                if (-not (Test-Path -LiteralPath $markerDir -PathType Container)) {
-                    New-Item -ItemType Directory -Path $markerDir -Force | Out-Null
-                }
-                Write-UpdateAtomicFile (Join-Path $markerDir 'compact-docker-vhdx.pending') ("vhdx=$($vhdxInfo.Path)`narmedAt=$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))`n")
-                Write-Warning "Detected non-sparse Docker Desktop VHDX ($($vhdxInfo.Path)); armed automatic sparse activation and compaction on next pre-login boot."
-            }
+        # 6. Remove any stale pre-4.4.2 offline VHDX compaction marker (never arm boot-time sparse/compaction).
+        $staleVhdxMarker = Join-Path (Join-Path $env:ProgramData 'OSCAR') 'compact-docker-vhdx.pending'
+        if (Test-Path -LiteralPath $staleVhdxMarker -PathType Leaf) {
+            Remove-Item -LiteralPath $staleVhdxMarker -Force -ErrorAction SilentlyContinue
         }
     } catch {
         Write-Warning "Post-upgrade cleanup encountered a non-fatal warning: $($_.Exception.Message)"

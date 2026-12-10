@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('plan', 'provision', 'migrate', 'patch', 'reclaim-docker-desktop', 'rollback', 'status', 'help')]
+    [ValidateSet('plan', 'provision', 'migrate', 'compact', 'patch', 'reclaim-docker-desktop', 'rollback', 'status', 'help')]
     [string]$Mode = 'status',
     [string]$WslDistro = 'OSCAR-Linux',
     [string]$InstallDir = '',
@@ -41,6 +41,7 @@ Usage:
   .\oscar-migrate-wsl.ps1 -Mode plan [-WslDistro OSCAR-Linux] [-InstallDir PATH] [-Json]
   .\oscar-migrate-wsl.ps1 -Mode provision [-WslDistro OSCAR-Linux] [-InstallDir PATH] [-RootfsTarPath FILE] [-RootfsSha256 HEX64] [-DockerDebDir DIR]
   .\oscar-migrate-wsl.ps1 -Mode migrate [-WslDistro OSCAR-Linux] [-InstallDir PATH] [-RootfsTarPath FILE] [-RootfsSha256 HEX64] [-DockerDebDir DIR]
+  .\oscar-migrate-wsl.ps1 -Mode compact -Confirm COMPACT [-WslDistro OSCAR-Linux]
   .\oscar-migrate-wsl.ps1 -Mode patch [-WslDistro OSCAR-Linux] [-IncludeDocker] [-DockerDebDir DIR]
   .\oscar-migrate-wsl.ps1 -Mode reclaim-docker-desktop -Confirm RECLAIM
   .\oscar-migrate-wsl.ps1 -Mode rollback
@@ -53,12 +54,17 @@ Modes:
   provision              Provision a dedicated headless Ubuntu 24.04 WSL 2 distro (OSCAR-Linux)
                          with systemd, interop disabled, native docker-ce (verified GPG key,
                          icc=false, live-restore), security-only unattended-upgrades, Docker
-                         package hold, fstrim.timer, admin-only ACLs, and a sparse-from-birth
+                         package hold, admin-only ACLs, and a safe non-sparse dynamic
                          ext4.vhdx, and write runtime.json (wsl-native).
   migrate                Cleanly checkpoint and migrate an existing Docker Desktop OSCAR
                          deployment to headless OSCAR-Linux with verification parity checks
                          and conflict-free Docker Desktop quiescence (non-destructive; keeps
                          Docker Desktop VHDX intact for rollback until reclaimed).
+  compact                Explicit operator-only maintenance compaction of the active OSCAR
+                         WSL 2 VHDX on AC power. Requires -Confirm COMPACT, enforces the
+                         UPS/AC power gate and deployment lock, runs PostgreSQL CHECKPOINT,
+                         stops OSCAR cleanly, runs on-demand fstrim, compacts the VHDX,
+                         restarts OSCAR, and verifies /healthz and PostgreSQL parity.
   patch                  Apply Ubuntu security updates inside OSCAR-Linux (online APT or
                          offline -DockerDebDir). Docker Engine packages stay held unless
                          -IncludeDocker is explicitly passed during a maintenance window.
@@ -67,7 +73,7 @@ Modes:
                          OSCAR-Linux containers. Never touches unrelated user WSL distros.
   rollback               Revert runtime.json and boot tasks back to Docker Desktop before
                          reclamation has been run.
-  status                 Display active Windows runtime, distro state, VHDX sparse status,
+  status                 Display active Windows runtime, distro state, VHDX size/mode,
                          and migration verification receipt.
 '@ | Write-Host
 }
@@ -211,6 +217,28 @@ function Get-FreeBytesForPath([string]$TargetPath) {
     }
 }
 
+function Get-VolumeEstimateProbeScript([int]$TimeoutSeconds = 5) {
+    $t = [Math]::Max(1, [Math]::Min(60, $TimeoutSeconds))
+    return (@"
+out=`$(timeout -k 2 $t du -sb /data 2>/dev/null || true)
+val=`$(printf '%s\n' "`$out" | awk 'NR==1 {print `$1}')
+case "`$val" in
+    ''|*[!0-9]*)
+        dfval=`$(df -B1 -P /data 2>/dev/null | awk 'NR==2 {print `$3}')
+        printf 'DF_UPPER:%s\n' "`$dfval"
+        ;;
+    *)
+        printf 'EXACT:%s\n' "`$val"
+        ;;
+esac
+"@).Replace("`r`n", "`n") + "`n"
+}
+
+function Format-TrimmedOutput($RawOutput) {
+    if ($null -eq $RawOutput) { return '' }
+    return ((@($RawOutput) -join "`n").Replace([string][char]0, '').Trim())
+}
+
 function Get-DockerDesktopLiveVolumeEstimate {
     param([int]$PerVolumeDuTimeoutSeconds = 5)
     $total = 0L
@@ -226,15 +254,28 @@ function Get-DockerDesktopLiveVolumeEstimate {
         if ([string]::IsNullOrWhiteSpace($ver)) {
             $ver = Get-EnvKeyFromFile (Join-Path $ScriptRoot '.env.example') 'OSCAR_VERSION' 'local'
         }
-        $timeoutSec = [Math]::Max(1, [Math]::Min(60, $PerVolumeDuTimeoutSeconds))
-        $probeSh = "if out=`$(timeout -k 2 $timeoutSec du -sb /data 2>/dev/null); then printf 'EXACT:%s\n' `"`$(printf '%s\n' `"`$out`" | cut -f1)`"; else printf 'DF_UPPER:%s\n' `"`$(df -B1 -P /data 2>/dev/null | awk 'NR==2 {print `$3}')`"; fi"
+        $probeScript = Get-VolumeEstimateProbeScript $PerVolumeDuTimeoutSeconds
         foreach ($vol in @('oscar_postgres_data', 'oscar_oscar_state')) {
             & docker volume inspect $vol *> $null
             if ($LASTEXITCODE -ne 0) { continue }
-            $probeOut = ([string](& docker run --rm --network none --memory=256m --pids-limit=128 --user 0:0 -v "${vol}:/data:ro" --entrypoint sh "oscar:$ver" -c $probeSh 2>$null)).Trim()
-            if ($LASTEXITCODE -eq 0 -and $probeOut -cmatch '^EXACT:([0-9]+)$') {
+            $probeOut = ''
+            if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+                $dockerExe = (Get-Command docker -ErrorAction SilentlyContinue).Source
+                if ([string]::IsNullOrWhiteSpace($dockerExe)) { $dockerExe = 'docker' }
+                $res = Invoke-OscarProcessDirect -FileName $dockerExe -Arguments @(
+                    'run', '--rm', '-i', '--network', 'none', '--memory=256m', '--pids-limit=128',
+                    '--user', '0:0', '-v', "${vol}:/data:ro", '--entrypoint', 'sh', "oscar:$ver", '-s'
+                ) -StdinText $probeScript -TimeoutMs (([Math]::Max(5, $PerVolumeDuTimeoutSeconds) + 20) * 1000)
+                if (-not $res.TimedOut -and $res.ExitCode -eq 0) {
+                    $probeOut = ([string]$res.StdOut).Trim()
+                }
+            } else {
+                $probeOut = Format-TrimmedOutput ($probeScript | & docker run --rm -i --network none --memory=256m --pids-limit=128 --user 0:0 -v "${vol}:/data:ro" --entrypoint sh "oscar:$ver" -s 2>$null)
+                if ($LASTEXITCODE -ne 0) { $probeOut = '' }
+            }
+            if ($probeOut -cmatch '^EXACT:([0-9]+)$') {
                 $total += [long]$Matches[1]
-            } elseif ($LASTEXITCODE -eq 0 -and $probeOut -cmatch '^DF_UPPER:([0-9]+)$') {
+            } elseif ($probeOut -cmatch '^DF_UPPER:([0-9]+)$') {
                 $usedFallback = $true
                 $cand = [long]$Matches[1]
                 if ($cand -gt $dfUpper) { $dfUpper = $cand }
@@ -509,14 +550,36 @@ function Invoke-WslStdinBash([string]$DistroName, [string]$BashScript) {
     $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
     $proc.StandardInput.BaseStream.Flush()
     $proc.StandardInput.Close()
-    $stdout = $proc.StandardOutput.ReadToEnd()
-    $stderr = $proc.StandardError.ReadToEnd()
+    $stdout = ($proc.StandardOutput.ReadToEnd()).Replace([string][char]0, '')
+    $stderr = ($proc.StandardError.ReadToEnd()).Replace([string][char]0, '')
     $proc.WaitForExit()
     return [pscustomobject]@{
         ExitCode = $proc.ExitCode
         StdOut   = $stdout
         StdErr   = $stderr
     }
+}
+
+function Invoke-DefragmentRunningWslKernel {
+    param([bool]$DropFileCache = $false)
+    # Long-running WSL 2 VMs or multi-GiB tar/image transfers can fragment order-7 (512 KiB)
+    # blocks, causing vmbus_alloc_ring / Wsl/Service/0x8007274c on new wsl.exe invocations.
+    # Reclaim slab caches (echo 2 when live; echo 3 only when OSCAR/PostgreSQL are stopped)
+    # and compact kernel memory via any already-running distro.
+    $wslExe = Get-WslBinaryPath
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $runningRaw = @(& $wslExe --list --running --quiet 2>$null)
+        if ($LASTEXITCODE -ne 0) { return }
+        $runningDistros = @($runningRaw | ForEach-Object { ([string]$_).Replace([string][char]0, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($runningDistros.Count -eq 0) { return }
+        $dropLevel = if ($DropFileCache) { '3' } else { '2' }
+        $cmd = "sysctl -w vm.min_free_kbytes=65536 >/dev/null 2>&1 || true; sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true; echo $dropLevel >/proc/sys/vm/drop_caches 2>/dev/null || true; echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true`n"
+        foreach ($probeDistro in $runningDistros) {
+            $cmd | & $wslExe -d $probeDistro -u root -- sh -s *> $null
+            if ($LASTEXITCODE -eq 0) { break }
+        }
+    } catch {} finally { $ErrorActionPreference = $prev }
 }
 
 function Invoke-BinaryStreamTransfer {
@@ -581,6 +644,14 @@ function Invoke-BinaryStreamTransfer {
     }
 }
 
+function Convert-WebResponseContentToUtf8Text($RawContent) {
+    if ($null -eq $RawContent) { return '' }
+    if ($RawContent -is [byte[]]) {
+        return [Text.Encoding]::UTF8.GetString($RawContent)
+    }
+    return [string]$RawContent
+}
+
 function Ensure-WslConfigBeforeImport([string]$TargetRuntime = 'wsl-native') {
     $hostPrepScript = Join-Path $ScriptRoot 'configure-windows-host.ps1'
     if (Test-Path -LiteralPath $hostPrepScript -PathType Leaf) {
@@ -599,7 +670,7 @@ function Ensure-WslConfigBeforeImport([string]$TargetRuntime = 'wsl-native') {
             try { $osBuild = [int][Environment]::OSVersion.Version.Build } catch {}
             $wsl2Map = [ordered]@{ memory = '8GB'; processors = '4'; swap = '2GB' }
             if ($osBuild -ge 22621) { $wsl2Map['networkingMode'] = 'mirrored' }
-            $merged = Merge-WslConfigIniContent -ExistingContent $existing -Wsl2Values $wsl2Map -ExperimentalValues ([ordered]@{ sparseVhd = 'true'; autoMemoryReclaim = 'gradual' })
+            $merged = Merge-WslConfigIniContent -ExistingContent $existing -Wsl2Values $wsl2Map -ExperimentalValues ([ordered]@{ autoMemoryReclaim = 'gradual' }) -RemoveExperimentalKeys @('sparseVhd')
             if ($merged.Changed) {
                 Write-OscarAtomicUtf8File -DestinationPath $cfgPath -Content $merged.Content
             }
@@ -651,7 +722,8 @@ function Resolve-UbuntuRootfsTarball([string]$ExplicitPath, [string]$ExpectedSha
         } else {
             Write-Host "Fetching official Ubuntu 24.04 LTS WSL SHA256SUMS manifest..." -ForegroundColor Cyan
             $sumsResp = Invoke-WebRequest -Uri $DefaultUbuntuRootfsSha256Url -UseBasicParsing -ErrorAction Stop
-            $expectedHash = Parse-UbuntuWslSha256Sums -SumsContent ([string]$sumsResp.Content) -ExpectedFileName $DefaultUbuntuRootfsFileName
+            $sumsText = Convert-WebResponseContentToUtf8Text $sumsResp.Content
+            $expectedHash = Parse-UbuntuWslSha256Sums -SumsContent $sumsText -ExpectedFileName $DefaultUbuntuRootfsFileName
         }
         Write-Host "Downloading official Ubuntu 24.04 LTS WSL rootfs to $downloadTarget ..." -ForegroundColor Cyan
         Invoke-WebRequest -Uri $DefaultUbuntuRootfsUrl -OutFile $tmpDownload -UseBasicParsing -ErrorAction Stop
@@ -671,15 +743,21 @@ function Resolve-UbuntuRootfsTarball([string]$ExplicitPath, [string]$ExpectedSha
     return $downloadTarget
 }
 
+function Get-OscarManagedAgentTaskNames {
+    return @(
+        'OSCAR-HostAdminAgent', 'OSCAR-Host-Health-Monitor', 'OSCAR-HostHealth',
+        'OSCAR-SandboxAgent', 'OSCAR-Sandbox-Expiry',
+        'OSCAR-UpdateAgent', 'OSCAR-SystemUpdateAgent',
+        'OSCAR-UPS-Monitor', 'OSCAR-UsbBackupAgent', 'OSCAR-ContinualBackup'
+    )
+}
+
 function Sync-OscarInstalledAgentTasks {
     if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return }
     if (-not (Get-Command Get-OscarAgentTaskPrincipal -ErrorAction SilentlyContinue)) { return }
     $principal = Get-OscarAgentTaskPrincipal
     $longRunningWatchers = @('OSCAR-HostAdminAgent', 'OSCAR-SandboxAgent', 'OSCAR-UPS-Monitor', 'OSCAR-UsbBackupAgent')
-    $allTasks = @(
-        'OSCAR-HostAdminAgent', 'OSCAR-HostHealth', 'OSCAR-SandboxAgent', 'OSCAR-Sandbox-Expiry',
-        'OSCAR-SystemUpdateAgent', 'OSCAR-UPS-Monitor', 'OSCAR-UsbBackupAgent', 'OSCAR-ContinualBackup'
-    )
+    $allTasks = @(Get-OscarManagedAgentTaskNames)
     foreach ($tn in $allTasks) {
         try {
             $existing = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
@@ -713,7 +791,8 @@ function Invoke-ProvisionWslDistro([bool]$WriteRuntimeManifest = $true) {
         Write-Host "WARNING: $w" -ForegroundColor Yellow
     }
 
-    # CRITICAL: Merge .wslconfig with sparseVhd=true BEFORE wsl --import so ext4.vhdx is born sparse!
+    # CRITICAL: Strip any unsafe sparseVhd=true from .wslconfig BEFORE wsl --import so
+    # WSL 2.5.6+/2.7.x creates a safe non-sparse dynamic ext4.vhdx without --allow-unsafe.
     Ensure-WslConfigBeforeImport 'wsl-native'
 
     $defaultWslParent = [IO.Path]::GetFullPath((Join-Path $ProgramDataOscarDir 'wsl'))
@@ -735,15 +814,6 @@ function Invoke-ProvisionWslDistro([bool]$WriteRuntimeManifest = $true) {
         Protect-AdminOnlyPath -TargetPath $resolvedDir -IsDirectory $true -OwnerSid $ownerSid
         if (Test-Path -LiteralPath $vhdxPath -PathType Leaf) {
             Protect-AdminOnlyPath -TargetPath $vhdxPath -IsDirectory $false -OwnerSid $ownerSid
-            $isSparse = if (Get-Command Test-OscarVhdxSparseFlag -ErrorAction SilentlyContinue) { Test-OscarVhdxSparseFlag $vhdxPath } else { $false }
-            if (-not $isSparse) {
-                & $wslExe --terminate $WslDistro *> $null
-                Start-Sleep -Seconds 2
-                $fsutilExe = Join-Path $env:SystemRoot 'System32\fsutil.exe'
-                if (Test-Path -LiteralPath $fsutilExe -PathType Leaf) {
-                    & $fsutilExe sparse setflag $vhdxPath 1 *> $null
-                }
-            }
         }
     } else {
         Write-Host "WSL 2 distro '$WslDistro' already exists; verifying hardening, systemd, and native Docker Engine..." -ForegroundColor Cyan
@@ -786,6 +856,8 @@ mkdir -p /etc/sysctl.d /etc/docker /etc/apt/apt.conf.d
 cat >/etc/sysctl.d/99-oscar.conf <<'EOF'
 vm.vfs_cache_pressure=200
 vm.swappiness=10
+vm.min_free_kbytes=65536
+vm.watermark_scale_factor=200
 EOF
 
 cat >/etc/docker/daemon.json <<'EOF'
@@ -860,14 +932,16 @@ apt-mark hold docker-ce docker-ce-cli containerd.io >/dev/null 2>&1 || true
 apt-mark hold docker-compose-plugin >/dev/null 2>&1 || true
 
 systemctl enable docker.service containerd.service >/dev/null 2>&1 || true
-systemctl enable fstrim.timer >/dev/null 2>&1 || true
+systemctl disable --now fstrim.timer >/dev/null 2>&1 || true
 systemctl enable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
 '@.Replace('__OSCAR_OFFLINE_DEB_DIR__', $offlineDebWslPath).Replace('__OSCAR_DOCKER_GPG_FPR__', $DockerAptGpgFingerprint)
 
-    Write-Host "Configuring systemd, sysctl, fstrim.timer, and native docker-ce inside $WslDistro ..." -ForegroundColor Cyan
+    Write-Host "Configuring systemd, sysctl, and native docker-ce inside $WslDistro ..." -ForegroundColor Cyan
+    Invoke-DefragmentRunningWslKernel
     $bootRes = Invoke-WslStdinBash -DistroName $WslDistro -BashScript $bootstrapScript
     if ($bootRes.ExitCode -ne 0) {
-        throw "Failed provisioning Docker Engine inside $WslDistro (exit $($bootRes.ExitCode)): $($bootRes.StdErr)"
+        $detail = (@($bootRes.StdErr.Trim(), $bootRes.StdOut.Trim()) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' | '
+        throw "Failed provisioning Docker Engine inside $WslDistro (exit $($bootRes.ExitCode)): $detail"
     }
 
     # Restart distro once so systemd activates /etc/wsl.conf cleanly.
@@ -911,16 +985,16 @@ function Get-PostgresParitySnapshot([string]$RuntimeMode, [string]$DistroName) {
         $pgCid = if ($RuntimeMode -ceq 'wsl-native') {
             $cmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'ps', '--status', 'running', '--quiet', 'postgres')
             $cmdSplatArgs = @($cmd.Arguments)
-            ([string](& $cmd.FilePath @cmdSplatArgs 2>$null)).Trim()
+            Format-TrimmedOutput (& $cmd.FilePath @cmdSplatArgs 2>$null)
         } else {
-            ([string](& docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile ps --status running --quiet postgres 2>$null)).Trim()
+            Format-TrimmedOutput (& docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile ps --status running --quiet postgres 2>$null)
         }
         if ([string]::IsNullOrWhiteSpace($pgCid)) { return $null }
         $sql = "SELECT pg_database_size('gis')::text, (SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public')::text;"
         $outLine = if ($RuntimeMode -ceq 'wsl-native') {
-            ([string]($sql | & $wslExe -d $DistroName -u root -- docker exec -i $pgCid sh -c 'IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true; export PGPASSWORD; exec psql -U oscar_bootstrap -d gis -tA' 2>$null)).Trim()
+            Format-TrimmedOutput ($sql | & $wslExe -d $DistroName -u root -- docker exec -i $pgCid sh -c 'IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true; export PGPASSWORD; exec psql -U oscar_bootstrap -d gis -tA' 2>$null)
         } else {
-            ([string]($sql | & docker exec -i $pgCid sh -c 'IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true; export PGPASSWORD; exec psql -U oscar_bootstrap -d gis -tA' 2>$null)).Trim()
+            Format-TrimmedOutput ($sql | & docker exec -i $pgCid sh -c 'IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true; export PGPASSWORD; exec psql -U oscar_bootstrap -d gis -tA' 2>$null)
         }
         if ($outLine -match '^([0-9]+)\|([0-9]+)$') {
             return [pscustomobject]@{
@@ -994,6 +1068,46 @@ function Invoke-QuiesceDockerDesktopForCutover {
     return $backup
 }
 
+function Reset-WslVmIfIdleAfterCutover([string]$DistroName) {
+    $wslExe = Get-WslBinaryPath
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        & $wslExe --terminate $DistroName *> $null
+        Start-Sleep -Seconds 2
+        $runningRaw = & $wslExe --list --running --quiet 2>$null
+        $running = @()
+        foreach ($line in @($runningRaw)) {
+            $clean = ([string]$line).Replace([string][char]0, '').Trim()
+            if (-not [string]::IsNullOrWhiteSpace($clean)) {
+                $running += $clean
+            }
+        }
+        if ($running.Count -eq 0) {
+            Write-Host 'Resetting idle WSL 2 VM so updated .wslconfig and unfragmented kernel memory take effect immediately...' -ForegroundColor Cyan
+            & $wslExe --shutdown *> $null
+            for ($i = 0; $i -lt 12; $i++) {
+                $vm = Get-Process -Name 'vmmemWSL' -ErrorAction SilentlyContinue
+                if ($null -eq $vm) { break }
+                Start-Sleep -Seconds 1
+            }
+        }
+    } finally { $ErrorActionPreference = $prev }
+}
+
+function Wait-WslDockerEngineReady([string]$DistroName, [int]$TimeoutSeconds = 60) {
+    $wslExe = Get-WslBinaryPath
+    $deadline = [DateTime]::UtcNow.AddSeconds([Math]::Max(10, $TimeoutSeconds))
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        while ([DateTime]::UtcNow -lt $deadline) {
+            & $wslExe -d $DistroName -u root -- docker info *> $null
+            if ($LASTEXITCODE -eq 0) { return }
+            Start-Sleep -Seconds 2
+        }
+    } finally { $ErrorActionPreference = $prev }
+    throw "Docker Engine inside WSL 2 distro '$DistroName' did not become ready within ${TimeoutSeconds}s."
+}
+
 function Invoke-MigrateFromDockerDesktop {
     $identity = Assert-NonSystemAdministrator
     Assert-ValidDistroName $WslDistro
@@ -1016,6 +1130,15 @@ function Invoke-MigrateFromDockerDesktop {
         Write-Host "WARNING: $w" -ForegroundColor Yellow
     }
 
+    # Refuse to interrupt an in-flight USB backup container on Docker Desktop.
+    $prevUsb = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $activeUsb = @(& docker ps --quiet --filter 'label=com.docker.compose.project=oscar-usb-backup' --filter 'status=running' 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($LASTEXITCODE -eq 0 -and $activeUsb.Count -gt 0) {
+            throw "An OSCAR USB backup container ($($activeUsb -join ', ')) is currently running on Docker Desktop. Wait for the backup to complete before running -Mode migrate."
+        }
+    } finally { $ErrorActionPreference = $prevUsb }
+
     # Step 1: Provision OSCAR-Linux without switching runtime.json yet.
     $resolvedDir = Invoke-ProvisionWslDistro -WriteRuntimeManifest $false
 
@@ -1030,7 +1153,7 @@ function Invoke-MigrateFromDockerDesktop {
     Write-Host 'Checkpointing PostgreSQL and stopping OSCAR on Docker Desktop...' -ForegroundColor Cyan
     $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        $pgCid = ([string](& docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile ps --status running --quiet postgres 2>$null)).Trim()
+        $pgCid = Format-TrimmedOutput (& docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile ps --status running --quiet postgres 2>$null)
         if (-not [string]::IsNullOrWhiteSpace($pgCid)) {
             'CHECKPOINT;' | & docker exec -i $pgCid sh -c 'IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true; export PGPASSWORD; exec psql -U oscar_bootstrap -d gis -q' *> $null
         }
@@ -1065,19 +1188,42 @@ function Invoke-MigrateFromDockerDesktop {
                 }
             }
         } finally { $ErrorActionPreference = $prevOptImg }
-        foreach ($imgName in $imgList) {
-            $imgTrim = ([string]$imgName).Trim()
+        Invoke-DefragmentRunningWslKernel -DropFileCache $true
+        $missingImgs = New-Object 'System.Collections.Generic.List[string]'
+        $prevImgChk = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            foreach ($imgName in $imgList) {
+                $imgTrim = ([string]$imgName).Trim()
+                if ([string]::IsNullOrWhiteSpace($imgTrim)) { continue }
+                & $wslExe -d $WslDistro -u root -- docker image inspect $imgTrim *> $null
+                if ($LASTEXITCODE -ne 0) {
+                    [void]$missingImgs.Add($imgTrim)
+                }
+            }
+        } finally { $ErrorActionPreference = $prevImgChk }
+        if ($missingImgs.Count -gt 0) {
+            Invoke-DefragmentRunningWslKernel -DropFileCache $true
+            $saveArgs = 'save ' + ($missingImgs.ToArray() -join ' ')
+            Write-Host "Transferring $($missingImgs.Count) image(s) ($($missingImgs.ToArray() -join ', ')) into $WslDistro ..." -ForegroundColor Cyan
             $saveRes = Invoke-BinaryStreamTransfer `
-                -SrcFileName 'docker' -SrcArguments "save $imgTrim" `
+                -SrcFileName 'docker' -SrcArguments $saveArgs `
                 -DstFileName $wslExe -DstArguments "-d $WslDistro -u root -- docker load"
             if ($saveRes.SourceExitCode -ne 0 -or $saveRes.DestExitCode -ne 0) {
-                throw "Failed transferring image $imgTrim into $WslDistro (src=$($saveRes.SourceExitCode), dst=$($saveRes.DestExitCode))."
+                $errDetail = (@(
+                    ([string]$saveRes.SourceStdErr).Replace([string][char]0, '').Trim(),
+                    ([string]$saveRes.DestStdErr).Replace([string][char]0, '').Trim(),
+                    ([string]$saveRes.DestStdOut).Replace([string][char]0, '').Trim()
+                ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' | '
+                throw "Failed transferring images ($($missingImgs.ToArray() -join ', ')) into $WslDistro (src=$($saveRes.SourceExitCode), dst=$($saveRes.DestExitCode)): $errDetail"
             }
+        } else {
+            Write-Host "All $($imgList.Count) OSCAR image(s) are already present inside $WslDistro." -ForegroundColor Green
         }
     }
 
     # Step 4: Create deployment-labeled volumes in OSCAR-Linux and stream oscar_postgres_data + oscar_oscar_state.
     foreach ($volName in @('oscar_postgres_data', 'oscar_oscar_state')) {
+        Invoke-DefragmentRunningWslKernel -DropFileCache $true
         Write-Host "Migrating Docker volume $volName -> $WslDistro ..." -ForegroundColor Cyan
         $prevV = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
         try { & $wslExe -d $WslDistro -u root -- docker volume rm -f $volName *> $null } finally { $ErrorActionPreference = $prevV }
@@ -1088,13 +1234,20 @@ function Invoke-MigrateFromDockerDesktop {
             -SrcFileName 'docker' -SrcArguments "run --rm --network none --memory=512m --pids-limit=256 --user 0:0 -v ${volName}:/src:ro --entrypoint tar oscar:$ver -C /src --numeric-owner -cf - ." `
             -DstFileName $wslExe -DstArguments "-d $WslDistro -u root -- docker run --rm -i --network none --memory=512m --pids-limit=256 --user 0:0 -v ${volName}:/dst --entrypoint tar oscar:$ver -C /dst --numeric-owner -xf -"
         if ($streamRes.SourceExitCode -ne 0 -or $streamRes.DestExitCode -ne 0) {
-            throw "Failed streaming volume $volName into $WslDistro (src=$($streamRes.SourceExitCode), dst=$($streamRes.DestExitCode); dstErr=$($streamRes.DestStdErr))."
+            $vErr = (@(
+                ([string]$streamRes.SourceStdErr).Replace([string][char]0, '').Trim(),
+                ([string]$streamRes.DestStdErr).Replace([string][char]0, '').Trim(),
+                ([string]$streamRes.DestStdOut).Replace([string][char]0, '').Trim()
+            ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' | '
+            throw "Failed streaming volume $volName into $WslDistro (src=$($streamRes.SourceExitCode), dst=$($streamRes.DestExitCode)): $vErr"
         }
     }
+    Invoke-DefragmentRunningWslKernel -DropFileCache $true
 
     # Step 5: Conflict-free Docker Desktop quiescence + flip runtime.json atomically.
     Write-Host 'Quiescing Docker Desktop and activating headless OSCAR-Linux runtime...' -ForegroundColor Cyan
     $ddBackup = Invoke-QuiesceDockerDesktopForCutover
+    Reset-WslVmIfIdleAfterCutover $WslDistro
     $ownerSid = $identity.User.Value
     [void](Write-OscarWindowsRuntime -Runtime 'wsl-native' -WslDistro $WslDistro -OwnerSid $ownerSid -InstallDir $resolvedDir)
 
@@ -1106,6 +1259,7 @@ function Invoke-MigrateFromDockerDesktop {
 
     # Step 6: Start OSCAR stack inside OSCAR-Linux and verify live health + PostgreSQL parity.
     Write-Host "Starting OSCAR inside $WslDistro ..." -ForegroundColor Cyan
+    Wait-WslDockerEngineReady -DistroName $WslDistro -TimeoutSeconds 60
     $upCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300')
     $upCmdSplatArgs = @($upCmd.Arguments)
     & $upCmd.FilePath @upCmdSplatArgs
@@ -1166,6 +1320,414 @@ MIGRATION COMPLETE AND VERIFIED:
                   Or revert cleanly at any time beforehand with:
                     .\oscar-migrate-wsl.ps1 -Mode rollback
 "@ -ForegroundColor Green
+}
+
+function Test-HostAcPowerForCompaction {
+    param(
+        [object]$UpsStatusObject = $null,
+        [Nullable[bool]]$OnBatteryOverride = $null
+    )
+    if ($null -ne $OnBatteryOverride) {
+        if ($OnBatteryOverride -eq $true) {
+            return [pscustomobject]@{ Allowed = $false; Reason = 'Host power source is on battery; connect AC mains before running VHDX compaction.' }
+        }
+        return [pscustomobject]@{ Allowed = $true; Reason = 'AC power confirmed (override).' }
+    }
+
+    $upsObj = $UpsStatusObject
+    if ($null -eq $upsObj) {
+        $upsStatusPath = Join-Path (Join-Path $ScriptRoot 'ups') 'status.json'
+        if (Test-Path -LiteralPath $upsStatusPath -PathType Leaf) {
+            if (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue) {
+                Assert-OscarRuntimeNoReparse $upsStatusPath
+            }
+            try {
+                $upsObj = [IO.File]::ReadAllText($upsStatusPath, $Utf8NoBom) | ConvertFrom-Json
+            } catch {
+                return [pscustomobject]@{ Allowed = $false; Reason = "Configured UPS status file ($upsStatusPath) could not be parsed; failing closed and refusing VHDX compaction." }
+            }
+        }
+    }
+
+    if ($null -ne $upsObj) {
+        $configured = ($null -ne $upsObj.PSObject.Properties['configured'] -and [bool]$upsObj.configured)
+        $available = ($null -eq $upsObj.PSObject.Properties['available'] -or [bool]$upsObj.available)
+        if ($configured -and (-not $available)) {
+            return [pscustomobject]@{ Allowed = $false; Reason = 'Configured UPS telemetry is currently unavailable; verify AC power and UPS communications before running VHDX compaction.' }
+        }
+        $onBatt = ($null -ne $upsObj.PSObject.Properties['onBattery'] -and [bool]$upsObj.onBattery)
+        $lowBatt = ($null -ne $upsObj.PSObject.Properties['lowBattery'] -and [bool]$upsObj.lowBattery)
+        $shuttingDown = ($null -ne $upsObj.PSObject.Properties['shutdownInProgress'] -and [bool]$upsObj.shutdownInProgress)
+        $statusStr = if ($null -ne $upsObj.PSObject.Properties['status']) { ([string]$upsObj.status).Trim().ToUpperInvariant() } else { '' }
+        if ($onBatt -or $lowBatt -or $shuttingDown -or ($statusStr -cmatch '^(ON_BATTERY|LOW_BATTERY|SHUTTING_DOWN)$')) {
+            return [pscustomobject]@{ Allowed = $false; Reason = "UPS reports non-AC power state (status='$statusStr', onBattery=$onBatt, lowBattery=$lowBatt); refusing VHDX compaction until AC mains power is restored." }
+        }
+    }
+
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and (Get-Command Get-CimInstance -ErrorAction SilentlyContinue)) {
+        try {
+            $batteries = @(Get-CimInstance -ClassName Win32_Battery -ErrorAction Stop)
+            foreach ($bat in $batteries) {
+                if ($null -ne $bat -and $null -ne $bat.BatteryStatus -and [int]$bat.BatteryStatus -eq 1) {
+                    return [pscustomobject]@{ Allowed = $false; Reason = 'Windows host battery/UPS reports discharging (Win32_Battery BatteryStatus=1); connect AC mains before running VHDX compaction.' }
+                }
+            }
+        } catch {}
+    }
+
+    return [pscustomobject]@{ Allowed = $true; Reason = 'Host AC mains power confirmed.' }
+}
+
+function Test-CompactVhdxGateSatisfied {
+    param(
+        [string]$ConfirmToken = '',
+        [string]$VhdxPath = '',
+        [object]$UpsStatusObject = $null,
+        [Nullable[bool]]$OnBatteryOverride = $null
+    )
+    if ($ConfirmToken -cne 'COMPACT') {
+        return [pscustomobject]@{ Allowed = $false; Reason = 'VHDX compaction requires scheduled maintenance downtime (PostgreSQL checkpoint, stack stop, offline VHDX compaction, restart). Re-run with -Confirm COMPACT.' }
+    }
+    if ([string]::IsNullOrWhiteSpace($VhdxPath)) {
+        return [pscustomobject]@{ Allowed = $false; Reason = 'Could not locate an active WSL 2 VHDX file for OSCAR.' }
+    }
+    $powerGate = Test-HostAcPowerForCompaction -UpsStatusObject $UpsStatusObject -OnBatteryOverride $OnBatteryOverride
+    if (-not $powerGate.Allowed) {
+        return $powerGate
+    }
+    return [pscustomobject]@{ Allowed = $true; Reason = 'All VHDX compaction safety gates satisfied.' }
+}
+
+function Enter-MigrateDeploymentLock([string]$DeploymentId, [string]$OwnerSid = '') {
+    if ([string]::IsNullOrWhiteSpace($DeploymentId) -or $DeploymentId -cnotmatch '^[A-Za-z0-9._-]{4,128}$') {
+        throw 'OSCAR_DEPLOYMENT_ID is missing or invalid; cannot acquire deployment lock.'
+    }
+    $lockDir = if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_STORAGE_LOCK_DIR)) {
+        [IO.Path]::GetFullPath($env:OSCAR_STORAGE_LOCK_DIR)
+    } else {
+        Join-Path $ProgramDataOscarDir 'StorageLocks'
+    }
+    if (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue) { Assert-OscarRuntimeNoReparse $lockDir }
+    Protect-AdminOnlyPath -TargetPath $lockDir -IsDirectory $true -OwnerSid $OwnerSid
+    $lockPath = Join-Path $lockDir "$DeploymentId.lock"
+    if (Test-Path -LiteralPath $lockPath) {
+        $item = Get-Item -LiteralPath $lockPath -Force
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Deployment lock path is unsafe: $lockPath"
+        }
+    } else {
+        [IO.File]::WriteAllBytes($lockPath, [byte[]]@())
+        Protect-AdminOnlyPath -TargetPath $lockPath -IsDirectory $false -OwnerSid $OwnerSid
+    }
+    try {
+        $stream = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        $ownerBytes = $Utf8NoBom.GetBytes("pid=$PID mode=compact acquired=$([DateTime]::UtcNow.ToString('o'))`n")
+        $stream.SetLength(0)
+        $stream.Write($ownerBytes, 0, $ownerBytes.Length)
+        $stream.Flush($true)
+        return $stream
+    } catch {
+        throw "Another OSCAR storage, backup, or update operation holds deployment lock ($lockPath); retry when idle."
+    }
+}
+
+function Exit-MigrateDeploymentLock($LockStream) {
+    if ($null -ne $LockStream) {
+        try { $LockStream.Dispose() } catch {}
+    }
+}
+
+function Wait-VhdxExclusiveAccess([string]$VhdxPath, [int]$TimeoutSeconds = 30) {
+    $deadline = [DateTime]::UtcNow.AddSeconds([Math]::Max(1, $TimeoutSeconds))
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $stream = $null
+        try {
+            $stream = [IO.File]::Open($VhdxPath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+            return $true
+        } catch {
+            Start-Sleep -Milliseconds 1000
+        } finally {
+            if ($null -ne $stream) {
+                try { $stream.Dispose() } catch {}
+            }
+        }
+    }
+    return $false
+}
+
+function Test-CompactLocalHealthz([string]$EnvFilePath, [int]$TimeoutSeconds = 90) {
+    $port = Get-EnvKeyFromFile $EnvFilePath 'OSCAR_HTTPS_PORT' '443'
+    $curlExe = Join-Path $env:SystemRoot 'System32\curl.exe'
+    if (-not (Test-Path -LiteralPath $curlExe -PathType Leaf)) { return $true }
+    $deadline = [DateTime]::UtcNow.AddSeconds([Math]::Max(10, $TimeoutSeconds))
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            & $curlExe -fsSk --connect-timeout 3 --max-time 5 "https://127.0.0.1:$port/healthz" *> $null
+            if ($LASTEXITCODE -eq 0) { return $true }
+        } finally { $ErrorActionPreference = $prev }
+        Start-Sleep -Seconds 2
+    }
+    return $false
+}
+
+function Invoke-CompactWslVhdx {
+    $identity = Assert-NonSystemAdministrator
+    $ownerSid = $identity.User.Value
+    $envFile = Join-Path $ScriptRoot '.env'
+    $composeFile = Join-Path $ScriptRoot 'compose.yaml'
+    if (-not (Test-Path -LiteralPath $envFile -PathType Leaf) -or -not (Test-Path -LiteralPath $composeFile -PathType Leaf)) {
+        throw "OSCAR release directory ($ScriptRoot) must contain initialized .env and compose.yaml before VHDX compaction."
+    }
+
+    $rt = Get-OscarWindowsRuntime
+    $targetDistro = if ($rt.Runtime -ceq 'wsl-native') { $rt.WslDistro } else { 'docker-desktop' }
+    $vhdxInfo = Get-OscarActiveVhdxInfo -Runtime $rt.Runtime -WslDistro $rt.WslDistro -OwnerSid $rt.OwnerSid
+    $vhdxPath = if ($null -ne $vhdxInfo -and $vhdxInfo.Found) { [string]$vhdxInfo.Path } else { '' }
+
+    $gate = Test-CompactVhdxGateSatisfied -ConfirmToken $Confirm -VhdxPath $vhdxPath
+    if (-not $gate.Allowed) {
+        throw $gate.Reason
+    }
+    if (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue) {
+        Assert-OscarRuntimeNoReparse $vhdxPath
+    }
+
+    $depId = Get-EnvKeyFromFile $envFile 'OSCAR_DEPLOYMENT_ID' ''
+    $lockStream = Enter-MigrateDeploymentLock -DeploymentId $depId -OwnerSid $ownerSid
+    $wslExe = Get-WslBinaryPath
+    $beforeBytes = if (Get-Command Get-OscarFilePhysicalBytes -ErrorAction SilentlyContinue) {
+        Get-OscarFilePhysicalBytes $vhdxPath ([int64]$vhdxInfo.Bytes)
+    } else {
+        [int64]$vhdxInfo.Bytes
+    }
+    $sourceParity = $null
+    $stackStopped = $false
+
+    try {
+        # Refuse to interrupt an in-flight USB backup container.
+        $usbCheckCmd = Resolve-OscarDockerCommand -DockerArgs @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar-usb-backup', '--filter', 'status=running')
+        $prevUsb = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            $usbArgs = @($usbCheckCmd.Arguments)
+            $activeUsb = @(& $usbCheckCmd.FilePath @usbArgs 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            if ($LASTEXITCODE -eq 0 -and $activeUsb.Count -gt 0) {
+                throw "An OSCAR USB backup container ($($activeUsb -join ', ')) is currently running; wait for backup completion before compacting VHDX."
+            }
+        } finally { $ErrorActionPreference = $prevUsb }
+
+        $sourceParity = Get-PostgresParitySnapshot $rt.Runtime $rt.WslDistro
+
+        # Step 1: PostgreSQL CHECKPOINT and clean ordered stack stop.
+        Write-Host "Running PostgreSQL CHECKPOINT and stopping OSCAR ($($rt.Runtime)) for maintenance compaction..." -ForegroundColor Cyan
+        $prevPg = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            $pgPsCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'ps', '--status', 'running', '--quiet', 'postgres')
+            $pgPsArgs = @($pgPsCmd.Arguments)
+            $pgCid = Format-TrimmedOutput (& $pgPsCmd.FilePath @pgPsArgs 2>$null)
+            if (-not [string]::IsNullOrWhiteSpace($pgCid)) {
+                if ($rt.Runtime -ceq 'wsl-native') {
+                    'CHECKPOINT;' | & $wslExe -d $rt.WslDistro -u root -- docker exec -i $pgCid sh -c 'IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true; export PGPASSWORD; exec psql -U oscar_bootstrap -d gis -q' *> $null
+                } else {
+                    'CHECKPOINT;' | & docker exec -i $pgCid sh -c 'IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true; export PGPASSWORD; exec psql -U oscar_bootstrap -d gis -q' *> $null
+                }
+            }
+        } finally { $ErrorActionPreference = $prevPg }
+
+        $remoteStopScript = Join-Path $ScriptRoot 'oscar-remote-access.ps1'
+        if (Test-Path -LiteralPath $remoteStopScript -PathType Leaf) {
+            try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $remoteStopScript stop-if-enabled *> $null } catch {}
+        }
+        $stopCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'stop')
+        $stopArgs = @($stopCmd.Arguments)
+        & $stopCmd.FilePath @stopArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed stopping OSCAR Compose stack prior to compaction (exit $LASTEXITCODE)."
+        }
+        $stackStopped = $true
+
+        # Step 2: Run on-demand fstrim inside the target OSCAR distro so ext4 zeroes free blocks.
+        Write-Host "Running on-demand fstrim inside '$targetDistro'..." -ForegroundColor Cyan
+        $trimScript = "if command -v fstrim >/dev/null 2>&1; then fstrim -v /var/lib/docker 2>/dev/null || fstrim -v /mnt/host/wsl/docker-desktop-data 2>/dev/null || fstrim -av 2>/dev/null || true; fi`n"
+        $prevTrim = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            $trimScript | & $wslExe -d $targetDistro -u root -- sh -s *> $null
+        } finally { $ErrorActionPreference = $prevTrim }
+
+        # Step 3: Terminate ONLY the OSCAR WSL distro (only shutting down vmmemWSL if zero other distros remain running so Hyper-V releases the VHDX handle) and wait for exclusive VHDX lock.
+        Write-Host "Terminating WSL distro '$targetDistro' and waiting for exclusive VHDX lock..." -ForegroundColor Cyan
+        $prevTerm = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            if ($rt.Runtime -ceq 'wsl-native') {
+                Reset-WslVmIfIdleAfterCutover $rt.WslDistro
+            } else {
+                foreach ($pname in @('Docker Desktop', 'com.docker.backend', 'com.docker.proxy')) {
+                    Get-Process -Name $pname -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                }
+                & $wslExe --terminate docker-desktop *> $null
+                Reset-WslVmIfIdleAfterCutover 'docker-desktop-data'
+            }
+        } finally { $ErrorActionPreference = $prevTerm }
+
+        if (-not (Wait-VhdxExclusiveAccess -VhdxPath $vhdxPath -TimeoutSeconds 30)) {
+            throw "VHDX file ($vhdxPath) remained locked by another process after 30s; aborting compaction cleanly and restarting OSCAR."
+        }
+
+        # Step 4: Clear legacy NTFS sparse flag if set so Optimize-VHD / diskpart never fails with 0xC03A001A.
+        if ((Test-OscarVhdxSparseFlag $vhdxPath) -eq $true) {
+            Write-Host "Clearing legacy NTFS sparse flag on $vhdxPath before compaction..." -ForegroundColor Yellow
+            $fsutilExe = Join-Path $env:SystemRoot 'System32\fsutil.exe'
+            if (-not (Test-Path -LiteralPath $fsutilExe -PathType Leaf)) { $fsutilExe = 'fsutil.exe' }
+            $clearRes = Invoke-OscarProcessDirect -FileName $fsutilExe -Arguments @('sparse', 'setflag', $vhdxPath, '0') -TimeoutMs 15000
+            if ($clearRes.TimedOut -or $clearRes.ExitCode -ne 0) {
+                throw "Failed clearing legacy NTFS sparse flag on ${vhdxPath}: $($clearRes.StdOut) $($clearRes.StdErr)"
+            }
+        }
+
+        # Step 5: Compact VHDX via Hyper-V Optimize-VHD -Mode Full, falling back to diskpart with strict error verification.
+        Write-Host "Compacting $vhdxPath (before=$([Math]::Round($beforeBytes / 1GB, 2)) GiB)..." -ForegroundColor Cyan
+        $compacted = $false
+        if (Get-Command Optimize-VHD -ErrorAction SilentlyContinue) {
+            try {
+                Optimize-VHD -Path $vhdxPath -Mode Full -ErrorAction Stop
+                $compacted = $true
+            } catch {
+                Write-Warning "Optimize-VHD failed ($($_.Exception.Message)); falling back to diskpart compact vdisk..."
+            }
+        }
+        if (-not $compacted) {
+            $diskpartExe = Join-Path $env:SystemRoot 'System32\diskpart.exe'
+            if (-not (Test-Path -LiteralPath $diskpartExe -PathType Leaf)) {
+                throw 'Neither Optimize-VHD nor diskpart.exe is available on this Windows host.'
+            }
+            $dpDir = Join-Path $ProgramDataOscarDir 'tmp'
+            Protect-AdminOnlyPath -TargetPath $dpDir -IsDirectory $true -OwnerSid $ownerSid
+            $dpScript = Join-Path $dpDir ("compact-vhdx-" + [Guid]::NewGuid().ToString('N') + '.dp')
+            $safeVhdx = $vhdxPath.Replace('"', '')
+            $dpBody = "select vdisk file=`"$safeVhdx`"`r`nattach vdisk readonly`r`ncompact vdisk`r`ndetach vdisk`r`nexit`r`n"
+            [IO.File]::WriteAllText($dpScript, $dpBody, $Utf8NoBom)
+            try {
+                $dpRes = Invoke-OscarProcessDirect -FileName $diskpartExe -Arguments @('/s', $dpScript) -TimeoutMs 1800000
+                $dpCombined = "$($dpRes.StdOut)`n$($dpRes.StdErr)"
+                if ($dpRes.TimedOut -or $dpRes.ExitCode -ne 0 -or
+                    $dpCombined -match 'DiskPart has encountered an error|0xC03A001A|cannot find the file|Access is denied') {
+                    throw "diskpart VHDX compaction failed (exit=$($dpRes.ExitCode)): $($dpCombined.Trim())"
+                }
+                $compacted = $true
+            } finally {
+                if (Test-Path -LiteralPath $dpScript -PathType Leaf) {
+                    Remove-Item -LiteralPath $dpScript -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+
+        $afterBytes = if (Get-Command Get-OscarFilePhysicalBytes -ErrorAction SilentlyContinue) {
+            Get-OscarFilePhysicalBytes -FilePath $vhdxPath -FallbackLength (-1L)
+        } else {
+            [int64](Get-Item -LiteralPath $vhdxPath -Force).Length
+        }
+        $reclaimedBytes = [Math]::Max(0L, $beforeBytes - $afterBytes)
+
+        # Step 6: Restart WSL runtime + OSCAR stack and verify /healthz + PostgreSQL parity.
+        Write-Host "Restarting OSCAR stack inside '$($rt.Runtime)'..." -ForegroundColor Cyan
+        if ($rt.Runtime -ceq 'wsl-native') {
+            & $wslExe -d $rt.WslDistro -u root -- systemctl start docker *> $null
+            $dkDeadline = [DateTime]::UtcNow.AddSeconds(90)
+            $dkReady = $false
+            while ([DateTime]::UtcNow -lt $dkDeadline) {
+                $prevD = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+                try {
+                    & $wslExe -d $rt.WslDistro -u root -- docker info *> $null
+                    if ($LASTEXITCODE -eq 0) { $dkReady = $true; break }
+                } finally { $ErrorActionPreference = $prevD }
+                Start-Sleep -Seconds 2
+            }
+            if (-not $dkReady) { throw "Docker Engine inside $($rt.WslDistro) did not come back online after compaction." }
+        } else {
+            $preloginScript = Join-Path $ProgramDataOscarDir 'start-docker-prelogin.ps1'
+            if (Test-Path -LiteralPath $preloginScript -PathType Leaf) {
+                & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $preloginScript
+            } else {
+                & docker desktop start --detach *> $null
+            }
+        }
+
+        $upCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300')
+        $upArgs = @($upCmd.Arguments)
+        & $upCmd.FilePath @upArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed starting OSCAR Compose stack after VHDX compaction (exit $LASTEXITCODE)."
+        }
+        $stackStopped = $false
+
+        $healthzOk = Test-CompactLocalHealthz -EnvFilePath $envFile -TimeoutSeconds 90
+        $targetParity = Get-PostgresParitySnapshot $rt.Runtime $rt.WslDistro
+        $parityOk = ($null -ne $targetParity -and $targetParity.DatabaseBytes -gt 0L -and
+            ($null -eq $sourceParity -or $targetParity.TableCount -ge $sourceParity.TableCount))
+
+        $remoteAccessScript = Join-Path $ScriptRoot 'oscar-remote-access.ps1'
+        if (Test-Path -LiteralPath $remoteAccessScript -PathType Leaf) {
+            try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $remoteAccessScript sync *> $null } catch {}
+        }
+        $hostHealthScript = Join-Path $ScriptRoot 'oscar-host-health.ps1'
+        if (Test-Path -LiteralPath $hostHealthScript -PathType Leaf) {
+            try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hostHealthScript snapshot *> $null } catch {}
+        }
+
+        if (-not $healthzOk -or -not $parityOk) {
+            throw "Post-compaction verification failed (healthz=$healthzOk, pgParity=$parityOk)."
+        }
+
+        $beforeGiB = [Math]::Round($beforeBytes / 1GB, 2)
+        $afterGiB = [Math]::Round($afterBytes / 1GB, 2)
+        $reclaimedGiB = [Math]::Round($reclaimedBytes / 1GB, 2)
+        $summary = [ordered]@{
+            vhdxPath       = $vhdxPath
+            runtime        = $rt.Runtime
+            beforeBytes    = $beforeBytes
+            afterBytes     = $afterBytes
+            reclaimedBytes = $reclaimedBytes
+            beforeGiB      = $beforeGiB
+            afterGiB       = $afterGiB
+            reclaimedGiB   = $reclaimedGiB
+            healthzOk      = $healthzOk
+            pgParityOk     = $parityOk
+        }
+        if ($Json) {
+            ($summary | ConvertTo-Json -Depth 4) | Write-Output
+        } else {
+            Write-Host @"
+
+VHDX COMPACTION COMPLETE AND VERIFIED:
+  VHDX Path:    $vhdxPath
+  Before:       ${beforeGiB} GiB
+  After:        ${afterGiB} GiB
+  Reclaimed:    ${reclaimedGiB} GiB
+  Healthz:      PASS
+  PG Parity:    PASS (tables=$($targetParity.TableCount))
+"@ -ForegroundColor Green
+        }
+    } catch {
+        if ($stackStopped) {
+            Write-Warning "Compaction aborted; attempting to bring OSCAR stack back online..."
+            try {
+                if ($rt.Runtime -ceq 'wsl-native') {
+                    & $wslExe -d $rt.WslDistro -u root -- systemctl start docker *> $null
+                    Wait-WslDockerEngineReady -DistroName $rt.WslDistro -TimeoutSeconds 60
+                }
+                $recoverCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300')
+                $recoverArgs = @($recoverCmd.Arguments)
+                & $recoverCmd.FilePath @recoverArgs *> $null
+                $remoteRecoverScript = Join-Path $ScriptRoot 'oscar-remote-access.ps1'
+                if (Test-Path -LiteralPath $remoteRecoverScript -PathType Leaf) {
+                    try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $remoteRecoverScript sync *> $null } catch {}
+                }
+            } catch {}
+        }
+        throw
+    } finally {
+        Exit-MigrateDeploymentLock $lockStream
+    }
 }
 
 function Invoke-PatchOscarLinux {
@@ -1416,6 +1978,10 @@ if ($MyInvocation.InvocationName -ne '.') {
                 Invoke-MigrateFromDockerDesktop
                 exit 0
             }
+            'compact' {
+                Invoke-CompactWslVhdx
+                exit 0
+            }
             'patch' {
                 Invoke-PatchOscarLinux
                 exit 0
@@ -1430,7 +1996,8 @@ if ($MyInvocation.InvocationName -ne '.') {
             }
         }
     } catch {
-        Write-Error $_.Exception.Message
+        $pos = if ($null -ne $_.InvocationInfo) { $_.InvocationInfo.PositionMessage } else { '' }
+        Write-Error "$($_.Exception.Message)`n$pos"
         exit 1
     }
 }

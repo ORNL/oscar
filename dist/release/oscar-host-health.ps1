@@ -691,7 +691,11 @@ function Collect-HostHealthSnapshot {
         } elseif (-not [string]::IsNullOrWhiteSpace($env:OSCAR_WSL_VHDX_PATH) -and (Test-Path -LiteralPath $env:OSCAR_WSL_VHDX_PATH -PathType Leaf)) {
             $vItem = Get-Item -LiteralPath $env:OSCAR_WSL_VHDX_PATH -Force -ErrorAction SilentlyContinue
             if ($vItem -and (-not $vItem.PSIsContainer) -and (($vItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
-                $snapshot.wslVhdxBytes = [int64]$vItem.Length
+                $snapshot.wslVhdxBytes = if (Get-Command Get-OscarFilePhysicalBytes -ErrorAction SilentlyContinue) {
+                    Get-OscarFilePhysicalBytes $vItem.FullName ([int64]$vItem.Length)
+                } else {
+                    [int64]$vItem.Length
+                }
                 $fsutilExe = Join-Path $env:SystemRoot 'System32\fsutil.exe'
                 if (-not (Test-Path -LiteralPath $fsutilExe -PathType Leaf)) { $fsutilExe = 'fsutil.exe' }
                 $fsRes = Invoke-ProcessWithTimeout -FileName $fsutilExe -Arguments @('sparse', 'queryflag', $vItem.FullName) -TimeoutMs 5000

@@ -692,10 +692,9 @@ function Ensure-BoundedWslConfig([bool]$ApplyChanges, [string]$ExplicitPath = ''
         }
 
         $expDesired = [ordered]@{
-            sparseVhd         = 'true'
             autoMemoryReclaim = 'gradual'
         }
-        $alwaysExpKeys = if ($ForceWslConfig) { @('sparseVhd', 'autoMemoryReclaim') } else { @() }
+        $alwaysExpKeys = if ($ForceWslConfig) { @('autoMemoryReclaim') } else { @() }
 
         if (Get-Command Merge-WslConfigIniContent -ErrorAction SilentlyContinue) {
             $merged = Merge-WslConfigIniContent `
@@ -704,6 +703,7 @@ function Ensure-BoundedWslConfig([bool]$ApplyChanges, [string]$ExplicitPath = ''
                 -ExperimentalValues $expDesired `
                 -AlwaysEnsureWsl2Keys $alwaysWsl2Keys.ToArray() `
                 -AlwaysEnsureExperimentalKeys $alwaysExpKeys `
+                -RemoveExperimentalKeys @('sparseVhd') `
                 -ForceOverride ([bool]$ForceWslConfig)
             if ($merged.Changed) {
                 if (Get-Command Write-OscarAtomicUtf8File -ErrorAction SilentlyContinue) {
@@ -728,9 +728,7 @@ function Ensure-BoundedWslConfig([bool]$ApplyChanges, [string]$ExplicitPath = ''
             if (-not [string]::IsNullOrWhiteSpace($effNet)) { [void]$wslLines.Add("networkingMode=$effNet") }
             [void]$wslLines.Add('')
             [void]$wslLines.Add('[experimental]')
-            $effSparse = if ($null -ne $existingParsed -and -not [string]::IsNullOrWhiteSpace($existingParsed.SparseVhd) -and -not $ForceWslConfig) { $existingParsed.SparseVhd.ToLowerInvariant() } else { 'true' }
             $effReclaim = if ($null -ne $existingParsed -and -not [string]::IsNullOrWhiteSpace($existingParsed.AutoMemoryReclaim) -and -not $ForceWslConfig) { $existingParsed.AutoMemoryReclaim.ToLowerInvariant() } else { 'gradual' }
-            [void]$wslLines.Add("sparseVhd=$effSparse")
             [void]$wslLines.Add("autoMemoryReclaim=$effReclaim")
             $newBody = (($wslLines.ToArray() -join "`r`n") + "`r`n")
             if ($existingContent.Replace("`r`n", "`n") -cne $newBody.Replace("`r`n", "`n")) {
@@ -840,67 +838,12 @@ if (-not (Test-Path -LiteralPath $dockerCli -PathType Leaf)) { exit 0 }
 & $dockerCli info *> $null
 if ($LASTEXITCODE -eq 0) { exit 0 }
 
-# Hands-off pre-start VHDX sparse-flag + offline compaction maintenance while Docker Desktop is stopped.
+# Clean up any stale pre-4.4.2 offline VHDX compaction marker; never run automatic
+# sparse-flag activation or VHDX compaction during unattended boot startup.
 try {
-    $progDataOscar = Join-Path $env:ProgramData 'OSCAR'
-    $pendingMarker = Join-Path $progDataOscar 'compact-docker-vhdx.pending'
-    $vhdxCandidates = @(
-        (Join-Path $env:LOCALAPPDATA 'Docker\wsl\disk\docker_data.vhdx'),
-        (Join-Path $env:LOCALAPPDATA 'Docker\wsl\data\ext4.vhdx')
-    )
-    $activeVhdx = ''
-    foreach ($cand in $vhdxCandidates) {
-        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path -LiteralPath $cand -PathType Leaf)) {
-            $activeVhdx = $cand
-            break
-        }
-    }
-    if (-not [string]::IsNullOrWhiteSpace($activeVhdx)) {
-        $fsutilExe = Join-Path $env:SystemRoot 'System32\fsutil.exe'
-        $isSparse = $false
-        if (Test-Path -LiteralPath $fsutilExe -PathType Leaf) {
-            $qOut = (@(& $fsutilExe sparse queryflag $activeVhdx 2>$null) -join ' ')
-            if ($LASTEXITCODE -eq 0 -and $qOut -match 'is set as sparse' -and $qOut -notmatch 'NOT set as sparse') {
-                $isSparse = $true
-            }
-        }
-        $needsCompaction = (-not $isSparse) -or (Test-Path -LiteralPath $pendingMarker -PathType Leaf)
-        if ($needsCompaction) {
-            $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
-            if (Test-Path -LiteralPath $wslExe -PathType Leaf) {
-                & $wslExe --terminate docker-desktop *> $null
-                & $wslExe --terminate docker-desktop-data *> $null
-                Start-Sleep -Seconds 2
-            }
-            if (-not $isSparse -and (Test-Path -LiteralPath $fsutilExe -PathType Leaf)) {
-                & $fsutilExe sparse setflag $activeVhdx 1 *> $null
-            }
-            $compacted = $false
-            if (Get-Command Optimize-VHD -ErrorAction SilentlyContinue) {
-                try {
-                    Optimize-VHD -Path $activeVhdx -Mode Full -ErrorAction Stop
-                    $compacted = $true
-                } catch {}
-            }
-            if (-not $compacted) {
-                $diskpartExe = Join-Path $env:SystemRoot 'System32\diskpart.exe'
-                if (Test-Path -LiteralPath $diskpartExe -PathType Leaf) {
-                    $dpScript = Join-Path $progDataOscar 'compact-vhdx.dp'
-                    $safeVhdx = $activeVhdx.Replace('"', '')
-                    $dpBody = "select vdisk file=`"$safeVhdx`"`r`nattach vdisk readonly`r`ncompact vdisk`r`ndetach vdisk`r`nexit`r`n"
-                    [System.IO.File]::WriteAllText($dpScript, $dpBody, (New-Object System.Text.UTF8Encoding($false)))
-                    try {
-                        & $diskpartExe /s $dpScript *> $null
-                        if ($LASTEXITCODE -eq 0) { $compacted = $true }
-                    } finally {
-                        Remove-Item -LiteralPath $dpScript -Force -ErrorAction SilentlyContinue
-                    }
-                }
-            }
-            if ($compacted -and (Test-Path -LiteralPath $pendingMarker -PathType Leaf)) {
-                Remove-Item -LiteralPath $pendingMarker -Force -ErrorAction SilentlyContinue
-            }
-        }
+    $stalePendingMarker = Join-Path (Join-Path $env:ProgramData 'OSCAR') 'compact-docker-vhdx.pending'
+    if (Test-Path -LiteralPath $stalePendingMarker -PathType Leaf) {
+        Remove-Item -LiteralPath $stalePendingMarker -Force -ErrorAction SilentlyContinue
     }
 } catch {}
 
@@ -1037,33 +980,21 @@ if ($LASTEXITCODE -ne 0) { exit 0 }
 $runningNames = @($runningRaw | ForEach-Object { ([string]$_).Replace([string][char]0, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 if ($runningNames -notcontains $targetDistro) { exit 0 }
 
-# Tune kernel page-cache pressure and swappiness, and conditionally drop Linux caches ONLY when
-# Buffers + SReclaimable exceed 2 GiB (2097152 kB) so vmmemWSL stays bounded during multi-week soaks.
+# Tune kernel cache pressure and swappiness, reclaim ONLY Linux slab/dentry/inode
+# caches (echo 2, without sync) and compact kernel memory when SReclaimable exceeds
+# 2 GiB (2097152 kB) OR contiguous order>=7 (512 KiB+) blocks drop below 16 so
+# PostgreSQL/DuckDB page caches stay hot while vmbus/9p allocations never fragment.
 $tuneLines = @(
     'sysctl -w vm.vfs_cache_pressure=200 >/dev/null 2>&1 || true',
     'sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true',
-    'reclaim_kb=$(awk ''/^(Buffers|SReclaimable):/ { s += $2 } END { print s + 0 }'' /proc/meminfo 2>/dev/null || echo 0)',
-    'if [ "${reclaim_kb:-0}" -gt 2097152 ] && [ -w /proc/sys/vm/drop_caches ]; then sync; echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true; fi'
+    'sysctl -w vm.min_free_kbytes=65536 >/dev/null 2>&1 || true',
+    'sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true',
+    'sreclaim_kb=$(awk ''/^SReclaimable:/ { print $2 + 0; exit }'' /proc/meminfo 2>/dev/null || echo 0)',
+    'hi_order=$(awk ''{ s += $12 + $13 + $14 + $15 } END { print s + 0 }'' /proc/buddyinfo 2>/dev/null || echo 16)',
+    'if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true; [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true; fi'
 )
 $tuneCmd = ($tuneLines -join "`n") + "`n"
 $tuneCmd | & $wslExe -d $targetDistro -u root -- sh -s *> $null
-
-# Trigger online fstrim at most once every 24 hours so sparse ext4.vhdx returns freed blocks to NTFS.
-$trimMarker = Join-Path $progDataOscar 'last-fstrim-epoch.txt'
-$epochOrigin = New-Object DateTime(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
-$nowEpoch = [long][Math]::Floor(([DateTime]::UtcNow - $epochOrigin).TotalSeconds)
-$lastTrim = 0L
-if (Test-Path -LiteralPath $trimMarker -PathType Leaf) {
-    $rawEpoch = ([System.IO.File]::ReadAllText($trimMarker)).Trim()
-    if ($rawEpoch -match '^[0-9]+$') { $lastTrim = [long]$rawEpoch }
-}
-if (($nowEpoch - $lastTrim) -ge 86400L) {
-    $trimCmd = "if command -v fstrim >/dev/null 2>&1; then fstrim /var/lib/docker >/dev/null 2>&1 || fstrim /mnt/host/wsl/docker-desktop-data >/dev/null 2>&1 || fstrim -a >/dev/null 2>&1 || true; fi`n"
-    $trimCmd | & $wslExe -d $targetDistro -u root -- sh -s *> $null
-    try {
-        [System.IO.File]::WriteAllText($trimMarker, "$nowEpoch`n", (New-Object System.Text.UTF8Encoding($false)))
-    } catch {}
-}
 exit 0
 '@.Replace("`r`n", "`n") + "`n")
 }
@@ -1083,8 +1014,7 @@ function Ensure-WslMaintenanceTask([bool]$ApplyChanges) {
             $psExe = Join-Path $PSHOME 'powershell.exe'
             $action = New-ScheduledTaskAction -Execute $psExe -Argument ('-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $scriptPath + '"')
             $triggerRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(15) `
-                -RepetitionInterval (New-TimeSpan -Hours 6) `
-                -RepetitionDuration (New-TimeSpan -Days 3650)
+                -RepetitionInterval (New-TimeSpan -Hours 6)
             $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType S4U -RunLevel Highest
             $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
                 -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 15) -MultipleInstances IgnoreNew
@@ -1308,21 +1238,40 @@ function Ensure-DockerDesktopAutoStart([bool]$ApplyChanges) {
     return [pscustomobject]@{ Present = $false; AutoStart = $false; ResourceSaverOff = $false; Detail = 'Docker Desktop user settings not yet initialized' }
 }
 
+function ConvertTo-UnsignedDword($RawValue, [uint32]$DefaultValue = [uint32]::MaxValue) {
+    if ($null -eq $RawValue) { return $DefaultValue }
+    try {
+        if ($RawValue -is [uint32]) { return [uint32]$RawValue }
+        if ($RawValue -is [int]) {
+            return [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$RawValue), 0)
+        }
+        $n = [int64]$RawValue
+        if ($n -lt 0) {
+            return [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]($n -band 0xFFFFFFFFL)), 0)
+        }
+        if ($n -gt [int64][uint32]::MaxValue) { return [uint32]::MaxValue }
+        return [uint32]$n
+    } catch {
+        return $DefaultValue
+    }
+}
+
 function Ensure-W32TimeStepGuardrail([bool]$ApplyChanges, [string]$RegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Config') {
     $maxAllowedSec = 3600
+    $unlimitedDword = [uint32]::MaxValue
     if (-not (Test-Path -LiteralPath $RegistryPath)) {
         return [pscustomobject]@{ Compliant = $false; MaxPos = $null; MaxNeg = $null; Detail = 'W32Time Config registry key missing' }
     }
     $props = Get-ItemProperty -LiteralPath $RegistryPath -ErrorAction SilentlyContinue
-    $pos = if ($null -ne $props -and $null -ne $props.PSObject.Properties['MaxPosPhaseCorrection']) { [uint32]$props.MaxPosPhaseCorrection } else { [uint32]0xFFFFFFFF }
-    $neg = if ($null -ne $props -and $null -ne $props.PSObject.Properties['MaxNegPhaseCorrection']) { [uint32]$props.MaxNegPhaseCorrection } else { [uint32]0xFFFFFFFF }
-    if ($ApplyChanges -and ($pos -eq [uint32]0xFFFFFFFF -or $pos -gt $maxAllowedSec -or $neg -eq [uint32]0xFFFFFFFF -or $neg -gt $maxAllowedSec)) {
+    $pos = if ($null -ne $props -and $null -ne $props.PSObject.Properties['MaxPosPhaseCorrection']) { ConvertTo-UnsignedDword $props.MaxPosPhaseCorrection $unlimitedDword } else { $unlimitedDword }
+    $neg = if ($null -ne $props -and $null -ne $props.PSObject.Properties['MaxNegPhaseCorrection']) { ConvertTo-UnsignedDword $props.MaxNegPhaseCorrection $unlimitedDword } else { $unlimitedDword }
+    if ($ApplyChanges -and ($pos -eq $unlimitedDword -or $pos -gt $maxAllowedSec -or $neg -eq $unlimitedDword -or $neg -gt $maxAllowedSec)) {
         try {
-            if ($pos -eq [uint32]0xFFFFFFFF -or $pos -gt $maxAllowedSec) {
+            if ($pos -eq $unlimitedDword -or $pos -gt $maxAllowedSec) {
                 Set-ItemProperty -LiteralPath $RegistryPath -Name 'MaxPosPhaseCorrection' -Value $maxAllowedSec -Type DWord
                 $pos = [uint32]$maxAllowedSec
             }
-            if ($neg -eq [uint32]0xFFFFFFFF -or $neg -gt $maxAllowedSec) {
+            if ($neg -eq $unlimitedDword -or $neg -gt $maxAllowedSec) {
                 Set-ItemProperty -LiteralPath $RegistryPath -Name 'MaxNegPhaseCorrection' -Value $maxAllowedSec -Type DWord
                 $neg = [uint32]$maxAllowedSec
             }
@@ -1515,9 +1464,9 @@ function Test-WslVhdxSparseFlag {
     }
     $sizeGiB = [Math]::Round(([double]$vhdxInfo.SizeBytes / 1GB), 2)
     if ($vhdxInfo.Sparse -eq $true) {
-        return [pscustomobject]@{ Status = 'PASS'; Summary = "Active WSL VHDX ($($vhdxInfo.Path), ${sizeGiB} GiB) has NTFS sparse flag enabled" }
+        return [pscustomobject]@{ Status = 'WARN'; Summary = "Active WSL VHDX ($($vhdxInfo.Path), ${sizeGiB} GiB) has legacy NTFS sparse flag enabled (unsafe on WSL 2.5.6+/2.7.x; run .\oscar-migrate-wsl.ps1 -Mode compact -Confirm COMPACT during a maintenance window to clear it safely)" }
     }
-    return [pscustomobject]@{ Status = 'WARN'; Summary = "Active WSL VHDX ($($vhdxInfo.Path), ${sizeGiB} GiB) is NOT sparse; next pre-login restart or oscar-migrate-wsl.ps1 will enable sparse + compact automatically" }
+    return [pscustomobject]@{ Status = 'PASS'; Summary = "Active WSL VHDX ($($vhdxInfo.Path), ${sizeGiB} GiB) uses safe non-sparse dynamic NTFS allocation" }
 }
 
 function Test-WslMirroredHyperVFirewall {
@@ -2119,11 +2068,11 @@ function Get-WindowsHostReadinessReport {
         & $addCheck 'wsl2-resource-cap' 'WARN' "$($wslCfg.Detail) (run -Mode apply or pass -ForceWslConfig to bound vmmemWSL host RAM/CPU)"
     }
     if (-not $wslCfg.Applicable) {
-        & $addCheck 'wsl2-sparse-vhd' 'WARN' "WSL 2 sparse VHD reclamation check skipped ($($wslCfg.Detail))"
+        & $addCheck 'wsl2-sparse-vhd' 'WARN' "WSL 2 VHDX mode check skipped ($($wslCfg.Detail))"
     } elseif ($wslCfg.SparseVhdEnabled) {
-        & $addCheck 'wsl2-sparse-vhd' 'PASS' ".wslconfig enables [experimental] sparseVhd=true for automatic ext4.vhdx disk reclamation"
+        & $addCheck 'wsl2-sparse-vhd' 'WARN' ".wslconfig sets unsafe [experimental] sparseVhd=true (Microsoft disabled sparse VHDX in WSL 2.5.6+/2.7.x due to corruption; run -Mode apply to strip it)"
     } else {
-        & $addCheck 'wsl2-sparse-vhd' 'WARN' ".wslconfig does not set [experimental] sparseVhd=true; Docker ext4.vhdx will not automatically reclaim freed blocks to NTFS (run -Mode apply)"
+        & $addCheck 'wsl2-sparse-vhd' 'PASS' ".wslconfig uses safe non-sparse dynamic WSL 2 VHDX mode (sparseVhd disabled)"
     }
 
     $vhdxSparse = Test-WslVhdxSparseFlag
@@ -2139,7 +2088,7 @@ function Get-WindowsHostReadinessReport {
     if (-not $wslMaint.AclCompliant -or $wslMaint.RunAsSystem) {
         & $addCheck 'wsl-maintenance-task' 'FAIL' "WSL maintenance task invalid ($($wslMaint.Detail))"
     } elseif ($wslMaint.Registered) {
-        & $addCheck 'wsl-maintenance-task' 'PASS' "Host-only WSL cache/fstrim maintenance active ($($wslMaint.Detail))"
+        & $addCheck 'wsl-maintenance-task' 'PASS' "Host-only WSL slab-cache maintenance active ($($wslMaint.Detail))"
     } else {
         & $addCheck 'wsl-maintenance-task' 'WARN' "Host-only WSL maintenance task not registered ($($wslMaint.Detail); run -Mode apply)"
     }
