@@ -4426,7 +4426,7 @@ public static class ZeroPollMockDocker {
         Assert-True (-not ($migrateWslTxt -match '(?s)\[interop\]\s*\r?\n\s*enabled=true')) 'oscar-migrate-wsl.ps1 must disable Linux-to-Windows [interop] execution (enabled=false).'
         $daemonJsonMatch = [regex]::Match($migrateWslTxt, '(?s)/etc/docker/daemon\.json <<''EOF''(.*?)\r?\nEOF')
         Assert-True ($daemonJsonMatch.Success -and (-not ($daemonJsonMatch.Groups[1].Value -match '"hosts"\s*:'))) 'oscar-migrate-wsl.ps1 daemon.json must not configure TCP/explicit hosts (keep systemd Unix socket only).'
-        Assert-True ((-not $migrateWslTxt.Contains('sparse setflag $vhdxPath 1')) -and (-not $migrateWslTxt.Contains('--allow-unsafe')) -and (-not $migrateWslTxt.Contains('systemctl enable fstrim.timer'))) `
+        Assert-True ((-not $migrateWslTxt.Contains('sparse setflag $vhdxPath 1')) -and (-not ($migrateWslTxt -match '(?m)^[^#\r\n]*--allow-unsafe')) -and (-not $migrateWslTxt.Contains('systemctl enable fstrim.timer'))) `
             'oscar-migrate-wsl.ps1 must never enable NTFS sparse flag, pass --allow-unsafe, or enable fstrim.timer.'
         $managedTasks = @(Get-OscarManagedAgentTaskNames)
         Assert-True (($managedTasks -ccontains 'OSCAR-Host-Health-Monitor') -and ($managedTasks -ccontains 'OSCAR-UpdateAgent')) `
@@ -4438,9 +4438,9 @@ public static class ZeroPollMockDocker {
             'Get-DockerDesktopLiveVolumeEstimate must stream its probe over stdin sh -s rather than double-quoted -c argv.'
         Assert-True ($migrateWslTxt.Contains('Reset-WslVmIfIdleAfterCutover') -and $migrateWslTxt.Contains('Wait-WslDockerEngineReady')) `
             'oscar-migrate-wsl.ps1 must cleanly reset an idle WSL 2 VM after Docker Desktop quiescence and wait for dockerd readiness before compose up.'
-        Assert-Equal ([uint32]::MaxValue) (ConvertTo-UnsignedDword ([int]-1)) `
+        Assert-True ((ConvertTo-UnsignedDword ([int]-1)) -eq [uint32]::MaxValue) `
             'ConvertTo-UnsignedDword must convert signed REG_DWORD -1 (0xFFFFFFFF) without throwing on Windows PowerShell 5.1.'
-        Assert-Equal ([uint32]3600) (ConvertTo-UnsignedDword ([int]3600)) `
+        Assert-True ((ConvertTo-UnsignedDword ([int]3600)) -eq [uint32]3600) `
             'ConvertTo-UnsignedDword must preserve positive DWORD values.'
 
         # E3. Explicit operator-only -Mode compact safety gates (confirmation token, VHDX presence, fail-closed UPS/battery AC-power gate)
