@@ -3087,6 +3087,9 @@ try {
             }
             Invoke-RpmProxySubcommand @('build-image-only') $true
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
+            if ($env:OSCAR_UPDATE_MANAGED -ne '1' -and $env:OSCAR_UPDATE_SKIP_PRUNE -ne '1' -and $env:OSCAR_STORAGE_TEST_MODE -ne '1' -and (Test-Path -LiteralPath $updateScript)) {
+                try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript prune-after-upgrade | Out-Null } catch {}
+            }
             Write-Host 'Upgrade deployment completed. Persistent OSCAR and PostgreSQL volumes were retained.' -ForegroundColor Green
         }
         'backup' { Invoke-StorageCommand 'backup' $null }

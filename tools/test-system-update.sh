@@ -408,6 +408,10 @@ case "\${1:-} \${2:-}" in
             oscar-postgis:4.0.0) printf 'sha256:id-pg-400\n' ;;
             oscar-gateway:4.0.1) printf 'sha256:id-gw-401\n' ;;
             oscar-gateway:4.0.0) printf 'sha256:id-gw-400\n' ;;
+            oscar-tunnel:4.0.1) printf 'sha256:id-tun-401\n' ;;
+            oscar-tunnel:4.0.0) printf 'sha256:id-tun-400\n' ;;
+            oscar-academy-proxy:4.0.1) printf 'sha256:id-acad-401\n' ;;
+            oscar-academy-proxy:4.0.0) printf 'sha256:id-acad-400\n' ;;
             postgres:custom) printf 'sha256:id-thirdparty\n' ;;
             *) exit 1 ;;
         esac
@@ -419,6 +423,15 @@ oscar|4.0.0|sha256:id-oscar-400
 oscar|3.12.0|sha256:id-oscar-3120
 oscar-postgis|3.12.0|sha256:id-pg-3120
 oscar-gateway|3.12.0|sha256:id-gw-3120
+oscar-tunnel|4.0.1|sha256:id-tun-401
+oscar-tunnel|4.0.0|sha256:id-tun-400
+oscar-tunnel|3.12.0|sha256:id-tun-3120
+oscar-academy-proxy|4.0.1|sha256:id-acad-401
+oscar-academy-proxy|4.0.0|sha256:id-acad-400
+oscar-academy-proxy|3.12.0|sha256:id-acad-3120
+oscar-rpm-proxy|3.12.0|sha256:id-rpm-3120
+oscar-sandbox|3.12.0|sha256:id-sb-3120
+oscar|baseline-pre-test|sha256:id-baseline
 thirdparty/app|1.0.0|sha256:id-unrelated
 IMGS
         ;;
@@ -473,8 +486,12 @@ PATH="$prune_bin:$PATH" \
 grep -Fq 'docker image rm oscar:3.12.0' "$prune_log" || { echo "Expected oscar:3.12.0 to be pruned" >&2; exit 1; }
 grep -Fq 'docker image rm oscar-postgis:3.12.0' "$prune_log" || { echo "Expected oscar-postgis:3.12.0 to be pruned" >&2; exit 1; }
 grep -Fq 'docker image rm oscar-gateway:3.12.0' "$prune_log" || { echo "Expected oscar-gateway:3.12.0 to be pruned" >&2; exit 1; }
-if grep -Eq 'docker image rm (oscar:4\.0\.1|oscar:4\.0\.0|thirdparty/app:1\.0\.0)' "$prune_log"; then
-    echo "Protected active/rollback/third-party image was wrongly pruned!" >&2
+grep -Fq 'docker image rm oscar-tunnel:3.12.0' "$prune_log" || { echo "Expected oscar-tunnel:3.12.0 to be pruned" >&2; exit 1; }
+grep -Fq 'docker image rm oscar-academy-proxy:3.12.0' "$prune_log" || { echo "Expected oscar-academy-proxy:3.12.0 to be pruned" >&2; exit 1; }
+grep -Fq 'docker image rm oscar-rpm-proxy:3.12.0' "$prune_log" || { echo "Expected oscar-rpm-proxy:3.12.0 to be pruned" >&2; exit 1; }
+grep -Fq 'docker image rm oscar-sandbox:3.12.0' "$prune_log" || { echo "Expected oscar-sandbox:3.12.0 to be pruned" >&2; exit 1; }
+if grep -Eq 'docker image rm (oscar:4\.0\.1|oscar:4\.0\.0|oscar-tunnel:4\.0\.1|oscar-tunnel:4\.0\.0|oscar-academy-proxy:4\.0\.1|oscar-academy-proxy:4\.0\.0|oscar:baseline-pre-test|thirdparty/app:1\.0\.0)' "$prune_log"; then
+    echo "Protected active/rollback/baseline/third-party image was wrongly pruned!" >&2
     cat "$prune_log" >&2
     exit 1
 fi
@@ -482,6 +499,18 @@ grep -Fq 'docker image prune --force --filter dangling=true --filter until=168h'
 grep -Fq 'docker volume rm oscar_usb_pgstage_old_orphan' "$prune_log" || { echo "Expected >24h orphan USB stage volume to be pruned" >&2; exit 1; }
 if grep -Eq 'docker volume rm (oscar_oscar_state|oscar_usb_pgstage_recent|oscar_usb_pgstage_attached)' "$prune_log"; then
     echo "Protected or <24h/attached volume was wrongly pruned!" >&2
+    cat "$prune_log" >&2
+    exit 1
+fi
+
+# 10. Verify direct CLI prune-after-upgrade subcommand (invoked by oscar-setup.sh upgrade)
+: >"$prune_log"
+OSCAR_UPDATE_ENABLE_DOCKER_PRUNE=1 \
+PATH="$prune_bin:$PATH" \
+    bash "$tmp_root/deploy/oscar-4.0.1/oscar-update.sh" prune-after-upgrade >/dev/null
+grep -Fq 'docker image rm oscar-tunnel:3.12.0' "$prune_log" || { echo "Direct prune-after-upgrade did not prune oscar-tunnel:3.12.0" >&2; exit 1; }
+if grep -Eq 'docker image rm (oscar:4\.0\.1|oscar:4\.0\.0|oscar-tunnel:4\.0\.1|oscar-tunnel:4\.0\.0|oscar:baseline-pre-test)' "$prune_log"; then
+    echo "Direct prune-after-upgrade wrongly pruned protected image!" >&2
     cat "$prune_log" >&2
     exit 1
 fi

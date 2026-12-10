@@ -4449,12 +4449,12 @@ public static class ZeroPollMockDocker {
             $migrateWslTxt.Contains('Start-OscarWslKeepalive') -and
             $migrateWslTxt.Contains('Stop-OscarWslKeepalive')) `
             'oscar-migrate-wsl.ps1 must mask wsl-pro.service and coordinate Start/Stop-OscarWslKeepalive across cutover, compaction, and rollback.'
-        $runtimeHelperTxt = [IO.File]::ReadAllText((Join-Path $releaseDir 'oscar-windows-runtime.ps1'))
+        $runtimeHelperTxt = [IO.File]::ReadAllText($windowsRuntimeScript)
         Assert-True ($runtimeHelperTxt.Contains('function Start-OscarWslKeepalive') -and
             $runtimeHelperTxt.Contains('function Stop-OscarWslKeepalive') -and
             $runtimeHelperTxt.Contains('oscar-wsl-keepalive')) `
             'oscar-windows-runtime.ps1 must export Start/Stop-OscarWslKeepalive helpers scoped strictly to oscar-wsl-keepalive.'
-        $hostPrepTxtV442 = [IO.File]::ReadAllText((Join-Path $releaseDir 'configure-windows-host.ps1'))
+        $hostPrepTxtV442 = [IO.File]::ReadAllText($hostPrepScript)
         Assert-True ($hostPrepTxtV442.Contains("vmIdleTimeout") -and
             $hostPrepTxtV442.Contains('ExecutionTimeLimit ([TimeSpan]::Zero)') -and
             $hostPrepTxtV442.Contains('Start-OscarWslKeepalive')) `
@@ -4462,6 +4462,11 @@ public static class ZeroPollMockDocker {
         $setupTxtV442 = [IO.File]::ReadAllText($setupScript)
         Assert-True ($setupTxtV442.Contains('Start-OscarWslKeepalive') -and $setupTxtV442.Contains('Stop-OscarWslKeepalive')) `
             'oscar-setup.ps1 must wire Start-OscarWslKeepalive and Stop-OscarWslKeepalive into lifecycle commands.'
+        Assert-True ($setupTxtV442.Contains('prune-after-upgrade') -and $setupTxtV442.Contains('OSCAR_UPDATE_MANAGED')) `
+            'oscar-setup.ps1 upgrade must invoke oscar-update.ps1 prune-after-upgrade on direct CLI upgrades.'
+        $updTxtV442 = [IO.File]::ReadAllText($updateScript)
+        Assert-True ($updTxtV442.Contains("'prune-after-upgrade'") -and $updTxtV442.Contains('OSCAR_UPDATE_MANAGED')) `
+            'oscar-update.ps1 must expose prune-after-upgrade and set OSCAR_UPDATE_MANAGED around oscar-setup.ps1 upgrade.'
         Assert-True ((ConvertTo-UnsignedDword ([int]-1)) -eq [uint32]::MaxValue) `
             'ConvertTo-UnsignedDword must convert signed REG_DWORD -1 (0xFFFFFFFF) without throwing on Windows PowerShell 5.1.'
         Assert-True ((ConvertTo-UnsignedDword ([int]3600)) -eq [uint32]3600) `
