@@ -221,13 +221,15 @@ try {
 
                 # Contending acquisition MUST fail while stream1 is held
                 $contended = $false
+                $contendError = ''
                 try {
                     $stream2 = Acquire-StorageLock
                     if ($null -ne $stream2) { $stream2.Dispose() }
                 } catch {
-                    $contended = $_.Exception.Message.Contains('holding lock')
+                    $contendError = $_.Exception.Message
+                    $contended = $contendError.Contains('holding lock')
                 }
-                Assert-True $contended 'Second Acquire-StorageLock call bypassed active exclusive lock.'
+                Assert-True $contended "Second Acquire-StorageLock call did not fail with expected exclusive-lock error (actual error: '$contendError')."
             } finally {
                 $stream1.Dispose()
             }

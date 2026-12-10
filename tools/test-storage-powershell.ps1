@@ -4554,6 +4554,31 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
         foreach ($tok in @('Invoke-PostRestorePostgresAnalyze', 'vacuumdb --username=oscar_bootstrap --dbname=gis --analyze-in-stages --jobs=2', 'Invoke-ShardLegacyBuckets', 'shard-legacy-buckets')) {
             Assert-True ($storageTxtV440.Contains($tok)) "oscar-storage.ps1 missing v4.4.0 feature token: $tok"
         }
+
+        # H. v4.4.3 guards (ORNL/oscar#271 VHDX storage reality, wait-for-idle queue, indefinite triggers, no -cnewer)
+        $runtimeTxt443 = [IO.File]::ReadAllText($windowsRuntimeScript)
+        foreach ($tok in @('Ext4UsedBytes', 'Ext4TotalBytes', 'Remove-StaleVhdxPendingMarker', 'df -P -k')) {
+            Assert-True ($runtimeTxt443.Contains($tok)) "oscar-windows-runtime.ps1 missing v4.4.3 token: $tok"
+        }
+        $healthTxt443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-host-health.ps1'))
+        foreach ($tok in @('wslVhdxExt4UsedBytes', 'wslVhdxSlackBytes')) {
+            Assert-True ($healthTxt443.Contains($tok)) "oscar-host-health.ps1 missing v4.4.3 token: $tok"
+        }
+        $migrateTxt443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-migrate-wsl.ps1'))
+        foreach ($tok in @('$WaitForIdleSeconds', '$CancelFile', '$ProgressFile', 'Test-CompactCancelRequested', 'Write-CompactProgressState', 'WAITING_FOR_IDLE')) {
+            Assert-True ($migrateTxt443.Contains($tok)) "oscar-migrate-wsl.ps1 missing v4.4.3 token: $tok"
+        }
+        $hostAdminTxt443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-host-admin.ps1'))
+        foreach ($tok in @("'wsl-vhdx-compact'", 'waitForIdleSeconds', 'cancel-', 'CANCELLED', 'WAITING_FOR_IDLE')) {
+            Assert-True ($hostAdminTxt443.Contains($tok)) "oscar-host-admin.ps1 missing v4.4.3 token: $tok"
+        }
+        # Ban hardcoded 10-year scheduled task repetition caps across all release PowerShell scripts
+        foreach ($psFile in @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'dist\release') -Filter '*.ps1' -File)) {
+            $txt = [IO.File]::ReadAllText($psFile.FullName)
+            Assert-True (-not $txt.Contains('New-TimeSpan -Days 3650')) "$($psFile.Name) must omit -RepetitionDuration instead of hardcoding a 3650-day cap."
+        }
+        $usbPs1Txt443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-usb-backup.ps1'))
+        Assert-True (-not $usbPs1Txt443.Contains('-cnewer')) 'oscar-usb-backup.ps1 must use -newer (not -cnewer) for immutable roots to prevent 5M-file rescans after WSL migration/restore.'
     }
 
     Write-Host 'OSCAR Windows PowerShell 5.1 storage safety tests passed.' -ForegroundColor Green

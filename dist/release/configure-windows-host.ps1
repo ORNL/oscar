@@ -1771,6 +1771,9 @@ function Invoke-WindowsHostApply([string[]]$ResolvedSshKeys) {
     if ($rtInfo.Runtime -ceq 'wsl-native') {
         # Headless OSCAR-Linux runtime: NEVER re-enable Docker Desktop services, tasks, or settings-store AutoStart.
         $wslBootState = Ensure-WslBootStartTask $true $rtInfo.WslDistro
+        if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) {
+            [void](Remove-StaleVhdxPendingMarker)
+        }
         $keepalivePausePath = if (Get-Command Get-OscarWslKeepalivePausePath -ErrorAction SilentlyContinue) {
             Get-OscarWslKeepalivePausePath
         } else {

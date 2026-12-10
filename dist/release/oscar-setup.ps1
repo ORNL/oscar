@@ -2832,6 +2832,7 @@ try {
                 Invoke-UpsSubcommand @('install-agent') $true
                 Invoke-HostHealthSubcommand @('install', '-Quiet') $true
                 if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
+            if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) { [void](Remove-StaleVhdxPendingMarker) }
             }
             Write-Host "`nOSCAR setup complete: https://${Hostname}:$Port/sensorhub/admin" -ForegroundColor Green
             Write-ClientAccessInstructions $resolvedTlsSans
@@ -2859,6 +2860,7 @@ try {
             Invoke-HostHealthSubcommand @('install', '-Quiet') $true
             Invoke-RemoteAccessSubcommand @('sync')
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
+            if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) { [void](Remove-StaleVhdxPendingMarker) }
         }
         'stop' {
             Assert-Administrator; Assert-Docker; Assert-Configured
@@ -2889,6 +2891,7 @@ try {
             Invoke-HostHealthSubcommand @('install', '-Quiet') $true
             Invoke-RemoteAccessSubcommand @('sync')
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
+            if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) { [void](Remove-StaleVhdxPendingMarker) }
         }
         'status' {
             Assert-Docker
@@ -3087,6 +3090,7 @@ try {
             }
             Invoke-RpmProxySubcommand @('build-image-only') $true
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
+            if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) { [void](Remove-StaleVhdxPendingMarker) }
             if ($env:OSCAR_UPDATE_MANAGED -ne '1' -and $env:OSCAR_UPDATE_SKIP_PRUNE -ne '1' -and $env:OSCAR_STORAGE_TEST_MODE -ne '1' -and (Test-Path -LiteralPath $updateScript)) {
                 try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript prune-after-upgrade | Out-Null } catch {}
             }

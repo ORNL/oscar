@@ -1,4 +1,4 @@
-FROM postgis/postgis:19-3.7@sha256:fb3b0686833282d392a6af200c6c5234ed2d671ef372fa245106ec39b5c95945
+FROM postgis/postgis:19-3.7@sha256:094e684e5fb28521c4a476bb8507653ecfc03bcea54a696cd0d827f4cc08065a
 
 ARG OSCAR_VERSION=local
 LABEL org.opencontainers.image.title="OSCAR PostGIS" \

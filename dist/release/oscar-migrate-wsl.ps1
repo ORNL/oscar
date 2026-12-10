@@ -8,6 +8,10 @@ param(
     [string]$RootfsSha256 = '',
     [string]$DockerDebDir = '',
     [string]$Confirm = '',
+    [ValidateRange(0, 3600)]
+    [int]$WaitForIdleSeconds = 0,
+    [string]$CancelFile = '',
+    [string]$ProgressFile = '',
     [switch]$IncludeDocker,
     [switch]$Json
 )
@@ -41,7 +45,7 @@ Usage:
   .\oscar-migrate-wsl.ps1 -Mode plan [-WslDistro OSCAR-Linux] [-InstallDir PATH] [-Json]
   .\oscar-migrate-wsl.ps1 -Mode provision [-WslDistro OSCAR-Linux] [-InstallDir PATH] [-RootfsTarPath FILE] [-RootfsSha256 HEX64] [-DockerDebDir DIR]
   .\oscar-migrate-wsl.ps1 -Mode migrate [-WslDistro OSCAR-Linux] [-InstallDir PATH] [-RootfsTarPath FILE] [-RootfsSha256 HEX64] [-DockerDebDir DIR]
-  .\oscar-migrate-wsl.ps1 -Mode compact -Confirm COMPACT [-WslDistro OSCAR-Linux]
+  .\oscar-migrate-wsl.ps1 -Mode compact -Confirm COMPACT [-WaitForIdleSeconds 0..3600] [-WslDistro OSCAR-Linux] [-Json]
   .\oscar-migrate-wsl.ps1 -Mode patch [-WslDistro OSCAR-Linux] [-IncludeDocker] [-DockerDebDir DIR]
   .\oscar-migrate-wsl.ps1 -Mode reclaim-docker-desktop -Confirm RECLAIM
   .\oscar-migrate-wsl.ps1 -Mode rollback
@@ -1478,6 +1482,60 @@ function Test-CompactLocalHealthz([string]$EnvFilePath, [int]$TimeoutSeconds = 9
     return $false
 }
 
+function Test-CompactCancelRequested([string]$CancelFilePath) {
+    if ([string]::IsNullOrWhiteSpace($CancelFilePath)) { return $false }
+    try {
+        $item = Get-Item -LiteralPath $CancelFilePath -Force -ErrorAction SilentlyContinue
+        if ($item -and (-not $item.PSIsContainer) -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+            return $true
+        }
+    } catch {}
+    return $false
+}
+
+function Write-CompactProgressState {
+    param(
+        [string]$ProgressFilePath,
+        [string]$State,
+        [bool]$Cancellable,
+        [string]$Summary
+    )
+    if ([string]::IsNullOrWhiteSpace($ProgressFilePath)) { return }
+    try {
+        if (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue) {
+            Assert-OscarRuntimeNoReparse $ProgressFilePath
+        }
+        $parentDir = Split-Path -Parent $ProgressFilePath
+        if (-not [string]::IsNullOrWhiteSpace($parentDir) -and (Test-Path -LiteralPath $parentDir -PathType Container)) {
+            $doc = [ordered]@{
+                state       = $State
+                cancellable = $Cancellable
+                summary     = $Summary
+                updatedAt   = [DateTime]::UtcNow.ToString('o')
+            }
+            $tmp = "$ProgressFilePath.tmp.$([Guid]::NewGuid().ToString('N'))"
+            [IO.File]::WriteAllText($tmp, (($doc | ConvertTo-Json -Depth 4 -Compress) + "`n"), $Utf8NoBom)
+            if (Test-Path -LiteralPath $ProgressFilePath) {
+                Remove-Item -LiteralPath $ProgressFilePath -Force -ErrorAction SilentlyContinue
+            }
+            Move-Item -LiteralPath $tmp -Destination $ProgressFilePath -Force
+        }
+    } catch {}
+}
+
+function Get-ActiveUsbBackupContainerIds {
+    $usbCheckCmd = Resolve-OscarDockerCommand -DockerArgs @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar-usb-backup', '--filter', 'status=running')
+    $prevUsb = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $usbArgs = @($usbCheckCmd.Arguments)
+        $activeUsb = @(& $usbCheckCmd.FilePath @usbArgs 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($LASTEXITCODE -eq 0 -and $activeUsb.Count -gt 0) {
+            return $activeUsb
+        }
+        return @()
+    } finally { $ErrorActionPreference = $prevUsb }
+}
+
 function Invoke-CompactWslVhdx {
     $identity = Assert-NonSystemAdministrator
     $ownerSid = $identity.User.Value
@@ -1485,6 +1543,16 @@ function Invoke-CompactWslVhdx {
     $composeFile = Join-Path $ScriptRoot 'compose.yaml'
     if (-not (Test-Path -LiteralPath $envFile -PathType Leaf) -or -not (Test-Path -LiteralPath $composeFile -PathType Leaf)) {
         throw "OSCAR release directory ($ScriptRoot) must contain initialized .env and compose.yaml before VHDX compaction."
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($CancelFile) -and (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue)) {
+        Assert-OscarRuntimeNoReparse $CancelFile
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ProgressFile) -and (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue)) {
+        Assert-OscarRuntimeNoReparse $ProgressFile
+    }
+    if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) {
+        [void](Remove-StaleVhdxPendingMarker)
     }
 
     $rt = Get-OscarWindowsRuntime
@@ -1501,7 +1569,62 @@ function Invoke-CompactWslVhdx {
     }
 
     $depId = Get-EnvKeyFromFile $envFile 'OSCAR_DEPLOYMENT_ID' ''
-    $lockStream = Enter-MigrateDeploymentLock -DeploymentId $depId -OwnerSid $ownerSid
+    $lockStream = $null
+    $waitStart = [DateTime]::UtcNow
+    $waitDeadline = $waitStart.AddSeconds([Math]::Max(0, $WaitForIdleSeconds))
+    $lastWaitLog = [DateTime]::MinValue
+    $waitedSeconds = 0
+
+    while ($true) {
+        if (Test-CompactCancelRequested $CancelFile) {
+            Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'CANCELLED' -Cancellable $false -Summary 'WSL 2 VHDX compaction was cancelled before OSCAR shutdown.'
+            if ($Json) {
+                ([ordered]@{ status = 'CANCELLED'; reason = 'Cancelled by administrator while waiting for idle.'; waitedSeconds = [int][Math]::Round(([DateTime]::UtcNow - $waitStart).TotalSeconds) } | ConvertTo-Json -Depth 4) | Write-Output
+            } else {
+                Write-Host 'WSL 2 VHDX compaction cancelled before OSCAR shutdown.' -ForegroundColor Yellow
+            }
+            exit 130
+        }
+
+        $busyReason = ''
+        $activeUsb = @(Get-ActiveUsbBackupContainerIds)
+        if ($activeUsb.Count -gt 0) {
+            $busyReason = "Active OSCAR USB backup container ($($activeUsb -join ', ')) is running"
+        } else {
+            try {
+                $lockStream = Enter-MigrateDeploymentLock -DeploymentId $depId -OwnerSid $ownerSid
+                # Re-check active USB backup right after acquiring lock to eliminate race window.
+                $activeUsbAfter = @(Get-ActiveUsbBackupContainerIds)
+                if ($activeUsbAfter.Count -gt 0) {
+                    Exit-MigrateDeploymentLock $lockStream
+                    $lockStream = $null
+                    $busyReason = "Active OSCAR USB backup container ($($activeUsbAfter -join ', ')) is running"
+                } else {
+                    break
+                }
+            } catch {
+                $busyReason = $_.Exception.Message
+            }
+        }
+
+        $nowUtc = [DateTime]::UtcNow
+        $waitedSeconds = [int][Math]::Floor(($nowUtc - $waitStart).TotalSeconds)
+        if ($WaitForIdleSeconds -le 0 -or $nowUtc -ge $waitDeadline) {
+            if ($WaitForIdleSeconds -gt 0) {
+                throw "Timed out after ${WaitForIdleSeconds}s waiting for active backup/storage task to finish: $busyReason"
+            }
+            throw $busyReason
+        }
+
+        $waitMsg = "Waiting for active backup/storage task to finish before starting compaction (${waitedSeconds}s / ${WaitForIdleSeconds}s): $busyReason"
+        Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'WAITING_FOR_IDLE' -Cancellable $true -Summary $waitMsg
+        if (($nowUtc - $lastWaitLog).TotalSeconds -ge 15) {
+            Write-Host $waitMsg -ForegroundColor Yellow
+            $lastWaitLog = $nowUtc
+        }
+        Start-Sleep -Seconds 3
+    }
+
     $wslExe = Get-WslBinaryPath
     $beforeBytes = if (Get-Command Get-OscarFilePhysicalBytes -ErrorAction SilentlyContinue) {
         Get-OscarFilePhysicalBytes $vhdxPath ([int64]$vhdxInfo.Bytes)
@@ -1512,16 +1635,30 @@ function Invoke-CompactWslVhdx {
     $stackStopped = $false
 
     try {
-        # Refuse to interrupt an in-flight USB backup container.
-        $usbCheckCmd = Resolve-OscarDockerCommand -DockerArgs @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar-usb-backup', '--filter', 'status=running')
-        $prevUsb = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        try {
-            $usbArgs = @($usbCheckCmd.Arguments)
-            $activeUsb = @(& $usbCheckCmd.FilePath @usbArgs 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-            if ($LASTEXITCODE -eq 0 -and $activeUsb.Count -gt 0) {
-                throw "An OSCAR USB backup container ($($activeUsb -join ', ')) is currently running; wait for backup completion before compacting VHDX."
+        # Mandatory fail-closed re-validation immediately after acquiring idle lock and BEFORE stopping OSCAR.
+        if (Test-CompactCancelRequested $CancelFile) {
+            Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'CANCELLED' -Cancellable $false -Summary 'WSL 2 VHDX compaction was cancelled before OSCAR shutdown.'
+            if ($Json) {
+                ([ordered]@{ status = 'CANCELLED'; reason = 'Cancelled by administrator before OSCAR shutdown.'; waitedSeconds = $waitedSeconds } | ConvertTo-Json -Depth 4) | Write-Output
+            } else {
+                Write-Host 'WSL 2 VHDX compaction cancelled before OSCAR shutdown.' -ForegroundColor Yellow
             }
-        } finally { $ErrorActionPreference = $prevUsb }
+            exit 130
+        }
+        $recheckGate = Test-CompactVhdxGateSatisfied -ConfirmToken $Confirm -VhdxPath $vhdxPath
+        if (-not $recheckGate.Allowed) {
+            throw "Compaction safety gate failed on re-validation after waiting: $($recheckGate.Reason)"
+        }
+        if (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue) {
+            Assert-OscarRuntimeNoReparse $vhdxPath
+        }
+        $finalUsbCheck = @(Get-ActiveUsbBackupContainerIds)
+        if ($finalUsbCheck.Count -gt 0) {
+            throw "An OSCAR USB backup container ($($finalUsbCheck -join ', ')) started before compaction could begin; aborting without stopping OSCAR."
+        }
+
+        # Point of no return: mark RUNNING (non-cancellable) before stopping OSCAR.
+        Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'RUNNING' -Cancellable $false -Summary 'Checkpointing PostgreSQL and compacting WSL 2 VHDX...'
 
         $sourceParity = Get-PostgresParitySnapshot $rt.Runtime $rt.WslDistro
 

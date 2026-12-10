@@ -1109,9 +1109,28 @@ function Get-OscarActiveVhdxInfo {
     }
 }
 
+function Remove-StaleVhdxPendingMarker {
+    $progData = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
+    $markerPath = [System.IO.Path]::Combine($progData, 'OSCAR', 'compact-docker-vhdx.pending')
+    try {
+        $item = Get-Item -LiteralPath $markerPath -Force -ErrorAction SilentlyContinue
+        if ($item -and (-not $item.PSIsContainer) -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+            Remove-Item -LiteralPath $markerPath -Force -ErrorAction SilentlyContinue
+            return $true
+        }
+    } catch {}
+    return $false
+}
+
 function Get-OscarWslInodeStats {
     param([string]$ManifestPath = '')
-    $empty = [pscustomobject]@{ UsedPct = $null; UsedCount = $null; TotalCount = $null }
+    $empty = [pscustomobject]@{
+        UsedPct        = $null
+        UsedCount      = $null
+        TotalCount     = $null
+        Ext4UsedBytes  = $null
+        Ext4TotalBytes = $null
+    }
     try {
         $rt = Get-OscarWindowsRuntime -ManifestPath $ManifestPath
         $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
@@ -1134,20 +1153,43 @@ function Get-OscarWslInodeStats {
         if (-not $isRunning) { return $empty }
 
         $dfTarget = if ($rt.Runtime -ceq 'wsl-native') { '/var/lib/docker' } else { '/' }
-        $dfRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $targetDistro, '--', 'sh', '-c', "df -P -i $dfTarget 2>/dev/null || df -P -i /") -TimeoutMs 5000
+        $shCmd = "t=$dfTarget; [ -d `"`$t`" ] || t=/; df -P -i `"`$t`" 2>/dev/null | awk 'NR==2 {print `"INODE`",`$2,`$3}'; df -P -k `"`$t`" 2>/dev/null | awk 'NR==2 {print `"BLOCK`",`$2,`$3}'"
+        $dfRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $targetDistro, '-u', 'root', '--', 'sh', '-c', $shCmd) -TimeoutMs 5000
         if ($dfRes.TimedOut -or $dfRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($dfRes.StdOut)) {
             return $empty
         }
-        $lines = @($dfRes.StdOut -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-        if ($lines.Count -lt 2) { return $empty }
-        $cols = @($lines[1].Trim() -split '\s+')
-        if ($cols.Count -ge 5 -and $cols[1] -match '^\d+$' -and $cols[2] -match '^\d+$') {
-            $total = [int64]$cols[1]
-            $used = [int64]$cols[2]
-            if ($total -gt 0) {
-                $pct = [Math]::Round(([double]$used / [double]$total) * 100.0, 2)
-                return [pscustomobject]@{ UsedPct = $pct; UsedCount = $used; TotalCount = $total }
+        $usedPct = $null
+        $usedCount = $null
+        $totalCount = $null
+        $ext4UsedBytes = $null
+        $ext4TotalBytes = $null
+        foreach ($rawLine in @($dfRes.StdOut -split '\r?\n')) {
+            $line = $rawLine.Trim()
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            $cols = @($line -split '\s+')
+            if ($cols.Count -ge 3 -and $cols[0] -ceq 'INODE' -and $cols[1] -match '^\d+$' -and $cols[2] -match '^\d+$') {
+                $tInodes = [int64]$cols[1]
+                $uInodes = [int64]$cols[2]
+                if ($tInodes -gt 0) {
+                    $totalCount = $tInodes
+                    $usedCount = $uInodes
+                    $usedPct = [Math]::Round(([double]$uInodes / [double]$tInodes) * 100.0, 2)
+                }
+            } elseif ($cols.Count -ge 3 -and $cols[0] -ceq 'BLOCK' -and $cols[1] -match '^\d+$' -and $cols[2] -match '^\d+$') {
+                $tKib = [int64]$cols[1]
+                $uKib = [int64]$cols[2]
+                if ($tKib -gt 0) {
+                    $ext4TotalBytes = [int64]($tKib * [int64]1024)
+                    $ext4UsedBytes = [int64]($uKib * [int64]1024)
+                }
             }
+        }
+        return [pscustomobject]@{
+            UsedPct        = $usedPct
+            UsedCount      = $usedCount
+            TotalCount     = $totalCount
+            Ext4UsedBytes  = $ext4UsedBytes
+            Ext4TotalBytes = $ext4TotalBytes
         }
     } catch {}
     return $empty

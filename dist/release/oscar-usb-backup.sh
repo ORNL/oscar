@@ -389,7 +389,7 @@ is_drive_attached() {
 }
 
 configure_systemd_and_udev() {
-    local mount_path=$1 mode=$2 interval=$3 fs_uuid=$4
+    local mount_path=$1 mode=$2 interval=$3 fs_uuid=$4 preserve_existing_timer=${5:-false}
     [[ $skip_systemd == 1 ]] && return 0
     command -v systemctl >/dev/null 2>&1 || return 0
 
@@ -399,6 +399,14 @@ configure_systemd_and_udev() {
     local udev_rule="$udev_dir/99-oscar-usb-backup.rules"
 
     if [[ $mode == continual ]]; then
+        local timer_existed=false
+        local timer_was_running_or_enabled=false
+        if [[ -f $tmr ]]; then
+            timer_existed=true
+            if systemctl is-active --quiet oscar-continual-backup.timer 2>/dev/null; then
+                timer_was_running_or_enabled=true
+            fi
+        fi
         cat >"$svc" <<EOF
 [Unit]
 Description=OSCAR Zero-Downtime Continual Incremental USB Backup Sync
@@ -449,7 +457,11 @@ EOF
             udevadm control --reload-rules >/dev/null 2>&1 || true
         fi
         systemctl daemon-reload
-        systemctl enable --now oscar-continual-backup.timer >/dev/null
+        if [[ $preserve_existing_timer == true && $timer_existed == true && $timer_was_running_or_enabled == false ]]; then
+            printf 'Preserving paused/stopped state of oscar-continual-backup.timer (unit files refreshed).\n'
+        else
+            systemctl enable --now oscar-continual-backup.timer >/dev/null
+        fi
     else
         systemctl disable --now oscar-continual-backup.timer >/dev/null 2>&1 || true
         rm -f -- "$udev_rule"
@@ -2473,7 +2485,7 @@ EOF
             uuid=$(usb_cfg_value USB_BACKUP_FS_UUID '')
             ft=$(usb_cfg_value USB_BACKUP_FILESYSTEM 'ntfs')
             save_usb_config "$mnt" "$md" "$iv" "$uuid" "$ft"
-            configure_systemd_and_udev "$mnt" "$md" "$iv" "$uuid"
+            configure_systemd_and_udev "$mnt" "$md" "$iv" "$uuid" true
         fi
 
         systemctl daemon-reload
