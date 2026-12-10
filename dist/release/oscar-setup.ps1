@@ -1772,7 +1772,7 @@ function Complete-PendingFreshInit {
     if ((Get-InitReceiptValue 'state') -cne 'INITIALIZING') { return }
 
     foreach ($volume in @('oscar_oscar_state', 'oscar_postgres_data')) {
-        if (-not (Invoke-ExternalProbe { docker volume inspect $volume })) { throw "Fresh initialization did not create required Docker volume: $volume" }
+        if (-not (Test-DockerProbe @('volume', 'inspect', $volume))) { throw "Fresh initialization did not create required Docker volume: $volume" }
         $label = Get-VolumeDeploymentLabel $volume
         if ($label -cne $deploymentId) { throw "Docker volume $volume does not belong to this OSCAR initialization." }
     }
@@ -2147,13 +2147,19 @@ function Export-HostSupportBundle([int]$EffectiveTail, [bool]$ExplicitDestinatio
         $sysLines.Add('')
         $sysLines.Add('WSL CLI: not installed')
     }
-    if (Get-Command docker -ErrorAction SilentlyContinue) {
+    $runDockerCapture = {
+        param([string[]]$DockerArgs)
+        $resolved = Resolve-SetupDockerCommand $DockerArgs
+        return (& $runCapture { $a = @($resolved.Arguments); & $resolved.FilePath @a })
+    }
+    $dockerProbeInfo = Resolve-SetupDockerCommand @('version')
+    if ($dockerProbeInfo.IsWslNative -or (Get-Command docker -ErrorAction SilentlyContinue)) {
         $sysLines.Add('')
         $sysLines.Add('--- docker version ---')
-        $sysLines.Add((& $runCapture { docker version }))
+        $sysLines.Add((& $runDockerCapture @('version')))
         $sysLines.Add('')
         $sysLines.Add('--- docker compose version ---')
-        $sysLines.Add((& $runCapture { docker compose version }))
+        $sysLines.Add((& $runDockerCapture @('compose', 'version')))
     } else {
         $sysLines.Add('')
         $sysLines.Add('Docker CLI: not installed')
@@ -2247,14 +2253,14 @@ function Export-HostSupportBundle([int]$EffectiveTail, [bool]$ExplicitDestinatio
 
     $containerSummaries = New-Object System.Collections.Generic.List[object]
     if (Test-DockerReady) {
-        & $addTextEntry 'docker/compose-ps.txt' (& $runCapture { docker ps -a --no-trunc --filter label=com.docker.compose.project=oscar }) $false
-        & $addTextEntry 'docker/volumes.txt' (& $runCapture { docker volume ls --filter name=oscar }) $false
+        & $addTextEntry 'docker/compose-ps.txt' (& $runDockerCapture @('ps', '-a', '--no-trunc', '--filter', 'label=com.docker.compose.project=oscar')) $false
+        & $addTextEntry 'docker/volumes.txt' (& $runDockerCapture @('volume', 'ls', '--filter', 'name=oscar')) $false
 
-        $containerIdsRaw = & $runCapture { docker ps -aq --filter label=com.docker.compose.project=oscar }
+        $containerIdsRaw = & $runDockerCapture @('ps', '-aq', '--filter', 'label=com.docker.compose.project=oscar')
         $containerIds = @($containerIdsRaw -split '\s+' | Where-Object { $_ -match '^[0-9a-fA-F]{12,64}$' })
         if ($containerIds.Count -gt 0) {
             try {
-                $inspectJsonText = & $runCapture { docker inspect @containerIds }
+                $inspectJsonText = & $runDockerCapture (@('inspect') + @($containerIds))
                 $parsedRaw = $inspectJsonText | ConvertFrom-Json
                 $parsedInspect = if ($null -ne $parsedRaw) { @($parsedRaw) } else { @() }
                 foreach ($item in $parsedInspect) {
@@ -2305,17 +2311,17 @@ function Export-HostSupportBundle([int]$EffectiveTail, [bool]$ExplicitDestinatio
             }
 
             foreach ($cid in $containerIds) {
-                $cnameRaw = (& $runCapture { docker inspect --format '{{.Name}}' $cid }).TrimStart('/')
+                $cnameRaw = (& $runDockerCapture @('inspect', '--format', '{{.Name}}', $cid)).TrimStart('/')
                 $cname = if ($cnameRaw) { ($cnameRaw -replace '[^A-Za-z0-9._-]', '_') } else { $cid }
-                $logOut = & $runCapture { docker logs --timestamps --tail "$EffectiveTail" $cid }
+                $logOut = & $runDockerCapture @('logs', '--timestamps', '--tail', "$EffectiveTail", $cid)
                 & $addTextEntry "logs/$cname.log" $logOut $true
             }
         }
 
-        if (Invoke-ExternalProbe { docker volume inspect oscar_oscar_state }) {
+        if (Test-DockerProbe @('volume', 'inspect', 'oscar_oscar_state')) {
             $helperImage = Get-OscarImage
             if (-not (Test-ContainerImage $helperImage)) {
-                $fallbackLines = (& $runCapture { docker images --format '{{.Repository}}:{{.Tag}}' }) -split "`n"
+                $fallbackLines = (& $runDockerCapture @('images', '--format', '{{.Repository}}:{{.Tag}}')) -split "`n"
                 $firstOscar = @($fallbackLines | Where-Object { $_ -match '^oscar:' } | Select-Object -First 1)
                 if ($firstOscar.Count -eq 1) { $helperImage = $firstOscar[0].Trim() }
             }
