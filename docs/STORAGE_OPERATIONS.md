@@ -1,4 +1,4 @@
-# OSCAR 4.4.1 storage operations
+# OSCAR 4.4.2 storage operations
 
 This is the administrator runbook for OSCAR's PostgreSQL hot store, primary Parquet cold tier,
 direct daily journal, retained media, and optional single coordinated snapshot. Commands assume the extracted `4.0.4`
@@ -75,7 +75,7 @@ New installations receive these defaults from `dist/config/standard/config.json`
 | Media storage pressure | early secondary prune `75%`, trigger `85%`, target `80%` | Prunes secondary frames (`frame-1,2,4,5`) at `75%` while preserving `frame-3.jpg`, then removes eligible complete media sets at `85% → 80%` |
 | Cold-telemetry storage pressure | `telemetryPressureEnabled = true`, `85% → 80%` (`365 d` floor), `>= 92%` (`30 d` floor), max `24`/cycle | Safely reclaims oldest write-once `RAW_TELEMETRY`/`DAILY_TELEMETRY` generations via reader-pin-safe `DELETING`, preserving `100%` of events, adjudications, legal holds, and `oscar_obs_latest` |
 | Pressure minimum age | 10 min | Prevents immediate removal of newly published sets |
-| Host readiness gates (`host-check`) | `gateway-tls-cert`, `postgres-xid-headroom`, Windows `wsl2-sparse-vhd` | Audits TLS expiry (`<= 30 d` WARN, `<= 7 d` / expired FAIL), PostgreSQL transaction-ID wraparound headroom, and Windows `.wslconfig` `[experimental] sparseVhd=true` block reclamation |
+| Host readiness gates (`host-check`) | `gateway-tls-cert`, `postgres-xid-headroom`, Windows `wsl2-sparse-vhd` / `wsl2-vhdx-sparse-flag` | Audits TLS expiry (`<= 30 d` WARN, `<= 7 d` / expired FAIL), PostgreSQL transaction-ID wraparound headroom, and Windows safe non-sparse dynamic WSL 2 VHDX mode (`sparseVhd=true` disabled; manual `-Mode compact -Confirm COMPACT` available for maintenance compaction) |
 | Backup mode | `disabled` | Backup creation, verification, restore, and retired prune command require explicit `single` opt-in |
 | Local recovery snapshots | 1 authenticated current snapshot | New schema-v2 snapshot commits through `CURRENT`; a prior snapshot is cleaned only after commit and independent full acceptance verification |
 
@@ -83,13 +83,13 @@ The one-snapshot value is steady state: creating a replacement temporarily requi
 the old snapshot and the complete new candidate until authenticated `CURRENT` commits, and crash
 reconciliation verifies every candidate independently before removing stale schema-v2 directories.
 See [Backup and restore](BACKUP_RESTORE.md#create-a-backup) for the complete `CURRENT` pointer and
-crash-reconciliation contract.
+crash-reconciliation contract, and [UPS Monitoring & Controlled Shutdown](UPS_MONITORING_GUIDE.md) for power-loss durability guidance on consumer NVMe drives without capacitor-backed Power-Loss Protection (PLP) across bare-metal Ubuntu and Windows 11 WSL 2 VHDX hosts.
 
 `delegateObservationLifecycleToDatabase=true` disables the old occupancy-gated high-volume purge so
 the tiered database owns gamma/neutron lifecycle. It does not disable connection-status maintenance
 or manifest-gated daily-file compatibility cleanup.
 
-`PARQUET_PRIMARY` is the sole supported tiered storage mode in OSCAR 4.4.1 (`StorageMode.HOT_RETENTION`
+`PARQUET_PRIMARY` is the sole supported tiered storage mode in OSCAR 4.4.2 (`StorageMode.HOT_RETENTION`
 is `@Deprecated` and fails closed at startup; `:8444` `oscar-sandbox` runs `PARQUET_PRIMARY` with
 `enabled=false`). PostgreSQL is still the short-lived commit-durable staging layer for the 25
 persisted outputs, and remains the system of record for mutable occupancy/alarm overlays,
@@ -151,7 +151,7 @@ rename, force, ownership, and PostgreSQL semantics.
 
 ### Clean-start `4.0.0` baseline & continual `4.0.0+` upgrades
 
-OSCAR 4.4.1 establishes the clean-start global foundation: native versioned PostgreSQL 19.0 +
+OSCAR 4.4.2 establishes the clean-start global foundation: native versioned PostgreSQL 19.0 +
 PostGIS 3.7.0 (`PGDATA=/var/lib/postgresql/19/docker`, `--data-checksums`, zero anonymous volumes),
 single-pass streaming `PARQUET_PRIMARY` with WGS-84 spatial catalog envelopes, JDK 25 LTS, and
 Dual-LTS Ubuntu 24.04 / 26.04 + Windows 11 support. In-place `oscar upgrade` enforces a fail-closed
@@ -165,7 +165,7 @@ If an early pre-4.0 pilot site has history that local policy requires preserving
 1. freeze retention/deletion changes;
 2. take and verify the existing pilot system's supported export/backup;
 3. retain the old pilot deployment read-only for policy lookup;
-4. initialize OSCAR 4.4.1 on clean state (`oscar init`);
+4. initialize OSCAR 4.4.2 on clean state (`oscar init`);
 5. validate lane configuration, storage workflows, and backups; and
 6. preserve the old pilot system until retention and audit owners accept the cutover.
 
@@ -778,7 +778,7 @@ Track at least:
 
 ## Year-10 50-lane scale & host-script hardening
 
-OSCAR 4.4.1 is certified across all 6 Round-2 torture phases against a 10-year 50-lane operational dataset (`175,191` generations, `9.69M` occupancies, `580k+` alarms, `532,950` permanent adjudications, `563k+` media sets, and `55,000` Cargo UFF archives):
+OSCAR 4.4.2 is certified across all 6 Round-2 torture phases against a 10-year 50-lane operational dataset (`175,191` generations, `9.69M` occupancies, `580k+` alarms, `532,950` permanent adjudications, `563k+` media sets, and `55,000` Cargo UFF archives):
 
 - **`O(N)` Batched `archive_verify` & `audit_archive_filesystem` (`oscar-storage.sh`):** Batched `xargs -0 sha256sum` hashing and single-pass `LC_ALL=C awk` path validation verify **`525,573` 10-year archive files in `~51 s`** (`2,000` generations / `6,000` files in `176 ms`) instead of multi-hour per-file subprocess forks, while validating `archive-generation-ids.txt` in `O(1)` RAM.
 - **`--hard-dereference` Backup Tar Parity & `0`-Hardlink Archive Safety (`oscar-storage.{sh,ps1}`):** Both Linux and Windows backup tar creation pass `--hard-dereference` when packing `oscar-state.tar.gz` and `archive.tar.gz` so host-local hardlinks serialize cleanly as regular files, while `validate-storage-archive.sh` continues rejecting untrusted hardlink (`h`) archives fail-closed before restore extraction.

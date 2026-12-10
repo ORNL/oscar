@@ -2448,6 +2448,9 @@ case "$command_name" in
             invoke_remote_access_subcommand sync --rebuild
         fi
         invoke_rpm_proxy_subcommand build-image-only || true
+        if [[ ${OSCAR_UPDATE_MANAGED:-0} != 1 && ${OSCAR_UPDATE_SKIP_PRUNE:-0} != 1 && -f "$script_dir/oscar-update.sh" ]]; then
+            bash "$script_dir/oscar-update.sh" prune-after-upgrade >/dev/null 2>&1 </dev/null || true
+        fi
         printf 'Upgrade deployment completed. Persistent OSCAR and PostgreSQL volumes were retained.\n'
         ;;
     *) fail "Unknown command: $command_name" ;;

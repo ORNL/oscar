@@ -1719,29 +1719,31 @@ SELECT 'single quote '' and $dollar';
     $wslFixturePath = Join-Path $wslFixtureDir '.wslconfig'
     $createdWslCfg = Ensure-BoundedWslConfig $true $wslFixturePath
     Assert-True ($createdWslCfg.Present -and $createdWslCfg.Bounded -and $createdWslCfg.WroteFile -and
-        $createdWslCfg.SparseVhdEnabled -and $createdWslCfg.AutoMemoryReclaim -ceq 'gradual') `
-        "Ensure-BoundedWslConfig did not create a bounded .wslconfig with sparseVhd=true when absent: $($createdWslCfg.Detail)"
-    # Non-destructive INI merge (#257): preserve custom comments, sections, and operator memory/processors while adding missing sparseVhd/autoMemoryReclaim/swap.
-    [IO.File]::WriteAllText($wslFixturePath, "# operator custom comment`r`n[wsl2]`r`nmemory=10GB`r`nprocessors=5`r`n`r`n[user]`r`ncustomFlag=keep`r`n", [Text.UTF8Encoding]::new($false))
+        (-not $createdWslCfg.SparseVhdEnabled) -and $createdWslCfg.AutoMemoryReclaim -ceq 'gradual') `
+        "Ensure-BoundedWslConfig did not create a bounded non-sparse .wslconfig with autoMemoryReclaim=gradual when absent: $($createdWslCfg.Detail)"
+    # Non-destructive INI merge: preserve custom comments, sections, and operator memory/processors while stripping unsafe sparseVhd=true and ensuring autoMemoryReclaim=gradual.
+    [IO.File]::WriteAllText($wslFixturePath, "# operator custom comment`r`n[wsl2]`r`nmemory=10GB`r`nprocessors=5`r`n`r`n[experimental]`r`nsparseVhd=true`r`n`r`n[user]`r`ncustomFlag=keep`r`n", [Text.UTF8Encoding]::new($false))
     $mergedWslCfg = Ensure-BoundedWslConfig $true $wslFixturePath
     $mergedWslRaw = [IO.File]::ReadAllText($wslFixturePath)
-    Assert-True ($mergedWslCfg.Bounded -and $mergedWslCfg.WroteFile -and $mergedWslCfg.SparseVhdEnabled -and
+    Assert-True ($mergedWslCfg.Bounded -and $mergedWslCfg.WroteFile -and (-not $mergedWslCfg.SparseVhdEnabled) -and
+        (-not ($mergedWslRaw -match '(?im)^\s*sparseVhd\s*=')) -and
+        ($mergedWslRaw -match '(?im)^\s*vmIdleTimeout\s*=\s*-1\s*$') -and
         $mergedWslCfg.AutoMemoryReclaim -ceq 'gradual' -and
         $mergedWslCfg.Memory -ceq '10GB' -and $mergedWslCfg.Processors -ceq '5' -and
         $mergedWslRaw.Contains('# operator custom comment') -and $mergedWslRaw.Contains('[user]') -and $mergedWslRaw.Contains('customFlag=keep')) `
-        "Ensure-BoundedWslConfig did not non-destructively merge .wslconfig while preserving operator limits/comments/sections: $mergedWslRaw"
+        "Ensure-BoundedWslConfig did not strip unsafe sparseVhd=true while preserving operator limits/comments/sections: $mergedWslRaw"
     $idempotentWslCfg = Ensure-BoundedWslConfig $true $wslFixturePath
     Assert-True ($idempotentWslCfg.Bounded -and (-not $idempotentWslCfg.WroteFile)) `
         'Ensure-BoundedWslConfig was not idempotent on second apply run.'
-    [IO.File]::WriteAllText($wslFixturePath, "[wsl2]`r`nnetworkingMode=nat`r`n", [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($wslFixturePath, "[wsl2]`r`nnetworkingMode=nat`r`n[experimental]`r`nsparseVhd=true`r`n", [Text.UTF8Encoding]::new($false))
     $unboundedWslCfg = Ensure-BoundedWslConfig $false $wslFixturePath
-    Assert-True ($unboundedWslCfg.Present -and -not $unboundedWslCfg.Bounded) `
-        'Ensure-BoundedWslConfig treated a memory/CPU-unbounded .wslconfig as bounded.'
+    Assert-True ($unboundedWslCfg.Present -and (-not $unboundedWslCfg.Bounded) -and $unboundedWslCfg.SparseVhdEnabled) `
+        'Ensure-BoundedWslConfig did not detect unbounded .wslconfig with unsafe sparseVhd=true.'
     $ForceWslConfig = $true
     try {
         $forcedWslCfg = Ensure-BoundedWslConfig $true $wslFixturePath
-        Assert-True ($forcedWslCfg.Bounded -and $forcedWslCfg.WroteFile -and $forcedWslCfg.SparseVhdEnabled) `
-            'Ensure-BoundedWslConfig did not rewrite an unbounded .wslconfig with sparseVhd=true under -ForceWslConfig.'
+        Assert-True ($forcedWslCfg.Bounded -and $forcedWslCfg.WroteFile -and (-not $forcedWslCfg.SparseVhdEnabled) -and $forcedWslCfg.AutoMemoryReclaim -ceq 'gradual') `
+            'Ensure-BoundedWslConfig did not rewrite an unbounded .wslconfig cleanly without sparseVhd=true under -ForceWslConfig.'
     } finally {
         $ForceWslConfig = $false
     }
@@ -1768,13 +1770,31 @@ SELECT 'single quote '' and $dollar';
     $preloginContent = Get-DockerPreloginScriptContent
     Assert-True ($preloginContent.Contains('desktop start --detach')) `
         'Pre-login Session-0 Docker script does not use docker desktop start --detach.'
+    Assert-True ((-not $preloginContent.Contains('fsutil')) -and (-not $preloginContent.Contains('Optimize-VHD')) -and (-not $preloginContent.Contains('diskpart'))) `
+        'Pre-login Session-0 Docker script must never run automatic sparse activation or boot-time VHDX compaction.'
     Set-ProtectedSystemAdminScript $preloginScriptPath $preloginContent
     Assert-ScriptParses $preloginScriptPath
     $wslMaintTestPath = Join-Path $preloginScriptDir 'wsl-maintenance.ps1'
-    Set-ProtectedSystemAdminScript $wslMaintTestPath (Get-WslMaintenanceScriptContent)
+    $wslMaintContent = Get-WslMaintenanceScriptContent
+    Assert-True ($wslMaintContent.Contains('SReclaimable') -and $wslMaintContent.Contains('/proc/buddyinfo') -and
+        $wslMaintContent.Contains('vm.min_free_kbytes=65536') -and
+        $wslMaintContent.Contains('vm.watermark_scale_factor=200') -and
+        $wslMaintContent.Contains('echo 2 >/proc/sys/vm/drop_caches') -and
+        $wslMaintContent.Contains('echo 1 >/proc/sys/vm/compact_memory') -and
+        (-not $wslMaintContent.Contains('echo 3 >/proc/sys/vm/drop_caches')) -and
+        (-not $wslMaintContent.Contains('sync;')) -and
+        (-not $wslMaintContent.Contains('fstrim'))) `
+        'WslMaintenance script must reclaim slab caches via echo 2 + compact_memory without sync or daily fstrim.'
+    Set-ProtectedSystemAdminScript $wslMaintTestPath $wslMaintContent
     Assert-ScriptParses $wslMaintTestPath
     $wslBootTestPath = Join-Path $preloginScriptDir 'start-oscar-wsl-boot.ps1'
-    Set-ProtectedSystemAdminScript $wslBootTestPath (Get-WslBootStartScriptContent 'OSCAR-Linux')
+    $wslBootContent = Get-WslBootStartScriptContent 'OSCAR-Linux'
+    Assert-True ($wslBootContent.Contains('exec sleep infinity # oscar-wsl-keepalive') -and
+        $wslBootContent.Contains('wsl-keepalive.paused') -and
+        $wslBootContent.Contains('runtime.json') -and
+        $wslBootContent.Contains('systemctl start docker')) `
+        'WSL boot script must hold a zero-CPU oscar-wsl-keepalive session while honoring wsl-keepalive.paused and runtime.json.'
+    Set-ProtectedSystemAdminScript $wslBootTestPath $wslBootContent
     Assert-ScriptParses $wslBootTestPath
     $preloginDirAcl = Test-ProtectedSystemAdminAcl $preloginScriptDir $true
     $preloginFileAcl = Test-ProtectedSystemAdminAcl $preloginScriptPath $false
@@ -4405,19 +4425,69 @@ public static class ZeroPollMockDocker {
             'Unattended-Upgrade::Automatic-Reboot "false";',
             'apt-mark hold docker-ce docker-ce-cli containerd.io',
             'function Invoke-PatchOscarLinux',
-            "ValidateSet('plan', 'provision', 'migrate', 'patch', 'reclaim-docker-desktop', 'rollback', 'status', 'help')"
+            'function Invoke-CompactWslVhdx',
+            "ValidateSet('plan', 'provision', 'migrate', 'compact', 'patch', 'reclaim-docker-desktop', 'rollback', 'status', 'help')"
         )) {
             Assert-True ($migrateWslTxt.Contains($secToken)) "oscar-migrate-wsl.ps1 missing security hardening token: $secToken"
         }
         Assert-True (-not ($migrateWslTxt -match '(?s)\[interop\]\s*\r?\n\s*enabled=true')) 'oscar-migrate-wsl.ps1 must disable Linux-to-Windows [interop] execution (enabled=false).'
         $daemonJsonMatch = [regex]::Match($migrateWslTxt, '(?s)/etc/docker/daemon\.json <<''EOF''(.*?)\r?\nEOF')
         Assert-True ($daemonJsonMatch.Success -and (-not ($daemonJsonMatch.Groups[1].Value -match '"hosts"\s*:'))) 'oscar-migrate-wsl.ps1 daemon.json must not configure TCP/explicit hosts (keep systemd Unix socket only).'
+        Assert-True ((-not $migrateWslTxt.Contains('sparse setflag $vhdxPath 1')) -and (-not ($migrateWslTxt -match '(?m)^[^#\r\n]*--allow-unsafe')) -and (-not $migrateWslTxt.Contains('systemctl enable fstrim.timer'))) `
+            'oscar-migrate-wsl.ps1 must never enable NTFS sparse flag, pass --allow-unsafe, or enable fstrim.timer.'
+        $managedTasks = @(Get-OscarManagedAgentTaskNames)
+        Assert-True (($managedTasks -ccontains 'OSCAR-Host-Health-Monitor') -and ($managedTasks -ccontains 'OSCAR-UpdateAgent')) `
+            'Get-OscarManagedAgentTaskNames must include live canonical tasks OSCAR-Host-Health-Monitor and OSCAR-UpdateAgent.'
+        $probeScriptTest = Get-VolumeEstimateProbeScript 5
+        Assert-True ($probeScriptTest.Contains('EXACT:%s') -and $probeScriptTest.Contains('DF_UPPER:%s')) `
+            'Get-VolumeEstimateProbeScript did not emit expected EXACT/DF_UPPER probe script.'
+        Assert-True ($migrateWslTxt.Contains("'-s'") -and (-not $migrateWslTxt.Contains("'-c', `$probeSh"))) `
+            'Get-DockerDesktopLiveVolumeEstimate must stream its probe over stdin sh -s rather than double-quoted -c argv.'
+        Assert-True ($migrateWslTxt.Contains('Reset-WslVmIfIdleAfterCutover') -and $migrateWslTxt.Contains('Wait-WslDockerEngineReady')) `
+            'oscar-migrate-wsl.ps1 must cleanly reset an idle WSL 2 VM after Docker Desktop quiescence and wait for dockerd readiness before compose up.'
+        Assert-True ($migrateWslTxt.Contains('systemctl mask --now wsl-pro.service') -and
+            $migrateWslTxt.Contains('Start-OscarWslKeepalive') -and
+            $migrateWslTxt.Contains('Stop-OscarWslKeepalive')) `
+            'oscar-migrate-wsl.ps1 must mask wsl-pro.service and coordinate Start/Stop-OscarWslKeepalive across cutover, compaction, and rollback.'
+        $runtimeHelperTxt = [IO.File]::ReadAllText($windowsRuntimeScript)
+        Assert-True ($runtimeHelperTxt.Contains('function Start-OscarWslKeepalive') -and
+            $runtimeHelperTxt.Contains('function Stop-OscarWslKeepalive') -and
+            $runtimeHelperTxt.Contains('oscar-wsl-keepalive')) `
+            'oscar-windows-runtime.ps1 must export Start/Stop-OscarWslKeepalive helpers scoped strictly to oscar-wsl-keepalive.'
+        $hostPrepTxtV442 = [IO.File]::ReadAllText($hostPrepScript)
+        Assert-True ($hostPrepTxtV442.Contains("vmIdleTimeout") -and
+            $hostPrepTxtV442.Contains('ExecutionTimeLimit ([TimeSpan]::Zero)') -and
+            $hostPrepTxtV442.Contains('Start-OscarWslKeepalive')) `
+            'configure-windows-host.ps1 must set vmIdleTimeout=-1, unlimited OSCAR-WSL-BootStart ExecutionTimeLimit, and start the keepalive task on apply.'
+        $setupTxtV442 = [IO.File]::ReadAllText($setupScript)
+        Assert-True ($setupTxtV442.Contains('Start-OscarWslKeepalive') -and $setupTxtV442.Contains('Stop-OscarWslKeepalive')) `
+            'oscar-setup.ps1 must wire Start-OscarWslKeepalive and Stop-OscarWslKeepalive into lifecycle commands.'
+        Assert-True ($setupTxtV442.Contains('prune-after-upgrade') -and $setupTxtV442.Contains('OSCAR_UPDATE_MANAGED')) `
+            'oscar-setup.ps1 upgrade must invoke oscar-update.ps1 prune-after-upgrade on direct CLI upgrades.'
+        $updTxtV442 = [IO.File]::ReadAllText($updateScript)
+        Assert-True ($updTxtV442.Contains("'prune-after-upgrade'") -and $updTxtV442.Contains('OSCAR_UPDATE_MANAGED')) `
+            'oscar-update.ps1 must expose prune-after-upgrade and set OSCAR_UPDATE_MANAGED around oscar-setup.ps1 upgrade.'
+        Assert-True ((ConvertTo-UnsignedDword ([int]-1)) -eq [uint32]::MaxValue) `
+            'ConvertTo-UnsignedDword must convert signed REG_DWORD -1 (0xFFFFFFFF) without throwing on Windows PowerShell 5.1.'
+        Assert-True ((ConvertTo-UnsignedDword ([int]3600)) -eq [uint32]3600) `
+            'ConvertTo-UnsignedDword must preserve positive DWORD values.'
 
-        # Behavioral test: Parse-UbuntuWslSha256Sums & Assert-FileSha256Match & Resolve-UbuntuRootfsTarball
+        # E3. Explicit operator-only -Mode compact safety gates (confirmation token, VHDX presence, fail-closed UPS/battery AC-power gate)
+        Assert-True (-not (Test-CompactVhdxGateSatisfied -ConfirmToken 'WRONG' -VhdxPath 'C:\ProgramData\OSCAR\wsl\OSCAR-Linux\ext4.vhdx' -OnBatteryOverride $false).Allowed) 'Compact gate accepted wrong confirmation token.'
+        Assert-True (-not (Test-CompactVhdxGateSatisfied -ConfirmToken 'COMPACT' -VhdxPath '' -OnBatteryOverride $false).Allowed) 'Compact gate allowed empty VHDX path.'
+        Assert-True (-not (Test-CompactVhdxGateSatisfied -ConfirmToken 'COMPACT' -VhdxPath 'C:\ProgramData\OSCAR\wsl\OSCAR-Linux\ext4.vhdx' -OnBatteryOverride $true).Allowed) 'Compact gate allowed compaction while on battery.'
+        Assert-True (-not (Test-CompactVhdxGateSatisfied -ConfirmToken 'COMPACT' -VhdxPath 'C:\ProgramData\OSCAR\wsl\OSCAR-Linux\ext4.vhdx' -UpsStatusObject ([pscustomobject]@{ configured = $true; available = $true; onBattery = $true; status = 'ON_BATTERY' })).Allowed) 'Compact gate allowed compaction when UPS reports ON_BATTERY.'
+        Assert-True (-not (Test-CompactVhdxGateSatisfied -ConfirmToken 'COMPACT' -VhdxPath 'C:\ProgramData\OSCAR\wsl\OSCAR-Linux\ext4.vhdx' -UpsStatusObject ([pscustomobject]@{ configured = $true; available = $false; onBattery = $false; status = 'UNKNOWN' })).Allowed) 'Compact gate did not fail closed when configured UPS telemetry is unavailable.'
+        Assert-True ((Test-CompactVhdxGateSatisfied -ConfirmToken 'COMPACT' -VhdxPath 'C:\ProgramData\OSCAR\wsl\OSCAR-Linux\ext4.vhdx' -UpsStatusObject ([pscustomobject]@{ configured = $true; available = $true; onBattery = $false; lowBattery = $false; shutdownInProgress = $false; status = 'ONLINE' })).Allowed) 'Compact gate rejected valid AC-powered confirmation.'
+
+        # Behavioral test: PS 5.1 byte[] SHA256SUMS decoding + Parse-UbuntuWslSha256Sums & Assert-FileSha256Match
         $sampleSums = @"
 1111111111111111111111111111111111111111111111111111111111111111 *ubuntu-noble-wsl-arm64-24.04lts.rootfs.tar.gz
 aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz
 "@
+        $sampleSumsBytes = $utf8NoBomV440.GetBytes($sampleSums)
+        $decodedSumsFromBytes = Convert-WebResponseContentToUtf8Text $sampleSumsBytes
+        Assert-True ((Parse-UbuntuWslSha256Sums -SumsContent $decodedSumsFromBytes) -ceq 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899') 'Convert-WebResponseContentToUtf8Text failed decoding PS 5.1 byte[] SHA256SUMS payload.'
         $parsedSum = Parse-UbuntuWslSha256Sums -SumsContent $sampleSums
         Assert-True ($parsedSum -ceq 'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899') "Parse-UbuntuWslSha256Sums returned unexpected hash: $parsedSum"
         $missingSumThrew = $false

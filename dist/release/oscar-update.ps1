@@ -1734,9 +1734,30 @@ function Invoke-PostUpgradeCleanup {
             }
             $rVer = Get-EnvFileValue -Key 'OSCAR_VERSION' -DefaultValue '' -FilePath $envPath
             if (-not [string]::IsNullOrWhiteSpace($rVer)) {
-                foreach ($repo in @('oscar', 'oscar-postgis', 'oscar-tunnel', 'oscar-rpm-proxy', 'oscar-academy-proxy')) {
+                foreach ($repo in @('oscar', 'oscar-postgis', 'oscar-tunnel', 'oscar-rpm-proxy', 'oscar-academy-proxy', 'oscar-sandbox')) {
                     [void]$protectedImages.Add("${repo}:${rVer}")
                 }
+            }
+        }
+        # If no sibling prior release directory exists on disk (e.g. direct single-dir upgrade),
+        # still protect the newest $keepPrior non-active semver image version(s) for rollback safety.
+        if ($keepPrior -gt 0 -and @($plan.KeepDirs).Count -le 1) {
+            $oscarTagInv = Resolve-UpdateDockerInvocation @('images', 'oscar', '--format', '{{.Tag}}')
+            $oscarTagArgs = @($oscarTagInv.Arguments)
+            $priorSemVers = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($tLine in @(& $oscarTagInv.FilePath @oscarTagArgs 2>$null)) {
+                $tVal = ([string]$tLine).Trim()
+                if ($tVal -cmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$' -and $tVal -cne $activeVer -and (-not ($priorSemVers -ccontains $tVal))) {
+                    [void]$priorSemVers.Add($tVal)
+                }
+            }
+            $keptExtra = 0
+            foreach ($pv in @($priorSemVers.ToArray())) {
+                if ($keptExtra -ge $keepPrior) { break }
+                foreach ($repo in @('oscar', 'oscar-postgis', 'oscar-tunnel', 'oscar-rpm-proxy', 'oscar-academy-proxy', 'oscar-sandbox')) {
+                    [void]$protectedImages.Add("${repo}:${pv}")
+                }
+                $keptExtra++
             }
         }
         $psInv = Resolve-UpdateDockerInvocation @('ps', '-a', '--format', '{{.Image}}')
@@ -1757,7 +1778,7 @@ function Invoke-PostUpgradeCleanup {
             }
         }
 
-        # 3. Prune older unreferenced OSCAR-repo images ONLY (never third-party images).
+        # 3. Prune older unreferenced semver OSCAR-repo images ONLY (never custom/baseline/third-party images).
         $oscarRepos = @('oscar', 'oscar-postgis', 'oscar-tunnel', 'oscar-rpm-proxy', 'oscar-academy-proxy', 'oscar-sandbox')
         $imgListInv = Resolve-UpdateDockerInvocation @('images', '--format', '{{.Repository}}:{{.Tag}}')
         $imgListInvSplatArgs = @($imgListInv.Arguments)
@@ -1767,6 +1788,8 @@ function Invoke-PostUpgradeCleanup {
             $colonIdx = $ref.LastIndexOf(':')
             if ($colonIdx -le 0) { continue }
             $repoName = $ref.Substring(0, $colonIdx)
+            $tagName = $ref.Substring($colonIdx + 1)
+            if ($tagName -cnotmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { continue }
             $leafRepo = if ($repoName.Contains('/')) { $repoName.Substring($repoName.LastIndexOf('/') + 1) } else { $repoName }
             if ($oscarRepos -notcontains $leafRepo) { continue }
             if ($protectedImages.Contains($ref)) { continue }
@@ -1805,17 +1828,10 @@ function Invoke-PostUpgradeCleanup {
             }
         }
 
-        # 6. Tier 1 Docker Desktop VHDX sparse flag check: arm pre-login sparse+compact if non-sparse.
-        if (Get-Command Get-OscarActiveVhdxInfo -ErrorAction SilentlyContinue) {
-            $vhdxInfo = Get-OscarActiveVhdxInfo
-            if ($null -ne $vhdxInfo -and $vhdxInfo.Found -and $vhdxInfo.Runtime -ceq 'docker-desktop' -and $vhdxInfo.Sparse -eq $false) {
-                $markerDir = Join-Path $env:ProgramData 'OSCAR'
-                if (-not (Test-Path -LiteralPath $markerDir -PathType Container)) {
-                    New-Item -ItemType Directory -Path $markerDir -Force | Out-Null
-                }
-                Write-UpdateAtomicFile (Join-Path $markerDir 'compact-docker-vhdx.pending') ("vhdx=$($vhdxInfo.Path)`narmedAt=$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))`n")
-                Write-Warning "Detected non-sparse Docker Desktop VHDX ($($vhdxInfo.Path)); armed automatic sparse activation and compaction on next pre-login boot."
-            }
+        # 6. Remove any stale pre-4.4.2 offline VHDX compaction marker (never arm boot-time sparse/compaction).
+        $staleVhdxMarker = Join-Path (Join-Path $env:ProgramData 'OSCAR') 'compact-docker-vhdx.pending'
+        if (Test-Path -LiteralPath $staleVhdxMarker -PathType Leaf) {
+            Remove-Item -LiteralPath $staleVhdxMarker -Force -ErrorAction SilentlyContinue
         }
     } catch {
         Write-Warning "Post-upgrade cleanup encountered a non-fatal warning: $($_.Exception.Message)"
@@ -1999,7 +2015,9 @@ function Invoke-SystemUpgrade {
 
         $upgradeOk = $false
         $prevPref = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        $prevManaged = $env:OSCAR_UPDATE_MANAGED
         try {
+            $env:OSCAR_UPDATE_MANAGED = '1'
             & $psExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $targetDir 'oscar-setup.ps1') upgrade
             if ($LASTEXITCODE -eq 0) {
                 Write-BridgeStatusJson -State 'RUNNING' -Stage 'WAITING_HEALTHY' -Pct 92 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message "Verifying HTTPS gateway readiness on OSCAR $TargetVer..."
@@ -2007,7 +2025,10 @@ function Invoke-SystemUpgrade {
                     $upgradeOk = $true
                 }
             }
-        } finally { $ErrorActionPreference = $prevPref }
+        } finally {
+            if ($null -eq $prevManaged) { Remove-Item Env:OSCAR_UPDATE_MANAGED -ErrorAction SilentlyContinue } else { $env:OSCAR_UPDATE_MANAGED = $prevManaged }
+            $ErrorActionPreference = $prevPref
+        }
 
         if ($upgradeOk) {
             if ($prevBackup -and (Test-Path -LiteralPath $prevBackup)) {
@@ -2027,12 +2048,17 @@ function Invoke-SystemUpgrade {
 
         Write-BridgeStatusJson -State 'RUNNING' -Stage 'ROLLING_BACK' -Pct 88 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message "Upgrade failed; automatically rolling back to previous OSCAR $(Get-OscarVersion) release..."
         $prevPref = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        $prevManagedRb = $env:OSCAR_UPDATE_MANAGED
         try {
+            $env:OSCAR_UPDATE_MANAGED = '1'
             & $psExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $ScriptRoot 'oscar-setup.ps1') upgrade | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 & $psExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $ScriptRoot 'oscar-setup.ps1') start | Out-Null
             }
-        } finally { $ErrorActionPreference = $prevPref }
+        } finally {
+            if ($null -eq $prevManagedRb) { Remove-Item Env:OSCAR_UPDATE_MANAGED -ErrorAction SilentlyContinue } else { $env:OSCAR_UPDATE_MANAGED = $prevManagedRb }
+            $ErrorActionPreference = $prevPref
+        }
         Remove-Item -LiteralPath $targetDir -Recurse -Force -ErrorAction SilentlyContinue
         if ($prevBackup -and (Test-Path -LiteralPath $prevBackup)) {
             Move-Item -LiteralPath $prevBackup -Destination $targetDir -Force -ErrorAction SilentlyContinue
@@ -2369,6 +2395,10 @@ switch ($Action.ToLowerInvariant()) {
     'write-completed-status' {
         $v = if ($Version) { $Version } else { Get-OscarVersion }
         Write-BridgeStatusJson -State 'COMPLETED' -Stage 'COMPLETED' -Pct 100 -TargetVer $v -Message "Successfully upgraded OSCAR to $v."
+    }
+    'prune-after-upgrade' {
+        Assert-Administrator
+        Invoke-PostUpgradeCleanup -ActiveReleaseDir $ScriptRoot
     }
     default {
         Write-Host 'Usage:'

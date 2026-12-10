@@ -35,7 +35,7 @@ Pair this document with:
 2. **Active Repository Rulesets (All 9 Repos):**
    - **`Protect default branch`** (`main`, `OSCAR`, or `add-consys`): Blocks direct pushes, force-pushes, and branch deletions; requires PR approval and green status checks; restricts default-branch merges to Repository Admins.
    - **`Protect release tags`** (`refs/tags/v*`): Restricts creation, update, and deletion of `v*` release tags to Repository Admins so `.github/workflows/release.yml` can only be triggered by certified releases.
-3. **GitHub Environment Gate (`oscar-release-acceptance`):** Configured on `ORNL/oscar` with required reviewers. `.github/workflows/release.yml` pauses after pre-approval automated checks and waits for explicit reviewer attestation before running the `Build Release` + Ed25519 signing + GitHub Release publication job.
+3. **GitHub Environment Gate (`oscar-release-acceptance`) & Draft-Signed Release Publication:** Configured on `ORNL/oscar` with required reviewers. `.github/workflows/release.yml` pauses after pre-approval automated checks and waits for explicit reviewer attestation before running the `Build Release` + Ed25519 signing + Draft GitHub Release upload job (`draft: true`, `make_latest: false`). Releases are promoted to public `Latest` (`gh release edit vX.Y.Z --draft=false --latest`) only after signed-artifact verification and the 1-hour dual-host soak pass.
 4. **GitHub Projects v2 Kanban Board:** Synchronize `OSCAR Platform Roadmap & Release Tracker` deterministically after roadmap/PR changes:
    ```bash
    gh auth refresh -h github.com -s project,read:project
@@ -112,19 +112,22 @@ Always merge and pin from the leaves upward so `ORNL/oscar` never references an 
    ./gradlew --no-parallel installRelDist
    node tools/validate-packaged-release.js --expected-version=X.Y.Z
    ```
-5. **Execute Mandatory Dual-Host & 10-Year Release Certification:**
-   - Complete the unfiltered `./scripts/run-regression.sh full` (`0` incorrect checks, `0` restarts, `0` OOMs) on both the 50-lane Ubuntu LTS staging portal and Windows 11 + WSL 2, plus the `>= 60`-minute dual-host 10-year soak gate (see [`REGRESSION_AND_RELEASE_CERTIFICATION.md`](REGRESSION_AND_RELEASE_CERTIFICATION.md#3-execution-profiles--all-28-functional-scenarios)).
-6. **Merge Release Prep PR & Cut the Signed Tag:**
-   - Merge the PR into `main` after all 4 CI jobs pass (`Windows PowerShell 5.1 storage safety`, `PostgreSQL restore timeline and WAL proof`, `Connected release build and unit tests`, `Complete tiered-storage PostgreSQL integration`).
-   - Tag `vX.Y.Z` (or `vX.Y.Z-rc.1` for a Dev pre-release channel tag; tags containing `-` automatically publish with `prerelease: true` and `make_latest: false`, while stable tags must be an ancestor of `origin/main`):
+5. **Execute Local Isolated Pre-Certification & Hardware-First PR Branch Verification (Hold Merge to `main` and Hold the Tag):**
+   - **Default Step 1 — Local Isolated 10-Year 50-Lane Btrfs Pre-Certification:** Run the isolated loopback 10-year 50-lane Btrfs fixture (`ORNL/oscar-regression/tools/ten-year-seeder`) first on the candidate `oscar-X.Y.Z.zip` (`--cold-cache`, `--suite full`) to catch packaging, backend, Viewer, OCR, Cargo UFF, WebRelay, EML, Predictive Subsystem Health, and 10-year scale defects quickly without disturbing shared portals.
+   - **Universal Hardware-First Pre-Merge / Pre-Tag Verification Rule (Non-Negotiable):** Before merging release PRs into `main` or cutting any `v*` release tag that touches OS-specific host scripts, container runtimes, migration/compaction tools, upgrades, storage, backups, watchdogs, or lifecycle workflows, stage and verify the exact candidate branch code live end-to-end on **real target hardware for every affected OS** (Windows 11 + WSL 2 and/or Ubuntu Server LTS bare metal / 50-lane staging via `deploy_branch=true`). Unit tests, static checks, and green Linux runs never substitute for live target-OS hardware verification prior to merging to `main` and tagging.
+   - Confirm all 4 CI jobs on the `ORNL/oscar` release PR are green (`Windows PowerShell 5.1 storage safety`, `PostgreSQL restore timeline and WAL proof`, `Connected release build and unit tests`, `Complete tiered-storage PostgreSQL integration`), **holding the merge into `main` and holding the `vX.Y.Z` tag** until Step 6 passes across every lab host.
+6. **Certify Candidate PR Branch Build on All Lab Hosts Before Merging to `main`:**
+   - Build the candidate release artifacts from the green release PR branch (`./build-all.sh` + `./gradlew --no-parallel installRelDist` + container images), deploy across the authorized Windows 11 + WSL 2 (`OSCAR-Linux` / `wsl-native`) portal, bare-metal 50-lane OpenZFS staging environment (`deploy_branch=true`), and 50-lane Ubuntu Server LTS portal, and complete the unfiltered `./scripts/run-regression.sh full` (`0` incorrect checks, `0` restarts, `0` OOMs) sequentially on Windows 11 + WSL 2 and Ubuntu Server LTS plus full 50-lane Staging certification (see [`REGRESSION_AND_RELEASE_CERTIFICATION.md`](REGRESSION_AND_RELEASE_CERTIFICATION.md#3-execution-profiles--all-28-functional-scenarios)).
+   - Never merge uncertified release code into `main` or push a `vX.Y.Z` tag while any host certification is pending or failing; fix regressions on the PR branch first so `main` stays continuously certified and immutable tags are never burned prematurely.
+7. **Merge Certified Release PR to `main`, Cut the Signed Tag & Approve `oscar-release-acceptance` (Draft GitHub Release):**
+   - Only after Step 6 passes 100% across every lab host and all PR CI checks are green, merge the release PR into `main`, fast-forward local `main`, and tag `vX.Y.Z` (or `vX.Y.Z-rc.1` for a Dev pre-release channel tag; stable tags must be an ancestor of `origin/main`):
      ```bash
      git checkout main && git pull --ff-only
      git tag -a vX.Y.Z -m "OSCAR vX.Y.Z"
      git push origin vX.Y.Z
      ```
-7. **Approve `oscar-release-acceptance` & Verify Published Artifacts:**
    - Once `Validate Release`, `Tiered Storage / PostgreSQL`, `Windows PowerShell 5.1`, and `PostgreSQL restore timeline and WAL proof` turn green in `.github/workflows/release.yml`, approve the `oscar-release-acceptance` deployment environment.
-   - After `Build Release` completes, confirm the GitHub Release contains:
+   - `.github/workflows/release.yml` builds, signs with Ed25519, and uploads all assets to a **Draft** GitHub Release (`draft: true`, `make_latest: false` — invisible to external sites and `oscar-update.{sh,ps1}` `releases/latest`). Confirm the Draft release contains:
      - `oscar-X.Y.Z.zip`, `.sha256`, `.sig`
      - `oscar-X.Y.Z-source.zip`, `.sha256`, `.sig`
      - `oscar-X.Y.Z-autoinstall-usb-creator.zip`, `.sha256`, `.sig`
@@ -133,6 +136,12 @@ Always merge and pin from the leaves upward so `ORNL/oscar` never references an 
      - `oscar-X.Y.Z-windows-x86_64-offline-images.zip`, `.sha256`, `.sig`
      - `OSCAR-X.Y.Z-Administrator-Operator-Manual-{en,es,fr,el}.pdf`
      - `OSCAR-X.Y.Z-SHA256SUMS.txt`, `OSCAR-X.Y.Z-SHA256SUMS.txt.sig`, and `release-signing-pubkey.pem`
+8. **Verify Exact Signed Draft Artifacts, Complete 1-Hour Dual-Host Soak & Promote Draft to `Latest`:**
+   - Download the exact Ed25519-signed Draft release archives (`gh release download vX.Y.Z -R ORNL/oscar`), verify `OSCAR-X.Y.Z-SHA256SUMS.txt.sig` against `dist/release/release-signing-pubkey.pem` with OpenSSL, upgrade all lab hosts onto those exact signed release zips, confirm post-upgrade smoke health (`4/4` healthy, `0` restarts, `0` OOMs), and execute the mandatory `>= 60`-minute continuous dual-host read-only soak.
+   - Only after signed-artifact verification and the 1-hour dual-host soak pass 100%, publish the Draft release as `Latest`:
+     ```bash
+     gh release edit vX.Y.Z -R ORNL/oscar --draft=false --latest
+     ```
 
 ### 2.2 Ed25519 Signing Key Architecture & Escrow
 

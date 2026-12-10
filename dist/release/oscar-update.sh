@@ -1086,9 +1086,24 @@ PY
 
 prune_superseded_releases_and_artifacts() {
     local active_dir=$1 prior_dir=$2 active_ver=$3 log_file=${4:-/dev/null}
+    [[ ${OSCAR_UPDATE_SKIP_PRUNE:-0} != 1 ]] || return 0
     local keep_prior=${OSCAR_KEEP_PRIOR_RELEASES:-}
     [[ -n $keep_prior ]] || keep_prior=$(env_value OSCAR_KEEP_PRIOR_RELEASES '1' "$active_dir/.env")
     [[ $keep_prior =~ ^[0-9]+$ ]] || keep_prior=1
+
+    # Guard: refuse cleanup if a PostgreSQL side-by-side rollback directory is still present.
+    if [[ ${OSCAR_UPDATE_DRY_RUN_UPGRADE:-0} != 1 && -n $active_ver ]] && command -v docker >/dev/null 2>&1; then
+        local rb_check=""
+        rb_check=$(docker run --rm --memory=128m --pids-limit=64 --network none --read-only \
+            --user 999:999 -v oscar_postgres_data:/var/lib/postgresql:ro \
+            --entrypoint sh "oscar-postgis:${active_ver}" -c \
+            'for d in /var/lib/postgresql/.oscar-rollback-*; do [ -e "$d" ] && echo ROLLBACK_PRESENT && break; done' \
+            2>/dev/null </dev/null || true)
+        if [[ $rb_check == *ROLLBACK_PRESENT* ]]; then
+            printf 'Skipping post-upgrade cleanup because a PostgreSQL .oscar-rollback-* directory is still present.\n' >>"$log_file"
+            return 0
+        fi
+    fi
 
     local active_real prior_real parent_dir parent_name search_root nested_layout=false
     active_real=$(CDPATH= cd -P -- "$active_dir" && pwd -P) || return 0
@@ -1203,9 +1218,24 @@ prune_superseded_releases_and_artifacts() {
     done
     # Always protect immediate rollback version images when keep_prior >= 1
     if ((keep_prior >= 1)); then
-        local prev_ver
-        prev_ver=$(oscar_version)
-        [[ -n $prev_ver ]] && retained_versions[$prev_ver]=1
+        if [[ -n $prior_real && $prior_real != "$active_real" ]]; then
+            local prev_ver
+            prev_ver=$(oscar_version)
+            [[ -n $prev_ver ]] && retained_versions[$prev_ver]=1
+        fi
+        # Fallback for single-directory/in-place upgrades with no sibling release folder on disk:
+        # still protect the newest keep_prior non-active semver image tag(s) for rollback safety.
+        if ((${#retained_versions[@]} <= 1)) && command -v docker >/dev/null 2>&1; then
+            local kept_extra=0 fallback_tag
+            while IFS= read -r fallback_tag; do
+                [[ -n $fallback_tag ]] || continue
+                [[ $fallback_tag =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || continue
+                [[ -z ${retained_versions[$fallback_tag]:-} ]] || continue
+                retained_versions[$fallback_tag]=1
+                ((kept_extra += 1))
+                ((kept_extra < keep_prior)) || break
+            done < <(docker image ls --format '{{.Repository}}|{{.Tag}}' 2>/dev/null | awk -F'|' '$1 == "oscar" { print $2 }' | sort -V -r -u || true)
+        fi
     fi
 
     # Prune superseded OSCAR container images, old dangling layers (> 168h), and orphaned USB stage volumes (> 24h)
@@ -1219,7 +1249,7 @@ prune_superseded_releases_and_artifacts() {
         done < <(docker ps -a --format '{{.Image}}' 2>/dev/null | sort -u || true)
 
         for v in "${!retained_versions[@]}"; do
-            for repo_name in oscar oscar-postgis oscar-gateway oscar-tunnel oscar-rpm-proxy oscar-academy-proxy; do
+            for repo_name in oscar oscar-postgis oscar-gateway oscar-tunnel oscar-rpm-proxy oscar-academy-proxy oscar-sandbox; do
                 img_id=$(docker image inspect --format '{{.Id}}' "${repo_name}:${v}" 2>/dev/null || true)
                 [[ -n $img_id ]] && protected_image_ids[$img_id]=1
             done
@@ -1229,7 +1259,7 @@ prune_superseded_releases_and_artifacts() {
         while IFS='|' read -r repo tag full_id; do
             [[ -n $repo && -n $tag ]] || continue
             case "$repo" in
-                oscar|oscar-postgis|oscar-gateway) ;;
+                oscar|oscar-postgis|oscar-gateway|oscar-tunnel|oscar-rpm-proxy|oscar-academy-proxy|oscar-sandbox) ;;
                 *) continue ;;
             esac
             [[ $tag =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || continue
@@ -1444,9 +1474,9 @@ perform_upgrade() {
 
     local upgrade_ok=false
     if [[ ${OSCAR_UPDATE_DRY_RUN_UPGRADE:-0} == 1 ]]; then
-        bash "$target_dir/oscar-setup.sh" simulated-upgrade >>"$log_file" 2>&1 </dev/null && upgrade_ok=true || upgrade_ok=false
+        OSCAR_UPDATE_MANAGED=1 bash "$target_dir/oscar-setup.sh" simulated-upgrade >>"$log_file" 2>&1 </dev/null && upgrade_ok=true || upgrade_ok=false
     else
-        if bash "$target_dir/oscar-setup.sh" upgrade >>"$log_file" 2>&1 </dev/null; then
+        if OSCAR_UPDATE_MANAGED=1 bash "$target_dir/oscar-setup.sh" upgrade >>"$log_file" 2>&1 </dev/null; then
             write_bridge_status "RUNNING" "WAITING_HEALTHY" 92 "$target_ver" "$req_id" "$action_name" "Verifying HTTPS gateway readiness on OSCAR ${target_ver}..." "$log_file"
             if verify_local_https_ready "$target_dir"; then
                 upgrade_ok=true
@@ -1484,9 +1514,9 @@ perform_upgrade() {
     # Fail-safe rollback to the untouched previous release directory!
     write_bridge_status "RUNNING" "ROLLING_BACK" 88 "$target_ver" "$req_id" "$action_name" "Upgrade failed; automatically rolling back to previous OSCAR $(oscar_version) release..." "$log_file"
     if [[ ${OSCAR_UPDATE_DRY_RUN_UPGRADE:-0} == 1 ]]; then
-        bash "$script_dir/oscar-setup.sh" simulated-rollback >>"$log_file" 2>&1 </dev/null || true
+        OSCAR_UPDATE_MANAGED=1 bash "$script_dir/oscar-setup.sh" simulated-rollback >>"$log_file" 2>&1 </dev/null || true
     else
-        bash "$script_dir/oscar-setup.sh" upgrade >>"$log_file" 2>&1 </dev/null || bash "$script_dir/oscar-setup.sh" start >>"$log_file" 2>&1 </dev/null || true
+        OSCAR_UPDATE_MANAGED=1 bash "$script_dir/oscar-setup.sh" upgrade >>"$log_file" 2>&1 </dev/null || bash "$script_dir/oscar-setup.sh" start >>"$log_file" 2>&1 </dev/null || true
     fi
     rm -rf -- "$target_dir" 2>/dev/null || true
     if [[ -n $prev_existing_backup && -d $prev_existing_backup ]]; then
@@ -1831,6 +1861,10 @@ case "$subcmd" in
         ;;
     write-completed-status)
         write_bridge_status "COMPLETED" "COMPLETED" 100 "${1:-}" "${2:-}" "${3:-upgrade}" "Successfully upgraded OSCAR to ${1:-$(oscar_version)}." "${4:-}"
+        ;;
+    prune-after-upgrade)
+        require_root
+        prune_superseded_releases_and_artifacts "$script_dir" "${1:-}" "$(oscar_version)" "/dev/null" || true
         ;;
     help|--help|-h)
         usage

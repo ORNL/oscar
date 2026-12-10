@@ -1,6 +1,6 @@
 # OSCAR Diagnostic Flight Recorder & Redacted Support Bundle Guide
 
-OSCAR 4.4.1 includes a built-in, zero-configuration **Diagnostic Flight Recorder** and **Redacted Support Bundle (`.zip`)** system spanning both the browser console (`SupportDiagnostics.ts`) and the OpenSensorHub/Docker backend (`SupportBundleHandler.java` + `oscar.sh` / `oscar.bat support-bundle`). Operators and site administrators can export a complete, secret-scrubbed troubleshooting archive in one click from the web UI—or from the host command line even when containers are stopped, degraded, or unable to boot.
+OSCAR 4.4.2 includes a built-in, zero-configuration **Diagnostic Flight Recorder** and **Redacted Support Bundle (`.zip`)** system spanning both the browser console (`SupportDiagnostics.ts`) and the OpenSensorHub/Docker backend (`SupportBundleHandler.java` + `oscar.sh` / `oscar.bat support-bundle`). Operators and site administrators can export a complete, secret-scrubbed troubleshooting archive in one click from the web UI—or from the host command line even when containers are stopped, degraded, or unable to boot.
 
 For a captioned 1080p walkthrough, watch [Module 18 (`18-operator-help-and-support-bundle.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/18-operator-help-and-support-bundle.mp4) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md) or directly inside the OSCAR Viewer via **Help (`?`) -> Manual & Video Guides**.
 
@@ -25,7 +25,7 @@ No separate installation or daemon is required. Both tiers of the Flight Recorde
 3. **Offline / Crash-Loop Host CLI Collector (`oscar.sh` / `oscar.bat support-bundle`) & Host Readiness Audits (`host-check`):**
    - Operates directly on the Ubuntu Server 24.04 or Windows 11 + WSL 2 host without requiring the OSCAR web server or PostgreSQL container to be healthy.
    - Collects host OS/CPU/RAM/disk/WSL 2 state, public X.509 certificate metadata (`SAN` list, validity window, SHA-256 fingerprint), redacted host UPS telemetry (`ups/status.json`), `docker compose ps`, Docker volume metadata, sanitized `docker inspect` output, container logs, and read-only `oscar_oscar_state` logs into `oscar-host-support-<UTC>.zip` (`<= 25 MiB`).
-   - Companion `oscar.sh host-check` / `oscar.bat host-check` runs proactive 10-year operational checks including `gateway-tls-cert` (`<= 30 d` WARN, `<= 7 d` / expired FAIL), `postgres-xid-headroom` (`age(datfrozenxid)` wraparound monitoring), and Windows `wsl2-sparse-vhd` (`[experimental] sparseVhd=true` virtual-disk block reclamation).
+   - Companion `oscar.sh host-check` / `oscar.bat host-check` runs proactive 10-year operational checks including `gateway-tls-cert` (`<= 30 d` WARN, `<= 7 d` / expired FAIL), `postgres-xid-headroom` (`age(datfrozenxid)` wraparound monitoring), and Windows `wsl2-sparse-vhd` / `wsl2-vhdx-sparse-flag` (auditing safe non-sparse dynamic WSL 2 VHDX mode and flagging unsafe `sparseVhd=true`).
 
 ---
 
