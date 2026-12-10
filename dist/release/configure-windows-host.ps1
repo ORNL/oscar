@@ -1553,13 +1553,12 @@ rb=0
 [ -f /var/run/reboot-required ] && rb=1
 dv=$(dpkg-query -W -f='${Version}' docker-ce 2>/dev/null || echo unknown)
 printf 'ua=%s|rb=%s|dv=%s\n' "$ua" "$rb" "$dv"
-'@
-    $probeB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($probeSh -replace "`r`n", "`n")))
+'@ -replace "`r`n", "`n"
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     $raw = ''
     try {
-        $raw = ((& $wslExe -d $distro -u root -- sh -c "printf '%s' '$probeB64' | base64 -d | sh" 2>$null) -join "`n").Trim()
+        $raw = (($probeSh | & $wslExe -d $distro -u root -- sh -s 2>$null) -join "`n").Trim()
     } catch {
         $raw = ''
     } finally {
