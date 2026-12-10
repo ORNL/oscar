@@ -1727,6 +1727,7 @@ SELECT 'single quote '' and $dollar';
     $mergedWslRaw = [IO.File]::ReadAllText($wslFixturePath)
     Assert-True ($mergedWslCfg.Bounded -and $mergedWslCfg.WroteFile -and (-not $mergedWslCfg.SparseVhdEnabled) -and
         (-not ($mergedWslRaw -match '(?im)^\s*sparseVhd\s*=')) -and
+        ($mergedWslRaw -match '(?im)^\s*vmIdleTimeout\s*=\s*-1\s*$') -and
         $mergedWslCfg.AutoMemoryReclaim -ceq 'gradual' -and
         $mergedWslCfg.Memory -ceq '10GB' -and $mergedWslCfg.Processors -ceq '5' -and
         $mergedWslRaw.Contains('# operator custom comment') -and $mergedWslRaw.Contains('[user]') -and $mergedWslRaw.Contains('customFlag=keep')) `
@@ -1787,7 +1788,13 @@ SELECT 'single quote '' and $dollar';
     Set-ProtectedSystemAdminScript $wslMaintTestPath $wslMaintContent
     Assert-ScriptParses $wslMaintTestPath
     $wslBootTestPath = Join-Path $preloginScriptDir 'start-oscar-wsl-boot.ps1'
-    Set-ProtectedSystemAdminScript $wslBootTestPath (Get-WslBootStartScriptContent 'OSCAR-Linux')
+    $wslBootContent = Get-WslBootStartScriptContent 'OSCAR-Linux'
+    Assert-True ($wslBootContent.Contains('exec sleep infinity # oscar-wsl-keepalive') -and
+        $wslBootContent.Contains('wsl-keepalive.paused') -and
+        $wslBootContent.Contains('runtime.json') -and
+        $wslBootContent.Contains('systemctl start docker')) `
+        'WSL boot script must hold a zero-CPU oscar-wsl-keepalive session while honoring wsl-keepalive.paused and runtime.json.'
+    Set-ProtectedSystemAdminScript $wslBootTestPath $wslBootContent
     Assert-ScriptParses $wslBootTestPath
     $preloginDirAcl = Test-ProtectedSystemAdminAcl $preloginScriptDir $true
     $preloginFileAcl = Test-ProtectedSystemAdminAcl $preloginScriptPath $false
@@ -4438,6 +4445,23 @@ public static class ZeroPollMockDocker {
             'Get-DockerDesktopLiveVolumeEstimate must stream its probe over stdin sh -s rather than double-quoted -c argv.'
         Assert-True ($migrateWslTxt.Contains('Reset-WslVmIfIdleAfterCutover') -and $migrateWslTxt.Contains('Wait-WslDockerEngineReady')) `
             'oscar-migrate-wsl.ps1 must cleanly reset an idle WSL 2 VM after Docker Desktop quiescence and wait for dockerd readiness before compose up.'
+        Assert-True ($migrateWslTxt.Contains('systemctl mask --now wsl-pro.service') -and
+            $migrateWslTxt.Contains('Start-OscarWslKeepalive') -and
+            $migrateWslTxt.Contains('Stop-OscarWslKeepalive')) `
+            'oscar-migrate-wsl.ps1 must mask wsl-pro.service and coordinate Start/Stop-OscarWslKeepalive across cutover, compaction, and rollback.'
+        $runtimeHelperTxt = [IO.File]::ReadAllText((Join-Path $releaseDir 'oscar-windows-runtime.ps1'))
+        Assert-True ($runtimeHelperTxt.Contains('function Start-OscarWslKeepalive') -and
+            $runtimeHelperTxt.Contains('function Stop-OscarWslKeepalive') -and
+            $runtimeHelperTxt.Contains('oscar-wsl-keepalive')) `
+            'oscar-windows-runtime.ps1 must export Start/Stop-OscarWslKeepalive helpers scoped strictly to oscar-wsl-keepalive.'
+        $hostPrepTxtV442 = [IO.File]::ReadAllText((Join-Path $releaseDir 'configure-windows-host.ps1'))
+        Assert-True ($hostPrepTxtV442.Contains("vmIdleTimeout") -and
+            $hostPrepTxtV442.Contains('ExecutionTimeLimit ([TimeSpan]::Zero)') -and
+            $hostPrepTxtV442.Contains('Start-OscarWslKeepalive')) `
+            'configure-windows-host.ps1 must set vmIdleTimeout=-1, unlimited OSCAR-WSL-BootStart ExecutionTimeLimit, and start the keepalive task on apply.'
+        $setupTxtV442 = [IO.File]::ReadAllText($setupScript)
+        Assert-True ($setupTxtV442.Contains('Start-OscarWslKeepalive') -and $setupTxtV442.Contains('Stop-OscarWslKeepalive')) `
+            'oscar-setup.ps1 must wire Start-OscarWslKeepalive and Stop-OscarWslKeepalive into lifecycle commands.'
         Assert-True ((ConvertTo-UnsignedDword ([int]-1)) -eq [uint32]::MaxValue) `
             'ConvertTo-UnsignedDword must convert signed REG_DWORD -1 (0xFFFFFFFF) without throwing on Windows PowerShell 5.1.'
         Assert-True ((ConvertTo-UnsignedDword ([int]3600)) -eq [uint32]3600) `

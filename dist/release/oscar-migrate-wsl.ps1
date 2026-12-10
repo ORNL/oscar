@@ -668,7 +668,7 @@ function Ensure-WslConfigBeforeImport([string]$TargetRuntime = 'wsl-native') {
             $existing = if (Test-Path -LiteralPath $cfgPath -PathType Leaf) { [IO.File]::ReadAllText($cfgPath) } else { '' }
             $osBuild = 0
             try { $osBuild = [int][Environment]::OSVersion.Version.Build } catch {}
-            $wsl2Map = [ordered]@{ memory = '8GB'; processors = '4'; swap = '2GB' }
+            $wsl2Map = [ordered]@{ memory = '8GB'; processors = '4'; swap = '2GB'; vmIdleTimeout = '-1' }
             if ($osBuild -ge 22621) { $wsl2Map['networkingMode'] = 'mirrored' }
             $merged = Merge-WslConfigIniContent -ExistingContent $existing -Wsl2Values $wsl2Map -ExperimentalValues ([ordered]@{ autoMemoryReclaim = 'gradual' }) -RemoveExperimentalKeys @('sparseVhd')
             if ($merged.Changed) {
@@ -933,6 +933,7 @@ apt-mark hold docker-compose-plugin >/dev/null 2>&1 || true
 
 systemctl enable docker.service containerd.service >/dev/null 2>&1 || true
 systemctl disable --now fstrim.timer >/dev/null 2>&1 || true
+systemctl mask --now wsl-pro.service >/dev/null 2>&1 || true
 systemctl enable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
 '@.Replace('__OSCAR_OFFLINE_DEB_DIR__', $offlineDebWslPath).Replace('__OSCAR_DOCKER_GPG_FPR__', $DockerAptGpgFingerprint)
 
@@ -1072,6 +1073,9 @@ function Reset-WslVmIfIdleAfterCutover([string]$DistroName) {
     $wslExe = Get-WslBinaryPath
     $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
+        if (Get-Command Stop-OscarWslKeepalive -ErrorAction SilentlyContinue) {
+            [void](Stop-OscarWslKeepalive -SetPause $true)
+        }
         & $wslExe --terminate $DistroName *> $null
         Start-Sleep -Seconds 2
         $runningRaw = & $wslExe --list --running --quiet 2>$null
@@ -1259,6 +1263,9 @@ function Invoke-MigrateFromDockerDesktop {
 
     # Step 6: Start OSCAR stack inside OSCAR-Linux and verify live health + PostgreSQL parity.
     Write-Host "Starting OSCAR inside $WslDistro ..." -ForegroundColor Cyan
+    if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) {
+        [void](Start-OscarWslKeepalive -ClearPause $true)
+    }
     Wait-WslDockerEngineReady -DistroName $WslDistro -TimeoutSeconds 60
     $upCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300')
     $upCmdSplatArgs = @($upCmd.Arguments)
@@ -1631,6 +1638,9 @@ function Invoke-CompactWslVhdx {
         # Step 6: Restart WSL runtime + OSCAR stack and verify /healthz + PostgreSQL parity.
         Write-Host "Restarting OSCAR stack inside '$($rt.Runtime)'..." -ForegroundColor Cyan
         if ($rt.Runtime -ceq 'wsl-native') {
+            if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) {
+                [void](Start-OscarWslKeepalive -ClearPause $true)
+            }
             & $wslExe -d $rt.WslDistro -u root -- systemctl start docker *> $null
             $dkDeadline = [DateTime]::UtcNow.AddSeconds(90)
             $dkReady = $false
@@ -1712,6 +1722,9 @@ VHDX COMPACTION COMPLETE AND VERIFIED:
             Write-Warning "Compaction aborted; attempting to bring OSCAR stack back online..."
             try {
                 if ($rt.Runtime -ceq 'wsl-native') {
+                    if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) {
+                        [void](Start-OscarWslKeepalive -ClearPause $true)
+                    }
                     & $wslExe -d $rt.WslDistro -u root -- systemctl start docker *> $null
                     Wait-WslDockerEngineReady -DistroName $rt.WslDistro -TimeoutSeconds 60
                 }
@@ -1872,6 +1885,9 @@ function Invoke-RollbackToDockerDesktop {
         try { $stopCmdSplatArgs = @($stopCmd.Arguments); & $stopCmd.FilePath @stopCmdSplatArgs *> $null } finally { $ErrorActionPreference = $prev }
     }
 
+    if (Get-Command Stop-OscarWslKeepalive -ErrorAction SilentlyContinue) {
+        [void](Stop-OscarWslKeepalive -SetPause $true)
+    }
     try { Disable-ScheduledTask -TaskName 'OSCAR-WSL-BootStart' -ErrorAction SilentlyContinue | Out-Null } catch {}
 
     [void](Write-OscarWindowsRuntime -Runtime 'docker-desktop' -WslDistro $rt.WslDistro -OwnerSid $identity.User.Value -InstallDir $rt.InstallDir)

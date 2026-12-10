@@ -1216,3 +1216,84 @@ function Exit-OscarAgentPidLock([string]$PidFile) {
         }
     } catch {}
 }
+
+function Get-OscarWslKeepalivePausePath {
+    if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_WSL_KEEPALIVE_PAUSE_PATH)) {
+        return [System.IO.Path]::GetFullPath($env:OSCAR_WSL_KEEPALIVE_PAUSE_PATH)
+    }
+    $progData = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
+    return [System.IO.Path]::Combine($progData, 'OSCAR', 'wsl-keepalive.paused')
+}
+
+function Stop-OscarWslKeepaliveProcesses {
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { return }
+    try {
+        if (Get-Command Get-CimInstance -ErrorAction SilentlyContinue) {
+            $procs = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'wsl.exe'" -ErrorAction SilentlyContinue)
+            foreach ($p in $procs) {
+                if ($null -ne $p -and ([string]$p.CommandLine -match 'oscar-wsl-keepalive')) {
+                    try { Stop-Process -Id ([int]$p.ProcessId) -Force -ErrorAction SilentlyContinue } catch {}
+                }
+            }
+        }
+    } catch {}
+}
+
+function Start-OscarWslKeepalive {
+    param(
+        [string]$TaskName = 'OSCAR-WSL-BootStart',
+        [bool]$ClearPause = $true,
+        [bool]$ForceRestart = $false,
+        [string]$ManifestPath = ''
+    )
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { return $false }
+    try {
+        $rt = Get-OscarWindowsRuntime -ManifestPath $ManifestPath
+        if ($rt.Runtime -cne 'wsl-native') { return $false }
+        $pausePath = Get-OscarWslKeepalivePausePath
+        if ($ClearPause) {
+            if (Test-Path -LiteralPath $pausePath -PathType Leaf) {
+                Remove-Item -LiteralPath $pausePath -Force -ErrorAction SilentlyContinue
+            }
+        } elseif (Test-Path -LiteralPath $pausePath -PathType Leaf) {
+            return $false
+        }
+        if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return $false }
+        $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        if ($null -eq $task -or [string]$task.State -eq 'Disabled') { return $false }
+        if ($ForceRestart -and [string]$task.State -eq 'Running') {
+            try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
+            Stop-OscarWslKeepaliveProcesses
+            Start-Sleep -Milliseconds 300
+            $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        }
+        if ($null -ne $task -and [string]$task.State -ne 'Running') {
+            Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Stop-OscarWslKeepalive {
+    param(
+        [string]$TaskName = 'OSCAR-WSL-BootStart',
+        [bool]$SetPause = $true
+    )
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { return $false }
+    try {
+        if ($SetPause) {
+            $pausePath = Get-OscarWslKeepalivePausePath
+            $ts = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+            Write-OscarAtomicUtf8File -DestinationPath $pausePath -Content "pausedAtUtc=$ts`n"
+        }
+        if (Get-Command Stop-ScheduledTask -ErrorAction SilentlyContinue) {
+            try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
+        }
+        Stop-OscarWslKeepaliveProcesses
+        return $true
+    } catch {
+        return $false
+    }
+}

@@ -561,6 +561,7 @@ function Get-WslConfigSectionValues([string]$Content) {
     $processorsVal = ''
     $swapVal = ''
     $networkingModeVal = ''
+    $vmIdleTimeoutVal = ''
     $sparseVhdVal = ''
     $autoMemoryReclaimVal = ''
     if (-not [string]::IsNullOrWhiteSpace($Content)) {
@@ -584,6 +585,7 @@ function Get-WslConfigSectionValues([string]$Content) {
                         'processors' { $processorsVal = $val }
                         'swap' { $swapVal = $val }
                         'networkingmode' { $networkingModeVal = $val }
+                        'vmidletimeout' { $vmIdleTimeoutVal = $val }
                     }
                 } elseif ($currentSection -eq 'experimental') {
                     switch ($key) {
@@ -600,6 +602,7 @@ function Get-WslConfigSectionValues([string]$Content) {
         Processors = $processorsVal
         Swap = $swapVal
         NetworkingMode = $networkingModeVal
+        VmIdleTimeout = $vmIdleTimeoutVal
         SparseVhd = $sparseVhdVal
         AutoMemoryReclaim = $autoMemoryReclaimVal
     }
@@ -680,6 +683,11 @@ function Ensure-BoundedWslConfig([bool]$ApplyChanges, [string]$ExplicitPath = ''
             if ($ForceWslConfig) { [void]$alwaysWsl2Keys.Add('swap') }
         }
 
+        if ($ForceWslConfig -or (-not $exists) -or [string]::IsNullOrWhiteSpace($existingParsed.VmIdleTimeout)) {
+            $wsl2Desired['vmIdleTimeout'] = '-1'
+            if ($ForceWslConfig) { [void]$alwaysWsl2Keys.Add('vmIdleTimeout') }
+        }
+
         if (-not [string]::IsNullOrWhiteSpace($WslNetworkingMode)) {
             $wsl2Desired['networkingMode'] = $WslNetworkingMode.ToLowerInvariant()
             [void]$alwaysWsl2Keys.Add('networkingMode')
@@ -721,10 +729,12 @@ function Ensure-BoundedWslConfig([bool]$ApplyChanges, [string]$ExplicitPath = ''
             $effMem = if ($wsl2Desired.Contains('memory')) { $wsl2Desired['memory'] } else { $existingParsed.Memory }
             $effProc = if ($wsl2Desired.Contains('processors')) { $wsl2Desired['processors'] } else { $existingParsed.Processors }
             $effSwap = if ($wsl2Desired.Contains('swap')) { $wsl2Desired['swap'] } else { $existingParsed.Swap }
+            $effIdle = if ($wsl2Desired.Contains('vmIdleTimeout')) { $wsl2Desired['vmIdleTimeout'] } elseif ($null -ne $existingParsed) { $existingParsed.VmIdleTimeout } else { '-1' }
             $effNet = if ($wsl2Desired.Contains('networkingMode')) { $wsl2Desired['networkingMode'] } elseif ($null -ne $existingParsed) { $existingParsed.NetworkingMode } else { '' }
             if (-not [string]::IsNullOrWhiteSpace($effMem)) { [void]$wslLines.Add("memory=$effMem") }
             if (-not [string]::IsNullOrWhiteSpace($effProc)) { [void]$wslLines.Add("processors=$effProc") }
             if (-not [string]::IsNullOrWhiteSpace($effSwap)) { [void]$wslLines.Add("swap=$effSwap") }
+            if (-not [string]::IsNullOrWhiteSpace($effIdle)) { [void]$wslLines.Add("vmIdleTimeout=$effIdle") }
             if (-not [string]::IsNullOrWhiteSpace($effNet)) { [void]$wslLines.Add("networkingMode=$effNet") }
             [void]$wslLines.Add('')
             [void]$wslLines.Add('[experimental]')
@@ -890,22 +900,52 @@ $distro = '__OSCAR_WSL_DISTRO__'
 $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
 if (-not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { exit 0 }
 
-# Boot the headless OSCAR-Linux systemd distro and verify native dockerd is reachable.
-& $wslExe -d $distro -u root -- systemctl start docker *> $null
-$deadline = [DateTime]::UtcNow.AddSeconds(120)
-while ([DateTime]::UtcNow -lt $deadline) {
-    & $wslExe -d $distro -u root -- docker info *> $null
-    if ($LASTEXITCODE -eq 0) { exit 0 }
-    Start-Sleep -Seconds 3
+$progData = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
+$oscarDataDir = Join-Path $progData 'OSCAR'
+$manifestPath = Join-Path $oscarDataDir 'runtime.json'
+$pausePath = Join-Path $oscarDataDir 'wsl-keepalive.paused'
+
+while ($true) {
+    if (Test-Path -LiteralPath $pausePath -PathType Leaf) { exit 0 }
+    if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+        try {
+            $manifest = [System.IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+            if ($manifest -and $manifest.PSObject.Properties['runtime'] -and ([string]$manifest.runtime -cne 'wsl-native')) {
+                exit 0
+            }
+            if ($manifest -and $manifest.PSObject.Properties['wslDistro'] -and (-not [string]::IsNullOrWhiteSpace([string]$manifest.wslDistro))) {
+                $cand = ([string]$manifest.wslDistro).Trim()
+                if ($cand -cmatch '^[A-Za-z0-9._-]{1,64}$') { $distro = $cand }
+            }
+        } catch {}
+    }
+
+    # Boot the headless OSCAR-Linux systemd distro and verify native dockerd is reachable.
+    & $wslExe -d $distro -u root -- systemctl start docker *> $null
+    $ready = $false
+    $deadline = [DateTime]::UtcNow.AddSeconds(120)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if (Test-Path -LiteralPath $pausePath -PathType Leaf) { exit 0 }
+        & $wslExe -d $distro -u root -- docker info *> $null
+        if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+        Start-Sleep -Seconds 3
+    }
+    if (-not $ready) { exit 1 }
+
+    # Hold a zero-CPU foreground session open inside the headless distro so WSL 2
+    # (including WSL 2.7.x) never auto-terminates OSCAR-Linux or its Docker containers
+    # after the last interactive or SSH wsl.exe invocation exits.
+    & $wslExe -d $distro -u root -- sh -c 'exec sleep infinity # oscar-wsl-keepalive' *> $null
+    if (Test-Path -LiteralPath $pausePath -PathType Leaf) { exit 0 }
+    Start-Sleep -Seconds 5
 }
-exit 1
 '@.Replace('__OSCAR_WSL_DISTRO__', $safeDistro)
     return ($body.Replace("`r`n", "`n") + "`n")
 }
 
 function Ensure-WslBootStartTask([bool]$ApplyChanges, [string]$WslDistro = 'OSCAR-Linux') {
     if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) {
-        return [pscustomobject]@{ Registered = $false; AclCompliant = $true; Detail = 'ScheduledTasks module unavailable' }
+        return [pscustomobject]@{ Registered = $false; Running = $false; AclCompliant = $true; Detail = 'ScheduledTasks module unavailable' }
     }
     $scriptPath = Get-WslBootStartScriptPath
     $parentDir = Split-Path -Parent $scriptPath
@@ -921,7 +961,8 @@ function Ensure-WslBootStartTask([bool]$ApplyChanges, [string]$WslDistro = 'OSCA
             $trigger.Delay = 'PT10S'
             $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType S4U -RunLevel Highest
             $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-                -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew
+                -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) `
+                -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
             Register-ScheduledTask -TaskName $WslBootStartTaskName -Action $action -Trigger $trigger `
                 -Principal $principal -Settings $settings -Force | Out-Null
         }
@@ -929,6 +970,7 @@ function Ensure-WslBootStartTask([bool]$ApplyChanges, [string]$WslDistro = 'OSCA
 
     $existing = Get-ScheduledTask -TaskName $WslBootStartTaskName -ErrorAction SilentlyContinue
     $registered = ($null -ne $existing -and [string]$existing.State -ne 'Disabled')
+    $running = ($registered -and [string]$existing.State -eq 'Running')
     $dirAcl = Test-ProtectedSystemAdminAcl $parentDir $true
     $fileAcl = Test-ProtectedSystemAdminAcl $scriptPath $false
     $aclCompliant = ((-not $dirAcl.Present -or $dirAcl.Compliant) -and
@@ -937,7 +979,7 @@ function Ensure-WslBootStartTask([bool]$ApplyChanges, [string]$WslDistro = 'OSCA
     $detail = if (-not $aclCompliant) {
         'WSL boot script or directory ACL invalid'
     } elseif ($registered) {
-        "S4U WSL boot task=$WslBootStartTaskName ($WslDistro)"
+        "S4U WSL boot/keepalive task=$WslBootStartTaskName ($WslDistro, state=$($existing.State))"
     } elseif ($isSystemIdentity) {
         'S4U WSL boot task requires running -Mode apply as the installing administrator account'
     } else {
@@ -945,6 +987,7 @@ function Ensure-WslBootStartTask([bool]$ApplyChanges, [string]$WslDistro = 'OSCA
     }
     return [pscustomobject]@{
         Registered   = $registered
+        Running      = $running
         AclCompliant = $aclCompliant
         Detail       = $detail
     }
@@ -1728,30 +1771,29 @@ function Invoke-WindowsHostApply([string[]]$ResolvedSshKeys) {
     if ($rtInfo.Runtime -ceq 'wsl-native') {
         # Headless OSCAR-Linux runtime: NEVER re-enable Docker Desktop services, tasks, or settings-store AutoStart.
         $wslBootState = Ensure-WslBootStartTask $true $rtInfo.WslDistro
-        if ($wslBootState.Registered -and (Get-Command Start-ScheduledTask -ErrorAction SilentlyContinue)) {
-            $wslUp = $false
-            $prevWslPref = $ErrorActionPreference
-            try {
-                $ErrorActionPreference = 'SilentlyContinue'
-                & wsl.exe -d $rtInfo.WslDistro -u root -- docker info *> $null
-                $wslUp = ($LASTEXITCODE -eq 0)
-            } finally {
-                $ErrorActionPreference = $prevWslPref
-            }
-            if (-not $wslUp) {
+        $keepalivePausePath = if (Get-Command Get-OscarWslKeepalivePausePath -ErrorAction SilentlyContinue) {
+            Get-OscarWslKeepalivePausePath
+        } else {
+            Join-Path (Join-Path $env:ProgramData 'OSCAR') 'wsl-keepalive.paused'
+        }
+        $keepalivePaused = Test-Path -LiteralPath $keepalivePausePath -PathType Leaf
+        if ($wslBootState.Registered -and (-not $keepalivePaused)) {
+            if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) {
+                [void](Start-OscarWslKeepalive -TaskName $WslBootStartTaskName -ClearPause $false -ForceRestart $true)
+            } elseif (Get-Command Start-ScheduledTask -ErrorAction SilentlyContinue) {
                 try { Start-ScheduledTask -TaskName $WslBootStartTaskName -ErrorAction SilentlyContinue } catch {}
-                $deadline = [DateTime]::UtcNow.AddSeconds(90)
-                while ([DateTime]::UtcNow -lt $deadline) {
-                    Start-Sleep -Seconds 3
-                    $prevLoopPref = $ErrorActionPreference
-                    try {
-                        $ErrorActionPreference = 'SilentlyContinue'
-                        & wsl.exe -d $rtInfo.WslDistro -u root -- docker info *> $null
-                        if ($LASTEXITCODE -eq 0) { break }
-                    } finally {
-                        $ErrorActionPreference = $prevLoopPref
-                    }
+            }
+            $deadline = [DateTime]::UtcNow.AddSeconds(90)
+            while ([DateTime]::UtcNow -lt $deadline) {
+                $prevLoopPref = $ErrorActionPreference
+                try {
+                    $ErrorActionPreference = 'SilentlyContinue'
+                    & wsl.exe -d $rtInfo.WslDistro -u root -- docker info *> $null
+                    if ($LASTEXITCODE -eq 0) { break }
+                } finally {
+                    $ErrorActionPreference = $prevLoopPref
                 }
+                Start-Sleep -Seconds 3
             }
         }
     } else {
@@ -2101,10 +2143,18 @@ function Get-WindowsHostReadinessReport {
 
     if ($rtInfo.Runtime -ceq 'wsl-native') {
         $wslBootTask = Ensure-WslBootStartTask $false $rtInfo.WslDistro
+        $keepalivePausePath = if (Get-Command Get-OscarWslKeepalivePausePath -ErrorAction SilentlyContinue) {
+            Get-OscarWslKeepalivePausePath
+        } else {
+            Join-Path (Join-Path $env:ProgramData 'OSCAR') 'wsl-keepalive.paused'
+        }
+        $keepalivePaused = Test-Path -LiteralPath $keepalivePausePath -PathType Leaf
         if (-not $wslBootTask.AclCompliant) {
             & $addCheck 'docker-runtime' 'FAIL' "Headless WSL boot script ACL invalid ($($wslBootTask.Detail))"
-        } elseif ($dockerEngineOk -and $wslBootTask.Registered) {
+        } elseif ($dockerEngineOk -and $wslBootTask.Registered -and ($wslBootTask.Running -or $keepalivePaused)) {
             & $addCheck 'docker-runtime' 'PASS' "Headless WSL Docker Engine reachable inside $($rtInfo.WslDistro) ($($wslBootTask.Detail))"
+        } elseif ($dockerEngineOk -and $wslBootTask.Registered) {
+            & $addCheck 'docker-runtime' 'WARN' "Headless WSL Docker Engine reachable inside $($rtInfo.WslDistro), but keepalive task $WslBootStartTaskName is not Running ($($wslBootTask.Detail); run -Mode apply or .\oscar.bat start so WSL 2 does not idle-terminate the distro)"
         } elseif ($dockerEngineOk) {
             & $addCheck 'docker-runtime' 'WARN' "Headless WSL Docker Engine reachable inside $($rtInfo.WslDistro), but boot task not yet registered ($($wslBootTask.Detail))"
         } else {

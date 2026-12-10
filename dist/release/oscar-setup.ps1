@@ -375,6 +375,21 @@ function Assert-Docker {
     $cmdInfo = Resolve-SetupDockerCommand @('info')
     if ($cmdInfo.IsWslNative) {
         $distroName = if ($null -ne $cmdInfo.Runtime) { $cmdInfo.Runtime.WslDistro } else { 'OSCAR-Linux' }
+        $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
+        if (Test-Path -LiteralPath $wslExe -PathType Leaf) {
+            $prevPref = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                & $wslExe -d $distroName -u root -- systemctl start docker *> $null
+            } catch {} finally {
+                $ErrorActionPreference = $prevPref
+            }
+            $deadline = [DateTime]::UtcNow.AddSeconds(45)
+            while ([DateTime]::UtcNow -lt $deadline) {
+                if (Test-DockerReady) { return }
+                Start-Sleep -Seconds 2
+            }
+        }
         throw "Headless WSL 2 Docker Engine inside '$distroName' is unavailable. Start it with 'wsl.exe -d $distroName -u root -- systemctl start docker' or check '.\oscar-migrate-wsl.ps1 -Mode status'."
     }
     if ($Prerequisites -eq 'existing') {
@@ -2815,7 +2830,8 @@ try {
                 $hostAdminScript = Join-Path $ScriptRoot 'oscar-host-admin.ps1'
                 if (Test-Path -LiteralPath $hostAdminScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hostAdminScript install-agent | Out-Null } catch {} }
                 Invoke-UpsSubcommand @('install-agent') $true
-            Invoke-HostHealthSubcommand @('install', '-Quiet') $true
+                Invoke-HostHealthSubcommand @('install', '-Quiet') $true
+                if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
             }
             Write-Host "`nOSCAR setup complete: https://${Hostname}:$Port/sensorhub/admin" -ForegroundColor Green
             Write-ClientAccessInstructions $resolvedTlsSans
@@ -2842,10 +2858,12 @@ try {
             Invoke-UpsSubcommand @('install-agent') $true
             Invoke-HostHealthSubcommand @('install', '-Quiet') $true
             Invoke-RemoteAccessSubcommand @('sync')
+            if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
         }
         'stop' {
             Assert-Administrator; Assert-Docker; Assert-Configured
             Stop-DeploymentOrdered
+            if (Get-Command Stop-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Stop-OscarWslKeepalive -SetPause $true) }
             Write-Host 'OSCAR stopped. Persistent application and database data were retained.' -ForegroundColor Green
         }
         'restart' {
@@ -2870,6 +2888,7 @@ try {
             Invoke-UpsSubcommand @('install-agent') $true
             Invoke-HostHealthSubcommand @('install', '-Quiet') $true
             Invoke-RemoteAccessSubcommand @('sync')
+            if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
         }
         'status' {
             Assert-Docker
@@ -3067,6 +3086,7 @@ try {
                 Invoke-RemoteAccessSubcommand @('sync', '-Rebuild')
             }
             Invoke-RpmProxySubcommand @('build-image-only') $true
+            if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
             Write-Host 'Upgrade deployment completed. Persistent OSCAR and PostgreSQL volumes were retained.' -ForegroundColor Green
         }
         'backup' { Invoke-StorageCommand 'backup' $null }
