@@ -1759,14 +1759,16 @@ ps_create_body=$(awk '/^function New-Backup/,/^function Assert-BackupInventory/'
    $(grep -Fc 'gz_comp="gzip -1"' <<<"$shell_create_body") == 2 &&
    $(grep -Fc 'tar --hard-dereference --exclude="./archive"' <<<"$shell_create_body") == 1 &&
    $(grep -Fc "tar --hard-dereference --exclude='./.oscar-storage-root'" <<<"$shell_create_body") == 1 &&
-   $(grep -Fc -- '-I "$gz_comp" -cf /output.tar.gz .' <<<"$shell_create_body") == 2 &&
+   $(grep -Fc -- '-I "$gz_comp" -cf - .' <<<"$shell_create_body") == 2 &&
+   $(grep -Fc -- 'tee /output.tar.gz' <<<"$shell_create_body") == 2 &&
    $(grep -Fc 'gz_comp="pigz -1 -p $procs"' <<<"$ps_create_body") == 1 &&
    $(grep -Fc 'gz_comp="pigz -0 -p $procs"' <<<"$ps_create_body") == 2 &&
    $(grep -Fc 'if [ -d /state/files/videos/retained-media ]' <<<"$ps_create_body") == 1 &&
    $(grep -Fc "gz_comp='gzip -1'" <<<"$ps_create_body") == 2 &&
    $(grep -Fc "tar --hard-dereference --exclude='./archive'" <<<"$ps_create_body") == 1 &&
    $(grep -Fc "tar --hard-dereference --exclude='./.oscar-storage-root'" <<<"$ps_create_body") == 1 &&
-   $(grep -Fc -- '-I "$gz_comp" -cf /output.tar.gz .' <<<"$ps_create_body") == 2 ]] || {
+   $(grep -Fc -- '-I "$gz_comp" -cf - .' <<<"$ps_create_body") == 2 &&
+   $(grep -Fc -- 'tee /output.tar.gz' <<<"$ps_create_body") == 2 ]] || {
     printf 'Backup archive creation does not match parallel pigz (-1 small state / -0 media-heavy state & cold archive, clamped 1..8) with gzip -1 fallback and --hard-dereference parity.\n' >&2
     exit 1
 }
@@ -2151,7 +2153,7 @@ done
 
 release_config_files=(
     .dockerignore .env.example DEPLOYMENT.md QUICKSTART.md compose.yaml
-    docker/gateway/default.conf docker/oscar/archive-object-helper.sh docker/oscar/atomic-publish.c docker/oscar/Dockerfile docker/oscar/entrypoint.sh
+    docker/gateway/default.conf docker/oscar/archive-object-helper.sh docker/oscar/atomic-publish.c docker/oscar/tar-validate.c docker/oscar/Dockerfile docker/oscar/entrypoint.sh
     oscar-setup.ps1 oscar-setup.sh oscar-storage.ps1 oscar-storage.sh oscar.bat oscar.sh
     postgis/Dockerfile postgis/archive-wal.sh postgis/merge-wal-restore.sh postgis/prepare-restore.sh postgis/upgrade-pg-cluster.sh postgis/init-app-role.sh postgis/init-extensions.sql validate-storage-archive.sh
 )
@@ -2610,8 +2612,8 @@ fi
     exit 1
 }
 
-# A malicious state tar rejected by the scoped validator must never reach the
-# extraction container used by the daily-journal bridge.
+# A malicious state tar rejected by the single-pass validator/extractor must
+# never reach DailyFileBackupConfirmationCli in the daily-journal bridge.
 if bash -c '
     storage_script=$1; fixture_root=$2; backup_id=$3
     set -- help; source "$storage_script" >/dev/null
@@ -2620,8 +2622,9 @@ if bash -c '
     : >"$fixture_root/$backup_id/oscar-state.tar.gz"
     chown() { :; }; chmod() { :; }; compose() { :; }
     docker() {
-        if [[ " $* " == *" /validate-storage-archive.sh oscar-state "* ]]; then return 42; fi
-        : >"$fixture_root/UNSAFE-EXTRACTION"
+        if [[ " $* " == *" /validate-storage-archive.sh "* ]]; then return 42; fi
+        if [[ " $* " == *" --entrypoint java "* ]]; then : >"$fixture_root/UNSAFE-EXTRACTION"; fi
+        return 0
     }
     confirm_daily_journal_backup "$backup_id" "$fixture_root/$backup_id" oscar:test aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 ' _ "$shell_script" "$test_root/journal-prevalidation-bash" "$acceptance_id" >/dev/null 2>&1; then
@@ -2629,7 +2632,7 @@ if bash -c '
     exit 1
 fi
 [[ ! -e $test_root/journal-prevalidation-bash/UNSAFE-EXTRACTION ]] || {
-    printf 'Bash journal bridge extracted before archive validation.\n' >&2
+    printf 'Bash journal bridge invoked confirmation CLI after archive validation failure.\n' >&2
     exit 1
 }
 
@@ -2651,7 +2654,7 @@ bash -c '
     docker() {
         if [[ " $* " == *" --entrypoint java "* ]]; then
             printf "%s\n" "$*" >"$capture"
-        elif [[ " $* " == *" --entrypoint sh "* && " $* " != *" /validate-storage-archive.sh oscar-state "* ]]; then
+        elif [[ " $* " == *" /validate-storage-archive.sh "* ]]; then
             printf "%s\n" "$*" >"$extractor_capture"
         fi
         return 0
@@ -2663,16 +2666,15 @@ snapshot_path=$(awk '{print $NF}' "$journal_chown_capture")
 [[ -s $journal_isolation_capture && ! -e $journal_isolation_root/UNSAFE-COMPOSE-RUN ]] &&
 [[ -s $journal_extractor_capture && -s $journal_chown_capture ]] &&
 grep -Fq -- '--network none --read-only --cap-drop ALL --security-opt no-new-privileges' "$journal_extractor_capture" &&
-grep -Fq -- '--workdir / --user 0:0 --entrypoint sh' "$journal_extractor_capture" &&
+grep -Fq -- '--workdir / --user 0 --entrypoint sh' "$journal_extractor_capture" &&
 grep -Fq -- "--volume $journal_isolation_root/$acceptance_id/oscar-state.tar.gz:/oscar-state.tar.gz:ro" "$journal_extractor_capture" &&
+grep -Fq -- ':/extract-allowlist.txt:ro' "$journal_extractor_capture" &&
 grep -Eq -- "--volume $journal_isolation_root/\\.journal-confirm-$acceptance_id\\.[^ ]+:/snapshot" "$journal_extractor_capture" &&
 ! grep -Fq -- "--volume $journal_isolation_root/$acceptance_id:/" "$journal_extractor_capture" &&
 ! grep -Fq -- '--cap-add' "$journal_extractor_capture" &&
-grep -Fq -- 'gz_dec="gzip -dc"' "$journal_extractor_capture" &&
-grep -Fq -- 'gz_dec="pigz -dc"' "$journal_extractor_capture" &&
-grep -Fq -- 'tar --no-same-owner -C /snapshot -I "$gz_dec" -xf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff' "$journal_extractor_capture" &&
-grep -Fq -- 'find /snapshot -type d -exec chmod 0700' "$journal_extractor_capture" &&
-grep -Fq -- 'find /snapshot -type f -exec chmod 0600' "$journal_extractor_capture" &&
+grep -Fq -- '--expected-sha256' "$journal_extractor_capture" &&
+grep -Fq -- '--extract-allowlist /extract-allowlist.txt' "$journal_extractor_capture" &&
+grep -Fq -- '--extract-dir /snapshot' "$journal_extractor_capture" &&
 grep -Fq -- "0:10001 $snapshot_path" "$journal_chown_capture" &&
 grep -Fq -- 'find "$snapshot" -mindepth 1 -exec chown -h 10001:10001' "$shell_script" &&
 grep -Fq -- '--network none --read-only --cap-drop ALL --security-opt no-new-privileges' "$journal_isolation_capture" &&
@@ -2683,54 +2685,98 @@ grep -Fq -- "--volume $snapshot_path:/verified-snapshot:ro" "$journal_isolation_
     exit 1
 }
 
-# Verify PowerShell parity for scoped daily-journal extraction and functionally
-# prove that tar excludes heavy non-journal trees (both ./-prefixed and bare)
-# while preserving files/.dailyfile-journal and files/dailyfiles.
-grep -Fq -- 'gz_dec="gzip -dc"' "$powershell_script" &&
-grep -Fq -- 'gz_dec="pigz -dc"' "$powershell_script" &&
-grep -Fq -- 'tar --no-same-owner -C /snapshot -I "$gz_dec" -xf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff' "$powershell_script" || {
-    printf 'PowerShell Confirm-DailyJournalBackup is missing scoped journal extraction exclusions or pigz/gzip decompression parity.\n' >&2
+# Verify PowerShell parity for single-pass allowlisted daily-journal extraction
+# and functionally test both the compiled C oscar-tar-validate binary and
+# validate-storage-archive.sh --expected-sha256.
+grep -Fq -- '--extract-allowlist /extract-allowlist.txt --extract-dir /snapshot' "$powershell_script" &&
+grep -Fq -- 'Write-DailyJournalExtractAllowlist' "$powershell_script" || {
+    printf 'PowerShell Confirm-DailyJournalBackup is missing single-pass allowlisted journal extraction parity.\n' >&2
     exit 1
 }
 journal_scope_root="$test_root/journal-scoped-extract"
 mkdir -p \
     "$journal_scope_root/src/files/.dailyfile-journal/ledger/lane1" \
     "$journal_scope_root/src/files/.dailyfile-journal/segments/lane1" \
-    "$journal_scope_root/src/files/dailyfiles" \
+    "$journal_scope_root/src/files/dailyfiles/2026/10" \
+    "$journal_scope_root/src/files/dailyfiles/2018/05" \
     "$journal_scope_root/src/files/videos/retained-media/v1/events/ev0001" \
     "$journal_scope_root/src/subsystem-health/2026-10" \
     "$journal_scope_root/src/extensions/maps-storage" \
     "$journal_scope_root/src/files/cargo-uff/2026-10"
-printf '{"state":"PUBLISHED"}\n' >"$journal_scope_root/src/files/.dailyfile-journal/ledger/lane1/2026-10-18.json"
+printf '{"state":"PUBLISHED","day":"2026-10-18","dataFile":"lane1_2026-10-18.csv","manifestFile":"lane1_2026-10-18.csv.manifest.v1.json"}\n' >"$journal_scope_root/src/files/.dailyfile-journal/ledger/lane1/2026-10-18.json"
 printf 'urn:osh:lane:1' >"$journal_scope_root/src/files/.dailyfile-journal/segments/lane1/lane.id"
-printf 'row1\n' >"$journal_scope_root/src/files/dailyfiles/lane1_2026-10-18.csv"
+printf 'row1\n' >"$journal_scope_root/src/files/dailyfiles/2026/10/lane1_2026-10-18.csv"
+printf '{"schemaVersion":1}\n' >"$journal_scope_root/src/files/dailyfiles/2026/10/lane1_2026-10-18.csv.manifest.v1.json"
+printf 'historical-10yr-csv\n' >"$journal_scope_root/src/files/dailyfiles/2018/05/lane1_2018-05-01.csv"
 printf 'jpeg\n' >"$journal_scope_root/src/files/videos/retained-media/v1/events/ev0001/frame-01.jpg"
 printf 'health\n' >"$journal_scope_root/src/subsystem-health/2026-10/shard.ndjson"
 printf 'ext\n' >"$journal_scope_root/src/extensions/maps-storage/tile.png"
 printf 'uff\n' >"$journal_scope_root/src/files/cargo-uff/2026-10/shard.ndjson.gz"
 tar -C "$journal_scope_root/src" -czf "$journal_scope_root/dot.tar.gz" .
 tar -C "$journal_scope_root/src" -czf "$journal_scope_root/nodot.tar.gz" files subsystem-health extensions
-journal_gz_dec='gzip -dc'
-if command -v pigz >/dev/null 2>&1; then journal_gz_dec='pigz -dc'; fi
-for scope_variant in dot nodot; do
-    sh "$archive_validator" oscar-state "$journal_scope_root/$scope_variant.tar.gz"
-    mkdir -p "$journal_scope_root/out-$scope_variant"
-    tar --no-same-owner -C "$journal_scope_root/out-$scope_variant" -I "$journal_gz_dec" -xf "$journal_scope_root/$scope_variant.tar.gz" \
-        --exclude=./files/videos --exclude=files/videos \
-        --exclude=./subsystem-health --exclude=subsystem-health \
-        --exclude=./extensions --exclude=extensions \
-        --exclude=./files/cargo-uff --exclude=files/cargo-uff
-    [[ -f $journal_scope_root/out-$scope_variant/files/.dailyfile-journal/ledger/lane1/2026-10-18.json &&
-       -f $journal_scope_root/out-$scope_variant/files/.dailyfile-journal/segments/lane1/lane.id &&
-       -f $journal_scope_root/out-$scope_variant/files/dailyfiles/lane1_2026-10-18.csv &&
-       ! -e $journal_scope_root/out-$scope_variant/files/videos &&
-       ! -e $journal_scope_root/out-$scope_variant/subsystem-health &&
-       ! -e $journal_scope_root/out-$scope_variant/extensions &&
-       ! -e $journal_scope_root/out-$scope_variant/files/cargo-uff ]] || {
-        printf 'Scoped daily-journal extraction (%s) failed to exclude heavy non-journal paths or dropped journal files.\n' "$scope_variant" >&2
+printf '%s\n' \
+    'files' \
+    'files/.dailyfile-journal' \
+    'files/.dailyfile-journal/*' \
+    'files/dailyfiles' \
+    'files/dailyfiles/2026/10/lane1_2026-10-18.csv' \
+    'files/dailyfiles/2026/10/lane1_2026-10-18.csv.manifest.v1.json' \
+    >"$journal_scope_root/allowlist.txt"
+
+if command -v gcc >/dev/null 2>&1; then
+    tar_validator_bin="$test_root/oscar-tar-validate"
+    gcc -O2 -Wall -Wextra -Werror -o "$tar_validator_bin" "$repo_root/dist/release/docker/oscar/tar-validate.c"
+    for scope_variant in dot nodot; do
+        expected_dot_sha=$(sha256sum "$journal_scope_root/$scope_variant.tar.gz" | awk '{print $1}')
+        sh "$archive_validator" --expected-sha256 "$expected_dot_sha" oscar-state "$journal_scope_root/$scope_variant.tar.gz"
+        if sh "$archive_validator" --expected-sha256 "0000000000000000000000000000000000000000000000000000000000000000" oscar-state "$journal_scope_root/$scope_variant.tar.gz" >/dev/null 2>&1; then
+            printf 'Single-pass validator accepted mismatched --expected-sha256 (%s).\n' "$scope_variant" >&2
+            exit 1
+        fi
+        mkdir -p "$journal_scope_root/out-$scope_variant"
+        gzip -dc "$journal_scope_root/$scope_variant.tar.gz" |
+            "$tar_validator_bin" oscar-state --extract-allowlist "$journal_scope_root/allowlist.txt" --extract-dir "$journal_scope_root/out-$scope_variant"
+        [[ -f $journal_scope_root/out-$scope_variant/files/.dailyfile-journal/ledger/lane1/2026-10-18.json &&
+           -f $journal_scope_root/out-$scope_variant/files/.dailyfile-journal/segments/lane1/lane.id &&
+           -f $journal_scope_root/out-$scope_variant/files/dailyfiles/2026/10/lane1_2026-10-18.csv &&
+           -f $journal_scope_root/out-$scope_variant/files/dailyfiles/2026/10/lane1_2026-10-18.csv.manifest.v1.json &&
+           ! -e $journal_scope_root/out-$scope_variant/files/dailyfiles/2018/05/lane1_2018-05-01.csv &&
+           ! -e $journal_scope_root/out-$scope_variant/files/videos &&
+           ! -e $journal_scope_root/out-$scope_variant/subsystem-health &&
+           ! -e $journal_scope_root/out-$scope_variant/extensions &&
+           ! -e $journal_scope_root/out-$scope_variant/files/cargo-uff ]] || {
+            printf 'Allowlisted daily-journal extraction (%s) failed to exclude historical dailyfiles/heavy trees or dropped active journal files.\n' "$scope_variant" >&2
+            exit 1
+        }
+    done
+    # Verify C tar-validate accepts good release-config & deployment-secrets and rejects symlinks/reserved paths/truncated streams.
+    gzip -dc "$test_root/release-config-good.tar.gz" | "$tar_validator_bin" release-config
+    gzip -dc "$test_root/secrets-with-ra.tar.gz" | "$tar_validator_bin" deployment-secrets
+    mkdir -p "$journal_scope_root/bad-link"
+    ln -s /etc/passwd "$journal_scope_root/bad-link/evil"
+    tar -C "$journal_scope_root/bad-link" -cf "$journal_scope_root/bad-link.tar" .
+    if "$tar_validator_bin" oscar-state <"$journal_scope_root/bad-link.tar" >/dev/null 2>&1; then
+        printf 'oscar-tar-validate accepted a symlink archive member.\n' >&2
         exit 1
-    }
-done
+    fi
+    mkdir -p "$journal_scope_root/bad-reserved/archive"
+    printf 'x\n' >"$journal_scope_root/bad-reserved/archive/nope.txt"
+    tar -C "$journal_scope_root/bad-reserved" -cf "$journal_scope_root/bad-reserved.tar" .
+    if "$tar_validator_bin" oscar-state <"$journal_scope_root/bad-reserved.tar" >/dev/null 2>&1; then
+        printf 'oscar-tar-validate accepted reserved oscar-state archive/ path.\n' >&2
+        exit 1
+    fi
+    head -c 512 "$journal_scope_root/bad-reserved.tar" >"$journal_scope_root/truncated.tar"
+    if "$tar_validator_bin" oscar-state <"$journal_scope_root/truncated.tar" >/dev/null 2>&1; then
+        printf 'oscar-tar-validate accepted a truncated tar stream.\n' >&2
+        exit 1
+    fi
+else
+    for scope_variant in dot nodot; do
+        expected_dot_sha=$(sha256sum "$journal_scope_root/$scope_variant.tar.gz" | awk '{print $1}')
+        sh "$archive_validator" --expected-sha256 "$expected_dot_sha" oscar-state "$journal_scope_root/$scope_variant.tar.gz"
+    done
+fi
 
 # The extracted journal tree may be application-owned, but its scratch root
 # remains administrator-owned with a narrowly recognizable 0710/10001 shape so
@@ -2786,14 +2832,14 @@ awk '
         if (index(previous "\n" $0, "--workdir /") == 0) missing++
     }
     { previous=$0 }
-    END { exit !(root_helpers == 18 && missing == 0) }
+    END { exit !(root_helpers == 17 && missing == 0) }
 ' "$shell_script" "$setup_shell_script" || {
     printf 'Bash root helper inherited an image-owned working directory.\n' >&2
     exit 1
 }
 windows_root_helper_count=$(grep -hE -- "'--user', '0(:0)?'" "$powershell_script" "$setup_powershell_script" | wc -l | tr -d ' ')
 windows_neutral_root_helper_count=$(grep -hE -- "'--workdir', '/', '--user', '0(:0)?'" "$powershell_script" "$setup_powershell_script" | wc -l | tr -d ' ')
-[[ $windows_root_helper_count == 18 && $windows_neutral_root_helper_count == "$windows_root_helper_count" ]] || {
+[[ $windows_root_helper_count == 17 && $windows_neutral_root_helper_count == "$windows_root_helper_count" ]] || {
     printf 'PowerShell root helper inherited an image-owned working directory.\n' >&2
     exit 1
 }
@@ -4126,17 +4172,21 @@ if command -v pwsh >/dev/null 2>&1; then
                 throw "PowerShell foreign-volume guard ran after acceptance/catalog mutation"
             }
 
-            # Validator failure must precede the UID-10001 extraction launch.
+            # Single-pass validator failure must precede the UID-10001 Java CLI launch.
             $journalExtraction = Join-Path $env:STORAGE_SCRIPT_TEST_ROOT "UNSAFE-JOURNAL-EXTRACTION"
             function Get-ComposeOutput([string[]]$Arguments) { return @("postgres") }
             function Invoke-Compose([string[]]$Arguments) {}
+            function Get-DockerShellInputOutput([string]$InputText, [string[]]$Arguments) { return @() }
             function Invoke-DockerShellInput([string]$InputText, [string[]]$Arguments) {
-                if ($InputText -match "/validate-storage-archive\.sh oscar-state") {
+                if ($InputText -match "/validate-storage-archive\.sh") {
                     throw "deliberate scoped validator failure"
                 }
-                [IO.File]::WriteAllText($journalExtraction, "extraction launched")
             }
-            function Invoke-External([string]$File, [string[]]$Arguments) {}
+            function Invoke-External([string]$File, [string[]]$Arguments) {
+                if (($Arguments -join " ") -match "--entrypoint java") {
+                    [IO.File]::WriteAllText($journalExtraction, "java confirmation launched")
+                }
+            }
             $journalStateHash = (Get-FileHash -LiteralPath (Join-Path (Join-Path $BackupDirectory $acceptanceId) "oscar-state.tar.gz") -Algorithm SHA256).Hash.ToLowerInvariant()
             try {
                 Confirm-DailyJournalBackup $acceptanceId (Join-Path $BackupDirectory $acceptanceId) "oscar:test" $journalStateHash
@@ -4144,7 +4194,7 @@ if command -v pwsh >/dev/null 2>&1; then
             } catch {
                 if ($_.Exception.Message -eq "PowerShell journal bridge ignored scoped validator failure") { throw }
             }
-            if (Test-Path -LiteralPath $journalExtraction) { throw "PowerShell journal bridge extracted before archive validation" }
+            if (Test-Path -LiteralPath $journalExtraction) { throw "PowerShell journal bridge launched confirmation CLI after archive validation failure" }
 
             $journalIsolationCapture = Join-Path $env:STORAGE_SCRIPT_TEST_ROOT "journal-confirmation-java.args"
             $journalExtractorCapturePs = Join-Path $env:STORAGE_SCRIPT_TEST_ROOT "journal-confirmation-extract.sh"
@@ -4155,7 +4205,7 @@ if command -v pwsh >/dev/null 2>&1; then
                 }
             }
             function Invoke-DockerShellInput([string]$InputText, [string[]]$Arguments) {
-                if ($InputText -notmatch "/validate-storage-archive\.sh oscar-state") {
+                if ($InputText -match "/validate-storage-archive\.sh") {
                     [IO.File]::WriteAllText($journalExtractorCapturePs, $InputText)
                 }
             }
@@ -4170,15 +4220,11 @@ if command -v pwsh >/dev/null 2>&1; then
                 throw "PowerShell journal confirmation did not launch its isolated Java container"
             }
             if (-not (Test-Path -LiteralPath $journalExtractorCapturePs -PathType Leaf)) {
-                throw "PowerShell journal confirmation did not launch its isolated extraction container"
+                throw "PowerShell journal confirmation did not launch its isolated single-pass validator/extractor container"
             }
             $journalExtractTextPs = [IO.File]::ReadAllText($journalExtractorCapturePs)
-            if (-not ($journalExtractTextPs.Contains("gz_dec=`"gzip -dc`"") -and $journalExtractTextPs.Contains("gz_dec=`"pigz -dc`""))) {
-                throw "PowerShell journal confirmation extractor does not select pigz -dc with gzip -dc fallback: $journalExtractTextPs"
-            }
-            $expectedScopedExtract = "tar --no-same-owner -C /snapshot -I `"`$gz_dec`" -xf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff"
-            if (-not $journalExtractTextPs.Contains($expectedScopedExtract)) {
-                throw "PowerShell journal confirmation extractor is missing scoped exclusions: $journalExtractTextPs"
+            if (-not ($journalExtractTextPs.Contains("--expected-sha256") -and $journalExtractTextPs.Contains("--extract-allowlist /extract-allowlist.txt --extract-dir /snapshot oscar-state /oscar-state.tar.gz"))) {
+                throw "PowerShell journal confirmation extractor is missing single-pass SHA-256 + allowlisted extraction flags: $journalExtractTextPs"
             }
             $journalIsolationArguments = [IO.File]::ReadAllText($journalIsolationCapture)
             foreach ($required in @(

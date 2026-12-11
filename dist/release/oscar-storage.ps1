@@ -1536,15 +1536,20 @@ function Resolve-ConfinedStorageFile([string]$RootPath, [string]$Relative, [swit
 function Resolve-ConfinedArchivePath([string]$Relative, [switch]$AllowMissing) {
     return Resolve-ConfinedStorageFile $ArchiveDirectory $Relative -AllowMissing:$AllowMissing
 }
+$script:OscarBuiltinResolveConfinedArchivePathDef = [string](Get-Command Resolve-ConfinedArchivePath).ScriptBlock
 
 function Initialize-ArchiveFsWalker {
     if ('OscarArchiveFsWalker' -as [type]) { return }
     Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 
 public sealed class OscarArchiveFsWalkResult {
     public const int MaxDiagnostics = 1000;
@@ -1604,6 +1609,35 @@ public static class OscarArchiveFsWalker {
     private static readonly Regex PartialPathRegex = new Regex(
         @"^datasets/observations/date=[0-9]{4}-[0-9]{2}-[0-9]{2}/profile=[A-Za-z0-9_-]+/generation-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.(?:parquet|schemas\.json\.gz|manifest\.json)\.partial.*\z",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex UuidRegex = new Regex(
+        @"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\z",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex Sha256LowerRegex = new Regex(
+        @"^[0-9a-f]{64}\z",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex PositiveIntRegex = new Regex(
+        @"^[1-9][0-9]*\z",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly char[] HexDigits = "0123456789abcdef".ToCharArray();
+
+    private struct CatalogHashItem {
+        public string RelativePath;
+        public string ExpectedSha256;
+
+        public CatalogHashItem(string relativePath, string expectedSha256) {
+            RelativePath = relativePath;
+            ExpectedSha256 = expectedSha256;
+        }
+    }
+
+    private sealed class ThreadHashState : IDisposable {
+        public readonly SHA256 Sha = SHA256.Create();
+        public readonly char[] HexBuffer = new char[64];
+
+        public void Dispose() {
+            Sha.Dispose();
+        }
+    }
 
     private struct WalkDir {
         public DirectoryInfo Directory;
@@ -1934,6 +1968,206 @@ public static class OscarArchiveFsWalker {
             if (candidates != null) candidates.Dispose();
         }
         return result;
+    }
+
+    private static string FormatHexLower(byte[] hash, char[] buffer) {
+        for (int i = 0; i < hash.Length; i++) {
+            byte b = hash[i];
+            buffer[i * 2] = HexDigits[b >> 4];
+            buffer[i * 2 + 1] = HexDigits[b & 0x0f];
+        }
+        return new string(buffer, 0, hash.Length * 2);
+    }
+
+    private static string VerifyHashBatch(
+        string fullRoot,
+        string prefix,
+        List<CatalogHashItem> batch,
+        ConcurrentDictionary<string, bool> verifiedDirs,
+        int workers
+    ) {
+        if (batch.Count == 0) return null;
+        string firstError = null;
+        ParallelOptions options = new ParallelOptions();
+        options.MaxDegreeOfParallelism = workers;
+        Parallel.ForEach(
+            batch,
+            options,
+            delegate { return new ThreadHashState(); },
+            delegate(CatalogHashItem item, ParallelLoopState loopState, ThreadHashState state) {
+                if (Volatile.Read(ref firstError) != null) {
+                    loopState.Stop();
+                    return state;
+                }
+                string rel = item.RelativePath;
+                if (!IsRelativeObjectPath(rel)) {
+                    Interlocked.CompareExchange(ref firstError, "Catalog contains unsafe object path: " + rel, null);
+                    loopState.Stop();
+                    return state;
+                }
+                string nativeRel = rel.Replace('/', Path.DirectorySeparatorChar);
+                string candidate = Path.GetFullPath(Path.Combine(fullRoot, nativeRel));
+                if (!candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) {
+                    Interlocked.CompareExchange(ref firstError, "Storage object escapes the configured root: " + rel, null);
+                    loopState.Stop();
+                    return state;
+                }
+                string[] parts = rel.Split('/');
+                string cursor = fullRoot;
+                for (int i = 0; i < parts.Length - 1; i++) {
+                    cursor = Path.Combine(cursor, parts[i]);
+                    if (!verifiedDirs.ContainsKey(cursor)) {
+                        FileAttributes dirAttrs;
+                        try {
+                            dirAttrs = File.GetAttributes(cursor);
+                        } catch (FileNotFoundException) {
+                            Interlocked.CompareExchange(ref firstError, "Archive object is missing: " + rel, null);
+                            loopState.Stop();
+                            return state;
+                        } catch (DirectoryNotFoundException) {
+                            Interlocked.CompareExchange(ref firstError, "Archive object is missing: " + rel, null);
+                            loopState.Stop();
+                            return state;
+                        }
+                        if ((dirAttrs & FileAttributes.ReparsePoint) != 0) {
+                            Interlocked.CompareExchange(ref firstError, "Reparse points are not permitted in privileged storage paths: " + cursor, null);
+                            loopState.Stop();
+                            return state;
+                        }
+                        if ((dirAttrs & FileAttributes.Directory) == 0) {
+                            Interlocked.CompareExchange(ref firstError, "Archive object is not a regular, non-reparse-point file: " + rel, null);
+                            loopState.Stop();
+                            return state;
+                        }
+                        verifiedDirs.TryAdd(cursor, true);
+                    }
+                }
+                FileAttributes leafAttrs;
+                try {
+                    leafAttrs = File.GetAttributes(candidate);
+                } catch (FileNotFoundException) {
+                    Interlocked.CompareExchange(ref firstError, "Archive object is missing: " + rel, null);
+                    loopState.Stop();
+                    return state;
+                } catch (DirectoryNotFoundException) {
+                    Interlocked.CompareExchange(ref firstError, "Archive object is missing: " + rel, null);
+                    loopState.Stop();
+                    return state;
+                }
+                if ((leafAttrs & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0) {
+                    Interlocked.CompareExchange(ref firstError, "Archive object is not a regular, non-reparse-point file: " + rel, null);
+                    loopState.Stop();
+                    return state;
+                }
+                string actualHex;
+                try {
+                    using (FileStream fs = new FileStream(candidate, FileMode.Open, FileAccess.Read, FileShare.Read, IoBufferBytes, FileOptions.SequentialScan)) {
+                        byte[] digest = state.Sha.ComputeHash(fs);
+                        actualHex = FormatHexLower(digest, state.HexBuffer);
+                    }
+                } catch (FileNotFoundException) {
+                    Interlocked.CompareExchange(ref firstError, "Archive object is missing: " + rel, null);
+                    loopState.Stop();
+                    return state;
+                } catch (DirectoryNotFoundException) {
+                    Interlocked.CompareExchange(ref firstError, "Archive object is missing: " + rel, null);
+                    loopState.Stop();
+                    return state;
+                }
+                if (!string.Equals(actualHex, item.ExpectedSha256, StringComparison.Ordinal)) {
+                    Interlocked.CompareExchange(ref firstError, "Archive checksum mismatch: " + rel, null);
+                    loopState.Stop();
+                    return state;
+                }
+                return state;
+            },
+            delegate(ThreadHashState state) {
+                if (state != null) state.Dispose();
+            }
+        );
+        return firstError;
+    }
+
+    public static string VerifyCatalogSnapshotAndChecksums(
+        string rootPath,
+        string catalogSnapshotPath,
+        int maxWorkers
+    ) {
+        string fullRoot = Path.GetFullPath(rootPath);
+        string sep = Path.DirectorySeparatorChar.ToString();
+        string prefix = fullRoot.EndsWith(sep, StringComparison.Ordinal) ? fullRoot : (fullRoot + sep);
+        int workers = maxWorkers;
+        if (workers < 1) workers = 1;
+        if (workers > 8) workers = 8;
+        int procs = Environment.ProcessorCount;
+        if (procs >= 1 && procs < workers) workers = procs;
+
+        ConcurrentDictionary<string, bool> verifiedDirs = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        verifiedDirs.TryAdd(fullRoot, true);
+        List<CatalogHashItem> batch = new List<CatalogHashItem>(8192);
+        char[] separator = new char[] { (char)31 };
+
+        using (StreamReader reader = new StreamReader(catalogSnapshotPath, Utf8NoBom, true, IoBufferBytes)) {
+            string line;
+            while ((line = reader.ReadLine()) != null) {
+                if (line.Length == 0) continue;
+                string[] fields = line.Split(separator, 10);
+                if (fields.Length != 10 || !UuidRegex.IsMatch(fields[1])) {
+                    return "Unsafe archive catalog snapshot row: " + line;
+                }
+                string rowType = fields[0];
+                if (string.Equals(rowType, "REQUIRED", StringComparison.Ordinal)) {
+                    bool knownKind =
+                        string.Equals(fields[2], "OBSERVATIONS_PARQUET", StringComparison.Ordinal) ||
+                        string.Equals(fields[2], "GENERATION_MANIFEST", StringComparison.Ordinal) ||
+                        string.Equals(fields[2], "DATASTREAM_SCHEMAS", StringComparison.Ordinal);
+                    if (!knownKind ||
+                        !string.Equals(fields[3], "1", StringComparison.Ordinal) ||
+                        !string.Equals(fields[4], "ACTIVE", StringComparison.Ordinal) ||
+                        !Sha256LowerRegex.IsMatch(fields[6]) ||
+                        string.IsNullOrEmpty(fields[7]) ||
+                        !Sha256LowerRegex.IsMatch(fields[8]) ||
+                        string.IsNullOrEmpty(fields[9]) ||
+                        (string.Equals(fields[2], "OBSERVATIONS_PARQUET", StringComparison.Ordinal) &&
+                            (!string.Equals(fields[5], fields[7], StringComparison.Ordinal) ||
+                             !string.Equals(fields[6], fields[8], StringComparison.Ordinal))) ||
+                        (string.Equals(fields[2], "GENERATION_MANIFEST", StringComparison.Ordinal) &&
+                            !string.Equals(fields[5], fields[9], StringComparison.Ordinal))) {
+                        return "Incomplete query-visible archive generation: " + line;
+                    }
+                } else if (string.Equals(rowType, "ADDITIONAL", StringComparison.Ordinal)) {
+                    if (string.IsNullOrEmpty(fields[2]) ||
+                        !string.Equals(fields[3], "1", StringComparison.Ordinal) ||
+                        !string.Equals(fields[4], "ACTIVE", StringComparison.Ordinal) ||
+                        !Sha256LowerRegex.IsMatch(fields[6])) {
+                        return "Unsafe additional archive catalog row: " + line;
+                    }
+                } else if (string.Equals(rowType, "INVALID_OWNER", StringComparison.Ordinal)) {
+                    return "Active archive object belongs to a non-query-visible generation: " + line;
+                } else if (string.Equals(rowType, "RELATIONAL", StringComparison.Ordinal)) {
+                    if (!string.Equals(fields[2], "ID_BLOCK_AND_SCHEMAS", StringComparison.Ordinal) ||
+                        !string.Equals(fields[3], "1", StringComparison.Ordinal) ||
+                        !string.Equals(fields[4], "MATCH", StringComparison.Ordinal) ||
+                        !PositiveIntRegex.IsMatch(fields[5])) {
+                        return "Invalid archive relational metadata: " + line;
+                    }
+                    continue;
+                } else {
+                    return "Unsafe archive catalog snapshot row type: " + line;
+                }
+                batch.Add(new CatalogHashItem(fields[5], fields[6]));
+                if (batch.Count >= 8192) {
+                    string batchError = VerifyHashBatch(fullRoot, prefix, batch, verifiedDirs, workers);
+                    if (batchError != null) return batchError;
+                    batch.Clear();
+                }
+            }
+        }
+        if (batch.Count > 0) {
+            string finalError = VerifyHashBatch(fullRoot, prefix, batch, verifiedDirs, workers);
+            if (finalError != null) return finalError;
+        }
+        return null;
     }
 }
 '@
@@ -2639,11 +2873,15 @@ function Invoke-UpgradePersistentState {
     }
 }
 
-function Write-Checksums([string]$Root) {
+function Write-Checksums([string]$Root, [hashtable]$PrecomputedHashes = @{}) {
     $lines = New-Object System.Collections.Generic.List[string]
     Get-ChildItem -LiteralPath $Root -File -Recurse | Where-Object { $_.Name -notin @('SHA256SUMS', 'SHA256SUMS.hmac') } | Sort-Object FullName | ForEach-Object {
         $relative = $_.FullName.Substring($Root.Length).TrimStart('\', '/').Replace('\', '/')
-        $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($PrecomputedHashes.ContainsKey($relative) -and ([string]$PrecomputedHashes[$relative] -cmatch '^[0-9a-f]{64}$')) {
+            $hash = [string]$PrecomputedHashes[$relative]
+        } else {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
         $lines.Add("$hash  ./$relative")
     }
     [IO.File]::WriteAllLines((Join-Path $Root 'SHA256SUMS'), $lines, $Utf8NoBom)
@@ -2679,22 +2917,50 @@ function Confirm-ReleaseConfigArchive([string]$Root, [string]$Image) {
     Invoke-DockerShellInput $validation @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', $ValidatorScratchTmpfs, '--env', 'TMPDIR=/tmp', '--workdir', '/', '--user', '0', '--entrypoint', 'sh', '--volume', "${Root}:/backup:ro", '--volume', "${ScriptRoot}:/validator:ro", $Image, '-seu')
 }
 
-function Confirm-BackupArchiveMembers([string]$Root, [string]$Image, [int]$SchemaVersion) {
-    $walValidation = if ($SchemaVersion -eq 1) { "    wal-archive /backup/wal-archive.tar.gz \`n" } else { '' }
+function Confirm-BackupArchiveMembers(
+    [string]$Root,
+    [string]$Image,
+    [int]$SchemaVersion,
+    [string]$StateSha256 = '',
+    [string]$ArchiveSha256 = '',
+    [string]$ReleaseSha256 = '',
+    [string]$WalSha256 = '',
+    [string]$ExtractAllowlistPath = '',
+    [string]$ExtractVolume = ''
+) {
+    $stateOpts = @()
+    if ($StateSha256) { $stateOpts += "--expected-sha256 '$StateSha256'" }
+    $doExtract = (-not [string]::IsNullOrWhiteSpace($ExtractAllowlistPath)) -and (-not [string]::IsNullOrWhiteSpace($ExtractVolume))
+    if ($doExtract) { $stateOpts += '--extract-allowlist /extract-allowlist.txt --extract-dir /snapshot' }
+    $stateOptText = if ($stateOpts.Count -gt 0) { ($stateOpts -join ' ') + ' ' } else { '' }
+    $archiveOptText = if ($ArchiveSha256) { "--expected-sha256 '$ArchiveSha256' " } else { '' }
+    $releaseOptText = if ($ReleaseSha256) { "--expected-sha256 '$ReleaseSha256' " } else { '' }
+    $walOptText = if ($WalSha256) { "--expected-sha256 '$WalSha256' " } else { '' }
+    $walValidation = if ($SchemaVersion -eq 1) { "    ${walOptText}wal-archive /backup/wal-archive.tar.gz \`n" } else { '' }
+    $chownTail = if ($doExtract) { "`nfind /snapshot -depth -exec chown 10001:10001 {} +" } else { '' }
     $validation = @'
+umask 077
 secret_archive=$(mktemp /tmp/oscar-secrets.XXXXXX.tar.gz)
 trap 'rm -f -- "$secret_archive"' EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/backup-key.txt -in /backup/deployment-secrets.tar.gz.enc -out "$secret_archive"
 sh /validator/validate-storage-archive.sh \
-    oscar-state /backup/oscar-state.tar.gz \
-    cold-archive /backup/archive.tar.gz \
-__WAL_VALIDATION__    release-config /backup/release-config.tar.gz \
-    deployment-secrets "$secret_archive"
+    __STATE_OPTS__oscar-state /backup/oscar-state.tar.gz \
+    __ARCHIVE_OPTS__cold-archive /backup/archive.tar.gz \
+__WAL_VALIDATION__    __RELEASE_OPTS__release-config /backup/release-config.tar.gz \
+    deployment-secrets "$secret_archive"__CHOWN_TAIL__
 '@
-    $validation = $validation.Replace('__WAL_VALIDATION__', $walValidation)
-    Invoke-DockerShellInput $validation @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', $ValidatorScratchTmpfs, '--env', 'TMPDIR=/tmp', '--workdir', '/', '--user', '0', '--entrypoint', 'sh', '--volume', "${Root}:/backup:ro", '--volume', "${BackupKeyFile}:/backup-key.txt:ro", '--volume', "${ScriptRoot}:/validator:ro", $Image, '-seu')
+    $validation = $validation.Replace('__STATE_OPTS__', $stateOptText).Replace('__ARCHIVE_OPTS__', $archiveOptText).Replace('__WAL_VALIDATION__', $walValidation).Replace('__RELEASE_OPTS__', $releaseOptText).Replace('__CHOWN_TAIL__', $chownTail)
+    $capArgs = if ($doExtract) { @('--cap-add', 'CHOWN') } else { @() }
+    $extractMounts = if ($doExtract) { @('--volume', "${ExtractAllowlistPath}:/extract-allowlist.txt:ro", '--volume', "${ExtractVolume}:/snapshot") } else { @() }
+    Invoke-DockerShellInput $validation (@('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL') + $capArgs + @('--security-opt', 'no-new-privileges', '--memory=2g', '--tmpfs', $ValidatorScratchTmpfs, '--env', 'TMPDIR=/tmp', '--workdir', '/', '--user', '0', '--entrypoint', 'sh', '--volume', "${Root}:/backup:ro", '--volume', "${BackupKeyFile}:/backup-key.txt:ro", '--volume', "${ScriptRoot}:/validator:ro") + $extractMounts + @($Image, '-seu'))
 }
+
+$script:OscarBuiltinConfirmBackupArchiveMembersDef = [string](Get-Command Confirm-BackupArchiveMembers).ScriptBlock
+$script:OscarBuiltinConfirmReleaseConfigArchiveDef = [string](Get-Command Confirm-ReleaseConfigArchive).ScriptBlock
+$script:OscarPreverifiedBackupId = ''
+$script:OscarPreverifiedOscarStateSha = ''
+$script:OscarPreverifiedJournalVolume = ''
 
 function Write-VerifiedMarker([string]$Root) {
     $marker = Join-Path $Root 'VERIFIED'
@@ -3014,26 +3280,161 @@ function Assert-RestoreCompatibility([string]$Root) {
     Confirm-ImageInventory $Root -CompareCurrent
 }
 
-function Confirm-DailyJournalBackup([string]$Id, [string]$Root, [string]$Image, [string]$OscarStateSha256) {
+function Write-DailyJournalExtractAllowlist([string]$Image, [string]$AllowlistPath) {
+    $probeScript = @'
+cfg=/var/lib/oscar/config.json
+root_dir=files
+journal_dir=.dailyfile-journal
+pub_dir=dailyfiles
+if [ -f "$cfg" ] && [ ! -L "$cfg" ]; then
+    parsed=$(LC_ALL=C awk '
+        BEGIN { RS = "\0"; FS = "" }
+        {
+            text = $0
+            idx = index(text, "com.botts.impl.service.dailyfile.DailyFileJournalService")
+            if (idx == 0) exit 0
+            start = idx
+            while (start > 1 && substr(text, start, 1) != "{") start--
+            depth = 0; in_str = 0; esc = 0; end = length(text)
+            for (i = start; i <= length(text); i++) {
+                c = substr(text, i, 1)
+                if (in_str) {
+                    if (esc) { esc = 0 }
+                    else if (c == "\\") { esc = 1 }
+                    else if (c == "\"") { in_str = 0 }
+                } else {
+                    if (c == "\"") { in_str = 1 }
+                    else if (c == "{") { depth++ }
+                    else if (c == "}") { depth--; if (depth == 0) { end = i; break } }
+                }
+            }
+            block = substr(text, start, end - start + 1)
+            printf "%s|%s|%s\n", extract(block, "rootDirectory"), extract(block, "journalDirectory"), extract(block, "publicationDirectory")
+        }
+        function extract(s, key, pat, rest) {
+            pat = "\"" key "\"[[:space:]]*:[[:space:]]*\"[^\"]*\""
+            if (match(s, pat)) {
+                rest = substr(s, RSTART, RLENGTH)
+                sub("^.*:[[:space:]]*\"", "", rest)
+                sub("\"$", "", rest)
+                return rest
+            }
+            return ""
+        }
+    ' "$cfg" 2>/dev/null || true)
+    if [ -n "$parsed" ]; then
+        IFS="|" read -r parsed_root parsed_journal parsed_pub <<EOF
+$parsed
+EOF
+        [ -n "${parsed_root:-}" ] && root_dir=$parsed_root
+        [ -n "${parsed_journal:-}" ] && journal_dir=$parsed_journal
+        [ -n "${parsed_pub:-}" ] && pub_dir=$parsed_pub
+    fi
+fi
+case "$root_dir" in
+    /var/lib/oscar) root_dir="" ;;
+    /var/lib/oscar/*) root_dir=${root_dir#/var/lib/oscar/} ;;
+    /*) exit 1 ;;
+esac
+root_dir=${root_dir#./}; root_dir=${root_dir%/}
+journal_dir=${journal_dir#./}; journal_dir=${journal_dir%/}
+pub_dir=${pub_dir#./}; pub_dir=${pub_dir%/}
+if [ -n "$root_dir" ]; then
+    storage_rel=$root_dir
+    journal_rel="$root_dir/$journal_dir"
+    pub_rel="$root_dir/$pub_dir"
+else
+    storage_rel=""
+    journal_rel=$journal_dir
+    pub_rel=$pub_dir
+fi
+[ -n "$storage_rel" ] && printf "%s\n" "$storage_rel"
+printf "%s\n%s/*\n%s\n" "$journal_rel" "$journal_rel" "$pub_rel"
+ledger_root="/var/lib/oscar/$journal_rel/ledger"
+if [ -d "$ledger_root" ] && [ ! -L "$ledger_root" ]; then
+    find "$ledger_root" -mindepth 2 -maxdepth 2 -type f -name "*.json" -print |
+        while IFS= read -r ledger_file; do
+            LC_ALL=C awk -v pub="$pub_rel" '
+                BEGIN { RS = "\0" }
+                {
+                    if (extract($0, "state") != "PUBLISHED") exit 0
+                    day = extract($0, "day")
+                    csv = extract($0, "dataFile")
+                    man = extract($0, "manifestFile")
+                    if (csv != "" && man != "") {
+                        if (day ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) {
+                            printf "%s/%s/%s/%s\n", pub, substr(day, 1, 4), substr(day, 6, 2), csv
+                            printf "%s/%s/%s/%s\n", pub, substr(day, 1, 4), substr(day, 6, 2), man
+                        }
+                        printf "%s/%s\n", pub, csv
+                        printf "%s/%s\n", pub, man
+                    }
+                }
+                function extract(s, key, pat, rest) {
+                    pat = "\"" key "\"[[:space:]]*:[[:space:]]*\"[^\"]*\""
+                    if (match(s, pat)) {
+                        rest = substr(s, RSTART, RLENGTH)
+                        sub("^.*:[[:space:]]*\"", "", rest)
+                        sub("\"$", "", rest)
+                        return rest
+                    }
+                    return ""
+                }
+            ' "$ledger_file"
+        done
+fi
+'@
+    $lines = @()
+    try {
+        $lines = @(Get-DockerShellInputOutput $probeScript @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--workdir', '/', '--user', '10001:10001', '--entrypoint', 'sh', '--volume', 'oscar_oscar_state:/var/lib/oscar:ro', $Image, '-seu') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    } catch {
+        $lines = @()
+    }
+    if ($lines.Count -eq 0) {
+        $lines = @('files', 'files/.dailyfile-journal', 'files/.dailyfile-journal/*', 'files/dailyfiles')
+    }
+    [IO.File]::WriteAllText($AllowlistPath, (($lines -join "`n") + "`n"), $Utf8NoBom)
+    Protect-DockerReadableAdministratorFile $AllowlistPath
+}
+
+function Confirm-DailyJournalBackup(
+    [string]$Id,
+    [string]$Root,
+    [string]$Image,
+    [string]$OscarStateSha256,
+    [string]$PrevalidatedVolume = ''
+) {
     if ($OscarStateSha256 -notmatch '^[0-9a-f]{64}$') { Fail 'Authenticated oscar-state.tar.gz SHA-256 is missing.' }
-    $snapshotVolume = "oscar_journal_confirm_$([Guid]::NewGuid().ToString('N'))"
-    $volumeCreated = $false
+    $usePrevalidated = (-not [string]::IsNullOrWhiteSpace($PrevalidatedVolume)) -and
+        ($script:OscarPreverifiedBackupId -ceq $Id) -and
+        ($script:OscarPreverifiedOscarStateSha -ceq $OscarStateSha256) -and
+        ($script:OscarPreverifiedJournalVolume -ceq $PrevalidatedVolume)
+    $snapshotVolume = if ($usePrevalidated) { $PrevalidatedVolume } else { "oscar_journal_confirm_$([Guid]::NewGuid().ToString('N'))" }
+    $volumeCreated = $usePrevalidated
+    $allowlistPath = ''
     $running = @(Get-ComposeOutput @('ps', '--status', 'running', '--services'))
     $resumeOscar = $running -contains 'oscar'
     $resumeGateway = $running -contains 'gateway'
     $resumePostgres = $running -contains 'postgres'
     if (-not $resumePostgres) { Fail 'PostgreSQL must be running to create a coordinated backup.' }
     try {
-        Invoke-External 'docker' @('volume', 'create', $snapshotVolume)
-        $volumeCreated = $true
+        if (-not $usePrevalidated) {
+            Invoke-External 'docker' @('volume', 'create', $snapshotVolume)
+            $volumeCreated = $true
+            $allowlistPath = Join-Path $BackupDirectory ('.journal-allowlist-' + [Guid]::NewGuid().ToString('N') + '.txt')
+            Write-DailyJournalExtractAllowlist $Image $allowlistPath
+        }
         if ($resumeGateway) { Invoke-Compose @('stop', 'gateway') }
         if ($resumeOscar) { Invoke-Compose @('stop', 'oscar') }
-        $validation = 'exec sh /validate-storage-archive.sh oscar-state /oscar-state.tar.gz'
-        Invoke-DockerShellInput $validation @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', $ValidatorScratchTmpfs, '--env', 'TMPDIR=/tmp', '--workdir', '/', '--user', '0', '--entrypoint', 'sh', '--volume', "$(Join-Path $Root 'oscar-state.tar.gz'):/oscar-state.tar.gz:ro", '--volume', "$(Join-Path $ScriptRoot 'validate-storage-archive.sh'):/validate-storage-archive.sh:ro", $Image, '-seu')
-        $extract = 'umask 077; gz_dec="gzip -dc"; if command -v pigz >/dev/null 2>&1; then gz_dec="pigz -dc"; fi; tar --no-same-owner -C /snapshot -I "$gz_dec" -xf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff --exclude=./files/ocr --exclude=files/ocr --exclude=./files/adjudication --exclude=files/adjudication --exclude=./files/reports --exclude=files/reports --exclude=./.moduledata --exclude=.moduledata --exclude=./.javacpp --exclude=.javacpp; find /snapshot -type d -exec chmod 0700 {} +; find /snapshot -type f -exec chmod 0600 {} +; chown -R 10001:10001 /snapshot'
-        Invoke-DockerShellInput $extract @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--security-opt', 'no-new-privileges', '--workdir', '/', '--user', '0', '--entrypoint', 'sh', '--volume', "$(Join-Path $Root 'oscar-state.tar.gz'):/oscar-state.tar.gz:ro", '--volume', "${snapshotVolume}:/snapshot", $Image, '-seu')
+        if (-not $usePrevalidated) {
+            $singlePass = "umask 077`nsh /validate-storage-archive.sh --expected-sha256 '$OscarStateSha256' --extract-allowlist /extract-allowlist.txt --extract-dir /snapshot oscar-state /oscar-state.tar.gz`nfind /snapshot -depth -exec chown 10001:10001 {} +"
+            Invoke-DockerShellInput $singlePass @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--security-opt', 'no-new-privileges', '--memory=2g', '--tmpfs', $ValidatorScratchTmpfs, '--env', 'TMPDIR=/tmp', '--workdir', '/', '--user', '0', '--entrypoint', 'sh', '--volume', "$(Join-Path $Root 'oscar-state.tar.gz'):/oscar-state.tar.gz:ro", '--volume', "$(Join-Path $ScriptRoot 'validate-storage-archive.sh'):/validate-storage-archive.sh:ro", '--volume', "${allowlistPath}:/extract-allowlist.txt:ro", '--volume', "${snapshotVolume}:/snapshot", $Image, '-seu')
+        }
         Invoke-External 'docker' @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--user', '10001:10001', '--entrypoint', 'java', '--volume', 'oscar_oscar_state:/var/lib/oscar', '--volume', "${snapshotVolume}:/verified-snapshot:ro", $Image, '-cp', '/opt/oscar/lib/*', 'com.botts.impl.service.dailyfile.DailyFileBackupConfirmationCli', '/var/lib/oscar', '/verified-snapshot', $Id, $OscarStateSha256)
     } finally {
+        if ($allowlistPath -and (Test-Path -LiteralPath $allowlistPath)) {
+            Remove-Item -LiteralPath $allowlistPath -Force -ErrorAction SilentlyContinue
+        }
         if ($volumeCreated) {
             try { Invoke-External 'docker' @('volume', 'rm', '--force', $snapshotVolume) }
             catch { Write-Warning "Could not remove temporary daily-file journal confirmation volume ${snapshotVolume}: $($_.Exception.Message)" }
@@ -3048,13 +3449,25 @@ function Confirm-DailyJournalBackup([string]$Id, [string]$Root, [string]$Image, 
     }
 }
 
-function Complete-NewBackupAcceptance([string]$Id, [string]$Root, [string]$Image, [string]$OscarStateSha256) {
+function Complete-NewBackupAcceptance(
+    [string]$Id,
+    [string]$Root,
+    [string]$Image,
+    [string]$OscarStateSha256,
+    [string]$PrevalidatedVolume = ''
+) {
     # CURRENT publication is last. The immutable core first passes every
     # checksum/HMAC/archive/pg_verifybackup/image check and commits VERIFIED in
     # both the filesystem and live catalog. The post-verification journal audit
     # receipt is outside SHA256SUMS and authenticates itself with the backup key.
-    Confirm-Backup $Id
-    Confirm-DailyJournalBackup $Id $Root $Image $OscarStateSha256
+    if ((-not [string]::IsNullOrWhiteSpace($PrevalidatedVolume)) -and
+        ($script:OscarPreverifiedBackupId -ceq $Id) -and
+        ($script:OscarPreverifiedOscarStateSha -ceq $OscarStateSha256)) {
+        Confirm-Backup $Id -AcceptPreverified
+    } else {
+        Confirm-Backup $Id
+    }
+    Confirm-DailyJournalBackup $Id $Root $Image $OscarStateSha256 $PrevalidatedVolume
     Write-JournalConfirmationReceipt $Root $Id $OscarStateSha256 $Image
     Confirm-JournalConfirmationReceipt $Root $Id $OscarStateSha256 $Image
 }
@@ -3094,13 +3507,24 @@ function New-Backup {
     $resumeGateway = $running -contains 'gateway'
     $resumePostgres = $running -contains 'postgres'
     if (-not $resumePostgres) { Fail 'PostgreSQL must be running to create a coordinated backup.' }
+    $journalAllowlistPath = ''
+    $journalSnapshotVolume = ''
+    $script:OscarPreverifiedBackupId = ''
+    $script:OscarPreverifiedOscarStateSha = ''
+    $script:OscarPreverifiedJournalVolume = ''
     try {
         if ($resumeGateway) { Invoke-Compose @('stop', 'gateway') }
         if ($resumeOscar) { Invoke-Compose @('stop', 'oscar') }
         # Quiesce writers first, then require the catalog and every immutable
         # archive object to agree before either side is snapshotted.
+        $backupTotalTimer = [Diagnostics.Stopwatch]::StartNew()
+        $phaseTimer = [Diagnostics.Stopwatch]::StartNew()
+        Write-Host '[backup 1/6] Verifying archive catalog and object checksums...'
         Confirm-ArchiveObjects -RejectPartials
         Write-ArchiveGenerationInventory $work
+        Write-Host ("[backup 1/6] Archive verification completed ({0}s)." -f [int]$phaseTimer.Elapsed.TotalSeconds)
+        $phaseTimer.Restart()
+        Write-Host '[backup 2/6] Streaming PostgreSQL base backup...'
         $lsn = Invoke-Psql 'SELECT pg_current_wal_lsn();'
         $epochId = Invoke-Psql 'SELECT gen_random_uuid();'
         if (-not (Test-Uuid $epochId)) { Fail 'PostgreSQL did not return a valid backup epoch ID.' }
@@ -3112,6 +3536,9 @@ function New-Backup {
         $basebackup = 'PGPASSWORD=$(dd if=/run/secrets/postgres_bootstrap_password bs=4096 status=none); export PGPASSWORD; exec pg_basebackup --pgdata=/backup --username=oscar_bootstrap --dbname="host=127.0.0.1 port=5432 dbname=gis" --format=plain --wal-method=stream --checkpoint=fast'
         Invoke-DockerShellInput $basebackup @('run', '--rm', '--network', "container:$postgresContainer", '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--user', '999:999', '--entrypoint', 'sh', '--volume', "$(Join-Path $work 'postgres'):/backup", '--volume', "$(Join-Path $ScriptRoot 'secrets/postgres-bootstrap-password.txt'):/run/secrets/postgres_bootstrap_password:ro", $postgresImage, '-seu')
         Invoke-Compose @('stop', 'postgres')
+        Write-Host ("[backup 2/6] PostgreSQL base backup completed ({0}s)." -f [int]$phaseTimer.Elapsed.TotalSeconds)
+        $phaseTimer.Restart()
+        Write-Host '[backup 3/6] Streaming oscar-state.tar.gz + SHA-256...'
         $stateArchive = @'
 for entry in lib web rules models documentation trusted_certificates config logback.xml; do
     if [ -L "/state/$entry" ]; then
@@ -3131,9 +3558,28 @@ if command -v pigz >/dev/null 2>&1; then
         gz_comp="pigz -1 -p $procs"
     fi
 fi
-tar --hard-dereference --exclude='./archive' --exclude='./backups' --exclude='./duckdb-tmp' --exclude='./lib' --exclude='./web' --exclude='./rules' --exclude='./models' --exclude='./documentation' --exclude='./trusted_certificates' --exclude='./config' --exclude='./logback.xml' --exclude='./.cache' --exclude='./.javacpp' -C /state -I "$gz_comp" -cf /output.tar.gz .
+(
+    if tar --hard-dereference --exclude='./archive' --exclude='./backups' --exclude='./duckdb-tmp' --exclude='./lib' --exclude='./web' --exclude='./rules' --exclude='./models' --exclude='./documentation' --exclude='./trusted_certificates' --exclude='./config' --exclude='./logback.xml' --exclude='./.cache' --exclude='./.javacpp' -C /state -I "$gz_comp" -cf - .; then
+        echo 0 >/tmp/tar.rc
+    else
+        echo "$?" >/tmp/tar.rc
+    fi
+) | (
+    if tee /output.tar.gz; then
+        echo 0 >/tmp/tee.rc
+    else
+        echo "$?" >/tmp/tee.rc
+    fi
+) | sha256sum | awk '{print $1}' >/tmp/output.sha256
+[ -f /tmp/tar.rc ] && [ "$(cat /tmp/tar.rc)" = 0 ] || exit 1
+[ -f /tmp/tee.rc ] && [ "$(cat /tmp/tee.rc)" = 0 ] || exit 1
+cat /tmp/output.sha256
 '@
-        Invoke-DockerShellInput $stateArchive @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', '10001:10001', '--entrypoint', 'sh', '--volume', 'oscar_oscar_state:/state:ro', '--volume', "$(Join-Path $work 'oscar-state.tar.gz'):/output.tar.gz", $image, '-seu')
+        $stateCreatedSha = ((Get-DockerShellInputOutput $stateArchive @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory=2g', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=4m', '--user', '10001:10001', '--entrypoint', 'sh', '--volume', 'oscar_oscar_state:/state:ro', '--volume', "$(Join-Path $work 'oscar-state.tar.gz'):/output.tar.gz", $image, '-seu')) -join '').Trim()
+        if ($stateCreatedSha -cnotmatch '^[0-9a-f]{64}$') { Fail 'Could not compute creation-time SHA-256 for oscar-state.tar.gz.' }
+        Write-Host ("[backup 3/6] oscar-state.tar.gz completed ({0}s)." -f [int]$phaseTimer.Elapsed.TotalSeconds)
+        $phaseTimer.Restart()
+        Write-Host '[backup 4/6] Streaming archive.tar.gz + SHA-256...'
         $coldArchive = @'
 gz_comp='gzip -1'
 if command -v pigz >/dev/null 2>&1; then
@@ -3142,9 +3588,26 @@ if command -v pigz >/dev/null 2>&1; then
     if [ "$procs" -lt 1 ]; then procs=1; elif [ "$procs" -gt 8 ]; then procs=8; fi
     gz_comp="pigz -0 -p $procs"
 fi
-tar --hard-dereference --exclude='./.oscar-storage-root' -C /archive -I "$gz_comp" -cf /output.tar.gz .
+(
+    if tar --hard-dereference --exclude='./.oscar-storage-root' -C /archive -I "$gz_comp" -cf - .; then
+        echo 0 >/tmp/tar.rc
+    else
+        echo "$?" >/tmp/tar.rc
+    fi
+) | (
+    if tee /output.tar.gz; then
+        echo 0 >/tmp/tee.rc
+    else
+        echo "$?" >/tmp/tee.rc
+    fi
+) | sha256sum | awk '{print $1}' >/tmp/output.sha256
+[ -f /tmp/tar.rc ] && [ "$(cat /tmp/tar.rc)" = 0 ] || exit 1
+[ -f /tmp/tee.rc ] && [ "$(cat /tmp/tee.rc)" = 0 ] || exit 1
+cat /tmp/output.sha256
 '@
-        Invoke-DockerShellInput $coldArchive @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', '10001:10001', '--entrypoint', 'sh', '--volume', "${ArchiveDirectory}:/archive:ro", '--volume', "$(Join-Path $work 'archive.tar.gz'):/output.tar.gz", $image, '-seu')
+        $archiveCreatedSha = ((Get-DockerShellInputOutput $coldArchive @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory=2g', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=4m', '--user', '10001:10001', '--entrypoint', 'sh', '--volume', "${ArchiveDirectory}:/archive:ro", '--volume', "$(Join-Path $work 'archive.tar.gz'):/output.tar.gz", $image, '-seu')) -join '').Trim()
+        if ($archiveCreatedSha -cnotmatch '^[0-9a-f]{64}$') { Fail 'Could not compute creation-time SHA-256 for archive.tar.gz.' }
+        Write-Host ("[backup 4/6] archive.tar.gz completed ({0}s)." -f [int]$phaseTimer.Elapsed.TotalSeconds)
 
     $encryptedSecrets = Join-Path $work 'deployment-secrets.tar.gz.enc'
     [IO.File]::WriteAllBytes($encryptedSecrets, [byte[]]@())
@@ -3185,7 +3648,7 @@ rm -f /tmp/secrets.tar.gz
     Invoke-DockerShellInput $encryptSecrets (@('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--cap-add', 'DAC_READ_SEARCH', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=16m', '--workdir', '/', '--user', '0', '--entrypoint', 'sh') + $secretVolumes + @($image, '-seu'))
     $releaseConfigFiles = @(
         '.dockerignore', '.env.example', 'DEPLOYMENT.md', 'QUICKSTART.md', 'compose.yaml',
-        'docker/gateway/default.conf', 'docker/oscar/archive-object-helper.sh', 'docker/oscar/atomic-publish.c', 'docker/oscar/Dockerfile', 'docker/oscar/entrypoint.sh',
+        'docker/gateway/default.conf', 'docker/oscar/archive-object-helper.sh', 'docker/oscar/atomic-publish.c', 'docker/oscar/tar-validate.c', 'docker/oscar/Dockerfile', 'docker/oscar/entrypoint.sh',
         'oscar-setup.ps1', 'oscar-setup.sh', 'oscar-storage.ps1', 'oscar-storage.sh', 'oscar.bat', 'oscar.sh',
         'postgis/Dockerfile', 'postgis/archive-wal.sh', 'postgis/merge-wal-restore.sh', 'postgis/prepare-restore.sh', 'postgis/upgrade-pg-cluster.sh', 'postgis/init-app-role.sh', 'postgis/init-extensions.sql', 'validate-storage-archive.sh'
     )
@@ -3200,11 +3663,25 @@ rm -f /tmp/secrets.tar.gz
     }
     [IO.File]::WriteAllText((Join-Path $work 'epoch.json'), ($epoch | ConvertTo-Json) + "`n", $Utf8NoBom)
     Write-ImageInventory $work
-    Write-Checksums $work
+    Write-Checksums $work @{ 'oscar-state.tar.gz' = $stateCreatedSha; 'archive.tar.gz' = $archiveCreatedSha }
     $oscarStateSha256 = (Get-Content -LiteralPath (Join-Path $work 'SHA256SUMS') | Where-Object { $_ -match '^([0-9a-f]{64})  \./oscar-state\.tar\.gz$' } | ForEach-Object { $Matches[1] } | Select-Object -First 1)
     if ($oscarStateSha256 -notmatch '^[0-9a-f]{64}$') { Fail 'Could not resolve authenticated oscar-state.tar.gz checksum.' }
     Write-ChecksumHmac $work $image
-    Confirm-Backup $id -ReadOnly -RootOverride $work
+    $phaseTimer.Restart()
+    Write-Host '[backup 5/6] Validating backup members and staging journal allowlist...'
+    $journalAllowlistPath = Join-Path $BackupDirectory ('.journal-allowlist-' + [Guid]::NewGuid().ToString('N') + '.txt')
+    $journalSnapshotVolume = "oscar_journal_confirm_$([Guid]::NewGuid().ToString('N'))"
+    Invoke-External 'docker' @('volume', 'create', $journalSnapshotVolume)
+    Write-DailyJournalExtractAllowlist $image $journalAllowlistPath
+    Confirm-Backup $id -ReadOnly -RootOverride $work -ExtractAllowlistPath $journalAllowlistPath -ExtractVolume $journalSnapshotVolume
+    Remove-Item -LiteralPath $journalAllowlistPath -Force -ErrorAction SilentlyContinue
+    $journalAllowlistPath = ''
+    Write-Host ("[backup 5/6] Pre-publish backup validation completed ({0}s)." -f [int]$phaseTimer.Elapsed.TotalSeconds)
+    $phaseTimer.Restart()
+    Write-Host '[backup 6/6] Publishing snapshot, confirming daily journal, and committing CURRENT...'
+    $script:OscarPreverifiedBackupId = $id
+    $script:OscarPreverifiedOscarStateSha = $oscarStateSha256
+    $script:OscarPreverifiedJournalVolume = $journalSnapshotVolume
     Protect-DockerStorageDirectory $work 'ReadOnly'
     Sync-DurableTree $work
     Move-DurableNoReplace $work $final
@@ -3220,12 +3697,23 @@ rm -f /tmp/secrets.tar.gz
     } catch {
         Write-Warning "Backup payload is complete, but its live catalog receipt could not be inserted: $($_.Exception.Message)"
     }
-    Complete-NewBackupAcceptance $id $final $image $oscarStateSha256
+    Complete-NewBackupAcceptance $id $final $image $oscarStateSha256 $journalSnapshotVolume
+    $journalSnapshotVolume = ''
     Write-CurrentBackupPointer $id $image
     Invoke-SingleBackupRecoveryCleanup
+    Write-Host ("[backup 6/6] Backup committed as CURRENT ({0}s phase, {1}s total)." -f [int]$phaseTimer.Elapsed.TotalSeconds, [int]$backupTotalTimer.Elapsed.TotalSeconds)
     Write-Host "Backup created and committed as CURRENT: $final" -ForegroundColor Green
     Write-Host "Store $BackupKeyFile separately from the backup media; it is required to restore encrypted credentials."
     } finally {
+        $script:OscarPreverifiedBackupId = ''
+        $script:OscarPreverifiedOscarStateSha = ''
+        $script:OscarPreverifiedJournalVolume = ''
+        if ($journalAllowlistPath -and (Test-Path -LiteralPath $journalAllowlistPath)) {
+            Remove-Item -LiteralPath $journalAllowlistPath -Force -ErrorAction SilentlyContinue
+        }
+        if ($journalSnapshotVolume) {
+            try { Invoke-External 'docker' @('volume', 'rm', '--force', $journalSnapshotVolume) } catch {}
+        }
         $services = @()
         if ($resumePostgres) { $services += 'postgres' }
         if ($resumeOscar) { $services += 'oscar' }
@@ -3339,13 +3827,23 @@ function Confirm-Backup(
     [string]$Id,
     [switch]$ReadOnly,
     [string]$RootOverride,
-    [switch]$RequireAcceptance
+    [switch]$RequireAcceptance,
+    [switch]$AcceptPreverified,
+    [string]$ExtractAllowlistPath = '',
+    [string]$ExtractVolume = ''
 ) {
     Assert-Administrator; Assert-Configured; Assert-BackupKey
     if (-not (Test-BackupId $Id)) { Fail 'A valid backup ID is required.' }
     $expectedFinal = [IO.Path]::GetFullPath((Join-Path $BackupDirectory $Id))
     $expectedPartial = [IO.Path]::GetFullPath((Join-Path $BackupDirectory "$Id.partial"))
     $expectedDeleting = [IO.Path]::GetFullPath((Join-Path $BackupDirectory ".deleting-$Id"))
+    if ($AcceptPreverified) {
+        if ($RootOverride -or ($RequireAcceptance -and -not $ReadOnly) -or
+            ($script:OscarPreverifiedBackupId -cne $Id) -or
+            ($script:OscarPreverifiedOscarStateSha -cnotmatch '^[0-9a-f]{64}$')) {
+            Fail 'Preverified acceptance is permitted only for the active backup creation lock.'
+        }
+    }
     $root = if ($RootOverride) { [IO.Path]::GetFullPath($RootOverride) } else { $expectedFinal }
     if ($root -cne $expectedFinal -and $root -cne $expectedPartial -and
         (-not $ReadOnly -or $root -cne $expectedDeleting)) {
@@ -3361,11 +3859,22 @@ function Confirm-Backup(
     $postgresImage = Get-PostgresImage
     Assert-LocalImage $image
     Assert-LocalImage $postgresImage
+    $verifyTotalTimer = [Diagnostics.Stopwatch]::StartNew()
+    $verifyPhaseTimer = [Diagnostics.Stopwatch]::StartNew()
+    if (-not $AcceptPreverified) {
+        Write-Host '[backup-verify 1/3] Checking HMAC, manifest inventory, and small payload checksums...'
+    }
     Confirm-ChecksumHmac $root $image
     $epochInfo = Read-ValidatedBackupEpoch $root $Id
     $schemaVersion = [int]$epochInfo.SchemaVersion
+    $fusedTarVerify = (-not $AcceptPreverified) -and
+        ([string](Get-Command Confirm-BackupArchiveMembers).ScriptBlock -ceq $script:OscarBuiltinConfirmBackupArchiveMembersDef) -and
+        ([string](Get-Command Confirm-ReleaseConfigArchive).ScriptBlock -ceq $script:OscarBuiltinConfirmReleaseConfigArchiveDef)
     $manifestPaths = New-Object System.Collections.Generic.List[string]
-    $oscarStateSha256 = $null
+    $oscarStateSha256 = ''
+    $archiveSha256 = ''
+    $releaseConfigSha256 = ''
+    $walArchiveSha256 = ''
     $oscarStateEntries = 0
     $requiredPayloadCounts = @{
         'archive.tar.gz' = 0; 'archive-generation-ids.txt' = 0; 'deployment-secrets.tar.gz.enc' = 0; 'epoch.json' = 0
@@ -3374,15 +3883,27 @@ function Confirm-Backup(
     if ($schemaVersion -eq 1) { $requiredPayloadCounts['wal-archive.tar.gz'] = 0 }
     foreach ($line in [IO.File]::ReadAllLines($checksumFile)) {
         if ($line -notmatch '^([0-9a-f]{64})  \./(.+)$') { Fail "Invalid checksum entry: $line" }
-        $manifestPaths.Add($Matches[2])
-        $path = Resolve-ConfinedStorageFile $root $Matches[2]
-        $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($actual -cne $Matches[1]) { Fail "Backup checksum mismatch: $($Matches[2])" }
-        if ($Matches[2] -ceq 'oscar-state.tar.gz') {
-            $oscarStateSha256 = $Matches[1]
+        $expectedHash = $Matches[1]
+        $relative = $Matches[2]
+        $manifestPaths.Add($relative)
+        $path = Resolve-ConfinedStorageFile $root $relative
+        if ($relative -ceq 'oscar-state.tar.gz') {
+            $oscarStateSha256 = $expectedHash
             $oscarStateEntries++
+        } elseif ($relative -ceq 'archive.tar.gz') {
+            $archiveSha256 = $expectedHash
+        } elseif ($relative -ceq 'release-config.tar.gz') {
+            $releaseConfigSha256 = $expectedHash
+        } elseif ($relative -ceq 'wal-archive.tar.gz') {
+            $walArchiveSha256 = $expectedHash
         }
-        if ($requiredPayloadCounts.ContainsKey($Matches[2])) { $requiredPayloadCounts[$Matches[2]]++ }
+        if ($requiredPayloadCounts.ContainsKey($relative)) { $requiredPayloadCounts[$relative]++ }
+        if ($AcceptPreverified) { continue }
+        if ($fusedTarVerify -and ($relative -in @('oscar-state.tar.gz', 'archive.tar.gz', 'release-config.tar.gz', 'wal-archive.tar.gz'))) {
+            continue
+        }
+        $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -cne $expectedHash) { Fail "Backup checksum mismatch: $relative" }
     }
     foreach ($payload in $requiredPayloadCounts.Keys) {
         if ($requiredPayloadCounts[$payload] -ne 1) { Fail "Authenticated checksum manifest must contain $payload exactly once." }
@@ -3391,12 +3912,29 @@ function Confirm-Backup(
         (($manifestPaths -contains 'wal-archive.tar.gz') -or (Test-Path -LiteralPath (Join-Path $root 'wal-archive.tar.gz')))) {
         Fail 'Schema-version-2 backups must not contain wal-archive.tar.gz.'
     }
-    [void](Get-ArchiveGenerationInventory $root)
     Confirm-BackupManifestInventory $root $manifestPaths
-    Confirm-PostgresBaseBackup $root $postgresImage
-    Confirm-ReleaseConfigArchive $root $image
-    Confirm-BackupArchiveMembers $root $image $schemaVersion
-    Confirm-ImageInventory $root
+    if ($AcceptPreverified) {
+        if ($oscarStateSha256 -cne $script:OscarPreverifiedOscarStateSha) {
+            Fail 'Published backup OSCAR-state checksum differs from the preverified candidate.'
+        }
+    } else {
+        Write-Host ("[backup-verify 1/3] HMAC and manifest inventory passed ({0}s)." -f [int]$verifyPhaseTimer.Elapsed.TotalSeconds)
+        $verifyPhaseTimer.Restart()
+        Write-Host '[backup-verify 2/3] Running PostgreSQL pg_verifybackup...'
+        [void](Get-ArchiveGenerationInventory $root)
+        Confirm-PostgresBaseBackup $root $postgresImage
+        Write-Host ("[backup-verify 2/3] PostgreSQL pg_verifybackup passed ({0}s)." -f [int]$verifyPhaseTimer.Elapsed.TotalSeconds)
+        $verifyPhaseTimer.Restart()
+        Write-Host '[backup-verify 3/3] Validating tar archives + SHA-256 stream...'
+        if ($fusedTarVerify) {
+            Confirm-BackupArchiveMembers $root $image $schemaVersion $oscarStateSha256 $archiveSha256 $releaseConfigSha256 $walArchiveSha256 $ExtractAllowlistPath $ExtractVolume
+        } else {
+            Confirm-ReleaseConfigArchive $root $image
+            Confirm-BackupArchiveMembers $root $image $schemaVersion
+        }
+        Confirm-ImageInventory $root
+        Write-Host ("[backup-verify 3/3] Archive stream validation passed ({0}s phase, {1}s total)." -f [int]$verifyPhaseTimer.Elapsed.TotalSeconds, [int]$verifyTotalTimer.Elapsed.TotalSeconds)
+    }
     $epoch = $epochInfo.Epoch
     if ($RequireAcceptance) {
         if ($schemaVersion -ne 2) { Fail 'Single-backup acceptance requires schema version 2.' }
@@ -3634,7 +4172,13 @@ function Invoke-SingleBackupRecoveryCleanup {
     if ($currentId) {
         $currentRoot = Join-Path $BackupDirectory $currentId
         try {
-            Confirm-Backup $currentId -ReadOnly -RequireAcceptance
+            if ((-not $AllowPriorReleaseCurrent) -and
+                ($script:OscarPreverifiedBackupId -ceq $currentId) -and
+                ($script:OscarPreverifiedOscarStateSha -cmatch '^[0-9a-f]{64}$')) {
+                Confirm-Backup $currentId -ReadOnly -RequireAcceptance -AcceptPreverified
+            } else {
+                Confirm-Backup $currentId -ReadOnly -RequireAcceptance
+            }
         } catch {
             $currentConfirmError = $_
             if ($AllowPriorReleaseCurrent) {
@@ -4440,41 +4984,49 @@ SELECT row_type||chr(31)||generation_id||chr(31)||kind||chr(31)||object_count||c
         $before = Join-Path $scratch 'catalog-before.tsv'
         $after = Join-Path $scratch 'catalog-after.tsv'
         Write-PsqlLinesToFile $sql $before
-        foreach ($line in [IO.File]::ReadLines($before)) {
-            if (-not $line) { continue }
-            $fields = $line -split ([char]31), 10
-            if ($fields.Count -ne 10 -or -not (Test-Uuid $fields[1])) {
-                Fail "Unsafe archive catalog snapshot row: $line"
+        $useCompiledCatalogVerify = ([string](Get-Command Resolve-ConfinedArchivePath).ScriptBlock -ceq $script:OscarBuiltinResolveConfinedArchivePathDef)
+        if ($useCompiledCatalogVerify) {
+            Assert-NoReparseComponents $ArchiveDirectory
+            Initialize-ArchiveFsWalker
+            $verifyError = [OscarArchiveFsWalker]::VerifyCatalogSnapshotAndChecksums($ArchiveDirectory, $before, 8)
+            if ($null -ne $verifyError) { Fail $verifyError }
+        } else {
+            foreach ($line in [IO.File]::ReadLines($before)) {
+                if (-not $line) { continue }
+                $fields = $line -split ([char]31), 10
+                if ($fields.Count -ne 10 -or -not (Test-Uuid $fields[1])) {
+                    Fail "Unsafe archive catalog snapshot row: $line"
+                }
+                if ($fields[0] -ceq 'REQUIRED') {
+                    if ($fields[2] -cnotin @('OBSERVATIONS_PARQUET','GENERATION_MANIFEST','DATASTREAM_SCHEMAS') -or
+                        $fields[3] -cne '1' -or $fields[4] -cne 'ACTIVE' -or
+                        $fields[6] -cnotmatch '^[0-9a-f]{64}$' -or -not $fields[7] -or
+                        $fields[8] -cnotmatch '^[0-9a-f]{64}$' -or -not $fields[9] -or
+                        ($fields[2] -ceq 'OBSERVATIONS_PARQUET' -and
+                            ($fields[5] -cne $fields[7] -or $fields[6] -cne $fields[8])) -or
+                        ($fields[2] -ceq 'GENERATION_MANIFEST' -and $fields[5] -cne $fields[9])) {
+                        Fail "Incomplete query-visible archive generation: $line"
+                    }
+                } elseif ($fields[0] -ceq 'ADDITIONAL') {
+                    if (-not $fields[2] -or $fields[3] -cne '1' -or $fields[4] -cne 'ACTIVE' -or
+                        $fields[6] -cnotmatch '^[0-9a-f]{64}$') {
+                        Fail "Unsafe additional archive catalog row: $line"
+                    }
+                } elseif ($fields[0] -ceq 'INVALID_OWNER') {
+                    Fail "Active archive object belongs to a non-query-visible generation: $line"
+                } elseif ($fields[0] -ceq 'RELATIONAL') {
+                    if ($fields[2] -cne 'ID_BLOCK_AND_SCHEMAS' -or $fields[3] -cne '1' -or
+                        $fields[4] -cne 'MATCH' -or $fields[5] -cnotmatch '^[1-9][0-9]*$') {
+                        Fail "Invalid archive relational metadata: $line"
+                    }
+                    continue
+                } else {
+                    Fail "Unsafe archive catalog snapshot row type: $line"
+                }
+                $path = Resolve-ConfinedArchivePath $fields[5]
+                $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($actual -cne $fields[6]) { Fail "Archive checksum mismatch: $($fields[5])" }
             }
-            if ($fields[0] -ceq 'REQUIRED') {
-                if ($fields[2] -cnotin @('OBSERVATIONS_PARQUET','GENERATION_MANIFEST','DATASTREAM_SCHEMAS') -or
-                    $fields[3] -cne '1' -or $fields[4] -cne 'ACTIVE' -or
-                    $fields[6] -cnotmatch '^[0-9a-f]{64}$' -or -not $fields[7] -or
-                    $fields[8] -cnotmatch '^[0-9a-f]{64}$' -or -not $fields[9] -or
-                    ($fields[2] -ceq 'OBSERVATIONS_PARQUET' -and
-                        ($fields[5] -cne $fields[7] -or $fields[6] -cne $fields[8])) -or
-                    ($fields[2] -ceq 'GENERATION_MANIFEST' -and $fields[5] -cne $fields[9])) {
-                    Fail "Incomplete query-visible archive generation: $line"
-                }
-            } elseif ($fields[0] -ceq 'ADDITIONAL') {
-                if (-not $fields[2] -or $fields[3] -cne '1' -or $fields[4] -cne 'ACTIVE' -or
-                    $fields[6] -cnotmatch '^[0-9a-f]{64}$') {
-                    Fail "Unsafe additional archive catalog row: $line"
-                }
-            } elseif ($fields[0] -ceq 'INVALID_OWNER') {
-                Fail "Active archive object belongs to a non-query-visible generation: $line"
-            } elseif ($fields[0] -ceq 'RELATIONAL') {
-                if ($fields[2] -cne 'ID_BLOCK_AND_SCHEMAS' -or $fields[3] -cne '1' -or
-                    $fields[4] -cne 'MATCH' -or $fields[5] -cnotmatch '^[1-9][0-9]*$') {
-                    Fail "Invalid archive relational metadata: $line"
-                }
-                continue
-            } else {
-                Fail "Unsafe archive catalog snapshot row type: $line"
-            }
-            $path = Resolve-ConfinedArchivePath $fields[5]
-            $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actual -cne $fields[6]) { Fail "Archive checksum mismatch: $($fields[5])" }
         }
         Test-ArchiveFilesystemRegistration -RejectPartials:$RejectPartials
         # Re-read the same canonical single-statement snapshot after hashing and

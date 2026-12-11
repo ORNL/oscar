@@ -748,7 +748,7 @@ validate_image_inventory() {
 # so root without DAC override can run cwd-sensitive tools such as find(1).
 validate_release_config_archive() {
     local root=$1 image=$2
-    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --memory=2g \
         --tmpfs "$validator_scratch_tmpfs" --env TMPDIR=/tmp --workdir / --user 0 --entrypoint sh \
         --volume "$root:/backup:ro" --volume "$script_dir:/validator:ro" "$image" -eu -c '
         sh /validator/validate-storage-archive.sh release-config /backup/release-config.tar.gz
@@ -757,34 +757,48 @@ validate_release_config_archive() {
 
 validate_backup_archive_members() {
     local root=$1 image=$2 schema_version=${3:-1}
+    local state_sha=${4:-} archive_sha=${5:-} release_sha=${6:-} wal_sha=${7:-}
+    local extract_allowlist=${8:-} extract_dir=${9:-}
     if [[ $schema_version != 1 && $schema_version != 2 ]]; then
         fail "Unsupported OSCAR backup schema version: $schema_version"
     fi
-    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    local -a extra_volumes=()
+    local -a validator_args=("$schema_version" "$state_sha" "$archive_sha" "$release_sha" "$wal_sha")
+    if [[ -n $extract_allowlist && -n $extract_dir ]]; then
+        extra_volumes+=(
+            --volume "$extract_allowlist:/extract-allowlist.txt:ro"
+            --volume "$extract_dir:/snapshot"
+        )
+        validator_args+=(1)
+    else
+        validator_args+=(0)
+    fi
+    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --memory=2g \
         --tmpfs "$validator_scratch_tmpfs" --env TMPDIR=/tmp --workdir / --user 0 --entrypoint sh \
         --volume "$root:/backup:ro" --volume "$backup_key_file:/backup-key.txt:ro" \
-        --volume "$script_dir:/validator:ro" "$image" -eu -c '
+        --volume "$script_dir:/validator:ro" "${extra_volumes[@]}" "$image" -eu -c '
+        umask 077
         secret_archive=$(mktemp /tmp/oscar-secrets.XXXXXX.tar.gz)
         trap '\''rm -f -- "$secret_archive"'\'' EXIT
         trap '\''exit 129'\'' HUP; trap '\''exit 130'\'' INT; trap '\''exit 143'\'' TERM
         openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/backup-key.txt \
             -in /backup/deployment-secrets.tar.gz.enc -out "$secret_archive"
-        schema=$1
+        schema=$1; state_sha=$2; archive_sha=$3; release_sha=$4; wal_sha=$5; do_extract=$6
+        set --
+        if [ -n "$state_sha" ]; then set -- "$@" --expected-sha256 "$state_sha"; fi
+        if [ "$do_extract" = 1 ]; then set -- "$@" --extract-allowlist /extract-allowlist.txt --extract-dir /snapshot; fi
+        set -- "$@" oscar-state /backup/oscar-state.tar.gz
+        if [ -n "$archive_sha" ]; then set -- "$@" --expected-sha256 "$archive_sha"; fi
+        set -- "$@" cold-archive /backup/archive.tar.gz
         if [ "$schema" = 1 ]; then
-            sh /validator/validate-storage-archive.sh \
-                oscar-state /backup/oscar-state.tar.gz \
-                cold-archive /backup/archive.tar.gz \
-                wal-archive /backup/wal-archive.tar.gz \
-                release-config /backup/release-config.tar.gz \
-                deployment-secrets "$secret_archive"
-        else
-            sh /validator/validate-storage-archive.sh \
-                oscar-state /backup/oscar-state.tar.gz \
-                cold-archive /backup/archive.tar.gz \
-                release-config /backup/release-config.tar.gz \
-                deployment-secrets "$secret_archive"
+            if [ -n "$wal_sha" ]; then set -- "$@" --expected-sha256 "$wal_sha"; fi
+            set -- "$@" wal-archive /backup/wal-archive.tar.gz
         fi
-    ' validator "$schema_version" || fail 'Backup archive member validation failed.'
+        if [ -n "$release_sha" ]; then set -- "$@" --expected-sha256 "$release_sha"; fi
+        set -- "$@" release-config /backup/release-config.tar.gz
+        set -- "$@" deployment-secrets "$secret_archive"
+        sh /validator/validate-storage-archive.sh "$@"
+    ' validator "${validator_args[@]}" || fail 'Backup archive member validation failed.'
 }
 
 write_verified_marker() (
@@ -1214,6 +1228,9 @@ accepted_schema_v2_backup_for_cleanup() (
 
     if [[ -n $supplied_root ]]; then
         (verify_backup "$backup_id" read-only "$root") >/dev/null 2>&1 || return 10
+    elif [[ ${_oscar_preverified_backup_id:-} == "$backup_id" &&
+            ${_oscar_preverified_oscar_state_sha:-} =~ ^[0-9a-f]{64}$ ]]; then
+        (verify_backup "$backup_id" read-only-preverified) >/dev/null 2>&1 || return 10
     else
         (verify_backup "$backup_id" read-only) >/dev/null 2>&1 || return 10
     fi
@@ -1690,6 +1707,8 @@ sha256_file() {
 
 readonly _oscar_builtin_archive_object_path_def=$(declare -f archive_object_path)
 readonly _oscar_builtin_sha256_file_def=$(declare -f sha256_file)
+readonly _oscar_builtin_validate_backup_archive_members_def=$(declare -f validate_backup_archive_members)
+readonly _oscar_builtin_validate_release_config_archive_def=$(declare -f validate_release_config_archive)
 
 file_mtime_epoch() {
     if stat -c %Y "$1" >/dev/null 2>&1; then stat -c %Y "$1"; else stat -f %m "$1"; fi
@@ -2516,14 +2535,150 @@ upgrade_persistent_state() {
     cleanup_orphaned_usb_stage_volumes >/dev/null 2>&1 || true
 }
 
+build_daily_journal_extract_allowlist() {
+    local image=$1 allowlist_file=$2
+    : >"$allowlist_file"
+    chmod 0600 "$allowlist_file"
+    # Derive the exact allowlist that DailyFileBackupConfirmationCli inspects
+    # from the quiesced live state volume (never extracting unrelated retained
+    # media or 10-year historical daily CSVs onto scratch disk).
+    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+        --workdir / --user 10001:10001 --entrypoint sh \
+        --volume oscar_oscar_state:/var/lib/oscar:ro "$image" -eu -c '
+        cfg=/var/lib/oscar/config.json
+        root_dir=files
+        journal_dir=.dailyfile-journal
+        pub_dir=dailyfiles
+        if [ -f "$cfg" ] && [ ! -L "$cfg" ]; then
+            parsed=$(LC_ALL=C awk '\''
+                BEGIN { RS = "\0"; FS = "" }
+                {
+                    text = $0
+                    idx = index(text, "com.botts.impl.service.dailyfile.DailyFileJournalService")
+                    if (idx == 0) exit 0
+                    start = idx
+                    while (start > 1 && substr(text, start, 1) != "{") start--
+                    depth = 0; in_str = 0; esc = 0; end = length(text)
+                    for (i = start; i <= length(text); i++) {
+                        c = substr(text, i, 1)
+                        if (in_str) {
+                            if (esc) { esc = 0 }
+                            else if (c == "\\") { esc = 1 }
+                            else if (c == "\"") { in_str = 0 }
+                        } else {
+                            if (c == "\"") { in_str = 1 }
+                            else if (c == "{") { depth++ }
+                            else if (c == "}") { depth--; if (depth == 0) { end = i; break } }
+                        }
+                    }
+                    block = substr(text, start, end - start + 1)
+                    r = extract(block, "rootDirectory")
+                    j = extract(block, "journalDirectory")
+                    p = extract(block, "publicationDirectory")
+                    printf "%s|%s|%s\n", r, j, p
+                }
+                function extract(s, key, pat, pos, rest) {
+                    pat = "\"" key "\"[[:space:]]*:[[:space:]]*\"[^\"]*\""
+                    if (match(s, pat)) {
+                        rest = substr(s, RSTART, RLENGTH)
+                        sub("^.*:[[:space:]]*\"", "", rest)
+                        sub("\"$", "", rest)
+                        return rest
+                    }
+                    return ""
+                }
+            '\'' "$cfg" 2>/dev/null || true)
+            if [ -n "$parsed" ]; then
+                IFS="|" read -r parsed_root parsed_journal parsed_pub <<EOF
+$parsed
+EOF
+                [ -n "${parsed_root:-}" ] && root_dir=$parsed_root
+                [ -n "${parsed_journal:-}" ] && journal_dir=$parsed_journal
+                [ -n "${parsed_pub:-}" ] && pub_dir=$parsed_pub
+            fi
+        fi
+        case "$root_dir" in
+            /var/lib/oscar) root_dir="" ;;
+            /var/lib/oscar/*) root_dir=${root_dir#/var/lib/oscar/} ;;
+            /*) exit 1 ;;
+        esac
+        root_dir=${root_dir#./}; root_dir=${root_dir%/}
+        journal_dir=${journal_dir#./}; journal_dir=${journal_dir%/}
+        pub_dir=${pub_dir#./}; pub_dir=${pub_dir%/}
+        if [ -n "$root_dir" ]; then
+            storage_rel=$root_dir
+            journal_rel="$root_dir/$journal_dir"
+            pub_rel="$root_dir/$pub_dir"
+        else
+            storage_rel=""
+            journal_rel=$journal_dir
+            pub_rel=$pub_dir
+        fi
+        [ -n "$storage_rel" ] && printf "%s\n" "$storage_rel"
+        printf "%s\n%s/*\n%s\n" "$journal_rel" "$journal_rel" "$pub_rel"
+        ledger_root="/var/lib/oscar/$journal_rel/ledger"
+        if [ -d "$ledger_root" ] && [ ! -L "$ledger_root" ]; then
+            find "$ledger_root" -mindepth 2 -maxdepth 2 -type f -name "*.json" -print |
+                while IFS= read -r ledger_file; do
+                    LC_ALL=C awk -v pub="$pub_rel" '\''
+                        BEGIN { RS = "\0" }
+                        {
+                            st = extract($0, "state")
+                            if (st != "PUBLISHED") exit 0
+                            day = extract($0, "day")
+                            csv = extract($0, "dataFile")
+                            man = extract($0, "manifestFile")
+                            if (csv != "" && man != "") {
+                                if (day ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) {
+                                    yyyy = substr(day, 1, 4); mm = substr(day, 6, 2)
+                                    printf "%s/%s/%s/%s\n", pub, yyyy, mm, csv
+                                    printf "%s/%s/%s/%s\n", pub, yyyy, mm, man
+                                }
+                                printf "%s/%s\n", pub, csv
+                                printf "%s/%s\n", pub, man
+                            }
+                        }
+                        function extract(s, key, pat, rest) {
+                            pat = "\"" key "\"[[:space:]]*:[[:space:]]*\"[^\"]*\""
+                            if (match(s, pat)) {
+                                rest = substr(s, RSTART, RLENGTH)
+                                sub("^.*:[[:space:]]*\"", "", rest)
+                                sub("\"$", "", rest)
+                                return rest
+                            }
+                            return ""
+                        }
+                    '\'' "$ledger_file"
+                done
+        fi
+    ' >"$allowlist_file" 2>/dev/null || true
+    if [[ ! -s $allowlist_file ]]; then
+        printf 'files\nfiles/.dailyfile-journal\nfiles/.dailyfile-journal/*\nfiles/dailyfiles\n' >"$allowlist_file"
+    fi
+}
+
 confirm_daily_journal_backup() (
-    backup_id=$1; root=$2; image=$3; oscar_state_sha=$4
+    backup_id=$1; root=$2; image=$3; oscar_state_sha=$4; prevalidated_snapshot=${5:-}
     resume_oscar=false; resume_gateway=false
     [[ $oscar_state_sha =~ ^[0-9a-f]{64}$ ]] || fail 'Authenticated oscar-state.tar.gz SHA-256 is missing.'
-    snapshot=$(mktemp -d "$backup_dir/.journal-confirm-$backup_id.XXXXXX")
-    chmod 0700 "$snapshot"
+    use_prevalidated=false
+    allowlist_file=''
+    if [[ -n $prevalidated_snapshot && -d $prevalidated_snapshot && ! -L $prevalidated_snapshot &&
+          ${_oscar_preverified_backup_id:-} == "$backup_id" &&
+          ${_oscar_preverified_oscar_state_sha:-} == "$oscar_state_sha" &&
+          ${_oscar_preverified_journal_snapshot:-} == "$prevalidated_snapshot" ]]; then
+        use_prevalidated=true
+        snapshot=$prevalidated_snapshot
+    else
+        snapshot=$(mktemp -d "$backup_dir/.journal-confirm-$backup_id.XXXXXX")
+        chmod 0700 "$snapshot"
+        allowlist_file=$(mktemp "${TMPDIR:-/tmp}/oscar-journal-allowlist.XXXXXX")
+    fi
     cleanup_journal_confirmation() {
         local status=$?
+        if [[ -n $allowlist_file ]]; then
+            rm -f -- "$allowlist_file"
+        fi
         case $snapshot in "$backup_dir"/.journal-confirm-"$backup_id".*) rm -rf -- "$snapshot" ;; esac
         if $resume_oscar || $resume_gateway; then
             local services=()
@@ -2540,34 +2695,28 @@ confirm_daily_journal_backup() (
     $resume_gateway && compose stop gateway >/dev/null
     $resume_oscar && compose stop oscar >/dev/null
 
-    # Revalidate every member immediately before extraction even though the
-    # immutable core has already passed full verification. This keeps the
-    # retention bridge independently fail-closed against a swapped payload.
-    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-        --tmpfs "$validator_scratch_tmpfs" --env TMPDIR=/tmp --workdir / --user 0 --entrypoint sh \
-        --volume "$root/oscar-state.tar.gz:/oscar-state.tar.gz:ro" \
-        --volume "$script_dir/validate-storage-archive.sh:/validate-storage-archive.sh:ro" \
-        "$image" -eu -c 'exec sh /validate-storage-archive.sh oscar-state /oscar-state.tar.gz'
-    # Extract only the daily-journal and publication subset of that validated
-    # snapshot into a private disposable directory for the offline journal
-    # receipt bridge (DailyFileBackupConfirmationCli never reads retained-media
-    # videos/JPEGs, 10-year health shards, Cargo UFF, or runtime extensions).
-    # The authenticated backup tree and payload are deliberately
-    # administrator-only (0700/0600), so this narrowly confined extractor must
-    # run as root to read the exact file bind. It has no capabilities, network,
-    # or writable path beyond the private snapshot. Its explicit root workdir
-    # avoids inheriting the mode-0700 OSCAR state workdir, which capless root
-    # cannot traverse or restore after find(1) runs.
-    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-        --workdir / --user 0:0 --entrypoint sh \
-        --volume "$root/oscar-state.tar.gz:/oscar-state.tar.gz:ro" --volume "$snapshot:/snapshot" "$image" -eu -c '
-        umask 077
-        gz_dec="gzip -dc"
-        if command -v pigz >/dev/null 2>&1; then gz_dec="pigz -dc"; fi
-        tar --no-same-owner -C /snapshot -I "$gz_dec" -xf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff --exclude=./files/ocr --exclude=files/ocr --exclude=./files/adjudication --exclude=files/adjudication --exclude=./files/reports --exclude=files/reports --exclude=./.moduledata --exclude=.moduledata --exclude=./.javacpp --exclude=.javacpp
-        find /snapshot -type d -exec chmod 0700 {} +
-        find /snapshot -type f -exec chmod 0600 {} +
-    '
+    if ! $use_prevalidated; then
+        build_daily_journal_extract_allowlist "$image" "$allowlist_file"
+        # Single-pass fail-closed SHA-256 authentication + full tar-member
+        # validation + allowlisted daily-journal extraction: reads
+        # oscar-state.tar.gz once, rejects any unsafe member anywhere in the
+        # archive, and materializes only the daily-journal and active-ledger
+        # subset (never extracting retained media or 10-year historical CSVs).
+        docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --memory=2g \
+            --tmpfs "$validator_scratch_tmpfs" --env TMPDIR=/tmp --workdir / --user 0 --entrypoint sh \
+            --volume "$root/oscar-state.tar.gz:/oscar-state.tar.gz:ro" \
+            --volume "$script_dir/validate-storage-archive.sh:/validate-storage-archive.sh:ro" \
+            --volume "$allowlist_file:/extract-allowlist.txt:ro" \
+            --volume "$snapshot:/snapshot" \
+            "$image" -eu -c '
+            umask 077
+            exec sh /validate-storage-archive.sh \
+                --expected-sha256 "$1" \
+                --extract-allowlist /extract-allowlist.txt \
+                --extract-dir /snapshot \
+                oscar-state /oscar-state.tar.gz
+        ' journal-extract "$oscar_state_sha"
+    fi
     # Keep CAP_CHOWN out of the extractor. Preserve the scratch root as an
     # administrator-owned recovery object while granting only the application
     # group traversal; a crash at any following instruction remains safely
@@ -2592,13 +2741,19 @@ confirm_daily_journal_backup() (
 )
 
 accept_and_confirm_created_backup() {
-    local backup_id=$1 root=$2 image=$3 oscar_state_sha=$4
+    local backup_id=$1 root=$2 image=$3 oscar_state_sha=$4 prevalidated_snapshot=${5:-}
     # Retention authorization is intentionally last: the immutable core must
     # first pass its HMAC, inventory, archive, pg_verifybackup, and image checks
     # and commit both VERIFIED acceptance records. The post-verification audit
     # receipt is outside SHA256SUMS and carries its own backup-key HMAC.
-    verify_backup "$backup_id"
-    confirm_daily_journal_backup "$backup_id" "$root" "$image" "$oscar_state_sha"
+    if [[ -n $prevalidated_snapshot &&
+          ${_oscar_preverified_backup_id:-} == "$backup_id" &&
+          ${_oscar_preverified_oscar_state_sha:-} == "$oscar_state_sha" ]]; then
+        verify_backup "$backup_id" accept-preverified
+    else
+        verify_backup "$backup_id"
+    fi
+    confirm_daily_journal_backup "$backup_id" "$root" "$image" "$oscar_state_sha" "$prevalidated_snapshot"
     write_journal_confirmation_receipt "$root" "$backup_id" "$oscar_state_sha" "$image"
     validate_journal_confirmation_receipt "$root" "$backup_id" "$oscar_state_sha" "$image"
 }
@@ -2609,6 +2764,8 @@ create_backup() (
     require_backup_key; assert_deployment_volume_ownership; prepare_storage_directories
     local backup_id timestamp random work final lsn version template_version epoch_id image pg_image postgres_container
     local inventory_receipt generation_count generation_inventory_sha256 generation_inventory_bytes epoch_sha
+    local state_created_sha='' archive_created_sha='' journal_allowlist='' journal_snapshot=''
+    local _oscar_preverified_backup_id='' _oscar_preverified_oscar_state_sha='' _oscar_preverified_journal_snapshot=''
     local -a release_config_files
     resume_gateway=false; resume_oscar=false; resume_postgres=false
     timestamp=$(date -u +%Y%m%dT%H%M%SZ)
@@ -2643,6 +2800,8 @@ create_backup() (
         fail 'PostgreSQL must be running to create a coordinated backup.'
     cleanup_backup_services() {
         local status=$?
+        [[ -n $journal_allowlist ]] && rm -f -- "$journal_allowlist"
+        case $journal_snapshot in "$backup_dir"/.journal-confirm-"$backup_id".*) rm -rf -- "$journal_snapshot" ;; esac
         chown 0:0 "$backup_dir" >/dev/null 2>&1 || true
         chmod 0700 "$backup_dir" >/dev/null 2>&1 || true
         if $resume_postgres || $resume_oscar || $resume_gateway; then
@@ -2661,9 +2820,15 @@ create_backup() (
     # With OSCAR quiesced, prove that the catalog and immutable archive agree
     # before snapshotting either side. The authenticated backup checksums then
     # preserve this verified pair as one recovery point.
+    local backup_start=$SECONDS phase_start
+    phase_start=$SECONDS
+    printf '[backup 1/6] Verifying archive catalog and object checksums...\n' >&2
     archive_verify reject-partials
     write_archive_generation_inventory "$work"
+    printf '[backup 1/6] Archive verification completed (%ds).\n' $((SECONDS - phase_start)) >&2
 
+    phase_start=$SECONDS
+    printf '[backup 2/6] Streaming PostgreSQL base backup...\n' >&2
     lsn=$(psql_admin --tuples-only --no-align --command "SELECT pg_current_wal_lsn();" | tr -d '[:space:]')
     epoch_id=$(psql_admin --tuples-only --no-align --command "SELECT gen_random_uuid();" | tr -d '[:space:]')
     # The long-running database never receives the backup root. A capability-free
@@ -2685,7 +2850,11 @@ create_backup() (
     # --wal-method=stream makes this recovery point self-contained. No external
     # cumulative WAL archive is copied into the snapshot.
     compose stop postgres >/dev/null
-    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    printf '[backup 2/6] PostgreSQL base backup completed (%ds).\n' $((SECONDS - phase_start)) >&2
+    phase_start=$SECONDS
+    printf '[backup 3/6] Streaming oscar-state.tar.gz + SHA-256...\n' >&2
+    state_created_sha=$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --memory=2g \
+        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=4m \
         --user 10001:10001 --entrypoint sh --volume oscar_oscar_state:/state:ro \
         --volume "$work/oscar-state.tar.gz:/output.tar.gz" "$image" -eu -c \
         'for entry in lib web rules models documentation trusted_certificates config logback.xml; do
@@ -2712,10 +2881,30 @@ create_backup() (
                  gz_comp="pigz -1 -p $procs"
              fi
          fi
-         tar --hard-dereference --exclude="./archive" --exclude="./backups" --exclude="./duckdb-tmp" --exclude="./lib" --exclude="./web" \
-             --exclude="./rules" --exclude="./models" --exclude="./documentation" --exclude="./trusted_certificates" \
-             --exclude="./config" --exclude="./logback.xml" --exclude="./.cache" --exclude="./.javacpp" -C /state -I "$gz_comp" -cf /output.tar.gz .'
-    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+         (
+             if tar --hard-dereference --exclude="./archive" --exclude="./backups" --exclude="./duckdb-tmp" --exclude="./lib" --exclude="./web" \
+                 --exclude="./rules" --exclude="./models" --exclude="./documentation" --exclude="./trusted_certificates" \
+                 --exclude="./config" --exclude="./logback.xml" --exclude="./.cache" --exclude="./.javacpp" -C /state -I "$gz_comp" -cf - .; then
+                 echo 0 >/tmp/tar.rc
+             else
+                 echo "$?" >/tmp/tar.rc
+             fi
+         ) | (
+             if tee /output.tar.gz; then
+                 echo 0 >/tmp/tee.rc
+             else
+                 echo "$?" >/tmp/tee.rc
+             fi
+         ) | sha256sum | awk '\''{print $1}'\'' >/tmp/output.sha256
+         [ -f /tmp/tar.rc ] && [ "$(cat /tmp/tar.rc)" = 0 ] || exit 1
+         [ -f /tmp/tee.rc ] && [ "$(cat /tmp/tee.rc)" = 0 ] || exit 1
+         cat /tmp/output.sha256' | tr -d '[:space:]')
+    [[ $state_created_sha =~ ^[0-9a-f]{64}$ ]] || fail 'Could not compute creation-time SHA-256 for oscar-state.tar.gz.'
+    printf '[backup 3/6] oscar-state.tar.gz completed (%ds).\n' $((SECONDS - phase_start)) >&2
+    phase_start=$SECONDS
+    printf '[backup 4/6] Streaming archive.tar.gz + SHA-256...\n' >&2
+    archive_created_sha=$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --memory=2g \
+        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=4m \
         --user 10001:10001 --entrypoint sh --volume "$archive_dir:/archive:ro" \
         --volume "$work/archive.tar.gz:/output.tar.gz" "$image" -eu -c \
         'gz_comp="gzip -1"
@@ -2725,7 +2914,24 @@ create_backup() (
              if [ "$procs" -lt 1 ]; then procs=1; elif [ "$procs" -gt 8 ]; then procs=8; fi
              gz_comp="pigz -0 -p $procs"
          fi
-         '"tar --hard-dereference --exclude='./.oscar-storage-root'"' -C /archive -I "$gz_comp" -cf /output.tar.gz .'
+         (
+             if '"tar --hard-dereference --exclude='./.oscar-storage-root'"' -C /archive -I "$gz_comp" -cf - .; then
+                 echo 0 >/tmp/tar.rc
+             else
+                 echo "$?" >/tmp/tar.rc
+             fi
+         ) | (
+             if tee /output.tar.gz; then
+                 echo 0 >/tmp/tee.rc
+             else
+                 echo "$?" >/tmp/tee.rc
+             fi
+         ) | sha256sum | awk '\''{print $1}'\'' >/tmp/output.sha256
+         [ -f /tmp/tar.rc ] && [ "$(cat /tmp/tar.rc)" = 0 ] || exit 1
+         [ -f /tmp/tee.rc ] && [ "$(cat /tmp/tee.rc)" = 0 ] || exit 1
+         cat /tmp/output.sha256' | tr -d '[:space:]')
+    [[ $archive_created_sha =~ ^[0-9a-f]{64}$ ]] || fail 'Could not compute creation-time SHA-256 for archive.tar.gz.'
+    printf '[backup 4/6] archive.tar.gz completed (%ds).\n' $((SECONDS - phase_start)) >&2
     : >"$work/deployment-secrets.tar.gz.enc"
     chmod 0600 "$work/deployment-secrets.tar.gz.enc"
     local remote_access_src
@@ -2769,7 +2975,7 @@ create_backup() (
          rm -f /tmp/secrets.tar.gz'
     release_config_files=(
         .dockerignore .env.example DEPLOYMENT.md QUICKSTART.md compose.yaml
-        docker/gateway/default.conf docker/oscar/archive-object-helper.sh docker/oscar/atomic-publish.c docker/oscar/Dockerfile docker/oscar/entrypoint.sh
+        docker/gateway/default.conf docker/oscar/archive-object-helper.sh docker/oscar/atomic-publish.c docker/oscar/tar-validate.c docker/oscar/Dockerfile docker/oscar/entrypoint.sh
         oscar-setup.ps1 oscar-setup.sh oscar-storage.ps1 oscar-storage.sh oscar.bat oscar.sh
         postgis/Dockerfile postgis/archive-wal.sh postgis/merge-wal-restore.sh postgis/prepare-restore.sh postgis/upgrade-pg-cluster.sh postgis/init-app-role.sh postgis/init-extensions.sql validate-storage-archive.sh
     )
@@ -2796,7 +3002,13 @@ create_backup() (
         cd "$work"
         find . -type f ! -name SHA256SUMS ! -name SHA256SUMS.hmac -print0 | sort -z |
             while IFS= read -r -d '' file; do
-                if command -v sha256sum >/dev/null 2>&1; then sha256sum "$file"; else shasum --algorithm 256 "$file"; fi
+                case $file in
+                    ./oscar-state.tar.gz) printf '%s  ./oscar-state.tar.gz\n' "$state_created_sha" ;;
+                    ./archive.tar.gz) printf '%s  ./archive.tar.gz\n' "$archive_created_sha" ;;
+                    *)
+                        if command -v sha256sum >/dev/null 2>&1; then sha256sum "$file"; else shasum --algorithm 256 "$file"; fi
+                        ;;
+                esac
             done >SHA256SUMS
     )
     oscar_state_sha=$(awk '$2 == "./oscar-state.tar.gz" { print $1; exit }' "$work/SHA256SUMS")
@@ -2806,8 +3018,24 @@ create_backup() (
     find "$work" -type d -exec chmod 0700 {} +
     find "$work" -type f -exec chmod 0600 {} +
     durably_flush_tree "$work"
-    # Verify the complete immutable candidate before it becomes discoverable.
-    verify_backup "$backup_id" read-only "$work"
+    # Verify the complete immutable candidate after flushing to disk (single
+    # sequential pass per archive) while simultaneously staging only the small
+    # allowlisted daily-journal confirmation subset for post-publish receipting.
+    phase_start=$SECONDS
+    printf '[backup 5/6] Validating backup members and staging journal allowlist...\n' >&2
+    journal_allowlist=$(mktemp "${TMPDIR:-/tmp}/oscar-journal-allowlist.XXXXXX")
+    journal_snapshot=$(mktemp -d "$backup_dir/.journal-confirm-$backup_id.XXXXXX")
+    chmod 0700 "$journal_snapshot"
+    build_daily_journal_extract_allowlist "$image" "$journal_allowlist"
+    verify_backup "$backup_id" read-only "$work" "$journal_allowlist" "$journal_snapshot"
+    rm -f -- "$journal_allowlist"
+    journal_allowlist=''
+    printf '[backup 5/6] Pre-publish backup validation completed (%ds).\n' $((SECONDS - phase_start)) >&2
+    phase_start=$SECONDS
+    printf '[backup 6/6] Publishing snapshot, confirming daily journal, and committing CURRENT...\n' >&2
+    _oscar_preverified_backup_id=$backup_id
+    _oscar_preverified_oscar_state_sha=$oscar_state_sha
+    _oscar_preverified_journal_snapshot=$journal_snapshot
     publish_export_directory "$work" "$final"
     fsync_path "$backup_dir"
     chown 0:0 "$backup_dir"
@@ -2828,11 +3056,13 @@ SQL
     fi
     printf 'Backup created: %s\n' "$final"
     printf 'Store %s separately from the backup media; it is required to restore encrypted credentials.\n' "$backup_key_file"
-    accept_and_confirm_created_backup "$backup_id" "$final" "$image" "$oscar_state_sha"
+    accept_and_confirm_created_backup "$backup_id" "$final" "$image" "$oscar_state_sha" "$journal_snapshot"
+    journal_snapshot=''
     # CURRENT is the durable commit point. The previous recovery point remains
     # authoritative until this authenticated single-file replacement succeeds.
     write_current_backup_pointer "$backup_id" "$image"
     cleanup_noncurrent_backup_snapshots "$backup_id" "$image"
+    printf '[backup 6/6] Backup committed as CURRENT (%ds phase, %ds total).\n' $((SECONDS - phase_start)) $((SECONDS - backup_start)) >&2
     if $resume_oscar || $resume_gateway; then
         services=()
         $resume_oscar && services+=(oscar)
@@ -2846,10 +3076,20 @@ SQL
 
 verify_backup() {
     require_admin; require_configured; require_backup_key
-    local backup_id=${1:?backup id required} verification_mode=${2:-accept} supplied_root=${3:-} root image pg_image epoch_id epoch_version epoch_backup_id epoch_format epoch_schema_version epoch_state epoch_lsn line expected_hash relative actual_hash object
-    local oscar_state_sha='' oscar_state_entries=0 archive_entries=0 generation_entries=0 secret_entries=0 epoch_entries=0 image_entries=0 release_entries=0 wal_entries=0 epoch_key
+    local backup_id=${1:?backup id required} verification_mode=${2:-accept} supplied_root=${3:-} extract_allowlist=${4:-} extract_dir=${5:-}
+    local root image pg_image epoch_id epoch_version epoch_backup_id epoch_format epoch_schema_version epoch_state epoch_lsn line expected_hash relative actual_hash object
+    local oscar_state_sha='' archive_sha='' release_config_sha='' wal_archive_sha=''
+    local oscar_state_entries=0 archive_entries=0 generation_entries=0 secret_entries=0 epoch_entries=0 image_entries=0 release_entries=0 wal_entries=0 epoch_key
+    local fused_tar_verify=false preverified_commit=false verify_start=$SECONDS verify_phase_start=$SECONDS
     valid_backup_id "$backup_id" || fail 'Invalid backup ID.'
-    if [[ -n $supplied_root ]]; then
+    if [[ $verification_mode == accept-preverified || $verification_mode == read-only-preverified ]]; then
+        [[ -z $supplied_root &&
+           ${_oscar_preverified_backup_id:-} == "$backup_id" &&
+           ${_oscar_preverified_oscar_state_sha:-} =~ ^[0-9a-f]{64}$ ]] ||
+            fail 'Preverified acceptance is permitted only for the active backup creation lock.'
+        preverified_commit=true
+        root="$backup_dir/$backup_id"
+    elif [[ -n $supplied_root ]]; then
         [[ $verification_mode == read-only &&
            ($supplied_root == "$backup_dir/$backup_id.partial" ||
             $supplied_root == "$backup_dir/.deleting-$backup_id") ]] ||
@@ -2865,29 +3105,61 @@ verify_backup() {
     pg_image=$(postgres_image)
     require_local_image "$image" || fail "Required local OSCAR image is unavailable: $image"
     require_local_image "$pg_image" || fail "Required local PostGIS image is unavailable: $pg_image"
+    if ! $preverified_commit; then
+        verify_phase_start=$SECONDS
+        printf '[backup-verify 1/3] Checking HMAC, manifest inventory, and small payload checksums...\n' >&2
+    fi
     verify_checksum_hmac "$root" "$image" || fail 'Backup HMAC verification failed.'
     validate_backup_manifest_inventory "$root" || fail 'Backup manifest inventory validation failed.'
+    if ! $preverified_commit &&
+       [[ -n ${_oscar_builtin_validate_backup_archive_members_def:-} &&
+          -n ${_oscar_builtin_validate_release_config_archive_def:-} &&
+          -n ${_oscar_builtin_sha256_file_def:-} &&
+          $(declare -f validate_backup_archive_members) == "$_oscar_builtin_validate_backup_archive_members_def" &&
+          $(declare -f validate_release_config_archive) == "$_oscar_builtin_validate_release_config_archive_def" &&
+          $(declare -f sha256_file) == "$_oscar_builtin_sha256_file_def" ]]; then
+        fused_tar_verify=true
+    fi
     while IFS= read -r line || [[ -n $line ]]; do
         [[ ${line:64:4} == '  ./' ]] || fail "Invalid checksum entry: $line"
         expected_hash=${line:0:64}
         relative=${line:68}
         [[ $expected_hash =~ ^[0-9a-f]{64}$ && -n $relative ]] || fail "Invalid checksum entry: $line"
         object=$(backup_object_path "$root" "$relative") || fail "Backup object path validation failed: $relative"
-        actual_hash=$(sha256_file "$object") || fail "Could not hash backup object: $relative"
-        [[ $actual_hash == "$expected_hash" ]] || fail "Backup checksum mismatch: $relative"
-        if [[ $relative == oscar-state.tar.gz ]]; then
-            oscar_state_sha=$expected_hash
-            oscar_state_entries=$((oscar_state_entries + 1))
-        fi
         case $relative in
-            archive.tar.gz) archive_entries=$((archive_entries + 1)) ;;
+            oscar-state.tar.gz)
+                oscar_state_sha=$expected_hash
+                oscar_state_entries=$((oscar_state_entries + 1))
+                ;;
+            archive.tar.gz)
+                archive_sha=$expected_hash
+                archive_entries=$((archive_entries + 1))
+                ;;
             archive-generation-ids.txt) generation_entries=$((generation_entries + 1)) ;;
             deployment-secrets.tar.gz.enc) secret_entries=$((secret_entries + 1)) ;;
             epoch.json) epoch_entries=$((epoch_entries + 1)) ;;
             image-inventory.txt) image_entries=$((image_entries + 1)) ;;
-            release-config.tar.gz) release_entries=$((release_entries + 1)) ;;
-            wal-archive.tar.gz) wal_entries=$((wal_entries + 1)) ;;
+            release-config.tar.gz)
+                release_config_sha=$expected_hash
+                release_entries=$((release_entries + 1))
+                ;;
+            wal-archive.tar.gz)
+                wal_archive_sha=$expected_hash
+                wal_entries=$((wal_entries + 1))
+                ;;
         esac
+        if $preverified_commit; then
+            continue
+        fi
+        if $fused_tar_verify; then
+            case $relative in
+                oscar-state.tar.gz|archive.tar.gz|release-config.tar.gz|wal-archive.tar.gz)
+                    continue
+                    ;;
+            esac
+        fi
+        actual_hash=$(sha256_file "$object") || fail "Could not hash backup object: $relative"
+        [[ $actual_hash == "$expected_hash" ]] || fail "Backup checksum mismatch: $relative"
     done <"$root/SHA256SUMS"
     epoch_schema_version=$(backup_schema_version "$root")
     [[ $epoch_schema_version == 1 || $epoch_schema_version == 2 ]] ||
@@ -2896,23 +3168,42 @@ verify_backup() {
       image_entries == 1 && release_entries == 1 &&
       ((epoch_schema_version == 1 && wal_entries == 1) || (epoch_schema_version == 2 && wal_entries == 0)))) ||
         fail 'Authenticated checksum manifest must contain each required recovery payload exactly once.'
-    validate_archive_generation_inventory "$root" >/dev/null ||
-        fail 'Authenticated archive-generation inventory validation failed.'
-    # The published backup is deliberately normalized to administrator-owned
-    # mode-0600/0700 files. Docker Desktop can instead expose a freshly written
-    # base backup as UID/GID 999. Use a networkless, read-only root verifier
-    # with only DAC_READ_SEARCH so either private representation is readable
-    # without granting write access or weakening the backup on the host.
-    docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-        --cap-add DAC_READ_SEARCH --workdir / --user 0:0 --entrypoint pg_verifybackup \
-        --volume "$root/postgres:/backup:ro" "$pg_image" /backup ||
-        fail 'PostgreSQL pg_verifybackup verification failed.'
-    validate_release_config_archive "$root" "$image" ||
-        fail 'Release-config archive validation failed.'
-    validate_backup_archive_members "$root" "$image" "$epoch_schema_version" ||
-        fail 'Backup archive member validation failed.'
-    validate_image_inventory "$root" false ||
-        fail 'Backup image inventory validation failed.'
+    if $preverified_commit; then
+        [[ $oscar_state_sha == "$_oscar_preverified_oscar_state_sha" ]] ||
+            fail 'Published backup OSCAR-state checksum differs from the preverified candidate.'
+    else
+        printf '[backup-verify 1/3] HMAC and manifest inventory passed (%ds).\n' $((SECONDS - verify_phase_start)) >&2
+        verify_phase_start=$SECONDS
+        printf '[backup-verify 2/3] Running PostgreSQL pg_verifybackup...\n' >&2
+        validate_archive_generation_inventory "$root" >/dev/null ||
+            fail 'Authenticated archive-generation inventory validation failed.'
+        # The published backup is deliberately normalized to administrator-owned
+        # mode-0600/0700 files. Docker Desktop can instead expose a freshly written
+        # base backup as UID/GID 999. Use a networkless, read-only root verifier
+        # with only DAC_READ_SEARCH so either private representation is readable
+        # without granting write access or weakening the backup on the host.
+        docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --cap-add DAC_READ_SEARCH --workdir / --user 0:0 --entrypoint pg_verifybackup \
+            --volume "$root/postgres:/backup:ro" "$pg_image" /backup ||
+            fail 'PostgreSQL pg_verifybackup verification failed.'
+        printf '[backup-verify 2/3] PostgreSQL pg_verifybackup passed (%ds).\n' $((SECONDS - verify_phase_start)) >&2
+        verify_phase_start=$SECONDS
+        printf '[backup-verify 3/3] Validating tar archives + SHA-256 stream...\n' >&2
+        if $fused_tar_verify; then
+            validate_backup_archive_members "$root" "$image" "$epoch_schema_version" \
+                "$oscar_state_sha" "$archive_sha" "$release_config_sha" "$wal_archive_sha" \
+                "$extract_allowlist" "$extract_dir" ||
+                fail 'Backup archive member validation failed.'
+        else
+            validate_release_config_archive "$root" "$image" ||
+                fail 'Release-config archive validation failed.'
+            validate_backup_archive_members "$root" "$image" "$epoch_schema_version" ||
+                fail 'Backup archive member validation failed.'
+        fi
+        validate_image_inventory "$root" false ||
+            fail 'Backup image inventory validation failed.'
+        printf '[backup-verify 3/3] Archive stream validation passed (%ds phase, %ds total).\n' $((SECONDS - verify_phase_start)) $((SECONDS - verify_start)) >&2
+    fi
     epoch_id=$(awk -F'"' '/"backupEpochId"/ {print $4; exit}' "$root/epoch.json")
     epoch_version=$(backup_epoch_version "$root")
     epoch_backup_id=$(awk -F'"' '/"backupId"/ {print $4; exit}' "$root/epoch.json")
@@ -2935,9 +3226,9 @@ verify_backup() {
             printf 'WARNING: post-verification journal-confirmation audit sidecar is invalid; the authenticated recovery core remains usable.\n' >&2
         fi
     fi
-    [[ $verification_mode =~ ^(accept|read-only)$ ]] ||
+    [[ $verification_mode =~ ^(accept|accept-preverified|read-only|read-only-preverified)$ ]] ||
         fail "Unknown backup verification mode: $verification_mode"
-    if [[ $verification_mode != read-only ]]; then
+    if [[ $verification_mode != read-only && $verification_mode != read-only-preverified ]]; then
         local postgres_running=false
         if compose ps --status running --services 2>/dev/null | grep -Fxq postgres; then
             postgres_running=true

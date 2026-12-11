@@ -2,7 +2,7 @@ apply from: gradle.oshCoreDir + '/common.gradle'
 description = ''
 
 allprojects {
-    version = "4.4.3"
+    version = "4.4.4"
 }
 
 subprojects {
@@ -328,6 +328,7 @@ distributions{
                 include 'docker/tunnel/entrypoint.sh'
                 include 'docker/oscar/archive-object-helper.sh'
                 include 'docker/oscar/atomic-publish.c'
+                include 'docker/oscar/tar-validate.c'
                 include 'docker/oscar/Dockerfile'
                 include 'docker/oscar/entrypoint.sh'
                 include 'installers/README.md'
