@@ -382,9 +382,10 @@ try {
         "gz_comp='gzip -1'",
         'tar --hard-dereference --exclude=''./archive''',
         'tar --hard-dereference --exclude=''./.oscar-storage-root''',
-        '-I "$gz_comp" -cf /output.tar.gz .')) {
+        '-I "$gz_comp" -cf - .',
+        'if tee /output.tar.gz; then')) {
         Assert-True ($storageSource.Contains($compressionToken)) `
-            "Windows backup creation is missing parallel pigz/gzip compression token: $compressionToken"
+            "Windows backup creation is missing parallel pigz/gzip streaming compression token: $compressionToken"
     }
     Assert-True ($storageSource.Contains('for entry in lib web rules models documentation trusted_certificates config logback.xml; do') -and
         $storageSource.Contains("--exclude='./rules' --exclude='./models' --exclude='./documentation'")) `
@@ -622,7 +623,7 @@ try {
         @($setupSource, $storageSource) |
             ForEach-Object { $_ -split "`r?`n" } |
             Where-Object { $_.Contains("'--user', '0'") -or $_.Contains("'--user', '0:0'") })
-    Assert-True ($rootHelperLines.Count -eq 18) 'Windows root-helper inventory changed unexpectedly.'
+    Assert-True ($rootHelperLines.Count -eq 17) 'Windows root-helper inventory changed unexpectedly.'
     foreach ($rootHelperLine in $rootHelperLines) {
         Assert-True ($rootHelperLine.Contains("'--workdir', '/'") ) `
             'A Windows root helper inherited an image-owned working directory.'
@@ -1055,8 +1056,12 @@ SELECT 'single quote '' and $dollar';
         New-Item -ItemType Directory -Path $BackupDirectory | Out-Null
         $calls = New-Object System.Collections.Generic.List[object]
         function Protect-DockerStorageDirectory([string]$Path, [string]$Mode) {}
+        function Protect-DockerReadableAdministratorFile([string]$Path) {}
         function Get-ComposeOutput([string[]]$Arguments) { return @('postgres') }
         function Invoke-Compose([string[]]$Arguments) {}
+        function Get-DockerShellInputOutput([string]$InputText, [string[]]$Arguments) {
+            return @('files', 'files/.dailyfile-journal', 'files/.dailyfile-journal/*', 'files/dailyfiles')
+        }
         function Invoke-DockerShellInput([string]$InputText, [string[]]$Arguments) {
             $calls.Add([pscustomobject]@{ Program = 'docker'; Arguments = @($Arguments); InputText = $InputText })
         }
@@ -1071,40 +1076,25 @@ SELECT 'single quote '' and $dollar';
         } finally {
             $BackupDirectory = $savedBackupDirectory
         }
-        Assert-True ($calls.Count -eq 5) 'Daily journal confirmation did not run volume-create, validator, extractor, Java verifier, and volume-rm steps.'
+        Assert-True ($calls.Count -eq 4) 'Daily journal confirmation did not run volume-create, single-pass validate+extract, Java verifier, and volume-rm steps.'
         $volumeCreateArgs = [string]::Join('|', $calls[0].Arguments)
-        $validatorArgs = [string]::Join('|', $calls[1].Arguments)
-        $extractorArgs = [string]::Join('|', $calls[2].Arguments)
-        $javaArgs = [string]::Join('|', $calls[3].Arguments)
-        $volumeRemoveArgs = [string]::Join('|', $calls[4].Arguments)
+        $singlePassArgs = [string]::Join('|', $calls[1].Arguments)
+        $javaArgs = [string]::Join('|', $calls[2].Arguments)
+        $volumeRemoveArgs = [string]::Join('|', $calls[3].Arguments)
         Assert-True ($volumeCreateArgs -cmatch '^volume\|create\|(oscar_journal_confirm_[0-9a-f]{32})$') `
             'Daily journal confirmation did not create an isolated Docker named volume for snapshot extraction.'
         $snapshotVolumeName = $Matches[1]
-        Assert-True ($validatorArgs.Contains('--user|0') -and
-            ([string]$calls[1].InputText).Contains('/validate-storage-archive.sh oscar-state')) `
-            'Daily journal confirmation does not validate the authenticated archive as root before extraction.'
         foreach ($required in @('--cap-drop|ALL|--cap-add|CHOWN', '--workdir|/|--user|0|--entrypoint|sh', "--volume|${snapshotVolumeName}:/snapshot")) {
-            Assert-True ($extractorArgs.Contains($required)) "Daily journal extraction is missing its constrained root ownership bridge or Docker volume mount: $required"
+            Assert-True ($singlePassArgs.Contains($required)) "Daily journal single-pass validate+extract is missing its constrained root ownership bridge or Docker volume mount: $required"
         }
-        $extractCommand = [string]$calls[2].InputText
-        Assert-True ($extractCommand.Contains('gz_dec="gzip -dc"') -and $extractCommand.Contains('gz_dec="pigz -dc"')) `
-            "Daily journal extraction does not select pigz -dc with gzip -dc fallback: $extractCommand"
-        $expectedScopedExtract = 'tar --no-same-owner -C /snapshot -I "$gz_dec" -xf /oscar-state.tar.gz --exclude=./files/videos --exclude=files/videos --exclude=./subsystem-health --exclude=subsystem-health --exclude=./extensions --exclude=extensions --exclude=./files/cargo-uff --exclude=files/cargo-uff'
-        Assert-True ($extractCommand.Contains($expectedScopedExtract)) `
-            "Daily journal extraction does not preserve the exact tar prefix and scoped exclusions: $extractCommand"
-        foreach ($excludedPath in @('./files/videos', 'files/videos', './subsystem-health', 'subsystem-health', './extensions', 'extensions', './files/cargo-uff', 'files/cargo-uff')) {
-            Assert-True ($extractCommand.Contains("--exclude=$excludedPath")) `
-                "Daily journal extraction is missing required exclusion --exclude=$excludedPath"
-        }
-        Assert-True ((-not $extractCommand.Contains('.dailyfile-journal')) -and (-not $extractCommand.Contains('dailyfiles'))) `
-            'Daily journal extraction must never exclude files/.dailyfile-journal or files/dailyfiles.'
-        $extractIndex = $extractCommand.IndexOf('tar --no-same-owner', [StringComparison]::Ordinal)
-        $directoryModeIndex = $extractCommand.IndexOf('find /snapshot -type d -exec chmod 0700', [StringComparison]::Ordinal)
-        $fileModeIndex = $extractCommand.IndexOf('find /snapshot -type f -exec chmod 0600', [StringComparison]::Ordinal)
-        $ownerIndex = $extractCommand.IndexOf('chown -R 10001:10001 /snapshot', [StringComparison]::Ordinal)
-        Assert-True ($extractIndex -ge 0 -and $directoryModeIndex -gt $extractIndex -and
-            $fileModeIndex -gt $directoryModeIndex -and $ownerIndex -gt $fileModeIndex) `
-            'Daily journal extraction does not validate modes before handing the private snapshot to UID 10001.'
+        $singlePassCommand = [string]$calls[1].InputText
+        Assert-True ($singlePassCommand.Contains('/validate-storage-archive.sh --expected-sha256') -and
+            $singlePassCommand.Contains('--extract-allowlist /extract-allowlist.txt --extract-dir /snapshot oscar-state /oscar-state.tar.gz')) `
+            "Daily journal single-pass confirmation must validate SHA-256 + structure and extract only the active allowlist: $singlePassCommand"
+        $validateIndex = $singlePassCommand.IndexOf('/validate-storage-archive.sh', [StringComparison]::Ordinal)
+        $ownerIndex = $singlePassCommand.IndexOf('find /snapshot -depth -exec chown 10001:10001 {} +', [StringComparison]::Ordinal)
+        Assert-True ($validateIndex -ge 0 -and $ownerIndex -gt $validateIndex) `
+            'Daily journal single-pass extraction does not validate before handing the private snapshot to UID 10001.'
         Assert-True ($javaArgs.Contains('--user|10001:10001|--entrypoint|java') -and
             $javaArgs.Contains("--volume|${snapshotVolumeName}:/verified-snapshot:ro")) `
             'Daily journal Java confirmation does not remain an unprivileged read-only consumer over the isolated snapshot volume.'
@@ -1389,6 +1379,79 @@ SELECT 'single quote '' and $dollar';
             $rejected = $false
             try { Confirm-ArchiveObjects } catch { $rejected = $true }
             Assert-True $rejected "PowerShell archive verification accepted a concurrent catalog $changeMode."
+        }
+    }
+
+    # Verify the compiled parallel C# catalog + SHA-256 verifier path used in production
+    # (when Resolve-ConfinedArchivePath is unmodified) against real files, bad hashes,
+    # missing objects, and directory traversal paths.
+    & {
+        $compiledRoot = Join-Path $temporaryRoot 'compiled-archive-verify'
+        $compiledDir = Join-Path $compiledRoot 'datasets\observations\date=2026-04-12\profile=raw'
+        New-Item -ItemType Directory -Path $compiledDir -Force | Out-Null
+        $gen = '12345678-1234-4234-8234-123456789abc'
+        $pqRel = "datasets/observations/date=2026-04-12/profile=raw/generation-$gen.parquet"
+        $manRel = "datasets/observations/date=2026-04-12/profile=raw/generation-$gen.manifest.json"
+        $schRel = "datasets/observations/date=2026-04-12/profile=raw/generation-$gen.schemas.json.gz"
+        $pqPath = Join-Path $compiledDir "generation-$gen.parquet"
+        $manPath = Join-Path $compiledDir "generation-$gen.manifest.json"
+        $schPath = Join-Path $compiledDir "generation-$gen.schemas.json.gz"
+        [IO.File]::WriteAllText($pqPath, "parquet-bytes`n", $Utf8NoBom)
+        [IO.File]::WriteAllText($manPath, "{}`n", $Utf8NoBom)
+        [IO.File]::WriteAllText($schPath, "schema-bytes`n", $Utf8NoBom)
+        $pqSha = (Get-FileHash -LiteralPath $pqPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $manSha = (Get-FileHash -LiteralPath $manPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $schSha = (Get-FileHash -LiteralPath $schPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        $savedArchiveDir = $ArchiveDirectory
+        $ArchiveDirectory = $compiledRoot
+        try {
+            $script:CompiledVerifyMode = 'valid'
+            function Assert-Configured {}
+            function Invoke-PsqlLines([string]$Sql) { return @('1') }
+            function Test-ArchiveFilesystemRegistration([switch]$RejectPartials) {}
+            function Write-PsqlLinesToFile([string]$Sql, [string]$Path) {
+                $sep = [string][char]31
+                $rows = switch ($script:CompiledVerifyMode) {
+                    'valid' {
+                        @(
+                            "REQUIRED$sep$gen${sep}OBSERVATIONS_PARQUET${sep}1${sep}ACTIVE$sep$pqRel$sep$pqSha$sep$pqRel$sep$pqSha$sep$manRel",
+                            "REQUIRED$sep$gen${sep}GENERATION_MANIFEST${sep}1${sep}ACTIVE$sep$manRel$sep$manSha$sep$pqRel$sep$pqSha$sep$manRel",
+                            "REQUIRED$sep$gen${sep}DATASTREAM_SCHEMAS${sep}1${sep}ACTIVE$sep$schRel$sep$schSha$sep$pqRel$sep$pqSha$sep$manRel",
+                            "RELATIONAL$sep$gen${sep}ID_BLOCK_AND_SCHEMAS${sep}1${sep}MATCH${sep}1$sep$sep$pqRel$sep$pqSha$sep$manRel"
+                        )
+                    }
+                    'bad-hash' {
+                        $badSha = '0' * 64
+                        @(
+                            "REQUIRED$sep$gen${sep}OBSERVATIONS_PARQUET${sep}1${sep}ACTIVE$sep$pqRel$sep$badSha$sep$pqRel$sep$badSha$sep$manRel",
+                            "REQUIRED$sep$gen${sep}GENERATION_MANIFEST${sep}1${sep}ACTIVE$sep$manRel$sep$manSha$sep$pqRel$sep$badSha$sep$manRel",
+                            "REQUIRED$sep$gen${sep}DATASTREAM_SCHEMAS${sep}1${sep}ACTIVE$sep$schRel$sep$schSha$sep$pqRel$sep$badSha$sep$manRel",
+                            "RELATIONAL$sep$gen${sep}ID_BLOCK_AND_SCHEMAS${sep}1${sep}MATCH${sep}1$sep$sep$pqRel$sep$badSha$sep$manRel"
+                        )
+                    }
+                    'missing-file' {
+                        $missRel = "datasets/observations/date=2026-04-12/profile=raw/generation-$gen.missing"
+                        @(
+                            "ADDITIONAL$sep$gen${sep}EXTRA${sep}1${sep}ACTIVE$sep$missRel$sep$pqSha$sep$pqRel$sep$pqSha$sep$manRel"
+                        )
+                    }
+                    'traversal' {
+                        @(
+                            "ADDITIONAL$sep$gen${sep}EXTRA${sep}1${sep}ACTIVE${sep}datasets/../escape.parquet$sep$pqSha$sep$pqRel$sep$pqSha$sep$manRel"
+                        )
+                    }
+                }
+                [IO.File]::WriteAllLines($Path, $rows, $Utf8NoBom)
+            }
+            Confirm-ArchiveObjects
+            foreach ($negMode in @('bad-hash', 'missing-file', 'traversal')) {
+                $script:CompiledVerifyMode = $negMode
+                $rejected = $false
+                try { Confirm-ArchiveObjects } catch { $rejected = $true }
+                Assert-True $rejected "Compiled C# archive verifier accepted $negMode."
+            }
+        } finally {
+            $ArchiveDirectory = $savedArchiveDir
         }
     }
 
@@ -4591,6 +4654,13 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
         }
         $usbPs1Txt443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-usb-backup.ps1'))
         Assert-True (-not $usbPs1Txt443.Contains('-cnewer')) 'oscar-usb-backup.ps1 must use -newer (not -cnewer) for immutable roots to prevent 5M-file rescans after WSL migration/restore.'
+
+        # I. v4.4.4 guards (ORNL/oscar#277 single-pass streaming backup/verify, tar-validate.c, allowlisted journal confirm)
+        foreach ($tok in @('Write-DailyJournalExtractAllowlist', 'Complete-NewBackupAcceptance', '-AcceptPreverified', '--expected-sha256', '--extract-allowlist', '--extract-dir', 'docker/oscar/tar-validate.c')) {
+            Assert-True ($storageTxtV440.Contains($tok)) "oscar-storage.ps1 missing v4.4.4 streaming token: $tok"
+        }
+        $tarValidateSource = Join-Path $repoRoot 'dist\release\docker\oscar\tar-validate.c'
+        Assert-True (Test-Path -LiteralPath $tarValidateSource) 'dist\release\docker\oscar\tar-validate.c is missing.'
     }
 
     Write-Host 'OSCAR Windows PowerShell 5.1 storage safety tests passed.' -ForegroundColor Green

@@ -1,21 +1,31 @@
 #!/bin/sh
 set -eu
 
-# Validate a tar.gz payload before a privileged restore extracts it.  Listing the
-# archive is intentionally separate from extraction: no archive-controlled path
-# is ever materialized while these checks run.
+# Validate a tar.gz payload before a privileged restore or confirmation bridge
+# consumes it. Listing/validation is separate from extraction unless an explicit
+# allowlist and private extract directory are supplied for single-pass validated
+# extraction via /usr/local/bin/oscar-tar-validate.
 validate_storage_archive() (
     label=$1
     archive=$2
+    expected_sha=${3:-}
+    extract_allowlist=${4:-}
+    extract_dir=${5:-}
     scratch_root=${TMPDIR:-/tmp}
     work=
     work_created=false
     tv_pid=
+    sha_pid=
     cleanup_validation_scratch() {
         if [ -n "$tv_pid" ]; then
             kill "$tv_pid" >/dev/null 2>&1 || true
             wait "$tv_pid" >/dev/null 2>&1 || true
             tv_pid=
+        fi
+        if [ -n "$sha_pid" ]; then
+            kill "$sha_pid" >/dev/null 2>&1 || true
+            wait "$sha_pid" >/dev/null 2>&1 || true
+            sha_pid=
         fi
         if [ "$work_created" = true ]; then
             case "$work" in
@@ -31,17 +41,20 @@ validate_storage_archive() (
     }
     work_created=true
     names=$work/names
-    details=$work/details
     sorted_names=$work/names.sorted
     sorted_expected=$work/expected.sorted
     expected=$work/expected
     types=$work/types
     records=$work/records
     tar_fifo=$work/tar.fifo
+    hash_fifo=$work/hash.fifo
     gz_status=$work/gz.status
     tee_status=$work/tee.status
     tf_status=$work/tf.status
     tv_status=$work/tv.status
+    val_status=$work/val.status
+    sha_status=$work/sha.status
+    actual_sha_file=$work/actual.sha256
     trap cleanup_validation_scratch EXIT
     trap 'exit 1' HUP INT TERM
 
@@ -49,14 +62,149 @@ validate_storage_archive() (
         echo "$label archive is missing or is not a regular file: $archive" >&2
         return 1
     }
+    if [ -n "$expected_sha" ]; then
+        case "$expected_sha" in
+            *[!0-9a-f]*)
+                echo "$label archive expected SHA-256 is malformed" >&2
+                return 1
+                ;;
+        esac
+        if [ "${#expected_sha}" -ne 64 ]; then
+            echo "$label archive expected SHA-256 is malformed" >&2
+            return 1
+        fi
+    fi
+    if [ -n "$extract_allowlist" ] || [ -n "$extract_dir" ]; then
+        [ -n "$extract_allowlist" ] && [ -n "$extract_dir" ] || {
+            echo "$label archive allowlisted extraction requires both --extract-allowlist and --extract-dir" >&2
+            return 1
+        }
+    fi
+
+    decompress_archive() {
+        if command -v pigz >/dev/null 2>&1; then
+            pigz -dc "$archive"
+        else
+            gzip -dc "$archive"
+        fi
+    }
+
+    decompress_stream() {
+        if command -v pigz >/dev/null 2>&1; then
+            pigz -dc
+        else
+            gzip -dc
+        fi
+    }
+
+    hash_stdin_to_file() {
+        if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum | awk '{print $1}' >"$actual_sha_file"
+        else
+            shasum --algorithm 256 | awk '{print $1}' >"$actual_sha_file"
+        fi
+    }
+
+    # Fast single-pass streaming C header validator built into the OSCAR image:
+    # zero FIFO fan-out of uncompressed multi-tens-of-GiB tar streams, zero
+    # multi-million-line tmpfs listings, optional pre-decompression tee SHA-256
+    # verification, and optional allowlisted extraction in the same disk read.
+    if [ -x /usr/local/bin/oscar-tar-validate ]; then
+        if [ -n "$expected_sha" ]; then
+            mkfifo "$hash_fifo" || return 1
+            (
+                if hash_stdin_to_file <"$hash_fifo"; then
+                    echo 0 >"$sha_status"
+                else
+                    echo "$?" >"$sha_status"
+                    cat <"$hash_fifo" >/dev/null 2>&1 || true
+                fi
+            ) &
+            sha_pid=$!
+            (
+                if tee "$hash_fifo" <"$archive"; then
+                    echo 0 >"$tee_status"
+                else
+                    echo "$?" >"$tee_status"
+                fi
+            ) | (
+                if decompress_stream; then
+                    echo 0 >"$gz_status"
+                else
+                    echo "$?" >"$gz_status"
+                fi
+            ) | (
+                if [ -n "$extract_allowlist" ]; then
+                    if /usr/local/bin/oscar-tar-validate "$label" --extract-allowlist "$extract_allowlist" --extract-dir "$extract_dir"; then
+                        echo 0 >"$val_status"
+                    else
+                        echo "$?" >"$val_status"
+                    fi
+                else
+                    if /usr/local/bin/oscar-tar-validate "$label"; then
+                        echo 0 >"$val_status"
+                    else
+                        echo "$?" >"$val_status"
+                    fi
+                fi
+                cat >/dev/null 2>&1 || true
+            )
+            sha_wait=0
+            wait "$sha_pid" || sha_wait=$?
+            sha_pid=
+            [ "$sha_wait" -eq 0 ] || return 1
+            [ -f "$tee_status" ] && [ "$(cat "$tee_status")" = 0 ] || return 1
+            [ -f "$sha_status" ] && [ "$(cat "$sha_status")" = 0 ] || return 1
+            [ -f "$gz_status" ] && [ "$(cat "$gz_status")" = 0 ] || return 1
+            [ -f "$val_status" ] && [ "$(cat "$val_status")" = 0 ] || return 1
+            actual_sha=$(cat "$actual_sha_file" 2>/dev/null || true)
+            if [ "$actual_sha" != "$expected_sha" ]; then
+                echo "$label archive SHA-256 checksum mismatch" >&2
+                return 1
+            fi
+        else
+            (
+                if decompress_archive; then
+                    echo 0 >"$gz_status"
+                else
+                    echo "$?" >"$gz_status"
+                fi
+            ) | (
+                if [ -n "$extract_allowlist" ]; then
+                    if /usr/local/bin/oscar-tar-validate "$label" --extract-allowlist "$extract_allowlist" --extract-dir "$extract_dir"; then
+                        echo 0 >"$val_status"
+                    else
+                        echo "$?" >"$val_status"
+                    fi
+                else
+                    if /usr/local/bin/oscar-tar-validate "$label"; then
+                        echo 0 >"$val_status"
+                    else
+                        echo "$?" >"$val_status"
+                    fi
+                fi
+                cat >/dev/null 2>&1 || true
+            )
+            [ -f "$gz_status" ] && [ "$(cat "$gz_status")" = 0 ] || return 1
+            [ -f "$val_status" ] && [ "$(cat "$val_status")" = 0 ] || return 1
+        fi
+        cleanup_validation_scratch
+        work_created=false
+        trap - EXIT HUP INT TERM
+        return 0
+    fi
+
+    if [ -n "$extract_allowlist" ]; then
+        echo "$label archive allowlisted single-pass extraction requires /usr/local/bin/oscar-tar-validate" >&2
+        return 1
+    fi
+
+    # POSIX shell fallback when invoked standalone outside the OSCAR container.
     # Decompress the archive once (preferring pigz when installed, with gzip
     # fallback) and fan the uncompressed tar stream out concurrently to
     # tar -tf (member names) and tar -tvf | cut -c1 (member types) via a
-    # private FIFO inside $work. Streaming only the leading member-type column
-    # keeps multi-million-member state backups well within the bounded
-    # validator scratch tmpfs without materializing full verbose rows, and
-    # draining stdin on both readers prevents tee from ever deadlocking or
-    # hitting SIGPIPE on corrupt, truncated, or padded archives.
+    # private FIFO inside $work. When --expected-sha256 is set, tee before
+    # decompression so compressed bytes are still read only once from disk.
     mkfifo "$tar_fifo" || return 1
     (
         if tar -tvf -; then
@@ -68,32 +216,77 @@ validate_storage_archive() (
     ) <"$tar_fifo" | cut -c1 >"$types" &
     tv_pid=$!
 
-    (
-        if command -v pigz >/dev/null 2>&1; then
-            if pigz -dc "$archive"; then
+    if [ -n "$expected_sha" ]; then
+        hash_tee_status=$work/hash-tee.status
+        mkfifo "$hash_fifo" || return 1
+        (
+            if hash_stdin_to_file <"$hash_fifo"; then
+                echo 0 >"$sha_status"
+            else
+                echo "$?" >"$sha_status"
+                cat <"$hash_fifo" >/dev/null 2>&1 || true
+            fi
+        ) &
+        sha_pid=$!
+        (
+            if tee "$hash_fifo" <"$archive"; then
+                echo 0 >"$hash_tee_status"
+            else
+                echo "$?" >"$hash_tee_status"
+            fi
+        ) | (
+            if decompress_stream; then
                 echo 0 >"$gz_status"
             else
                 echo "$?" >"$gz_status"
             fi
-        elif gzip -dc "$archive"; then
-            echo 0 >"$gz_status"
-        else
-            echo "$?" >"$gz_status"
+        ) | (
+            if tee "$tar_fifo"; then
+                echo 0 >"$tee_status"
+            else
+                echo "$?" >"$tee_status"
+            fi
+        ) | (
+            if tar -tf - >"$names"; then
+                echo 0 >"$tf_status"
+            else
+                echo "$?" >"$tf_status"
+            fi
+            cat >/dev/null 2>&1 || true
+        )
+        sha_wait=0
+        wait "$sha_pid" || sha_wait=$?
+        sha_pid=
+        [ "$sha_wait" -eq 0 ] || return 1
+        [ -f "$hash_tee_status" ] && [ "$(cat "$hash_tee_status")" = 0 ] || return 1
+        [ -f "$sha_status" ] && [ "$(cat "$sha_status")" = 0 ] || return 1
+        actual_sha=$(cat "$actual_sha_file" 2>/dev/null || true)
+        if [ "$actual_sha" != "$expected_sha" ]; then
+            echo "$label archive SHA-256 checksum mismatch" >&2
+            return 1
         fi
-    ) | (
-        if tee "$tar_fifo"; then
-            echo 0 >"$tee_status"
-        else
-            echo "$?" >"$tee_status"
-        fi
-    ) | (
-        if tar -tf - >"$names"; then
-            echo 0 >"$tf_status"
-        else
-            echo "$?" >"$tf_status"
-        fi
-        cat >/dev/null 2>&1 || true
-    )
+    else
+        (
+            if decompress_archive; then
+                echo 0 >"$gz_status"
+            else
+                echo "$?" >"$gz_status"
+            fi
+        ) | (
+            if tee "$tar_fifo"; then
+                echo 0 >"$tee_status"
+            else
+                echo "$?" >"$tee_status"
+            fi
+        ) | (
+            if tar -tf - >"$names"; then
+                echo 0 >"$tf_status"
+            else
+                echo "$?" >"$tf_status"
+            fi
+            cat >/dev/null 2>&1 || true
+        )
+    fi
 
     cut_status=0
     wait "$tv_pid" || cut_status=$?
@@ -103,7 +296,7 @@ validate_storage_archive() (
     [ -f "$tee_status" ] && [ "$(cat "$tee_status")" = 0 ] || return 1
     [ -f "$tf_status" ] && [ "$(cat "$tf_status")" = 0 ] || return 1
     [ -f "$tv_status" ] && [ "$(cat "$tv_status")" = 0 ] || return 1
-    rm -f -- "$tar_fifo" "$gz_status" "$tee_status" "$tf_status" "$tv_status"
+    rm -f -- "$tar_fifo" "$hash_fifo" "$gz_status" "$tee_status" "$tf_status" "$tv_status" "$sha_status" "$actual_sha_file"
     [ -s "$names" ] && [ -s "$types" ] || {
         echo "$label archive has no members" >&2
         return 1
@@ -209,11 +402,11 @@ validate_storage_archive() (
             } else if (label == "cold-archive") {
                 if (type == "d") {
                     if (canonical == "." || canonical == "datasets" || canonical == "datasets/observations" ||
-                        canonical ~ /^datasets\/observations\/date=....-..-..$/) {
+                        canonical ~ /^datasets\/observations\/date=[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) {
                         # approved directory
-                    } else if (canonical ~ /^datasets\/observations\/date=....-..-..\/profile=/) {
+                    } else if (canonical ~ /^datasets\/observations\/date=[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\/profile=/) {
                         profile = canonical
-                        sub(/^datasets\/observations\/date=....-..-..\/profile=/, "", profile)
+                        sub(/^datasets\/observations\/date=[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\/profile=/, "", profile)
                         if (profile !~ /^[A-Za-z0-9_-]+$/) {
                             fail("cold-archive directory has an invalid profile component: " canonical)
                         }
@@ -301,6 +494,7 @@ compose.yaml
 docker/gateway/default.conf
 docker/oscar/archive-object-helper.sh
 docker/oscar/atomic-publish.c
+docker/oscar/tar-validate.c
 docker/oscar/Dockerfile
 docker/oscar/entrypoint.sh
 oscar-setup.ps1
@@ -332,12 +526,49 @@ EOF
 )
 
 if [ "${0##*/}" = validate-storage-archive.sh ]; then
-    [ "$#" -ge 2 ] && [ $(($# % 2)) -eq 0 ] || {
-        echo 'usage: validate-storage-archive.sh LABEL ARCHIVE [LABEL ARCHIVE ...]' >&2
+    [ "$#" -ge 2 ] || {
+        echo 'usage: validate-storage-archive.sh [--expected-sha256 HEX] [--extract-allowlist FILE --extract-dir DIR] LABEL ARCHIVE [...]' >&2
         exit 2
     }
     while [ "$#" -gt 0 ]; do
-        validate_storage_archive "$1" "$2"
+        opt_sha=
+        opt_allowlist=
+        opt_extract_dir=
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --expected-sha256)
+                    [ "$#" -ge 2 ] || { echo 'missing value for --expected-sha256' >&2; exit 2; }
+                    opt_sha=$2
+                    shift 2
+                    ;;
+                --extract-allowlist)
+                    [ "$#" -ge 2 ] || { echo 'missing value for --extract-allowlist' >&2; exit 2; }
+                    opt_allowlist=$2
+                    shift 2
+                    ;;
+                --extract-dir)
+                    [ "$#" -ge 2 ] || { echo 'missing value for --extract-dir' >&2; exit 2; }
+                    opt_extract_dir=$2
+                    shift 2
+                    ;;
+                --)
+                    shift
+                    break
+                    ;;
+                --*)
+                    echo "unknown option: $1" >&2
+                    exit 2
+                    ;;
+                *)
+                    break
+                    ;;
+            esac
+        done
+        [ "$#" -ge 2 ] || {
+            echo 'usage: validate-storage-archive.sh [--expected-sha256 HEX] [--extract-allowlist FILE --extract-dir DIR] LABEL ARCHIVE [...]' >&2
+            exit 2
+        }
+        validate_storage_archive "$1" "$2" "$opt_sha" "$opt_allowlist" "$opt_extract_dir"
         shift 2
     done
 fi

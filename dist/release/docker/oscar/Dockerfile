@@ -20,14 +20,17 @@ LABEL org.opencontainers.image.title="OSCAR" \
 ENV OSCAR_VERSION="${OSCAR_VERSION}"
 
 COPY --chown=root:root docker/oscar/atomic-publish.c /tmp/oscar-atomic-publish.c
+COPY --chown=root:root docker/oscar/tar-validate.c /tmp/oscar-tar-validate.c
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends curl ca-certificates tzdata pigz gcc libc6-dev \
     && gcc -O2 -Wall -Wextra -Werror -o /usr/local/bin/oscar-atomic-publish /tmp/oscar-atomic-publish.c \
+    && gcc -O2 -Wall -Wextra -Werror -o /usr/local/bin/oscar-tar-validate /tmp/oscar-tar-validate.c \
     && sha256sum /tmp/oscar-atomic-publish.c | awk '{print $1}' > /usr/local/share/oscar-atomic-publish.source.sha256 \
-    && chmod 0555 /usr/local/bin/oscar-atomic-publish \
-    && chmod 0444 /usr/local/share/oscar-atomic-publish.source.sha256 \
-    && rm -f /tmp/oscar-atomic-publish.c \
+    && sha256sum /tmp/oscar-tar-validate.c | awk '{print $1}' > /usr/local/share/oscar-tar-validate.source.sha256 \
+    && chmod 0555 /usr/local/bin/oscar-atomic-publish /usr/local/bin/oscar-tar-validate \
+    && chmod 0444 /usr/local/share/oscar-atomic-publish.source.sha256 /usr/local/share/oscar-tar-validate.source.sha256 \
+    && rm -f /tmp/oscar-atomic-publish.c /tmp/oscar-tar-validate.c \
     && apt-get purge --yes --auto-remove gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid "${OSCAR_GID}" oscar \

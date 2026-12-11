@@ -129,6 +129,7 @@ const expected = [
     'docker/oscar/Dockerfile', 'docker/oscar/entrypoint.sh',
     'docker/oscar/archive-object-helper.sh',
     'docker/oscar/atomic-publish.c',
+    'docker/oscar/tar-validate.c',
     'documentation/RELEASE_NOTES_AND_UPGRADE_GUIDE.md',
     'documentation/VIDEO_GUIDES.md',
     'documentation/EML_INTEGRATION.md',

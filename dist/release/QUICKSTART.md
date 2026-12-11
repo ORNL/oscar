@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > **Active Development Notice:** OSCAR is an open-source research and development project from Oak Ridge National Laboratory (ORNL) that is **still under active development**. Features, APIs, workflows, and configuration defaults may evolve between releases, and sites should evaluate releases in a non-operational test environment and validate them against local operational requirements before field use. Please report bugs or share feedback via [GitHub Issues](https://github.com/ORNL/oscar/issues).
 
-OSCAR 4.4.3 deployment and storage operation are supported only on Windows 11 x86-64 with Docker
+OSCAR 4.4.4 deployment and storage operation are supported only on Windows 11 x86-64 with Docker
 Desktop/WSL 2 and Ubuntu Server 24.04 LTS or 26.04 LTS x86-64 with Docker Engine/Compose. macOS is limited to source
 inspection and non-deployment development; initialization, start, restart, upgrade, and storage
 operations fail closed there. Before sizing a host or configuring camera H.264 resolution, frame
@@ -182,7 +182,7 @@ sudo bash oscar.sh archive verify
 
 ### Upgrades & workstation trust
 
-- **Continual `4.0.0+` in-place upgrades:** Pre-4.0 pilot sites (`3.5`–`3.12`) perform a one-time clean `oscar init` onto OSCAR 4.4.3 (preserving any required pilot export separately). Every `4.0.0+` deployment upgrades cleanly in place via **Users & Access -> System Update** (`/users?tab=update`), `oscar update apply`, or clean-directory `oscar upgrade` — never direct `docker compose up`. Setup enforces the `>= 4.0.0` floor, validates volumes (`oscar_oscar_state`, `oscar_postgres_data`) and `.oscar-storage-root` markers, performs any future PostgreSQL major upgrade side-by-side with zero-copy rollback, and waits for full recursive module startup readiness. Delete a prior release folder only after verifying container health and mount sources, and never delete persistent external archive or backup roots.
+- **Continual `4.0.0+` in-place upgrades:** Pre-4.0 pilot sites (`3.5`–`3.12`) perform a one-time clean `oscar init` onto OSCAR 4.4.4 (preserving any required pilot export separately). Every `4.0.0+` deployment upgrades cleanly in place via **Users & Access -> System Update** (`/users?tab=update`), `oscar update apply`, or clean-directory `oscar upgrade` — never direct `docker compose up`. Setup enforces the `>= 4.0.0` floor, validates volumes (`oscar_oscar_state`, `oscar_postgres_data`) and `.oscar-storage-root` markers, performs any future PostgreSQL major upgrade side-by-side with zero-copy rollback, and waits for full recursive module startup readiness. Delete a prior release folder only after verifying container health and mount sources, and never delete persistent external archive or backup roots.
 - **Workstation HTTPS trust:** Setup maps `oscar.local` on the OSCAR host and prints all SAN-covered URLs (port `80` redirects to HTTPS). Other workstations must resolve a printed hostname via DNS/`hosts` (or use a printed IP URL) and trust public `tls/server.crt` — **never** copy `tls/server.key`. See [`DEPLOYMENT.md`](DEPLOYMENT.md) for certificate trust, firewalls, security checks, and full upgrade steps.
 
 The release `documentation/` folder includes all deployment, operational, storage, and backup guides plus all four localized operator manuals (`en`, `es`, `fr`, `el`). Official GitHub releases also publish version-labeled operator manual PDFs.

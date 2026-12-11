@@ -378,7 +378,7 @@ All five UI surfaces and three export formats consume the same authenticated dia
 
 ---
 
-### 8.5 Incorporated (`v4.4.0–v4.4.3 Gelato` — Milestone `#16`) Track — SCADA-Grade Unattended Field Robustness, Flat-Directory Sharding & Hands-Off Windows Runtime
+### 8.5 Incorporated (`v4.4.0–v4.4.4 Gelato` — Milestone `#16`) Track — SCADA-Grade Unattended Field Robustness, Flat-Directory Sharding & Hands-Off Windows Runtime
 
 - **Status:** **Incorporated (`v4.4.0–v4.4.3 Gelato`)** — tracked under [Milestone `#16`](https://github.com/ORNL/oscar/milestone/16) and **ORNL Project Board `#10`**, including GUI/CLI VHDX storage-reality visibility and guided cancelable wait-for-idle compaction ([`ORNL/oscar#271`](https://github.com/ORNL/oscar/issues/271)).
 - **Tracking Issues:** [`ORNL/oscar#248`](https://github.com/ORNL/oscar/issues/248), [`#255`](https://github.com/ORNL/oscar/issues/255)–[`#261`](https://github.com/ORNL/oscar/issues/261), [`#268`](https://github.com/ORNL/oscar/issues/268), [`#271`](https://github.com/ORNL/oscar/issues/271).
