@@ -33,7 +33,7 @@ OSCAR 4.4.7 storage-profile deployment is intentionally blocked on macOS. Docker
 cannot satisfy the tested bind-root ownership and recovery-media isolation contract used by this
 release. Build/source inspection remains possible there, and ORNL publishes native multi-architecture
 (`linux/amd64` + `linux/arm64`) PostgreSQL 19 + PostGIS 3.7 images at
-`ghcr.io/ornl/postgis:19-3.7` (see [`docker/postgis-base/README.md`](docker/postgis-base/README.md))
+`ghcr.io/ornl/postgis:19-3.7` (see [`docker/postgis-base/README.md`](https://github.com/ORNL/oscar/blob/main/docker/postgis-base/README.md))
 for Apple Silicon and ARM64 development/testing, but initialize and operate OSCAR 4.4.7 on a
 supported Ubuntu or Windows host.
 
