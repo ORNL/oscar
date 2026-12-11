@@ -551,6 +551,7 @@ is_backup_possible() {
 
 write_bridge_status() {
     local state=${1:-IDLE} stage=${2:-IDLE} pct=${3:-0} target_ver=${4:-} req_id=${5:-} action=${6:-} msg=${7:-} log_file=${8:-}
+    local cancellable=${9:-} wait_elapsed=${10:-} wait_budget=${11:-} wait_reason=${12:-}
     local ctrl_dir
     ctrl_dir=$(resolve_control_dir || true)
     [[ -n $ctrl_dir ]] || return 0
@@ -584,6 +585,18 @@ write_bridge_status() {
         printf '  "releaseDir": "%s",\n' "$(json_escape "$script_dir")"
         printf '  "availableDiskGib": %s,\n' "$disk_gib"
         printf '  "updatedAt": "%s"' "$now_iso"
+        if [[ $cancellable == "true" || $cancellable == "false" ]]; then
+            printf ',\n  "cancellable": %s' "$cancellable"
+        fi
+        if [[ $wait_elapsed =~ ^[0-9]+$ ]]; then
+            printf ',\n  "waitElapsedSeconds": %s' "$wait_elapsed"
+        fi
+        if [[ $wait_budget =~ ^[0-9]+$ ]]; then
+            printf ',\n  "waitBudgetSeconds": %s' "$wait_budget"
+        fi
+        if [[ -n $wait_reason ]]; then
+            printf ',\n  "waitReason": "%s"' "$(json_escape "$wait_reason")"
+        fi
         if [[ -n $target_ver ]]; then
             printf ',\n  "targetVersion": "%s"' "$(json_escape "$target_ver")"
         fi
@@ -599,6 +612,78 @@ write_bridge_status() {
         fi
         printf '\n}\n'
     } | bridge_python_helper write-file "$ctrl_dir" status.json 0600
+}
+
+validate_wait_for_backup_seconds() {
+    local raw=${1:-1800}
+    if [[ ! $raw =~ ^[0-9]+$ ]] || (( raw < 0 || raw > 3600 )); then
+        fail "wait-for-backup-seconds must be an integer between 0 and 3600 (received: ${raw:-<empty>})."
+    fi
+    printf '%s' "$raw"
+}
+
+check_cancel_wait_requested() {
+    local expected_req_id=${1:-}
+    local ctrl_dir raw_cancel cancel_req_id
+    ctrl_dir=$(resolve_control_dir || true)
+    [[ -n $ctrl_dir ]] || return 1
+    if ! bridge_python_helper exists-regular "$ctrl_dir" cancel-wait.json 2>/dev/null; then
+        return 1
+    fi
+    raw_cancel=$(bridge_python_helper read-file "$ctrl_dir" cancel-wait.json 2>/dev/null || true)
+    [[ -n $raw_cancel ]] || return 1
+    cancel_req_id=$(printf '%s' "$raw_cancel" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    v = d.get("requestId", "") if isinstance(d, dict) else ""
+    print(str(v).strip() if isinstance(v, (str, int, float)) else "")
+except Exception:
+    pass
+' 2>/dev/null || true)
+    if [[ -z $expected_req_id || $cancel_req_id == "$expected_req_id" || $cancel_req_id == "active" || -z $cancel_req_id ]]; then
+        bridge_python_helper pop-request "$ctrl_dir" cancel-wait.json >/dev/null 2>&1 || true
+        return 0
+    fi
+    return 1
+}
+
+detect_active_backup_reason() {
+    if [[ -n ${OSCAR_UPDATE_SIMULATE_BUSY_FILE:-} && -e ${OSCAR_UPDATE_SIMULATE_BUSY_FILE} ]]; then
+        printf 'simulated-backup-busy'
+        return 0
+    fi
+    if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d $systemd_runtime_dir ]]; then
+        local backup_state
+        backup_state=$(systemctl --no-ask-password show -p ActiveState --value oscar-continual-backup.service 2>/dev/null || true)
+        case "$backup_state" in
+            active|activating|deactivating)
+                printf 'continual-backup'
+                return 0
+                ;;
+        esac
+    fi
+    local dep_id lock_dir lock_file
+    dep_id=$(env_value OSCAR_DEPLOYMENT_ID '')
+    if [[ -n $dep_id && $dep_id =~ ^[A-Za-z0-9._-]+$ ]]; then
+        lock_dir=${OSCAR_STORAGE_LOCK_DIR:-/run/lock/oscar-storage}
+        lock_file="$lock_dir/$dep_id.lock"
+        if [[ -f $lock_file && ! -L $lock_file ]] && command -v flock >/dev/null 2>&1; then
+            if ! ( exec 9<"$lock_file" && flock -n 9 ) 2>/dev/null; then
+                printf 'storage-backup-lock'
+                return 0
+            fi
+        fi
+    fi
+    if [[ ${OSCAR_UPDATE_DRY_RUN_UPGRADE:-0} != 1 ]] && command -v docker >/dev/null 2>&1; then
+        local usb_cid
+        usb_cid=$(docker ps -q --filter 'label=com.docker.compose.project=oscar-usb-backup' --filter 'status=running' 2>/dev/null | head -n 1 || true)
+        if [[ -n $usb_cid ]]; then
+            printf 'usb-backup-container'
+            return 0
+        fi
+    fi
+    return 1
 }
 
 discover_latest_github_release() {
@@ -1275,7 +1360,9 @@ prune_superseded_releases_and_artifacts() {
 }
 
 perform_upgrade() {
-    local target_ver=${1:-} zip_source=${2:-} expected_sha=${3:-} backup_first=${4:-false} req_id=${5:-cli} action_name=${6:-upgrade} channel=${7:-}
+    local target_ver=${1:-} zip_source=${2:-} expected_sha=${3:-} backup_first=${4:-false} req_id=${5:-cli} action_name=${6:-upgrade} channel=${7:-} wait_budget_raw=${8:-1800}
+    local wait_budget_sec
+    wait_budget_sec=$(validate_wait_for_backup_seconds "${wait_budget_raw:-1800}")
     [[ -n $channel ]] || channel=$(get_persisted_channel)
     require_root
     [[ -f "$script_dir/.env" ]] || fail 'Current OSCAR directory is not initialized (.env not found).'
@@ -1287,6 +1374,73 @@ perform_upgrade() {
     chmod 0700 "$work_tmp"
     log_file="$work_tmp/update.log"
     : >"$log_file"
+
+    local paused_continual_timer=0
+    resume_continual_backup_timer() {
+        if ((paused_continual_timer == 1)); then
+            paused_continual_timer=0
+            systemctl --no-ask-password start oscar-continual-backup.timer >>"$log_file" 2>&1 </dev/null || true
+        fi
+    }
+    trap 'resume_continual_backup_timer' EXIT
+    if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d $systemd_runtime_dir ]]; then
+        if systemctl --no-ask-password is-active --quiet oscar-continual-backup.timer 2>/dev/null; then
+            systemctl --no-ask-password stop oscar-continual-backup.timer >>"$log_file" 2>&1 </dev/null || true
+            paused_continual_timer=1
+        fi
+    fi
+
+    # Queued wait-for-backup gate (ahead of CHECKING for Windows/Linux parity):
+    # wait cleanly for any in-flight continual backup, manual storage backup lock,
+    # or USB backup container while reporting live WAITING_FOR_BACKUP status and
+    # honoring administrator Cancel Wait requests.
+    local wait_start_epoch wait_elapsed=0 wait_poll_sec busy_reason="" last_log_sec=-999
+    wait_start_epoch=$(date +%s)
+    wait_poll_sec=${OSCAR_UPDATE_WAIT_POLL_SECONDS:-2}
+    [[ $wait_poll_sec =~ ^[1-9][0-9]*$ ]] || wait_poll_sec=2
+    while true; do
+        if check_cancel_wait_requested "$req_id"; then
+            resume_continual_backup_timer
+            trap - EXIT
+            printf 'Queued upgrade wait cancelled by administrator before modifying containers.\n' >>"$log_file"
+            write_bridge_status "CANCELLED" "CANCELLED" 0 "$target_ver" "$req_id" "$action_name" "Queued upgrade wait was cancelled before modifying containers." "$log_file" "false"
+            rm -rf -- "$work_tmp"
+            return 0
+        fi
+        busy_reason=$(detect_active_backup_reason || true)
+        if [[ -z $busy_reason ]]; then
+            break
+        fi
+        wait_elapsed=$(( $(date +%s) - wait_start_epoch ))
+        if (( wait_budget_sec == 0 || wait_elapsed >= wait_budget_sec )); then
+            resume_continual_backup_timer
+            trap - EXIT
+            local timeout_msg="Timed out after ${wait_elapsed}s waiting for active backup (${busy_reason}) to finish before starting upgrade."
+            printf '%s\n' "$timeout_msg" >>"$log_file"
+            write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "$timeout_msg" "$log_file" "false" "$wait_elapsed" "$wait_budget_sec" "$busy_reason"
+            rm -rf -- "$work_tmp"
+            fail "$timeout_msg"
+        fi
+        local wait_msg="Waiting for active backup to complete before starting upgrade (${wait_elapsed}s / ${wait_budget_sec}s; ${busy_reason})..."
+        if (( wait_elapsed - last_log_sec >= 15 )); then
+            printf '%s\n' "$wait_msg" >>"$log_file"
+            printf '%s\n' "$wait_msg" >&2
+            last_log_sec=$wait_elapsed
+        fi
+        write_bridge_status "WAITING_FOR_BACKUP" "WAITING_FOR_BACKUP" 8 "$target_ver" "$req_id" "$action_name" "$wait_msg" "$log_file" "true" "$wait_elapsed" "$wait_budget_sec" "$busy_reason"
+        sleep "$wait_poll_sec"
+    done
+
+    # Final cancel check right before leaving the safe wait-for-backup boundary.
+    if check_cancel_wait_requested "$req_id"; then
+        resume_continual_backup_timer
+        trap - EXIT
+        printf 'Queued upgrade wait cancelled by administrator right before starting upgrade.\n' >>"$log_file"
+        write_bridge_status "CANCELLED" "CANCELLED" 0 "$target_ver" "$req_id" "$action_name" "Queued upgrade wait was cancelled before modifying containers." "$log_file" "false"
+        rm -rf -- "$work_tmp"
+        trap - EXIT
+        return 0
+    fi
 
     local downloaded_zip="" dl_url=""
     if [[ -z $zip_source ]]; then
@@ -1343,41 +1497,6 @@ perform_upgrade() {
     fi
 
     assert_free_disk "$script_dir"
-
-    local paused_continual_timer=0
-    resume_continual_backup_timer() {
-        if ((paused_continual_timer == 1)); then
-            paused_continual_timer=0
-            systemctl --no-ask-password start oscar-continual-backup.timer >>"$log_file" 2>&1 </dev/null || true
-        fi
-    }
-    if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d $systemd_runtime_dir ]]; then
-        if systemctl --no-ask-password is-active --quiet oscar-continual-backup.timer 2>/dev/null; then
-            systemctl --no-ask-password stop oscar-continual-backup.timer >>"$log_file" 2>&1 </dev/null || true
-            paused_continual_timer=1
-        fi
-        # Wait cleanly for any already-running continual USB backup sync before modifying
-        # containers or running a pre-upgrade sync so backup and upgrade never collide.
-        # oscar-continual-backup.service is Type=oneshot: while running, systemd reports
-        # ActiveState=activating and `systemctl is-active` returns exit code 3 (false),
-        # so poll ActiveState explicitly up to 180 x 2s (6 minutes).
-        local wait_ticks=0 backup_state=""
-        while ((wait_ticks < 180)); do
-            backup_state=$(systemctl --no-ask-password show -p ActiveState --value oscar-continual-backup.service 2>/dev/null || true)
-            case "$backup_state" in
-                active|activating|deactivating)
-                    if ((wait_ticks == 0)); then
-                        printf 'Waiting for in-flight oscar-continual-backup.service (state=%s) to finish before upgrading...\n' "$backup_state" >>"$log_file"
-                    fi
-                    sleep 2
-                    ((wait_ticks += 1))
-                    ;;
-                *)
-                    break
-                    ;;
-            esac
-        done
-    fi
 
     if [[ $backup_first == true ]]; then
         if is_usb_backup_attached && [[ -f "$script_dir/oscar-usb-backup.sh" ]]; then
@@ -1508,6 +1627,7 @@ perform_upgrade() {
             fi
         fi
         rm -rf -- "$work_tmp"
+        trap - EXIT
         return 0
     fi
 
@@ -1529,7 +1649,7 @@ perform_upgrade() {
 }
 
 do_apply_cli() {
-    local target_ver="" from_zip="" use_staged=false expected_sha="" backup_first=false channel=""
+    local target_ver="" from_zip="" use_staged=false expected_sha="" backup_first=false channel="" wait_for_backup_seconds=1800
     while (($#)); do
         case "$1" in
             --version) shift; target_ver=${1:-} ;;
@@ -1538,6 +1658,7 @@ do_apply_cli() {
             --staged) use_staged=true ;;
             --sha256) shift; expected_sha=${1:-} ;;
             --backup-first) backup_first=true ;;
+            --wait-for-backup-seconds) shift; wait_for_backup_seconds=$(validate_wait_for_backup_seconds "${1:-}") ;;
             --yes|-y) ;;
             *) fail "Unknown apply option: $1" ;;
         esac
@@ -1587,7 +1708,7 @@ PY
         action_label="cli-staged-upgrade"
     fi
     local rc=0
-    perform_upgrade "$target_ver" "$from_zip" "$expected_sha" "$backup_first" "cli-$(date +%s)" "$action_label" "$channel" || rc=$?
+    perform_upgrade "$target_ver" "$from_zip" "$expected_sha" "$backup_first" "cli-$(date +%s)" "$action_label" "$channel" "$wait_for_backup_seconds" || rc=$?
     [[ -z $staged_copy_tmp ]] || rm -rf -- "$staged_copy_tmp"
     return "$rc"
 }
@@ -1755,7 +1876,7 @@ poll_bridge() {
     : >"$lock_file"
     chmod 0600 "$lock_file"
 
-    local req_id="" action="" target_ver="" expected_sha="" bundle_name="" backup_str="false" backup_first=false
+    local req_id="" action="" target_ver="" expected_sha="" bundle_name="" backup_str="false" backup_first=false wait_sec_str="1800"
     local parsed_fields
     if ! parsed_fields=$(printf '%s' "$raw" | python3 -c '
 import json, sys
@@ -1766,12 +1887,20 @@ def s(k):
     v = data.get(k, "")
     return str(v).replace("\n", "").replace("\r", "") if isinstance(v, (str, int, float)) else ""
 b = "true" if data.get("createBackupFirst") is True else "false"
+raw_w = data.get("waitForBackupSeconds", 1800)
+try:
+    w_int = int(raw_w)
+    if w_int < 0 or w_int > 3600:
+        w_int = 1800
+except Exception:
+    w_int = 1800
 print(s("requestId"))
 print(s("action"))
 print(s("targetVersion"))
 print(s("expectedSha256"))
 print(s("bundleFileName"))
 print(b)
+print(str(w_int))
 '); then
         rm -f -- "$lock_file"
         write_bridge_status "FAILED" "FAILED" 0 "" "" "poll-bridge" "Rejected malformed JSON update request."
@@ -1784,12 +1913,14 @@ print(b)
         IFS= read -r expected_sha
         IFS= read -r bundle_name
         IFS= read -r backup_str
+        IFS= read -r wait_sec_str
     } <<<"$parsed_fields"
     [[ $backup_str == "true" ]] && backup_first=true
+    [[ $wait_sec_str =~ ^[0-9]+$ ]] || wait_sec_str=1800
 
     case "$action" in
         upgrade-github)
-            ( perform_upgrade "$target_ver" "" "$expected_sha" "$backup_first" "$req_id" "$action" ) || true
+            ( perform_upgrade "$target_ver" "" "$expected_sha" "$backup_first" "$req_id" "$action" "" "$wait_sec_str" ) || true
             ;;
         upgrade-staged)
             if [[ ! $bundle_name =~ ^oscar-[0-9A-Za-z._-]+\.zip$ || $bundle_name == *..* ]]; then
@@ -1804,7 +1935,7 @@ print(b)
                 if bridge_python_helper copy-out-staged "$ctrl_dir/staged" "$bundle_name" "$staged_zip" 2>/dev/null; then
                     bridge_python_helper copy-out-staged "$ctrl_dir/staged" "${bundle_name}.sig" "${staged_zip}.sig" 2>/dev/null || true
                     bridge_python_helper copy-out-staged "$ctrl_dir/staged" "${bundle_name}.minisig" "${staged_zip}.minisig" 2>/dev/null || true
-                    ( perform_upgrade "$target_ver" "$staged_zip" "$expected_sha" "$backup_first" "$req_id" "$action" ) || true
+                    ( perform_upgrade "$target_ver" "$staged_zip" "$expected_sha" "$backup_first" "$req_id" "$action" "" "$wait_sec_str" ) || true
                 else
                     write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action" "Staged bundle not found or rejected (symlink/non-regular): $bundle_name"
                 fi
@@ -1822,7 +1953,7 @@ usage() {
     cat <<'EOF'
 Usage:
   bash oscar.sh update check [--channel stable|dev] [--json]
-  sudo bash oscar.sh update apply [--channel stable|dev] [--version X.Y.Z] [--from-zip FILE | --staged] [--sha256 HEX] [--backup-first]
+  sudo bash oscar.sh update apply [--channel stable|dev] [--version X.Y.Z] [--from-zip FILE | --staged] [--sha256 HEX] [--backup-first] [--wait-for-backup-seconds 0..3600]
   sudo bash oscar.sh update channel [stable|dev]
   bash oscar.sh update status [--json]
   sudo bash oscar.sh update enable-ui-bridge | disable-ui-bridge

@@ -21,6 +21,8 @@ param(
     [ValidateSet('disabled', 'single')]
     [string]$BackupMode,
     [string]$BackupDir,
+    [ValidateRange(0, 3600)]
+    [int]$WaitForBackupSeconds = 1800,
     [ValidateSet('auto', 'existing', 'bundled')]
     [string]$Prerequisites = 'auto',
     [ValidateSet('all', 'oscar', 'postgres', 'gateway')]
@@ -2696,6 +2698,79 @@ setup, use -NonInteractive and provide OSCAR_SETUP_ADMIN_PASSWORD in the environ
 '@ | Write-Host
 }
 
+$script:UpgradePausedContinualBackup = $false
+
+function Restore-OscarContinualBackupAfterUpgrade {
+    if ($script:UpgradePausedContinualBackup) {
+        $script:UpgradePausedContinualBackup = $false
+        try { Enable-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue | Out-Null } catch {}
+    }
+}
+
+function Wait-OscarActiveBackupsBeforeUpgrade {
+    param([int]$BudgetSeconds = 1800)
+    if ($env:OSCAR_UPDATE_MANAGED -eq '1') { return }
+    try {
+        $cbUpgradeTask = Get-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue
+        if ($null -ne $cbUpgradeTask -and $cbUpgradeTask.State -ne 'Disabled') {
+            Disable-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue | Out-Null
+            $script:UpgradePausedContinualBackup = $true
+        }
+    } catch {}
+    $waitStartUtc = [DateTime]::UtcNow
+    $lastWaitLogSec = -999
+    $pollSec = 2
+    if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_UPDATE_WAIT_POLL_SECONDS)) {
+        $parsedP = 0
+        if ([int]::TryParse($env:OSCAR_UPDATE_WAIT_POLL_SECONDS, [ref]$parsedP) -and $parsedP -gt 0) { $pollSec = $parsedP }
+    }
+    $depIdWait = [string](Get-ConfiguredEnvValue 'OSCAR_DEPLOYMENT_ID')
+    $lockDirWait = if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_STORAGE_LOCK_DIR)) {
+        [IO.Path]::GetFullPath($env:OSCAR_STORAGE_LOCK_DIR)
+    } else {
+        Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) 'OSCAR\StorageLocks'
+    }
+    $lockPathWait = if (-not [string]::IsNullOrWhiteSpace($depIdWait)) { Join-Path $lockDirWait "$depIdWait.lock" } else { '' }
+    while ($true) {
+        $busyWhy = ''
+        if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_UPDATE_SIMULATE_BUSY_FILE) -and (Test-Path -LiteralPath $env:OSCAR_UPDATE_SIMULATE_BUSY_FILE)) {
+            $busyWhy = 'simulated-backup-busy'
+        } else {
+            try {
+                $curCb = Get-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue
+                if ($null -ne $curCb -and [string]$curCb.State -eq 'Running') { $busyWhy = 'continual-backup' }
+            } catch {}
+            if (-not $busyWhy -and -not [string]::IsNullOrWhiteSpace($lockPathWait)) {
+                $li = Get-Item -LiteralPath $lockPathWait -Force -ErrorAction SilentlyContinue
+                if ($li -and (-not $li.PSIsContainer) -and (($li.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                    try {
+                        $ps = [IO.File]::Open($lockPathWait, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+                        $ps.Dispose()
+                    } catch [IO.IOException] {
+                        $busyWhy = 'storage-backup-lock'
+                    }
+                }
+            }
+            if (-not $busyWhy) {
+                try {
+                    $usbCids = @(Invoke-DockerCapture @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar-usb-backup', '--filter', 'status=running') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                    if ($usbCids.Count -gt 0) { $busyWhy = 'usb-backup-container' }
+                } catch {}
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($busyWhy)) { break }
+        $elapsedWait = [int][Math]::Floor(([DateTime]::UtcNow - $waitStartUtc).TotalSeconds)
+        if ($BudgetSeconds -eq 0 -or $elapsedWait -ge $BudgetSeconds) {
+            throw "Timed out after ${elapsedWait}s waiting for active backup ($busyWhy) to finish before starting upgrade."
+        }
+        if (($elapsedWait - $lastWaitLogSec) -ge 15) {
+            Write-Host "Waiting for active backup to complete before starting upgrade (${elapsedWait}s / ${BudgetSeconds}s; $busyWhy)... Press Ctrl+C to cancel." -ForegroundColor Yellow
+            $lastWaitLogSec = $elapsedWait
+        }
+        Start-Sleep -Seconds $pollSec
+    }
+}
+
 try {
     switch ($Command) {
         'help' { Show-Help }
@@ -2839,6 +2914,8 @@ try {
                 Invoke-HostHealthSubcommand @('install', '-Quiet') $true
                 if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
             if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) { [void](Remove-StaleVhdxPendingMarker) }
+                if (Get-Command Install-OscarMaintenanceWorkerTask -ErrorAction SilentlyContinue) { try { [void](Install-OscarMaintenanceWorkerTask -ReleaseDir $ScriptRoot) } catch {} }
+                if (Get-Command Install-OscarMaintenanceShortcut -ErrorAction SilentlyContinue) { try { [void](Install-OscarMaintenanceShortcut -ReleaseDir $ScriptRoot) } catch {} }
             }
             Write-Host "`nOSCAR setup complete: https://${Hostname}:$Port/sensorhub/admin" -ForegroundColor Green
             Write-ClientAccessInstructions $resolvedTlsSans
@@ -2867,6 +2944,8 @@ try {
             Invoke-RemoteAccessSubcommand @('sync')
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
             if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) { [void](Remove-StaleVhdxPendingMarker) }
+            if (Get-Command Install-OscarMaintenanceWorkerTask -ErrorAction SilentlyContinue) { try { [void](Install-OscarMaintenanceWorkerTask -ReleaseDir $ScriptRoot) } catch {} }
+            if (Get-Command Install-OscarMaintenanceShortcut -ErrorAction SilentlyContinue) { try { [void](Install-OscarMaintenanceShortcut -ReleaseDir $ScriptRoot) } catch {} }
         }
         'stop' {
             Assert-Administrator; Assert-Docker; Assert-Configured
@@ -2898,6 +2977,8 @@ try {
             Invoke-RemoteAccessSubcommand @('sync')
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
             if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) { [void](Remove-StaleVhdxPendingMarker) }
+            if (Get-Command Install-OscarMaintenanceWorkerTask -ErrorAction SilentlyContinue) { try { [void](Install-OscarMaintenanceWorkerTask -ReleaseDir $ScriptRoot) } catch {} }
+            if (Get-Command Install-OscarMaintenanceShortcut -ErrorAction SilentlyContinue) { try { [void](Install-OscarMaintenanceShortcut -ReleaseDir $ScriptRoot) } catch {} }
         }
         'status' {
             Assert-Docker
@@ -3072,11 +3153,13 @@ try {
             Protect-DeploymentFiles
             Write-Host "Preparing OSCAR $releaseVersion"
             Prepare-DeploymentImages
+            Wait-OscarActiveBackupsBeforeUpgrade $WaitForBackupSeconds
             Invoke-StorageCommand 'prepare-directories' $null
             # The storage workflow keeps its deployment-scoped lock across the
             # ordered stop, PostgreSQL major-version upgrade (when needed), and
             # force-recreated restart. Persistent named volumes are retained throughout.
             Invoke-StorageCommand 'upgrade-state' $null
+            Restore-OscarContinualBackupAfterUpgrade
             Enable-StorageDatabaseFeatures
             Complete-PendingFreshInit
             $usbScript = Join-Path $ScriptRoot 'oscar-usb-backup.ps1'
@@ -3097,6 +3180,8 @@ try {
             Invoke-RpmProxySubcommand @('build-image-only') $true
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
             if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) { [void](Remove-StaleVhdxPendingMarker) }
+            if (Get-Command Install-OscarMaintenanceWorkerTask -ErrorAction SilentlyContinue) { try { [void](Install-OscarMaintenanceWorkerTask -ReleaseDir $ScriptRoot) } catch {} }
+            if (Get-Command Install-OscarMaintenanceShortcut -ErrorAction SilentlyContinue) { try { [void](Install-OscarMaintenanceShortcut -ReleaseDir $ScriptRoot) } catch {} }
             if ($env:OSCAR_UPDATE_MANAGED -ne '1' -and $env:OSCAR_UPDATE_SKIP_PRUNE -ne '1' -and $env:OSCAR_STORAGE_TEST_MODE -ne '1' -and (Test-Path -LiteralPath $updateScript)) {
                 try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updateScript prune-after-upgrade | Out-Null } catch {}
             }
@@ -3150,4 +3235,6 @@ try {
 } catch {
     Write-Error $_.Exception.Message
     exit 1
+} finally {
+    Restore-OscarContinualBackupAfterUpgrade
 }

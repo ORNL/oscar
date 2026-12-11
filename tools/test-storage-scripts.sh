@@ -6340,4 +6340,91 @@ EOF
     done
 )
 
+# 12. Issue #274 / Wave 2: Queued wait-for-backup upgrade UX (WAITING_FOR_BACKUP, cancel-wait.json -> CANCELLED,
+# wait timeout -> FAILED, and oscar-setup.sh upgrade --wait-for-backup-seconds validation).
+(
+    wait_dir="$test_root/queued-upgrade-wait"
+    wait_rel="$wait_dir/release"
+    wait_ipc="$wait_rel/host-ipc/update-control"
+    busy_marker="$wait_dir/active-backup.busy"
+    mkdir -p "$wait_rel" "$wait_ipc"
+    cp "$repo_root/dist/release/oscar-update.sh" "$repo_root/dist/release/oscar-setup.sh" "$wait_rel/"
+    cat >"$wait_rel/.env" <<EOF
+OSCAR_VERSION=4.4.4
+OSCAR_DEPLOYMENT_ID=test-wait-dep-01
+OSCAR_ARCHIVE_DIR=$wait_dir/archive
+OSCAR_BACKUP_MODE=disabled
+EOF
+    mkdir -p "$wait_dir/archive"
+    printf 'simulated active continual backup\n' >"$busy_marker"
+
+    # Case A: Active backup triggers WAITING_FOR_BACKUP in status.json, and cancel-wait.json cleanly transitions to CANCELLED.
+    (
+        for _ in $(seq 1 40); do
+            if [[ -f "$wait_ipc/status.json" ]] && grep -q '"WAITING_FOR_BACKUP"' "$wait_ipc/status.json" 2>/dev/null; then
+                printf '{"requestId":"active","requestedBy":"test-admin"}\n' >"$wait_ipc/cancel-wait.json"
+                exit 0
+            fi
+            sleep 0.2
+        done
+    ) &
+    canceller_pid=$!
+
+    OSCAR_UPDATE_ALLOW_NONROOT=1 \
+    OSCAR_UPDATE_SKIP_SYSTEMD=1 \
+    OSCAR_UPDATE_CONTROL_DIR="$wait_ipc" \
+    OSCAR_UPDATE_SIMULATE_BUSY_FILE="$busy_marker" \
+    OSCAR_UPDATE_WAIT_POLL_SECONDS=1 \
+        bash "$wait_rel/oscar-update.sh" apply --version 4.4.5 --wait-for-backup-seconds 30 >/dev/null 2>&1
+    wait "$canceller_pid"
+
+    python3 - "$wait_ipc/status.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["state"] == "CANCELLED", f"expected CANCELLED, got {s}"
+assert s["stage"] == "CANCELLED", f"expected stage CANCELLED, got {s}"
+assert s.get("cancellable") is False, f"expected cancellable=false, got {s}"
+PY
+
+    # Case B: Active backup exceeding wait budget transitions cleanly to FAILED and returns non-zero.
+    rm -f "$wait_ipc/cancel-wait.json" "$wait_ipc/status.json"
+    if OSCAR_UPDATE_ALLOW_NONROOT=1 \
+       OSCAR_UPDATE_SKIP_SYSTEMD=1 \
+       OSCAR_UPDATE_CONTROL_DIR="$wait_ipc" \
+       OSCAR_UPDATE_SIMULATE_BUSY_FILE="$busy_marker" \
+       OSCAR_UPDATE_WAIT_POLL_SECONDS=1 \
+           bash "$wait_rel/oscar-update.sh" apply --version 4.4.5 --wait-for-backup-seconds 1 >/dev/null 2>&1; then
+        printf 'oscar-update.sh unexpectedly succeeded when backup wait budget expired.\n' >&2
+        exit 1
+    fi
+    python3 - "$wait_ipc/status.json" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["state"] == "FAILED", f"expected FAILED on wait timeout, got {s}"
+assert "Timed out" in s.get("message", ""), f"expected timeout message, got {s}"
+assert s.get("waitBudgetSeconds") == 1, f"expected waitBudgetSeconds=1, got {s}"
+PY
+
+    # Case C: Direct CLI oscar-setup.sh upgrade honors --wait-for-backup-seconds validation & busy wait timeout,
+    # and BOTH oscar-setup.sh and oscar-setup.ps1 wait for active backups strictly BEFORE prepare-directories.
+    assert_contains '--wait-for-backup-seconds' "$setup_shell_script"
+    assert_contains 'upgrade_wait_budget=' "$setup_shell_script"
+    python3 - "$setup_shell_script" "$setup_powershell_script" <<'PY'
+import sys
+sh_txt = open(sys.argv[1]).read()
+ps_txt = open(sys.argv[2]).read()
+sh_upg = sh_txt[sh_txt.index('    upgrade)'):]
+assert sh_upg.index('upgrade_wait_budget=') < sh_upg.index('oscar-storage.sh" prepare-directories'), \
+    "oscar-setup.sh must wait for active backups BEFORE oscar-storage.sh prepare-directories"
+ps_upg = ps_txt[ps_txt.index("        'upgrade' {"):]
+assert ps_upg.index('Wait-OscarActiveBackupsBeforeUpgrade') < ps_upg.index("Invoke-StorageCommand 'prepare-directories'"), \
+    "oscar-setup.ps1 must wait for active backups BEFORE prepare-directories"
+PY
+    if bash "$wait_rel/oscar-setup.sh" upgrade --wait-for-backup-seconds 99999 >/dev/null 2>&1; then
+        printf 'oscar-setup.sh upgrade accepted out-of-range --wait-for-backup-seconds 99999.\n' >&2
+        exit 1
+    fi
+    rm -f "$busy_marker"
+)
+
 printf 'OSCAR storage script safety tests passed.\n'

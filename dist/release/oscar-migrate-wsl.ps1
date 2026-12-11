@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('plan', 'provision', 'migrate', 'compact', 'patch', 'reclaim-docker-desktop', 'rollback', 'status', 'help')]
+    [ValidateSet('plan', 'provision', 'migrate', 'compact', 'patch', 'restart-guest', 'reclaim-docker-desktop', 'rollback', 'status', 'help')]
     [string]$Mode = 'status',
     [string]$WslDistro = 'OSCAR-Linux',
     [string]$InstallDir = '',
@@ -47,6 +47,7 @@ Usage:
   .\oscar-migrate-wsl.ps1 -Mode migrate [-WslDistro OSCAR-Linux] [-InstallDir PATH] [-RootfsTarPath FILE] [-RootfsSha256 HEX64] [-DockerDebDir DIR]
   .\oscar-migrate-wsl.ps1 -Mode compact -Confirm COMPACT [-WaitForIdleSeconds 0..3600] [-WslDistro OSCAR-Linux] [-Json]
   .\oscar-migrate-wsl.ps1 -Mode patch [-WslDistro OSCAR-Linux] [-IncludeDocker] [-DockerDebDir DIR]
+  .\oscar-migrate-wsl.ps1 -Mode restart-guest [-WaitForIdleSeconds 0..3600] [-WslDistro OSCAR-Linux] [-Json]
   .\oscar-migrate-wsl.ps1 -Mode reclaim-docker-desktop -Confirm RECLAIM
   .\oscar-migrate-wsl.ps1 -Mode rollback
   .\oscar-migrate-wsl.ps1 -Mode status [-Json]
@@ -144,7 +145,7 @@ function Write-OscarWslOwnerAccountSecurityNotice([object]$Identity = $null) {
     Write-Host "Owning Account:      $($summary.AccountName) ($($summary.Sid))"
     Write-Host 'Security Posture:    WSL 2 distros are registered per Windows user SID. Any unelevated process under this account can invoke wsl.exe -d OSCAR-Linux -u root without a UAC prompt.'
     Write-Host "Recommendation:      $($summary.Guidance)"
-    Write-Host 'Ongoing Maintenance: Enable BitLocker, run wsl --update and oscar-migrate-wsl.ps1 -Mode patch -UpgradeDocker quarterly, and keep this owning Administrator account active.'
+    Write-Host 'Ongoing Maintenance: Enable BitLocker, run wsl --update and oscar-migrate-wsl.ps1 -Mode patch -IncludeDocker quarterly, and keep this owning Administrator account active.'
     if ($summary.IsCloudInteractive) {
         Write-Host "WARNING: '$($summary.AccountName)' appears to be a cloud/interactive user account rather than a dedicated local Administrator service account." -ForegroundColor Yellow
     }
@@ -796,7 +797,8 @@ function Get-OscarManagedAgentTaskNames {
         'OSCAR-HostAdminAgent', 'OSCAR-Host-Health-Monitor', 'OSCAR-HostHealth',
         'OSCAR-SandboxAgent', 'OSCAR-Sandbox-Expiry',
         'OSCAR-UpdateAgent', 'OSCAR-SystemUpdateAgent',
-        'OSCAR-UPS-Monitor', 'OSCAR-UsbBackupAgent', 'OSCAR-ContinualBackup'
+        'OSCAR-UPS-Monitor', 'OSCAR-UsbBackupAgent', 'OSCAR-ContinualBackup',
+        'OSCAR-Maintenance-Worker'
     )
 }
 
@@ -822,6 +824,12 @@ function Sync-OscarInstalledAgentTasks {
         } catch {
             Write-Warning "Could not synchronize Scheduled Task '$tn' principal: $($_.Exception.Message)"
         }
+    }
+    if (Get-Command Install-OscarMaintenanceWorkerTask -ErrorAction SilentlyContinue) {
+        try { [void](Install-OscarMaintenanceWorkerTask -ReleaseDir $ScriptRoot) } catch {}
+    }
+    if (Get-Command Install-OscarMaintenanceShortcut -ErrorAction SilentlyContinue) {
+        try { [void](Install-OscarMaintenanceShortcut -ReleaseDir $ScriptRoot) } catch {}
     }
 }
 
@@ -1991,6 +1999,11 @@ else
     apt-mark hold docker-compose-plugin >/dev/null 2>&1 || true
 fi
 
+mkdir -p /var/lib/oscar-host
+date -u +%Y-%m-%dT%H:%M:%SZ > /var/lib/oscar-host/last-patched-at
+printf '0\n' > /var/lib/oscar-host/pending-security-updates
+chmod 0644 /var/lib/oscar-host/last-patched-at /var/lib/oscar-host/pending-security-updates
+
 if [[ -f /var/run/reboot-required ]]; then
     echo "OSCAR_PATCH_REBOOT_REQUIRED=1"
 else
@@ -2014,9 +2027,195 @@ fi
     } finally { $ErrorActionPreference = $prev }
 
     if ($patchRes.StdOut -match 'OSCAR_PATCH_REBOOT_REQUIRED=1') {
-        Write-Host "Patching succeeded. Ubuntu flagged /var/run/reboot-required; schedule a clean WSL restart (.\oscar.bat stop; wsl --terminate $WslDistro; .\oscar.bat start) during a maintenance window." -ForegroundColor Yellow
+        Write-Host "Patching succeeded. Ubuntu flagged /var/run/reboot-required; run '.\oscar-migrate-wsl.ps1 -Mode restart-guest -WaitForIdleSeconds 1800' (or Restart OSCAR-Linux Safely in OSCAR Maintenance Utility) during a maintenance window." -ForegroundColor Yellow
     } else {
         Write-Host "Patching inside $WslDistro completed cleanly and Docker Engine is healthy (docker-ce/containerd.io held)." -ForegroundColor Green
+    }
+}
+
+function Invoke-RestartOscarLinuxGuest {
+    $identity = Assert-NonSystemAdministrator
+    $ownerSid = $identity.User.Value
+    Assert-ValidDistroName $WslDistro
+    $envFile = Join-Path $ScriptRoot '.env'
+    $composeFile = Join-Path $ScriptRoot 'compose.yaml'
+    if (-not (Test-Path -LiteralPath $envFile -PathType Leaf) -or -not (Test-Path -LiteralPath $composeFile -PathType Leaf)) {
+        throw "OSCAR release directory ($ScriptRoot) must contain initialized .env and compose.yaml before restarting $WslDistro."
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($CancelFile) -and (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue)) {
+        Assert-OscarRuntimeNoReparse $CancelFile
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ProgressFile) -and (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue)) {
+        Assert-OscarRuntimeNoReparse $ProgressFile
+    }
+
+    $inv = Get-WslDistroInventory
+    if (-not $inv.OscarDistroPresent) {
+        throw "WSL distro '$WslDistro' is not provisioned."
+    }
+
+    $pausedContinual = $false
+    $depId = Get-EnvKeyFromFile $envFile 'OSCAR_DEPLOYMENT_ID' ''
+    $lockStream = $null
+    $waitStart = [DateTime]::UtcNow
+    $waitDeadline = $waitStart.AddSeconds([Math]::Max(0, $WaitForIdleSeconds))
+    $lastWaitLog = [DateTime]::MinValue
+    $waitedSeconds = 0
+    $stackStopped = $false
+
+    try {
+        try {
+            $cbTask = Get-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue
+            if ($null -ne $cbTask -and [string]$cbTask.State -ne 'Disabled') {
+                Disable-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue | Out-Null
+                $pausedContinual = $true
+            }
+        } catch {}
+
+        while ($true) {
+            if (Test-CompactCancelRequested $CancelFile) {
+                Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'CANCELLED' -Cancellable $false -Summary 'OSCAR-Linux guest restart was cancelled before stopping OSCAR.'
+                if ($Json) {
+                    ([ordered]@{ status = 'CANCELLED'; reason = 'Cancelled by administrator while waiting for active backup.'; waitedSeconds = [int][Math]::Round(([DateTime]::UtcNow - $waitStart).TotalSeconds) } | ConvertTo-Json -Depth 4) | Write-Output
+                } else {
+                    Write-Host 'OSCAR-Linux guest restart cancelled before stopping OSCAR.' -ForegroundColor Yellow
+                }
+                exit 130
+            }
+
+            $busyReason = ''
+            $activeUsb = @(Get-ActiveUsbBackupContainerIds)
+            $cbRunning = $false
+            try {
+                $curCb = Get-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue
+                if ($null -ne $curCb -and [string]$curCb.State -eq 'Running') { $cbRunning = $true }
+            } catch {}
+
+            if ($cbRunning) {
+                $busyReason = 'Scheduled OSCAR-ContinualBackup task is currently running'
+            } elseif ($activeUsb.Count -gt 0) {
+                $busyReason = "Active OSCAR USB backup container ($($activeUsb -join ', ')) is running"
+            } else {
+                try {
+                    $lockStream = Enter-MigrateDeploymentLock -DeploymentId $depId -OwnerSid $ownerSid
+                    $activeUsbAfter = @(Get-ActiveUsbBackupContainerIds)
+                    if ($activeUsbAfter.Count -gt 0) {
+                        Exit-MigrateDeploymentLock $lockStream
+                        $lockStream = $null
+                        $busyReason = "Active OSCAR USB backup container ($($activeUsbAfter -join ', ')) is running"
+                    } else {
+                        break
+                    }
+                } catch {
+                    $busyReason = $_.Exception.Message
+                }
+            }
+
+            $nowUtc = [DateTime]::UtcNow
+            $waitedSeconds = [int][Math]::Floor(($nowUtc - $waitStart).TotalSeconds)
+            if ($WaitForIdleSeconds -le 0 -or $nowUtc -ge $waitDeadline) {
+                if ($WaitForIdleSeconds -gt 0) {
+                    throw "Timed out after ${WaitForIdleSeconds}s waiting for active backup/storage task to finish: $busyReason"
+                }
+                throw $busyReason
+            }
+
+            $waitMsg = "Waiting for active backup to complete before restarting $WslDistro (${waitedSeconds}s / ${WaitForIdleSeconds}s): $busyReason"
+            Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'WAITING_FOR_BACKUP' -Cancellable $true -Summary $waitMsg
+            if (($nowUtc - $lastWaitLog).TotalSeconds -ge 10) {
+                Write-Host $waitMsg -ForegroundColor Yellow
+                $lastWaitLog = $nowUtc
+            }
+            Start-Sleep -Seconds 2
+        }
+
+        if (Test-CompactCancelRequested $CancelFile) {
+            Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'CANCELLED' -Cancellable $false -Summary 'OSCAR-Linux guest restart was cancelled before stopping OSCAR.'
+            exit 130
+        }
+
+        Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'RUNNING' -Cancellable $false -Summary "Stopping OSCAR stack gracefully before restarting $WslDistro..."
+        Write-Host "Stopping OSCAR stack gracefully before restarting $WslDistro..." -ForegroundColor Cyan
+        $setupScript = Join-Path $ScriptRoot 'oscar-setup.ps1'
+        & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $setupScript stop
+        if ($LASTEXITCODE -ne 0) {
+            throw "oscar-setup.ps1 stop failed with exit code $LASTEXITCODE"
+        }
+        $stackStopped = $true
+
+        if (Get-Command Stop-OscarWslKeepalive -ErrorAction SilentlyContinue) {
+            [void](Stop-OscarWslKeepalive -SetPause $true)
+        }
+        $wslExe = Get-WslBinaryPath
+        Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'RUNNING' -Cancellable $false -Summary "Terminating and rebooting $WslDistro..."
+        Write-Host "Terminating $WslDistro..." -ForegroundColor Cyan
+        & $wslExe --terminate $WslDistro
+        Start-Sleep -Seconds 3
+
+        Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'RUNNING' -Cancellable $false -Summary "Starting $WslDistro and waiting for Docker Engine..."
+        if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) {
+            [void](Start-OscarWslKeepalive -ClearPause $true -ForceRestart $true)
+        }
+        $dockerReady = $false
+        $dockerDeadline = [DateTime]::UtcNow.AddSeconds(90)
+        while ([DateTime]::UtcNow -lt $dockerDeadline) {
+            $prevD = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+            try {
+                & $wslExe -d $WslDistro -u root -- docker info *> $null
+                if ($LASTEXITCODE -eq 0) { $dockerReady = $true; break }
+            } finally { $ErrorActionPreference = $prevD }
+            Start-Sleep -Seconds 2
+        }
+        if (-not $dockerReady) {
+            throw "Docker Engine inside $WslDistro did not become ready within 90s after guest restart."
+        }
+
+        Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'RUNNING' -Cancellable $false -Summary 'Starting OSCAR stack and verifying HTTPS gateway + PostgreSQL readiness...'
+        & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $setupScript start
+        if ($LASTEXITCODE -ne 0) {
+            throw "oscar-setup.ps1 start failed with exit code $LASTEXITCODE"
+        }
+        $stackStopped = $false
+
+        $gwOk = Test-OscarGatewayHealthy -EnvFilePath $envFile -TimeoutSeconds 120
+        $rebootCleared = $true
+        $prevR = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            & $wslExe -d $WslDistro -u root -- test -f /var/run/reboot-required *> $null
+            if ($LASTEXITCODE -eq 0) { $rebootCleared = $false }
+        } finally { $ErrorActionPreference = $prevR }
+
+        $hostHealthScript = Join-Path $ScriptRoot 'oscar-host-health.ps1'
+        if (Test-Path -LiteralPath $hostHealthScript -PathType Leaf) {
+            try { & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $hostHealthScript snapshot -Quiet *> $null } catch {}
+        }
+
+        Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'COMPLETED' -Cancellable $false -Summary "$WslDistro restarted cleanly and OSCAR is healthy."
+        if ($Json) {
+            ([ordered]@{
+                status        = 'COMPLETED'
+                distro        = $WslDistro
+                waitedSeconds = $waitedSeconds
+                gatewayOk     = $gwOk
+                rebootCleared = $rebootCleared
+            } | ConvertTo-Json -Depth 4) | Write-Output
+        } else {
+            Write-Host "$WslDistro restarted cleanly (gatewayHealthy=$gwOk, rebootFlagCleared=$rebootCleared)." -ForegroundColor Green
+        }
+    } finally {
+        if ($stackStopped) {
+            try {
+                if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
+                & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptRoot 'oscar-setup.ps1') start *> $null
+            } catch {}
+        }
+        if ($null -ne $lockStream) {
+            Exit-MigrateDeploymentLock $lockStream
+        }
+        if ($pausedContinual) {
+            try { Enable-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue | Out-Null } catch {}
+        }
     }
 }
 
@@ -2184,6 +2383,10 @@ if ($MyInvocation.InvocationName -ne '.') {
             }
             'patch' {
                 Invoke-PatchOscarLinux
+                exit 0
+            }
+            'restart-guest' {
+                Invoke-RestartOscarLinuxGuest
                 exit 0
             }
             'reclaim-docker-desktop' {

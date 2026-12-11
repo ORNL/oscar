@@ -1836,9 +1836,9 @@ function Invoke-Sync([string[]]$Tokens) {
             foreach ($relC in @('.dockerignore', '.env.example', 'DEPLOYMENT.md', 'QUICKSTART.md', 'compose.yaml', 'compose.tunnel.yaml',
                 'oscar.sh', 'oscar.bat', 'oscar-setup.sh', 'oscar-setup.ps1', 'oscar-storage.sh', 'oscar-storage.ps1',
                 'oscar-usb-backup.sh', 'oscar-usb-backup.ps1', 'oscar-usb-backup-engine.sh',
-                'oscar-windows-runtime.ps1', 'oscar-migrate-wsl.ps1',
+                'oscar-windows-runtime.ps1', 'oscar-migrate-wsl.ps1', 'oscar-maintenance-gui.ps1',
                 'oscar-host-admin.ps1', 'oscar-host-health.ps1', 'oscar-sandbox.ps1', 'oscar-update.ps1', 'verify-bundle.ps1',
-                'configure-ubuntu-host.sh', 'configure-windows-host.ps1', 'oscar-windows-runtime.ps1', 'oscar-migrate-wsl.ps1', 'validate-storage-archive.sh')) {
+                'configure-ubuntu-host.sh', 'configure-windows-host.ps1', 'validate-storage-archive.sh')) {
                 $srcRel = Join-Path $ScriptRoot $relC
                 if (Test-Path -LiteralPath $srcRel -PathType Leaf) {
                     Copy-Item -LiteralPath $srcRel -Destination (Join-Path $depStageDir $relC) -Force
@@ -2035,9 +2035,9 @@ rel_files=()
 for c in .dockerignore .env.example DEPLOYMENT.md QUICKSTART.md compose.yaml compose.tunnel.yaml \
     oscar.sh oscar.bat oscar-setup.sh oscar-setup.ps1 oscar-storage.sh oscar-storage.ps1 \
     oscar-usb-backup.sh oscar-usb-backup.ps1 oscar-usb-backup-engine.sh \
-    oscar-windows-runtime.ps1 oscar-migrate-wsl.ps1 \
+    oscar-windows-runtime.ps1 oscar-migrate-wsl.ps1 oscar-maintenance-gui.ps1 \
     oscar-host-admin.ps1 oscar-host-health.ps1 oscar-sandbox.ps1 oscar-update.ps1 verify-bundle.ps1 \
-    configure-ubuntu-host.sh configure-windows-host.ps1 oscar-windows-runtime.ps1 oscar-migrate-wsl.ps1 validate-storage-archive.sh; do
+    configure-ubuntu-host.sh configure-windows-host.ps1 validate-storage-archive.sh; do
     [[ -f "/stage/deployment/$c" ]] && rel_files+=("$c")
 done
 tar -C /stage/deployment -czf /stage/out/release-config.tar.gz "${rel_files[@]}"

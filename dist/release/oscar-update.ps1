@@ -16,6 +16,8 @@ param(
     [string]$Sha256 = '',
     [switch]$Staged,
     [switch]$BackupFirst,
+    [ValidateRange(0, 3600)]
+    [int]$WaitForBackupSeconds = 1800,
     [switch]$Json,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$ExtraArgs = @()
@@ -421,7 +423,11 @@ function Write-BridgeStatusJson {
         [string]$ReqId = '',
         [string]$JobAction = '',
         [string]$Message = '',
-        [string]$LogTail = ''
+        [string]$LogTail = '',
+        [object]$Cancellable = $null,
+        [object]$WaitElapsedSeconds = $null,
+        [object]$WaitBudgetSeconds = $null,
+        [string]$WaitReason = ''
     )
     $guiPref = (Get-EnvFileValue -Key 'OSCAR_GUI_UPDATE' -DefaultValue 'enabled').ToLowerInvariant()
     $guiEnabled = (-not (Test-Path -LiteralPath $DisabledMarker)) -and ($guiPref -ne 'disabled') -and ($guiPref -ne 'false')
@@ -441,6 +447,10 @@ function Write-BridgeStatusJson {
         availableDiskGib = (Get-AvailableDiskGib)
         updatedAt = $nowIso
     }
+    if ($null -ne $Cancellable) { $payload['cancellable'] = [bool]$Cancellable }
+    if ($null -ne $WaitElapsedSeconds) { $payload['waitElapsedSeconds'] = [int]$WaitElapsedSeconds }
+    if ($null -ne $WaitBudgetSeconds) { $payload['waitBudgetSeconds'] = [int]$WaitBudgetSeconds }
+    if (-not [string]::IsNullOrWhiteSpace($WaitReason)) { $payload['waitReason'] = $WaitReason }
     if ($TargetVer) { $payload['targetVersion'] = $TargetVer }
     if ($Message) { $payload['message'] = $Message }
     if ($LogTail) { $payload['logTail'] = $LogTail }
@@ -467,6 +477,91 @@ function Write-BridgeStatusJson {
         return
     }
     [void](Invoke-UpdateControlSh 'mkdir -p /var/lib/oscar/.moduledata/update-control/staged && cat > /var/lib/oscar/.moduledata/update-control/status.json.tmp && mv -f /var/lib/oscar/.moduledata/update-control/status.json.tmp /var/lib/oscar/.moduledata/update-control/status.json' $jsonText)
+}
+
+function Test-UpdateCancelWaitRequested {
+    param([string]$ExpectedReqId = '')
+    try {
+        $ipcDir = Resolve-UpdateHostIpcDir
+        $raw = ''
+        $cancelPath = ''
+        if (-not [string]::IsNullOrWhiteSpace($ipcDir)) {
+            $cancelPath = Join-Path $ipcDir 'cancel-wait.json'
+            $item = Get-Item -LiteralPath $cancelPath -Force -ErrorAction SilentlyContinue
+            if (-not $item -or $item.PSIsContainer -or (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+                return $false
+            }
+            $raw = [IO.File]::ReadAllText($cancelPath, $Utf8NoBom)
+        } else {
+            $raw = Invoke-UpdateControlSh 'if [ -f /var/lib/oscar/.moduledata/update-control/cancel-wait.json ] && [ ! -L /var/lib/oscar/.moduledata/update-control/cancel-wait.json ]; then cat /var/lib/oscar/.moduledata/update-control/cancel-wait.json; fi' ''
+            if ([string]::IsNullOrWhiteSpace($raw)) { return $false }
+        }
+        $parsed = $null
+        try { $parsed = $raw.TrimStart([char]0xFEFF) | ConvertFrom-Json } catch {}
+        $cancelReqId = ''
+        if ($null -ne $parsed -and $null -ne $parsed.PSObject.Properties['requestId']) {
+            $cancelReqId = ([string]$parsed.requestId).Trim()
+        }
+        if ([string]::IsNullOrWhiteSpace($ExpectedReqId) -or [string]::IsNullOrWhiteSpace($cancelReqId) -or ($cancelReqId -ceq $ExpectedReqId) -or ($cancelReqId -ceq 'active')) {
+            if ($cancelPath) {
+                Remove-Item -LiteralPath $cancelPath -Force -ErrorAction SilentlyContinue
+            } else {
+                [void](Invoke-UpdateControlSh 'rm -f /var/lib/oscar/.moduledata/update-control/cancel-wait.json' '')
+            }
+            return $true
+        }
+    } catch {}
+    return $false
+}
+
+function Get-ActiveBackupBusyReason {
+    if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_UPDATE_SIMULATE_BUSY_FILE) -and (Test-Path -LiteralPath $env:OSCAR_UPDATE_SIMULATE_BUSY_FILE)) {
+        return 'simulated-backup-busy'
+    }
+    try {
+        $curTask = Get-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue
+        if ($null -ne $curTask -and [string]$curTask.State -eq 'Running') {
+            return 'continual-backup'
+        }
+    } catch {}
+    try {
+        $depId = Get-EnvFileValue -Key 'OSCAR_DEPLOYMENT_ID' -DefaultValue ''
+        if (-not [string]::IsNullOrWhiteSpace($depId) -and ($depId -cmatch '^[A-Za-z0-9._-]+$')) {
+            $lockDir = if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_STORAGE_LOCK_DIR)) {
+                [IO.Path]::GetFullPath($env:OSCAR_STORAGE_LOCK_DIR)
+            } else {
+                Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) 'OSCAR\StorageLocks'
+            }
+            $lockPath = Join-Path $lockDir "$depId.lock"
+            $lockItem = Get-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+            if ($lockItem -and (-not $lockItem.PSIsContainer) -and (($lockItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                try {
+                    $probeStream = [IO.File]::Open($lockPath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+                    $probeStream.Dispose()
+                } catch [IO.IOException] {
+                    return 'storage-backup-lock'
+                }
+            }
+        }
+    } catch {}
+    if ($env:OSCAR_UPDATE_DRY_RUN_UPGRADE -ne '1') {
+        try {
+            $dockerCmd = if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) {
+                Resolve-OscarDockerCommand -DockerArgs @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar-usb-backup', '--filter', 'status=running')
+            } else {
+                [pscustomobject]@{ FilePath = 'docker'; Arguments = @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar-usb-backup', '--filter', 'status=running') }
+            }
+            $prevD = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+            try {
+                $dArgs = @($dockerCmd.Arguments)
+                $usbCids = @(& $dockerCmd.FilePath @dArgs 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                if ($LASTEXITCODE -eq 0 -and $usbCids.Count -gt 0) {
+                    return 'usb-backup-container'
+                }
+            } finally { $ErrorActionPreference = $prevD }
+        } catch {}
+    }
+    return ''
 }
 
 function Get-LatestGitHubRelease {
@@ -1864,8 +1959,12 @@ function Invoke-SystemUpgrade {
         [bool]$CreateBackupFirst = $false,
         [string]$ReqId = 'cli',
         [string]$JobAction = 'upgrade',
-        [string]$TargetChannel = ''
+        [string]$TargetChannel = '',
+        [int]$WaitBudgetSeconds = 1800
     )
+    if ($WaitBudgetSeconds -lt 0 -or $WaitBudgetSeconds -gt 3600) {
+        throw "WaitForBackupSeconds must be between 0 and 3600 (received $WaitBudgetSeconds)."
+    }
     Assert-Administrator
     $workRoot = $null
     $workTmp = $null
@@ -1886,22 +1985,57 @@ function Invoke-SystemUpgrade {
         New-Item -ItemType Directory -Path $workTmp -Force | Out-Null
         Protect-OscarSecretPath -Path $workTmp -DockerUsersAccess 'None'
 
-        # Pause any scheduled OSCAR-ContinualBackup task and wait cleanly for an in-flight sync
-        # to finish so periodic USB NVMe backups never collide with pre-upgrade sync or restart.
+        # Pause any scheduled OSCAR-ContinualBackup task so no new cycle starts while waiting/upgrading.
         try {
             $cbTask = Get-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue
             if ($null -ne $cbTask -and $cbTask.State -ne 'Disabled') {
                 Disable-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue | Out-Null
                 $pausedContinualBackup = $true
-                $waitTicks = 0
-                while ($waitTicks -lt 150) {
-                    $curTask = Get-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue
-                    if ($null -eq $curTask -or $curTask.State -ne 'Running') { break }
-                    Start-Sleep -Seconds 2
-                    $waitTicks++
-                }
             }
         } catch {}
+
+        # Queued wait-for-backup gate: wait cleanly for any in-flight continual backup,
+        # storage backup lock, or USB backup container while reporting live WAITING_FOR_BACKUP
+        # progress and honoring administrator Cancel Wait requests.
+        $waitStart = [DateTime]::UtcNow
+        $waitPollSec = 2
+        if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_UPDATE_WAIT_POLL_SECONDS)) {
+            $parsedPoll = 0
+            if ([int]::TryParse($env:OSCAR_UPDATE_WAIT_POLL_SECONDS, [ref]$parsedPoll) -and $parsedPoll -gt 0) {
+                $waitPollSec = $parsedPoll
+            }
+        }
+        $lastLogSec = -999
+        while ($true) {
+            if (Test-UpdateCancelWaitRequested -ExpectedReqId $ReqId) {
+                Write-BridgeStatusJson -State 'CANCELLED' -Stage 'CANCELLED' -Pct 0 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message 'Queued upgrade wait was cancelled before modifying containers.' -Cancellable $false
+                Write-Host 'Queued upgrade wait cancelled by administrator before modifying containers.' -ForegroundColor Yellow
+                return
+            }
+            $busyReason = Get-ActiveBackupBusyReason
+            if ([string]::IsNullOrWhiteSpace($busyReason)) {
+                break
+            }
+            $elapsedSec = [int][Math]::Floor(([DateTime]::UtcNow - $waitStart).TotalSeconds)
+            if ($WaitBudgetSeconds -eq 0 -or $elapsedSec -ge $WaitBudgetSeconds) {
+                $timeoutMsg = "Timed out after ${elapsedSec}s waiting for active backup ($busyReason) to finish before starting upgrade."
+                Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message $timeoutMsg -Cancellable $false -WaitElapsedSeconds $elapsedSec -WaitBudgetSeconds $WaitBudgetSeconds -WaitReason $busyReason
+                throw $timeoutMsg
+            }
+            $waitMsg = "Waiting for active backup to complete before starting upgrade (${elapsedSec}s / ${WaitBudgetSeconds}s; $busyReason)..."
+            if (($elapsedSec - $lastLogSec) -ge 15) {
+                Write-Host $waitMsg -ForegroundColor Yellow
+                $lastLogSec = $elapsedSec
+            }
+            Write-BridgeStatusJson -State 'WAITING_FOR_BACKUP' -Stage 'WAITING_FOR_BACKUP' -Pct 8 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message $waitMsg -Cancellable $true -WaitElapsedSeconds $elapsedSec -WaitBudgetSeconds $WaitBudgetSeconds -WaitReason $busyReason
+            Start-Sleep -Seconds $waitPollSec
+        }
+
+        if (Test-UpdateCancelWaitRequested -ExpectedReqId $ReqId) {
+            Write-BridgeStatusJson -State 'CANCELLED' -Stage 'CANCELLED' -Pct 0 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message 'Queued upgrade wait was cancelled before modifying containers.' -Cancellable $false
+            Write-Host 'Queued upgrade wait cancelled by administrator right before starting upgrade.' -ForegroundColor Yellow
+            return
+        }
 
         if (-not $ZipSource) {
             Write-BridgeStatusJson -State 'RUNNING' -Stage 'CHECKING' -Pct 10 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message 'Checking GitHub Releases (no login required)...'
@@ -2207,17 +2341,25 @@ function Invoke-PollBridge {
             $targetVerProp = $req.PSObject.Properties['targetVersion']
             $expectedShaProp = $req.PSObject.Properties['expectedSha256']
             $backupFirstProp = $req.PSObject.Properties['createBackupFirst']
+            $waitSecProp = $req.PSObject.Properties['waitForBackupSeconds']
 
             $reqId = if ($null -ne $reqIdProp -and $null -ne $reqIdProp.Value -and ($reqIdProp.Value -is [string] -or $reqIdProp.Value -is [ValueType])) { ([string]$reqIdProp.Value) -replace '[\r\n]', '' } else { '' }
             $reqAction = if ($null -ne $reqActionProp -and $null -ne $reqActionProp.Value -and ($reqActionProp.Value -is [string] -or $reqActionProp.Value -is [ValueType])) { ([string]$reqActionProp.Value) -replace '[\r\n]', '' } else { '' }
             $targetVer = if ($null -ne $targetVerProp -and $null -ne $targetVerProp.Value -and ($targetVerProp.Value -is [string] -or $targetVerProp.Value -is [ValueType])) { ([string]$targetVerProp.Value) -replace '[\r\n]', '' } else { '' }
             $expectedSha = if ($null -ne $expectedShaProp -and $null -ne $expectedShaProp.Value -and ($expectedShaProp.Value -is [string] -or $expectedShaProp.Value -is [ValueType])) { ([string]$expectedShaProp.Value) -replace '[\r\n]', '' } else { '' }
             $backupFirst = ($null -ne $backupFirstProp -and ($backupFirstProp.Value -is [bool]) -and $backupFirstProp.Value)
+            $reqWaitSec = 1800
+            if ($null -ne $waitSecProp -and $null -ne $waitSecProp.Value) {
+                $parsedW = 0
+                if ([int]::TryParse([string]$waitSecProp.Value, [ref]$parsedW) -and $parsedW -ge 0 -and $parsedW -le 3600) {
+                    $reqWaitSec = $parsedW
+                }
+            }
             $jsonValidated = $true
 
             if ($reqAction -eq 'upgrade-github') {
                 $statusWritten = $true
-                Invoke-SystemUpgrade -TargetVer $targetVer -ExpectedSha $expectedSha -CreateBackupFirst $backupFirst -ReqId $reqId -JobAction $reqAction
+                Invoke-SystemUpgrade -TargetVer $targetVer -ExpectedSha $expectedSha -CreateBackupFirst $backupFirst -ReqId $reqId -JobAction $reqAction -WaitBudgetSeconds $reqWaitSec
             } elseif ($reqAction -eq 'upgrade-staged') {
                 $bundleProp = $req.PSObject.Properties['bundleFileName']
                 $rawBundleName = if ($null -ne $bundleProp -and $null -ne $bundleProp.Value -and ($bundleProp.Value -is [string] -or $bundleProp.Value -is [ValueType])) { ([string]$bundleProp.Value) -replace '[\r\n]', '' } else { '' }
@@ -2282,7 +2424,7 @@ done
                     }
                     Protect-OscarSecretPath -Path $stagedTmpDir -DockerUsersAccess 'RX'
                     $statusWritten = $true
-                    Invoke-SystemUpgrade -TargetVer $targetVer -ZipSource $tmpStaged -ExpectedSha $expectedSha -CreateBackupFirst $backupFirst -ReqId $reqId -JobAction $reqAction
+                    Invoke-SystemUpgrade -TargetVer $targetVer -ZipSource $tmpStaged -ExpectedSha $expectedSha -CreateBackupFirst $backupFirst -ReqId $reqId -JobAction $reqAction -WaitBudgetSeconds $reqWaitSec
                 } finally {
                     Remove-Item -LiteralPath $stagedTmpDir -Recurse -Force -ErrorAction SilentlyContinue
                 }
@@ -2350,11 +2492,11 @@ switch ($Action.ToLowerInvariant()) {
             throw 'Use GUI Apply on staged bundles or specify -FromZip <path-to-oscar.zip>.'
         }
         $unixNow = [int64][Math]::Floor(([DateTime]::UtcNow - [DateTime]::SpecifyKind([DateTime]'1970-01-01', [DateTimeKind]::Utc)).TotalSeconds)
-        Invoke-SystemUpgrade -TargetVer $Version -ZipSource $zipPath -ExpectedSha $Sha256 -CreateBackupFirst ([bool]$BackupFirst) -ReqId "cli-$unixNow" -JobAction 'cli-upgrade' -TargetChannel $reqChan
+        Invoke-SystemUpgrade -TargetVer $Version -ZipSource $zipPath -ExpectedSha $Sha256 -CreateBackupFirst ([bool]$BackupFirst) -ReqId "cli-$unixNow" -JobAction 'cli-upgrade' -TargetChannel $reqChan -WaitBudgetSeconds $WaitForBackupSeconds
     }
     'upgrade' {
         $reqChan = if ($Channel) { Assert-ChannelArg $Channel } else { '' }
-        Invoke-SystemUpgrade -TargetVer $Version -ZipSource $FromZip -ExpectedSha $Sha256 -CreateBackupFirst ([bool]$BackupFirst) -ReqId 'cli' -JobAction 'cli-upgrade' -TargetChannel $reqChan
+        Invoke-SystemUpgrade -TargetVer $Version -ZipSource $FromZip -ExpectedSha $Sha256 -CreateBackupFirst ([bool]$BackupFirst) -ReqId 'cli' -JobAction 'cli-upgrade' -TargetChannel $reqChan -WaitBudgetSeconds $WaitForBackupSeconds
     }
     'channel' {
         if (-not $Channel) {
@@ -2403,7 +2545,7 @@ switch ($Action.ToLowerInvariant()) {
     default {
         Write-Host 'Usage:'
         Write-Host '  .\oscar.bat update check [--channel stable|dev] [-Json]'
-        Write-Host '  .\oscar.bat update apply [--channel stable|dev] [-Version X.Y.Z] [-FromZip FILE] [-Sha256 HEX] [-BackupFirst]'
+        Write-Host '  .\oscar.bat update apply [--channel stable|dev] [-Version X.Y.Z] [-FromZip FILE] [-Sha256 HEX] [-BackupFirst] [-WaitForBackupSeconds 0..3600]'
         Write-Host '  .\oscar.bat update channel [stable|dev]'
         Write-Host '  .\oscar.bat update status [-Json]'
         Write-Host '  .\oscar.bat update enable-ui-bridge | disable-ui-bridge'

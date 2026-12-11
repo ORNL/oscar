@@ -942,7 +942,7 @@ cmd_pack_sync() {
     for candidate in .dockerignore .env.example DEPLOYMENT.md QUICKSTART.md compose.yaml compose.tunnel.yaml \
         oscar.sh oscar.bat oscar-setup.sh oscar-setup.ps1 oscar-storage.sh oscar-storage.ps1 \
         oscar-usb-backup.sh oscar-usb-backup.ps1 oscar-usb-backup-engine.sh \
-        configure-ubuntu-host.sh configure-windows-host.ps1 oscar-windows-runtime.ps1 oscar-migrate-wsl.ps1 validate-storage-archive.sh; do
+        configure-ubuntu-host.sh configure-windows-host.ps1 oscar-windows-runtime.ps1 oscar-migrate-wsl.ps1 oscar-maintenance-gui.ps1 validate-storage-archive.sh; do
         [[ -f "$DEPLOYMENT_MOUNT/$candidate" ]] && rel_files+=("$candidate")
     done
     tar -C "$DEPLOYMENT_MOUNT" -czf "$work/release-config.tar.gz" "${rel_files[@]}"
