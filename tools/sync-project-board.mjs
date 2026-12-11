@@ -424,9 +424,21 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 146, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-regression', kind: 'pr', number: 120, targetColumn: 'Done' },
 
-    // Active / Upcoming Post-v4.4.4 Waves
-    { repo: 'ORNL/oscar', kind: 'issue', number: 274, targetColumn: 'In Progress' },
-    { repo: 'ORNL/oscar', kind: 'issue', number: 275, targetColumn: 'Todo' },
+    // Incorporated (v4.4.5 Gelato — Dedicated-Admin Windows GUI Maintenance Utility, Multi-Admin S4U Broker & Queued Backup-Wait Upgrades #274)
+    { repo: 'ORNL/oscar', kind: 'issue', number: 274, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 279, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 160, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 147, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 121, targetColumn: 'Done' },
+
+    // Incorporated (v4.4.6 Gelato — Windows 11 wsl-native Visual Media Refresh #275 & Backup-Cleanup Fast-Path)
+    { repo: 'ORNL/oscar', kind: 'issue', number: 275, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-video-guides', kind: 'pr', number: 25, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 161, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 154, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 122, targetColumn: 'Done' },
+
+    // Active / Upcoming Post-v4.4.6 Waves
     { repo: 'ORNL/oscar', kind: 'issue', number: 276, targetColumn: 'Todo' },
 ];
 

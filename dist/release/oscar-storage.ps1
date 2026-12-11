@@ -3830,7 +3830,8 @@ function Confirm-Backup(
     [switch]$RequireAcceptance,
     [switch]$AcceptPreverified,
     [string]$ExtractAllowlistPath = '',
-    [string]$ExtractVolume = ''
+    [string]$ExtractVolume = '',
+    [switch]$CleanupMetadataOnly
 ) {
     Assert-Administrator; Assert-Configured; Assert-BackupKey
     if (-not (Test-BackupId $Id)) { Fail 'A valid backup ID is required.' }
@@ -3838,13 +3839,19 @@ function Confirm-Backup(
     $expectedPartial = [IO.Path]::GetFullPath((Join-Path $BackupDirectory "$Id.partial"))
     $expectedDeleting = [IO.Path]::GetFullPath((Join-Path $BackupDirectory ".deleting-$Id"))
     if ($AcceptPreverified) {
-        if ($RootOverride -or ($RequireAcceptance -and -not $ReadOnly) -or
+        if ($CleanupMetadataOnly -or $RootOverride -or ($RequireAcceptance -and -not $ReadOnly) -or
             ($script:OscarPreverifiedBackupId -cne $Id) -or
             ($script:OscarPreverifiedOscarStateSha -cnotmatch '^[0-9a-f]{64}$')) {
             Fail 'Preverified acceptance is permitted only for the active backup creation lock.'
         }
     }
+    if ($CleanupMetadataOnly -and -not $ReadOnly) {
+        Fail 'Cleanup metadata verification is permitted only in read-only mode.'
+    }
     $root = if ($RootOverride) { [IO.Path]::GetFullPath($RootOverride) } else { $expectedFinal }
+    if ($CleanupMetadataOnly -and $root -cne $expectedFinal -and $root -cne $expectedDeleting) {
+        Fail 'Cleanup metadata verification may inspect only its matching private final or .deleting directory.'
+    }
     if ($root -cne $expectedFinal -and $root -cne $expectedPartial -and
         (-not $ReadOnly -or $root -cne $expectedDeleting)) {
         Fail 'Backup verification root is not a confined final, staging, or read-only deletion snapshot path.'
@@ -3861,13 +3868,13 @@ function Confirm-Backup(
     Assert-LocalImage $postgresImage
     $verifyTotalTimer = [Diagnostics.Stopwatch]::StartNew()
     $verifyPhaseTimer = [Diagnostics.Stopwatch]::StartNew()
-    if (-not $AcceptPreverified) {
+    if (-not $AcceptPreverified -and -not $CleanupMetadataOnly) {
         Write-Host '[backup-verify 1/3] Checking HMAC, manifest inventory, and small payload checksums...'
     }
     Confirm-ChecksumHmac $root $image
     $epochInfo = Read-ValidatedBackupEpoch $root $Id
     $schemaVersion = [int]$epochInfo.SchemaVersion
-    $fusedTarVerify = (-not $AcceptPreverified) -and
+    $fusedTarVerify = (-not $AcceptPreverified) -and (-not $CleanupMetadataOnly) -and
         ([string](Get-Command Confirm-BackupArchiveMembers).ScriptBlock -ceq $script:OscarBuiltinConfirmBackupArchiveMembersDef) -and
         ([string](Get-Command Confirm-ReleaseConfigArchive).ScriptBlock -ceq $script:OscarBuiltinConfirmReleaseConfigArchiveDef)
     $manifestPaths = New-Object System.Collections.Generic.List[string]
@@ -3899,6 +3906,19 @@ function Confirm-Backup(
         }
         if ($requiredPayloadCounts.ContainsKey($relative)) { $requiredPayloadCounts[$relative]++ }
         if ($AcceptPreverified) { continue }
+        if ($CleanupMetadataOnly) {
+            if ($relative -in @('oscar-state.tar.gz', 'archive.tar.gz', 'wal-archive.tar.gz')) {
+                if ((Get-Item -LiteralPath $path -Force).Length -le 0) {
+                    Fail "Backup payload archive is empty: $relative"
+                }
+                continue
+            }
+            if ($relative.StartsWith('postgres/', [StringComparison]::Ordinal) -and
+                $relative -cne 'postgres/backup_manifest' -and
+                $relative -cne 'postgres/PG_VERSION') {
+                continue
+            }
+        }
         if ($fusedTarVerify -and ($relative -in @('oscar-state.tar.gz', 'archive.tar.gz', 'release-config.tar.gz', 'wal-archive.tar.gz'))) {
             continue
         }
@@ -3917,6 +3937,13 @@ function Confirm-Backup(
         if ($oscarStateSha256 -cne $script:OscarPreverifiedOscarStateSha) {
             Fail 'Published backup OSCAR-state checksum differs from the preverified candidate.'
         }
+    } elseif ($CleanupMetadataOnly) {
+        # Prior accepted snapshots already passed full tar + pg_verifybackup verification
+        # before receiving VERIFIED and HMAC-signed JOURNAL_CONFIRMED sidecars. Avoid
+        # re-decompressing multi-gigabyte archives during pre-backup recovery or post-commit
+        # deletion while enforcing HMAC, 1:1 manifest inventory, small-payload SHA-256,
+        # epoch.json, and image-inventory integrity.
+        Confirm-ImageInventory $root
     } else {
         Write-Host ("[backup-verify 1/3] HMAC and manifest inventory passed ({0}s)." -f [int]$verifyPhaseTimer.Elapsed.TotalSeconds)
         $verifyPhaseTimer.Restart()
@@ -4036,7 +4063,7 @@ function Confirm-PriorReleaseSchemaV2Backup([string]$Id, [string]$Root) {
     return $priorVersion
 }
 
-function Get-BackupCleanupDisposition([string]$Id, [string]$Root) {
+function Get-BackupCleanupDisposition([string]$Id, [string]$Root, [switch]$CleanupMetadataOnly) {
     $epochCandidatePath = Join-Path $Root 'epoch.json'
     if ((Test-Path -LiteralPath $epochCandidatePath -PathType Leaf) -and
         (((Get-Item -LiteralPath $epochCandidatePath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
@@ -4068,7 +4095,7 @@ function Get-BackupCleanupDisposition([string]$Id, [string]$Root) {
         }
     }
     try {
-        $null = Confirm-Backup $Id -ReadOnly -RootOverride $Root -WarningAction SilentlyContinue
+        $null = Confirm-Backup $Id -ReadOnly -RootOverride $Root -CleanupMetadataOnly:$CleanupMetadataOnly -WarningAction SilentlyContinue
     } catch {
         return [pscustomobject]@{ State = 'Preserve'; Reason = "incomplete or unauthenticated core: $($_.Exception.Message)" }
     }
@@ -4177,7 +4204,7 @@ function Invoke-SingleBackupRecoveryCleanup {
                 ($script:OscarPreverifiedOscarStateSha -cmatch '^[0-9a-f]{64}$')) {
                 Confirm-Backup $currentId -ReadOnly -RequireAcceptance -AcceptPreverified
             } else {
-                Confirm-Backup $currentId -ReadOnly -RequireAcceptance
+                Confirm-Backup $currentId -ReadOnly -RequireAcceptance -CleanupMetadataOnly
             }
         } catch {
             $currentConfirmError = $_
@@ -4303,7 +4330,11 @@ function Invoke-SingleBackupRecoveryCleanup {
         }
         foreach ($deleting in $deletingSnapshots) {
             Assert-SafeBackupCleanupDirectory $deleting.Item.FullName $deleting.Item.Name 'deleting backup snapshot'
-            $disposition = Get-BackupCleanupDisposition $deleting.Id $deleting.Item.FullName
+            $disposition = if ($currentId) {
+                Get-BackupCleanupDisposition $deleting.Id $deleting.Item.FullName -CleanupMetadataOnly
+            } else {
+                Get-BackupCleanupDisposition $deleting.Id $deleting.Item.FullName
+            }
             if ($currentId) {
                 if ($deleting.Id -ceq $currentId) { Fail 'Refusing to delete the authenticated CURRENT backup tombstone.' }
                 if ($disposition.State -ceq 'Accepted') {
@@ -4323,7 +4354,11 @@ function Invoke-SingleBackupRecoveryCleanup {
         }
         foreach ($candidate in $snapshotCandidates) {
             Assert-SafeBackupCleanupDirectory $candidate.FullName $candidate.Name 'non-current backup snapshot'
-            $disposition = Get-BackupCleanupDisposition $candidate.Name $candidate.FullName
+            $disposition = if ($currentId) {
+                Get-BackupCleanupDisposition $candidate.Name $candidate.FullName -CleanupMetadataOnly
+            } else {
+                Get-BackupCleanupDisposition $candidate.Name $candidate.FullName
+            }
             if ($disposition.State -ceq 'Accepted') {
                 if ($currentId) {
                     $snapshotCandidatesToRemove.Add($candidate)
@@ -4698,7 +4733,7 @@ function Restore-Backup([string]$Id, [string]$Confirmation) {
     $restoreEpochInfo = Read-ValidatedBackupEpoch $root $Id
     if ([int]$restoreEpochInfo.SchemaVersion -eq 2) {
         if ($currentId -cne $Id) { Fail 'Schema-version-2 restore requires its authenticated CURRENT pointer.' }
-        Confirm-Backup $Id -ReadOnly -RequireAcceptance
+        Confirm-Backup $Id -ReadOnly -RequireAcceptance -CleanupMetadataOnly
     } else {
         # Legacy schema-v1 recovery points predate CURRENT. Preserve explicit
         # verification/restore compatibility while never merging their external

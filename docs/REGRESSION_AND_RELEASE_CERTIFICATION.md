@@ -1,6 +1,6 @@
 # OSCAR End-to-End Regression Suite & Release Certification Guide
 
-[`ORNL/oscar-regression`](https://github.com/ORNL/oscar-regression) provides automated end-to-end functional, fault-injection, multi-pass vehicle OCR, `PARQUET_PRIMARY` storage-lifecycle, destructive backup/restore, and 24/7 UI endurance validation for OSCAR 4.4.5 test deployments.
+[`ORNL/oscar-regression`](https://github.com/ORNL/oscar-regression) provides automated end-to-end functional, fault-injection, multi-pass vehicle OCR, `PARQUET_PRIMARY` storage-lifecycle, destructive backup/restore, and 24/7 UI endurance validation for OSCAR 4.4.6 test deployments.
 
 For a captioned 1080p walkthrough, watch [Module 22 (`22-regression-suite-setup-and-certification.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/22-regression-suite-setup-and-certification.mp4) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md).
 
@@ -58,7 +58,7 @@ chmod 600 .env
 | `SPECTROSCOPIC_WORKFLOW` | `auto` *(or `required` / `disabled`)* | Uploads local `.spe` / `.n42` files from `spectroscopic-files/`, verifying `N42 Report` and Sandia WebID |
 | `CARGO_UFF_WORKFLOW` | `auto` *(or `required` / `disabled`)* | Verifies zero UI clutter when Cargo UFF is disabled, exercises local `.uff` upload + 16-bit `uint16` TIFF/HEMD viewer controls, tests live SMBv2/v3 share connection (`CARGO_UFF_SMB_SHARE`), scanner/time-window browsing, Tier-1 UUID omnibox lookup, 1-char fuzzy OCR correlation, and zero-download adjudication staging, and restores `uff.enabled = false` in `finally` |
 | `EML_WORKFLOW` | `auto` *(or `required` / `disabled`)* | Uploads `OSCAR_EML_PLUGIN_PATH` (`.jar`) and verifies `Code 9999: EML Non-Threat` auto-adjudication |
-| `STORAGE_WORKFLOW` | `required` | Gates OSCAR 4.4.5 `PARQUET_PRIMARY`, 5-JPEG retention, atomic publisher, and schema checks |
+| `STORAGE_WORKFLOW` | `required` | Gates OSCAR 4.4.6 `PARQUET_PRIMARY`, 5-JPEG retention, atomic publisher, and schema checks |
 | `OSCAR_BACKUP_MODE` | `disabled` *(or `single`)* | Certifies fail-closed disabled backups or single-snapshot backup behavior (`STORAGE_BACKUP_WORKFLOW`) |
 | `OSCAR_SSH_TARGET` | `oscar@oscar-test.example.org` | SSH host used for the remote mutation lease, Docker resource sampling, and storage probes |
 | `OSCAR_RELEASE_DIR` | `/srv/oscar-test/oscar-4.4.0` | Canonical non-symlinked release path on `OSCAR_SSH_TARGET` |
@@ -66,7 +66,7 @@ chmod 600 .env
 
 ### Rebinding After Deploying a New Release Directory
 
-Whenever you unpack and deploy a new OSCAR 4.4.5 build into a clean versioned folder, preview and apply the release rebind helper (which verifies the running container provenance over strict SSH without touching secrets):
+Whenever you unpack and deploy a new OSCAR 4.4.6 build into a clean versioned folder, preview and apply the release rebind helper (which verifies the running container provenance over strict SSH without touching secrets):
 
 ```sh
 ./scripts/rebind-active-release.sh --build-label 4.0.4
@@ -258,7 +258,7 @@ Because OSCAR coordinates 9 repositories around strict 50-lane scale, `PARQUET_P
 
 ## 7. Portable 10-Year 50-Lane Scale Torture Fixture & UPS / Bounded-Bucket Checks
 
-Beyond live 50-lane emulator certification, [`ORNL/oscar-regression/tools/ten-year-seeder`](https://github.com/ORNL/oscar-regression/tree/main/tools/ten-year-seeder) provides a reusable generator (`OscarTenYearSeeder` + `expand_round2_uff_and_adj.py`), portable Btrfs snapshot helpers (`snapshot-10yr.sh`, `compose.ten-year.yaml`), and full Round-2 torture harness (`run-round2-torture.sh`, `verify-ten-year-torture.mjs`, `verify-round2-reports-and-ui.mjs`, `sim_50lane_rapiscan.py`) that build and certify a **10-year, 50-lane operational Btrfs fixture** with `< 2 s` copy-on-write snapshot rollbacks (**all 6 Round-2 phases 100% PASS on OSCAR 4.4.5**):
+Beyond live 50-lane emulator certification, [`ORNL/oscar-regression/tools/ten-year-seeder`](https://github.com/ORNL/oscar-regression/tree/main/tools/ten-year-seeder) provides a reusable generator (`OscarTenYearSeeder` + `expand_round2_uff_and_adj.py`), portable Btrfs snapshot helpers (`snapshot-10yr.sh`, `compose.ten-year.yaml`), and full Round-2 torture harness (`run-round2-torture.sh`, `verify-ten-year-torture.mjs`, `verify-round2-reports-and-ui.mjs`, `sim_50lane_rapiscan.py`) that build and certify a **10-year, 50-lane operational Btrfs fixture** with `< 2 s` copy-on-write snapshot rollbacks (**all 6 Round-2 phases 100% PASS on OSCAR 4.4.6**):
 
 - **Realistic 10-Year Scale & Operational Signatures:** `50` fixed RPM lanes (`1,067` datastreams) plus mobile `RS-350` backpack & `Kromek D5` walker detectors spanning 10 years (`175,191` `oscar_archive_generation` rows across `MONTHLY_EVENTS` + `RAW_TELEMETRY`, `9,692,902` occupancies, `580,755` alarms, `3,674,981` `oscar_event_locator` rows, `532,950` permanent `adjudicationControl` commands + `commandstatus.result` payloads, `170k+` dailyfile manifests, `563,127` retained media sets with `nlink=1` Btrfs reflinks, `120` multi-MiB ANSI N42.42 spectra, `12,000` reports, `55,000` Cargo UFF 2.0/3.0.0 archives over SMBv3, and `181` users), including an 18-month-offline lane (`Lane 42`), seasonal gamma drift, adjacent Cargo NII shine surges, and `32,085` recurring ISO 6346 `EGHU3972694` transits.
 - **Verified Round-2 Year-10 Certification Gates (All 6 Phases `1, 2, 3, 4, 5, fed` PASS, `0` errors):**

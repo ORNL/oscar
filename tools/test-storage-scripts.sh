@@ -4484,7 +4484,8 @@ if command -v pwsh >/dev/null 2>&1; then
                 [string]$Id,
                 [switch]$ReadOnly,
                 [string]$RootOverride,
-                [switch]$RequireAcceptance
+                [switch]$RequireAcceptance,
+                [switch]$CleanupMetadataOnly
             ) {
                 if (-not $ReadOnly -or -not $RequireAcceptance -or $RootOverride) {
                     throw "CURRENT recovery did not request strict read-only acceptance verification"
@@ -6425,6 +6426,226 @@ PY
         exit 1
     fi
     rm -f "$busy_marker"
+)
+
+# 13. Backup cleanup fast-path (read-only-cleanup): authenticate established CURRENT and
+# superseded same-release snapshots via HMAC + 1:1 manifest inventory + small-payload SHA-256
+# + epoch/image inventory + VERIFIED/JOURNAL_CONFIRMED sidecars WITHOUT re-decompressing
+# multi-gigabyte tar archives, while STILL enforcing full tar + pg_verifybackup when CURRENT
+# is missing (orphan adoption) and failing closed on every metadata/sidecar/empty-archive tamper.
+(
+    fast_dir="$test_root/cleanup-fast-path"
+    fast_backups="$fast_dir/backups"
+    fast_key="$fast_dir/backup-key.txt"
+    mkdir -p "$fast_backups"
+    chmod 0700 "$fast_dir" "$fast_backups"
+    printf 'fast-cleanup-secret-key-0123456789abcdef\n' >"$fast_key"
+    chmod 0600 "$fast_key"
+
+    fast_ver=$(awk -F= '$1 == "OSCAR_VERSION" { print substr($0, index($0, "=") + 1); exit }' "$environment_template")
+    cur_id='20261211T050000Z-aaaa1111'
+    old_id='20261211T040000Z-bbbb2222'
+    orphan_id='20261211T030000Z-cccc3333'
+
+    make_fast_snapshot() {
+        local bdir=$1 bid=$2 ver=$3
+        local snap="$bdir/$bid"
+        local key_val state_sha j_tag
+        key_val=$(cat "$fast_key")
+        rm -rf -- "$snap"
+        mkdir -p "$snap/postgres"
+        chmod 0700 "$snap" "$snap/postgres"
+        printf 'state-payload-%s\n' "$bid" >"$snap/oscar-state.tar.gz"
+        printf 'archive-payload-%s\n' "$bid" >"$snap/archive.tar.gz"
+        printf '11111111-1111-4111-8111-111111111111\n' >"$snap/archive-generation-ids.txt"
+        printf 'secrets-payload-%s\n' "$bid" >"$snap/deployment-secrets.tar.gz.enc"
+        printf 'release-config-payload-%s\n' "$bid" >"$snap/release-config.tar.gz"
+        printf '19\n' >"$snap/postgres/PG_VERSION"
+        printf '{"PostgreSQL-Backup-Manifest-Version":2}\n' >"$snap/postgres/backup_manifest"
+        printf 'pg-bulk-%s\n' "$bid" >"$snap/postgres/base.tar"
+        cat >"$snap/epoch.json" <<EOF
+{
+  "format": "oscar-backup-epoch",
+  "version": 2,
+  "backupEpochId": "11111111-2222-4333-8444-555555555555",
+  "backupId": "$bid",
+  "createdAt": "2026-12-11T05:00:00Z",
+  "oscarVersion": "$ver",
+  "postgresLsn": "0/1A000000",
+  "archiveRoot": "/var/lib/oscar/archive",
+  "secrets": "AES-256-CBC/PBKDF2 with HMAC-SHA-256 manifest authentication; key stored separately",
+  "state": "CREATED"
+}
+EOF
+        cat >"$snap/image-inventory.txt" <<EOF
+format=oscar-image-inventory
+version=1
+application_name=oscar:$ver
+application_id=sha256:1111111111111111111111111111111111111111111111111111111111111111
+application_repo_digests=null
+application_version_label=$ver
+postgres_name=oscar-postgis:$ver
+postgres_id=sha256:2222222222222222222222222222222222222222222222222222222222222222
+postgres_repo_digests=null
+postgres_version_label=$ver
+postgres_storage_profile_label=$ver
+gateway_name=nginx/nginx-unprivileged:1.30.8-alpine
+gateway_id=sha256:3333333333333333333333333333333333333333333333333333333333333333
+gateway_repo_digests=null
+created_at=2026-12-11T05:00:00Z
+EOF
+        (
+            cd "$snap"
+            find . -type f ! -name 'SHA256SUMS' ! -name 'SHA256SUMS.hmac' ! -name 'VERIFIED' ! -name 'JOURNAL_CONFIRMED' | LC_ALL=C sort |
+                while IFS= read -r f; do sha256sum "$f"; done >SHA256SUMS
+        )
+        openssl dgst -sha256 -hmac "$key_val" -binary "$snap/SHA256SUMS" | openssl base64 -A | awk '{print $0}' >"$snap/SHA256SUMS.hmac"
+        printf '2026-12-11T05:01:00Z\n' >"$snap/VERIFIED"
+        state_sha=$(awk '$2 == "./oscar-state.tar.gz" { print $1; exit }' "$snap/SHA256SUMS")
+        j_tag=$(printf 'format=oscar-journal-backup-confirmation\nversion=2\nbackup_id=%s\noscar_state_sha256=%s\n' "$bid" "$state_sha" |
+            openssl dgst -sha256 -hmac "$key_val" -binary | openssl base64 -A)
+        printf 'format=oscar-journal-backup-confirmation\nversion=2\nbackup_id=%s\noscar_state_sha256=%s\nhmac_sha256=%s\n' \
+            "$bid" "$state_sha" "$j_tag" >"$snap/JOURNAL_CONFIRMED"
+        find "$snap" -type f -exec chmod 0600 {} +
+    }
+
+    write_fast_current() {
+        local bdir=$1 bid=$2
+        local key_val tag
+        key_val=$(cat "$fast_key")
+        tag=$(printf 'format=oscar-current-backup\nversion=1\nbackup_id=%s\n' "$bid" |
+            openssl dgst -sha256 -hmac "$key_val" -binary | openssl base64 -A)
+        printf 'format=oscar-current-backup\nversion=1\nbackup_id=%s\nhmac_sha256=%s\n' "$bid" "$tag" >"$bdir/CURRENT"
+        chmod 0600 "$bdir/CURRENT"
+    }
+
+    # 13a. Established CURRENT + superseded same-release snapshot: ZERO tar decompressions or pg_verifybackup calls
+    make_fast_snapshot "$fast_backups" "$cur_id" "$fast_ver"
+    make_fast_snapshot "$fast_backups" "$old_id" "$fast_ver"
+    write_fast_current "$fast_backups" "$cur_id"
+    bash -c '
+        storage_script=$1; bdir=$2; key_file=$3; cur_id=$4; old_id=$5; ver=$6
+        set -- help; source "$storage_script" >/dev/null
+        backup_dir=$bdir; backup_key_file=$key_file
+        require_admin() { :; }; require_configured() { :; }; require_backup_key() { :; }
+        oscar_image() { printf "oscar:%s" "$ver"; }
+        postgres_image() { printf "oscar-postgis:%s" "$ver"; }
+        require_local_image() { :; }; fsync_path() { :; }
+        docker() { fail "cleanup fast-path must NOT invoke docker/pg_verifybackup"; }
+        validate_release_config_archive() { fail "cleanup fast-path must NOT decompress release-config.tar.gz"; }
+        validate_backup_archive_members() { fail "cleanup fast-path must NOT decompress multi-gigabyte backup tars"; }
+        verify_checksum_hmac() {
+            local root=$1 key expected actual
+            key=$(cat "$backup_key_file")
+            expected=$(tr -d "\r\n" <"$root/SHA256SUMS.hmac")
+            actual=$(openssl dgst -sha256 -hmac "$key" -binary "$root/SHA256SUMS" | openssl base64 -A)
+            [[ $actual == "$expected" ]] || fail "checksum hmac mismatch"
+        }
+        calculate_current_pointer_hmac() {
+            local key; key=$(cat "$backup_key_file")
+            head -n 3 "$1" | openssl dgst -sha256 -hmac "$key" -binary | openssl base64 -A
+        }
+        calculate_journal_confirmation_hmac() {
+            local key; key=$(cat "$backup_key_file")
+            head -n 4 "$1" | openssl dgst -sha256 -hmac "$key" -binary | openssl base64 -A
+        }
+        recover_single_backup_state "oscar:$ver"
+        [[ -d $bdir/$cur_id && ! -e $bdir/$old_id ]] ||
+            fail "cleanup fast-path did not keep CURRENT and remove superseded same-release snapshot"
+        # Reject read-only-cleanup on .partial directories
+        mkdir -p "$bdir/$cur_id.partial"
+        chmod 0700 "$bdir/$cur_id.partial"
+        if (verify_backup "$cur_id" read-only-cleanup "$bdir/$cur_id.partial") >/dev/null 2>&1; then
+            fail "read-only-cleanup unexpectedly allowed a .partial directory"
+        fi
+        rm -rf -- "$bdir/$cur_id.partial"
+    ' _ "$shell_script" "$fast_backups" "$fast_key" "$cur_id" "$old_id" "$fast_ver"
+
+    # 13b. Missing CURRENT (orphan adoption): MUST STILL run full deep verify_backup (tar + pg_verifybackup)!
+    orphan_dir="$fast_dir/orphan-adopt"
+    mkdir -p "$orphan_dir"
+    chmod 0700 "$orphan_dir"
+    make_fast_snapshot "$orphan_dir" "$orphan_id" "$fast_ver"
+    deep_log="$fast_dir/deep-verify.log"
+    : >"$deep_log"
+    bash -c '
+        storage_script=$1; bdir=$2; key_file=$3; oid=$4; ver=$5; logf=$6
+        set -- help; source "$storage_script" >/dev/null
+        backup_dir=$bdir; backup_key_file=$key_file
+        require_admin() { :; }; require_configured() { :; }; require_backup_key() { :; }
+        oscar_image() { printf "oscar:%s" "$ver"; }
+        postgres_image() { printf "oscar-postgis:%s" "$ver"; }
+        require_local_image() { :; }; fsync_path() { :; }
+        docker() { printf "docker\n" >>"$logf"; }
+        validate_release_config_archive() { printf "release_cfg\n" >>"$logf"; }
+        validate_backup_archive_members() { printf "tar_members\n" >>"$logf"; }
+        verify_checksum_hmac() {
+            local root=$1 key expected actual
+            key=$(cat "$backup_key_file")
+            expected=$(tr -d "\r\n" <"$root/SHA256SUMS.hmac")
+            actual=$(openssl dgst -sha256 -hmac "$key" -binary "$root/SHA256SUMS" | openssl base64 -A)
+            [[ $actual == "$expected" ]] || fail "checksum hmac mismatch"
+        }
+        calculate_current_pointer_hmac() {
+            local key; key=$(cat "$backup_key_file")
+            head -n 3 "$1" | openssl dgst -sha256 -hmac "$key" -binary | openssl base64 -A
+        }
+        calculate_journal_confirmation_hmac() {
+            local key; key=$(cat "$backup_key_file")
+            head -n 4 "$1" | openssl dgst -sha256 -hmac "$key" -binary | openssl base64 -A
+        }
+        recover_single_backup_state "oscar:$ver"
+    ' _ "$shell_script" "$orphan_dir" "$fast_key" "$orphan_id" "$fast_ver" "$deep_log"
+    grep -Fxq 'tar_members' "$deep_log" && grep -Fxq 'docker' "$deep_log" || {
+        printf 'Bash orphan adoption without CURRENT bypassed full deep verification: %s\n' "$(cat "$deep_log")" >&2
+        exit 1
+    }
+
+    # 13c. Same-release metadata/sidecar/empty-archive tamper matrix MUST fail closed under read-only-cleanup
+    for tcase in tampered_secrets tampered_release_cfg empty_state_tar forged_hmac extra_file forged_journal; do
+        troot="$fast_dir/same-tamper-$tcase"
+        mkdir -p "$troot"
+        chmod 0700 "$troot"
+        tid='20261211T020000Z-dddd4444'
+        make_fast_snapshot "$troot" "$tid" "$fast_ver"
+        case $tcase in
+            tampered_secrets) printf 'tampered\n' >"$troot/$tid/deployment-secrets.tar.gz.enc" ;;
+            tampered_release_cfg) printf 'tampered\n' >"$troot/$tid/release-config.tar.gz" ;;
+            empty_state_tar) : >"$troot/$tid/oscar-state.tar.gz" ;;
+            forged_hmac) printf 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n' >"$troot/$tid/SHA256SUMS.hmac" ;;
+            extra_file) printf 'untracked\n' >"$troot/$tid/untracked.txt" ;;
+            forged_journal) sed -i.bak 's/^hmac_sha256=.*/hmac_sha256=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=/' "$troot/$tid/JOURNAL_CONFIRMED" && rm -f "$troot/$tid/JOURNAL_CONFIRMED.bak" ;;
+        esac
+        find "$troot/$tid" -type f -exec chmod 0600 {} +
+        bash -c '
+            storage_script=$1; bdir=$2; key_file=$3; tid=$4; ver=$5; tcase=$6
+            set -- help; source "$storage_script" >/dev/null
+            backup_dir=$bdir; backup_key_file=$key_file
+            require_admin() { :; }; require_configured() { :; }; require_backup_key() { :; }
+            oscar_image() { printf "oscar:%s" "$ver"; }
+            postgres_image() { printf "oscar-postgis:%s" "$ver"; }
+            require_local_image() { :; }; fsync_path() { :; }
+            docker() { fail "should not run docker on metadata tamper check"; }
+            verify_checksum_hmac() {
+                local root=$1 key expected actual
+                key=$(cat "$backup_key_file")
+                expected=$(tr -d "\r\n" <"$root/SHA256SUMS.hmac")
+                actual=$(openssl dgst -sha256 -hmac "$key" -binary "$root/SHA256SUMS" | openssl base64 -A)
+                [[ $actual == "$expected" ]] || fail "checksum hmac mismatch"
+            }
+            calculate_journal_confirmation_hmac() {
+                local key; key=$(cat "$backup_key_file")
+                head -n 4 "$1" | openssl dgst -sha256 -hmac "$key" -binary | openssl base64 -A
+            }
+            if accepted_schema_v2_backup_for_cleanup "$tid"; then
+                fail "read-only-cleanup erroneously accepted same-release tamper case: $tcase"
+            fi
+        ' _ "$shell_script" "$troot" "$fast_key" "$tid" "$fast_ver" "$tcase"
+    done
+
+    # 13d. Static guard confirming Windows PowerShell parity uses -CleanupMetadataOnly
+    assert_contains '\[switch\]\$CleanupMetadataOnly' "$powershell_script"
+    assert_contains 'Confirm-Backup \$Id -ReadOnly -RequireAcceptance -CleanupMetadataOnly' "$powershell_script"
 )
 
 printf 'OSCAR storage script safety tests passed.\n'
