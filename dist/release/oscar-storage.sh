@@ -2087,7 +2087,7 @@ find_local_postgres_image_for_major() {
         [[ $has_postgis == 1 ]] || continue
         case $ref in
             oscar-postgis:*|*/oscar-postgis:*) printf '%s' "$id"; return 0 ;;
-            postgis/postgis:*|*/postgis/postgis:*) [[ -n $fallback ]] || fallback=$id ;;
+            postgis/postgis:*|*/postgis/postgis:*|ghcr.io/ornl/postgis:*) [[ -n $fallback ]] || fallback=$id ;;
             *) [[ -n $fallback ]] || fallback=$id ;;
         esac
     done < <(docker image ls --no-trunc --format '{{.ID}}|{{.Repository}}:{{.Tag}}' 2>/dev/null)

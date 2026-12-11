@@ -24,6 +24,20 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # Stay on PostgreSQL 19 until the next scheduled major-version upgrade drill.
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: "docker"
+    directory: "/docker/postgis-base"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    ignore:
+      # Stay on PostgreSQL 19 until the next scheduled major-version upgrade drill.
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "docker"
     directory: "/dist/release/docker/academy-proxy"

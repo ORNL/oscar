@@ -1,6 +1,6 @@
-# OSCAR 4.4.6 (Gelato) How-To Video Guides
+# OSCAR 4.4.7 (Gelato) How-To Video Guides
 
-Concise, single-task `1920x1080` workflow screen recordings for **OSCAR 4.4.6**, published in [`ORNL/oscar-video-guides`](https://github.com/ORNL/oscar-video-guides) and mounted as a Git submodule at `docs/video-guides` in source checkouts (`git submodule update --init docs/video-guides`).
+Concise, single-task `1920x1080` workflow screen recordings for **OSCAR 4.4.7**, published in [`ORNL/oscar-video-guides`](https://github.com/ORNL/oscar-video-guides) and mounted as a Git submodule at `docs/video-guides` in source checkouts (`git submodule update --init docs/video-guides`).
 
 Every module starts immediately at `00:00` with the workflow action, runs under 2 minutes, includes embedded MP4 `mov_text` soft subtitles plus standalone WebVTT (`.vtt`) and SubRip (`.srt`) caption tracks, and pairs with a 3-to-4-step sequential reference block below.
 
@@ -16,7 +16,7 @@ Every module starts immediately at `00:00` with the workflow action, runs under 
 
 > **Interactive HTML5 Player & In-App Contextual Video Assistance:**
 > - **Source checkouts:** With submodules initialized, open `docs/video-guides/index.html` in any browser to watch all 40 modules with synchronized closed captions enabled by default.
-> - **Running OSCAR 4.4.6 deployments (offline-ready):** All 40 MP4 recordings and 4-language (`en`, `es`, `fr`, `el`) WebVTT/SRT captions (`320` subtitle tracks) are bundled directly in the OSCAR web root (`osh-node-oscar/web/video-guides/`) and served over TLS with HTTP byte-range streaming, automatic locale subtitle track selection, and zero idle network load:
+> - **Running OSCAR 4.4.7 deployments (offline-ready):** All 40 MP4 recordings and 4-language (`en`, `es`, `fr`, `el`) WebVTT/SRT captions (`320` subtitle tracks) are bundled directly in the OSCAR web root (`osh-node-oscar/web/video-guides/`) and served over TLS with HTTP byte-range streaming, automatic locale subtitle track selection, and zero idle network load:
 >   - **OSCAR Viewer (`Guided Walkthrough` & `?` Help Dialog):** Click `Guided Walkthrough` or `?` on any console page to watch route-matched workflow videos inline with closed captions, trigger per-card/per-glossary video walkthroughs, or open the full local catalog at `/video-guides/index.html`.
 >   - **SensorHub Admin (`/sensorhub/admin`):** Open any supported module's **README** tab (`OSCAR Service`, `Lane Sensor System`, `Rapiscan RPM`, `FFmpeg Video`, or `Durable Daily File Journal`) and expand the collapsed `Video guide (#XX)` disclosures on demand.
 
@@ -70,7 +70,7 @@ Every module starts immediately at `00:00` with the workflow action, runs under 
 <a id="01-deployment-init-and-credentials"></a>
 ### 01. Initialize OSCAR Deployment, Admin Credentials & TLS
 
-Extract a clean OSCAR 4.4.6 release archive on Ubuntu Server 24.04/26.04 LTS or Windows 11, initialize administrator credentials, TLS SAN certificates, JDK 25 LTS runtime, and native PostgreSQL 19.0 versioned PGDATA with oscar init, and verify healthy container startup.
+Extract a clean OSCAR 4.4.7 release archive on Ubuntu Server 24.04/26.04 LTS or Windows 11, initialize administrator credentials, TLS SAN certificates, JDK 25 LTS runtime, and native PostgreSQL 19.0 versioned PGDATA with oscar init, and verify healthy container startup.
 
 - **Video:** [Watch `01-deployment-init-and-credentials.mp4` (27s, 600.1 KiB)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/01-deployment-init-and-credentials.mp4) · [WebVTT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/01-deployment-init-and-credentials.vtt) · [SRT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/01-deployment-init-and-credentials.srt)
 
@@ -300,7 +300,7 @@ Open Help (?) to browse the localized Operator Quick Guide & Glossary, export th
 
 - **Video:** [Watch `18-operator-help-and-support-bundle.mp4` (37.5s, 3462.5 KiB)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/18-operator-help-and-support-bundle.mp4) · [WebVTT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/18-operator-help-and-support-bundle.vtt) · [SRT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/18-operator-help-and-support-bundle.srt)
 
-1. Click the **Help (`?`)** button in the OSCAR Viewer top navigation bar to open the localized **OSCAR 4.4.6 Operator Quick Guide & Glossary** (`en`, `es`, `fr`, `el`).
+1. Click the **Help (`?`)** button in the OSCAR Viewer top navigation bar to open the localized **OSCAR 4.4.7 Operator Quick Guide & Glossary** (`en`, `es`, `fr`, `el`).
 2. Open **Manual & Video Guides** and click **Export Support Bundle** to merge the 400-event browser Flight Recorder (`client/client-diagnostics.json`) with rolling server logs (`backend/oscar.log`) into `oscar-support-<UTC>.zip` (automatically falling back to `oscar-client-support-<UTC>.zip` if the server is offline).
 3. When containers are stopped or unreachable over HTTPS, run `sudo bash oscar.sh support-bundle` (Ubuntu 24.04 / 26.04 LTS) or `.\oscar.bat support-bundle` (Windows 11) on the host to capture `oscar-host-support-<UTC>.zip`.
 4. Inspect `summary.json`, `client/client-diagnostics.json`, and `redaction-report.json` side-by-side to review recent events and confirm automatic `[REDACTED]` credential scrubbing.
@@ -500,7 +500,7 @@ Prepare unattended 24/7 Windows 11 hosts with native `OSCAR-Linux` WSL 2 (zero D
 <a id="26-ubuntu-hotel-staging-and-airgapped-cutover"></a>
 ### 26. Stage Ubuntu 24.04 Off-Site & Cut Over to Air-Gapped Portal Subnets
 
-Unpack the self-contained Ubuntu 24.04 offline bundle on hotel/office Wi-Fi, identify physical NICs by carrier blink, pre-stage the portal's static Netplan YAML without dropping SSH, expand Ubuntu LVM root storage and initialize OSCAR 4.4.6 offline, then cut over on-site and discover RPMs and RTSP cameras.
+Unpack the self-contained Ubuntu 24.04 offline bundle on hotel/office Wi-Fi, identify physical NICs by carrier blink, pre-stage the portal's static Netplan YAML without dropping SSH, expand Ubuntu LVM root storage and initialize OSCAR 4.4.7 offline, then cut over on-site and discover RPMs and RTSP cameras.
 
 - **Video:** [Watch `26-ubuntu-hotel-staging-and-airgapped-cutover.mp4` (33.5s, 1007.3 KiB)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/26-ubuntu-hotel-staging-and-airgapped-cutover.mp4) · [WebVTT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/26-ubuntu-hotel-staging-and-airgapped-cutover.vtt) · [SRT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/26-ubuntu-hotel-staging-and-airgapped-cutover.srt)
 

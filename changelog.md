@@ -1,6 +1,20 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.4.7 — 2026-12-11
+
+**OSCAR 4.4.7** replaces the `amd64`-only `postgis/postgis:19-3.7` base image with a multi-architecture (`linux/amd64` + `linux/arm64`) PostgreSQL 19 + PostGIS 3.7 build on official `postgres:19-trixie` + PGDG packages, publishes public multi-architecture GitHub Container Registry images (`ghcr.io/ornl/postgis:19-3.7` and `ghcr.io/ornl/oscar-postgis`), and adds native ARM64 FFmpeg JNI runtime library support (`libva-drm2`) certified on Apple Silicon `aarch64` hardware.
+
+### Added & Improved
+
+- **Multi-Architecture PostgreSQL 19 + PostGIS 3.7 Base & Public GHCR Registry (`docker/postgis-base/`, `dist/release/postgis/Dockerfile`, `.github/workflows/publish-postgis.yml`, `tools/postgis-test/`):**
+  - Added a standalone, reusable multi-architecture (`linux/amd64` + `linux/arm64`) PostgreSQL 19 + PostGIS 3.7 image definition under `docker/postgis-base/` (`Dockerfile`, `10_postgis.sh`, `update-postgis.sh`, `README.md`) pinned to official `postgres:19-trixie@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e` with PGDG `postgresql-19-postgis-3` and `postgresql-19-postgis-3-scripts`, providing a native zero-emulation drop-in replacement for `postgis/postgis:19-3.7` on Apple Silicon macOS (Colima, OrbStack, Docker Desktop) and ARM64 Linux hosts.
+  - Added `.github/workflows/publish-postgis.yml` to build, live-boot smoke-test on both `linux/amd64` and `linux/arm64` (PostgreSQL `19.0`, PostGIS `3.7.0`, `template_postgis`, all 7 OSCAR extensions, `data_checksums=on`, `oscar_app` SCRAM-SHA-256 login), and publish multi-architecture OCI manifests with SBOM + provenance attestations to `ghcr.io/ornl/postgis` (`19-3.7`, `19-3.7-trixie`, `19`, `latest`) and `ghcr.io/ornl/oscar-postgis` (`<version>`, `latest`, `main`).
+  - Migrated `dist/release/postgis/Dockerfile` and `tools/postgis-test/Dockerfile{,-arm64}` to digest-pinned `postgres:19-trixie` + PGDG PostGIS 3.7 while preserving `POSTGIS_MAJOR=3`, `PGDATA=/var/lib/postgresql/19/docker`, side-by-side major-upgrade helpers, and 100% ABI parity (`PostgreSQL 19.0`, `POSTGIS="3.7.0 1fdbb1c"`).
+  - Updated `dist/release/oscar-setup.sh` to auto-select `OSCAR_POSTGIS_PLATFORM=linux/arm64` on fresh connected installs on native `aarch64`/`arm64` Linux hosts (preserving `linux/amd64` for `x86_64` and offline bundles, and keeping the macOS production storage guard intact), updated `dist/release/oscar-storage.sh` image lookup to recognize `ghcr.io/ornl/postgis:*`, and added Dependabot PG 19 digest tracking for `docker/postgis-base` and `dist/release/postgis`.
+- **Native ARM64 FFmpeg JNI Runtime Parity (`dist/release/docker/oscar/Dockerfile`):**
+  - Added `libva-drm2` (`libva-drm.so.2`, `libva.so.2`, `libdrm.so.2`) to `dist/release/docker/oscar/Dockerfile` after native Apple Silicon `aarch64` certification discovered that upstream `ffmpeg-7.1.1-1.5.12-linux-arm64.jar` links `libavutil.so.59` against `libva-drm.so.2` without bundling it (unlike its `linux-x86_64` sibling). Verified full native `aarch64` OSCAR + PostGIS boot with DuckDB `v1.5.6`, ONNX Runtime `1.32.0`, FFmpeg `7.1.1`, `mediamtx v1.12.2`, and compiled C tar/atomic helpers (`0` `UnsatisfiedLinkError`).
+
 ## 4.4.6 — 2026-12-11
 
 **OSCAR 4.4.6** delivers the Wave 3 Windows 11 `wsl-native` visual documentation refresh (`#275` — screenshots `64`, `68`, `69`, new GUI screenshot `70`, refreshed NVENC Videos `#23` & `#40` with 11-language captions, and all 11 localized Operator Manuals) alongside a metadata-only backup-cleanup fast-path (`read-only-cleanup` / `-CleanupMetadataOnly`) in `oscar-storage.{sh,ps1}` that eliminates two redundant multi-gigabyte archive decompressions during single-snapshot rotation and restore.
