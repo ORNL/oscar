@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.4.7'
+  RELEASE_VERSION: '4.4.8'
   RELEASE_CODENAME: 'Gelato'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
@@ -105,6 +105,7 @@ jobs:
           ./tools/test-autoinstall-usb-creator.sh
           ./tools/test-host-admin-bridge.sh
           ./tools/test-academy.sh
+          ./tools/test-macos-vm.sh
 
   tiered-storage-postgres:
     name: Tiered Storage / PostgreSQL
@@ -453,6 +454,7 @@ jobs:
             documentation/BACKUP_RESTORE.md \
             documentation/STORAGE_OPERATIONS.md \
             documentation/UBUNTU_FIELD_SETUP_GUIDE.md \
+            documentation/MACOS_DEPLOYMENT_GUIDE.md \
             documentation/CONTINUAL_AND_USB_BACKUP_GUIDE.md \
             documentation/PLUGGABLE_EXTENSIONS_GUIDE.md \
             documentation/TRAINING_SANDBOX_GUIDE.md \
@@ -479,6 +481,7 @@ jobs:
             oscar-host-health.ps1 \
             oscar-host-admin.sh \
             oscar-host-admin.ps1 \
+            oscar-macos-vm.sh \
             oscar-migrate-wsl.ps1 \
             oscar-maintenance-gui.ps1 \
             oscar-windows-runtime.ps1 \
@@ -629,6 +632,7 @@ jobs:
               oscar-host-health.sh
               oscar-host-admin.ps1
               oscar-host-admin.sh
+              oscar-macos-vm.sh
               oscar-migrate-wsl.ps1
               oscar-maintenance-gui.ps1
               oscar-windows-runtime.ps1
@@ -657,6 +661,7 @@ jobs:
               documentation/BACKUP_RESTORE.md
               documentation/STORAGE_OPERATIONS.md
               documentation/UBUNTU_FIELD_SETUP_GUIDE.md
+              documentation/MACOS_DEPLOYMENT_GUIDE.md
               documentation/CONTINUAL_AND_USB_BACKUP_GUIDE.md
               documentation/PLUGGABLE_EXTENSIONS_GUIDE.md
               documentation/TRAINING_SANDBOX_GUIDE.md
@@ -755,6 +760,7 @@ jobs:
                 oscar-host-health.sh \
                 oscar-host-admin.ps1 \
                 oscar-host-admin.sh \
+                oscar-macos-vm.sh \
                 oscar-migrate-wsl.ps1 \
                 oscar-maintenance-gui.ps1 \
                 oscar-windows-runtime.ps1 \

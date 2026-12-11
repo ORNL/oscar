@@ -523,6 +523,7 @@ const LINUX_ONLY_SUBCOMMANDS = new Set([
     'discover-devices',    // Linux ethtool/arp-scan sensor-LAN discovery
     'firstboot-wizard',    // Ubuntu Server bare-metal first-boot TUI wizard
     'identify-nics',       // Linux ethtool physical NIC identification
+    'macos',               // macOS Apple vz/Lima headless ext4 VM runtime (oscar-macos-vm.sh)
     'rollback-network',    // Ubuntu netplan rollback helper
     'stage-site-network',  // Ubuntu netplan staging helper
     'wizard',              // Alias for firstboot-wizard

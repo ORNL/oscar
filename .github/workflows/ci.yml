@@ -87,6 +87,7 @@ jobs:
             dist/release/oscar-academy.sh \
             dist/release/oscar-host-admin.sh \
             dist/release/oscar-host-health.sh \
+            dist/release/oscar-macos-vm.sh \
             dist/release/oscar-setup.sh \
             dist/release/oscar-sandbox.sh \
             dist/release/oscar-update.sh \
@@ -115,6 +116,7 @@ jobs:
           ./tools/test-host-admin-bridge.sh
           ./tools/test-academy.sh
           ./tools/test-scada-linux-hardening.sh
+          ./tools/test-macos-vm.sh
 
       - name: Build and test the connected release
         run: ./build-all.sh

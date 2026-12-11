@@ -1,6 +1,19 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.4.8 — 2026-12-11
+
+**OSCAR 4.4.8** adds first-class **Apple Silicon (`arm64`) and Intel (`x86_64`) macOS** deployment through a dedicated headless Ubuntu LTS virtual machine (`oscar-linux`) powered by Apple `Virtualization.framework` (`vz`), open-source Lima (`limactl`), and a dedicated native Linux `ext4` virtual disk (`/srv/oscar`) with zero macOS `virtiofs` bind mounts, transparent `oscar.sh` Darwin delegation, native macOS `pmset` battery/USB-HID UPS bridging, and headless boot-before-login `LaunchDaemon` support.
+
+### Added & Improved
+
+- **First-Class macOS Headless `OSCAR-Linux` (`vz` / Lima `ext4`) Appliance (`dist/release/oscar-macos-vm.sh`, `dist/release/oscar.sh`, `dist/release/oscar-setup.sh`, `docs/MACOS_DEPLOYMENT_GUIDE.md`, `tools/test-macos-vm.sh`):**
+  - Added stock macOS GNU Bash 3.2-compatible `dist/release/oscar-macos-vm.sh` (`check`, `provision`, `sync-release`, `patch`, `restart-vm`, `compact`, `ups-sync`, `export-backup`, `install-daemon`, `uninstall-daemon`, `shell`, `destroy`) that provisions a dedicated APFS-sparse raw native Linux `ext4` disk (`oscar-data` mounted at `/srv/oscar`) and a hardened Ubuntu 24.04/26.04 LTS Apple `vz` VM with Rosetta disabled (`rosetta.enabled: false`), official open-source Docker CE + Compose v2 (zero Docker Desktop license required), `mounts: []` (zero macOS host-folder `virtiofs` mounts), and a strict port-forwarding allowlist (`0.0.0.0:<https_port>`, `0.0.0.0:80`, `127.0.0.1:8444`, catch-all `ignore: true`).
+  - Added automatic macOS (`Darwin`) delegation in `dist/release/oscar.sh` so standard commands (`init`, `upgrade`, `status`, `start`, `stop`, `restart`, `logs`, `backup`, `backup-verify`, `restore`, `archive`, `sandbox`, `support-bundle`, `host-check`, `host-health`, `host-admin`, `update`, `remote-access`, `rpm-proxy`, `ups`) stage into `/srv/oscar/oscar-<version>` and execute natively inside `oscar-linux`, while keeping raw Docker Desktop for Mac bind mounts blocked fail-closed in `dist/release/oscar-setup.sh`.
+  - Added native macOS `pmset -g batt` battery and USB-HID UPS bridging (`oscar.sh macos ups-sync --auto-shutdown`) writing `schemaVersion: 1` telemetry into `/run/oscar-ups/status.json` (and updating `dist/release/oscar-ups.sh` to report host-bridged `shutdownPolicy` fields cleanly), triggering PostgreSQL `CHECKPOINT;`, graceful container stop, and VM shutdown before battery exhaustion.
+  - Added `/Library/LaunchDaemons/com.oscar.macos-{vm,ups}.plist` installation (`sudo bash oscar.sh macos install-daemon --harden-power`) for unattended 24/7 boot-before-login operation and 15-second UPS telemetry refresh, plus `oscar.sh macos compact --confirm COMPACT` (`CHECKPOINT;` + `fstrim`) and `oscar.sh macos export-backup` (SHA-256-verified snapshot export to external macOS drives).
+  - Added `tools/test-macos-vm.sh` (wired into `.github/workflows/ci.yml` and `.github/workflows/release.yml`), packaged `oscar-macos-vm.sh` and `MACOS_DEPLOYMENT_GUIDE.md` into signed release ZIPs, and certified end-to-end on native Apple Silicon `arm64` hardware (`PostgreSQL 19.0`, `POSTGIS="3.7.0 1fdbb1c"`, `SUID_FILES=0`, `VIRTIOFS_MOUNTS=0`, `0` `UnsatisfiedLinkError`, LAN HTTPS `200`, `backup`/`backup-verify`/`export-backup`, `support-bundle`, `compact`, and `LaunchDaemon` operation).
+
 ## 4.4.7 — 2026-12-11
 
 **OSCAR 4.4.7** replaces the `amd64`-only `postgis/postgis:19-3.7` base image with a multi-architecture (`linux/amd64` + `linux/arm64`) PostgreSQL 19 + PostGIS 3.7 build on official `postgres:19-trixie` + PGDG packages, publishes public multi-architecture GitHub Container Registry images (`ghcr.io/ornl/postgis:19-3.7` and `ghcr.io/ornl/oscar-postgis`), and adds native ARM64 FFmpeg JNI runtime library support (`libva-drm2`) certified on Apple Silicon `aarch64` hardware.
