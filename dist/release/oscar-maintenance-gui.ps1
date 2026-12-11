@@ -724,7 +724,7 @@ $headerPanel.Controls.Add($refreshBtn)
 
 # Live Host Posture Summary Box
 $statusGroup = New-Object System.Windows.Forms.GroupBox
-$statusGroup.Text = 'Current Windows Host & OSCAR-Linux Posture'
+$statusGroup.Text = 'Current Windows Host && OSCAR-Linux Posture'
 $statusGroup.Dock = [System.Windows.Forms.DockStyle]::Top
 $statusGroup.Height = 96
 $statusGroup.Padding = New-Object System.Windows.Forms.Padding(12, 6, 12, 6)
@@ -788,7 +788,7 @@ function New-ActionButton([string]$Caption, [int]$Width = 216) {
     return $b
 }
 
-$btnPosture  = New-ActionButton 'Check System & Security Posture'
+$btnPosture  = New-ActionButton 'Check System && Security Posture'
 $btnPatch    = New-ActionButton 'Install OSCAR-Linux Updates'
 $btnRestart  = New-ActionButton 'Restart OSCAR-Linux Safely'
 $btnCompact  = New-ActionButton 'Compact WSL Virtual Disk'

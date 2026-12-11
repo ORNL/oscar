@@ -3556,6 +3556,72 @@ exit 0
         Assert-True ((($postCommitWarnings -join "`n").Contains("Preserving authenticated prior-release ($priorVer) schema-version-2 recovery point for operator review/archival:"))) `
             "Windows post-commit cleanup did not emit expected prior-release preservation warning: $($postCommitWarnings -join ' | ')"
 
+        # Verify CleanupMetadataOnly fast-path: established CURRENT + superseded snapshot cleanup
+        # must NOT invoke Confirm-BackupArchiveMembers, Confirm-ReleaseConfigArchive, or Confirm-PostgresBaseBackup,
+        # while still rejecting tampered small payloads, empty state archives, or invalid mode combinations.
+        & {
+            $fastRoot = Join-Path $crossRoot 'cleanup-fast-path'
+            $fastBackups = Join-Path $fastRoot 'backups'
+            New-Item -ItemType Directory -Path $fastBackups -Force | Out-Null
+            $fastCurId = '20261211T050000Z-aaaa1111'
+            $fastOldId = '20261211T040000Z-bbbb2222'
+            $fastOrphanId = '20261211T030000Z-cccc3333'
+            New-SignedV2Snapshot $fastBackups $fastCurId $curVer
+            New-SignedV2Snapshot $fastBackups $fastOldId $curVer
+            Write-SignedCurrentPointer $fastBackups $fastCurId
+
+            $script:FastDeepCalls = 0
+            function Confirm-PostgresBaseBackup([string]$Root, [string]$PostgresImage) { $script:FastDeepCalls++ }
+            function Confirm-ReleaseConfigArchive([string]$Root, [string]$Image) { $script:FastDeepCalls++ }
+            function Confirm-BackupArchiveMembers([string]$Root, [string]$Image, [int]$SchemaVersion) { $script:FastDeepCalls++ }
+
+            $BackupDirectory = $fastBackups
+            Invoke-SingleBackupRecoveryCleanup 3>$null
+            Assert-True ($script:FastDeepCalls -eq 0) "Windows cleanup fast-path unexpectedly invoked deep verification ($($script:FastDeepCalls) calls)."
+            Assert-True ((Test-Path -LiteralPath (Join-Path $fastBackups $fastCurId) -PathType Container) -and
+                (-not (Test-Path -LiteralPath (Join-Path $fastBackups $fastOldId)))) `
+                'Windows cleanup fast-path did not preserve CURRENT and delete superseded same-release snapshot.'
+
+            # Missing CURRENT (orphan adoption) MUST still run full deep verification
+            $orphanBackups = Join-Path $fastRoot 'orphan'
+            New-Item -ItemType Directory -Path $orphanBackups -Force | Out-Null
+            New-SignedV2Snapshot $orphanBackups $fastOrphanId $curVer
+            $BackupDirectory = $orphanBackups
+            $script:FastDeepCalls = 0
+            Invoke-SingleBackupRecoveryCleanup 3>$null
+            Assert-True ($script:FastDeepCalls -ge 2) "Windows orphan adoption without CURRENT did not invoke full deep verification (calls=$($script:FastDeepCalls))."
+
+            # Guard rejections: -CleanupMetadataOnly without -ReadOnly or on .partial must fail closed
+            $BackupDirectory = $fastBackups
+            $nonRoRejected = $false
+            try { Confirm-Backup $fastCurId -CleanupMetadataOnly } catch { $nonRoRejected = $true }
+            Assert-True $nonRoRejected 'Confirm-Backup allowed -CleanupMetadataOnly without -ReadOnly.'
+            $partialPath = Join-Path $fastBackups "$fastCurId.partial"
+            New-Item -ItemType Directory -Path $partialPath -Force | Out-Null
+            $partialRejected = $false
+            try { Confirm-Backup $fastCurId -ReadOnly -RootOverride $partialPath -CleanupMetadataOnly } catch { $partialRejected = $true }
+            Assert-True $partialRejected 'Confirm-Backup allowed -CleanupMetadataOnly on a .partial directory.'
+            Remove-Item -LiteralPath $partialPath -Recurse -Force
+
+            # Tampered small payload & empty oscar-state.tar.gz must fail closed under -CleanupMetadataOnly
+            foreach ($sameTamper in @('tampered_secrets', 'empty_state_tar')) {
+                $stDir = Join-Path $fastRoot $sameTamper
+                New-Item -ItemType Directory -Path $stDir -Force | Out-Null
+                $stId = '20261211T020000Z-dddd4444'
+                New-SignedV2Snapshot $stDir $stId $curVer
+                $stSnap = Join-Path $stDir $stId
+                if ($sameTamper -ceq 'tampered_secrets') {
+                    [IO.File]::WriteAllText((Join-Path $stSnap 'deployment-secrets.tar.gz.enc'), "tampered`n", $utf8NoBomCross)
+                } else {
+                    [IO.File]::WriteAllBytes((Join-Path $stSnap 'oscar-state.tar.gz'), [byte[]]@())
+                }
+                $BackupDirectory = $stDir
+                $disp = Get-BackupCleanupDisposition $stId $stSnap -CleanupMetadataOnly
+                Assert-True ($disp.State -ceq 'Preserve') "Windows -CleanupMetadataOnly failed to reject $sameTamper (got $($disp.State))."
+            }
+            $BackupDirectory = $crossBackups
+        }
+
         foreach ($tamperCase in @('tampered_epoch', 'tampered_img_inv', 'mismatched_img_labels', 'missing_verified', 'missing_journal', 'forged_journal', 'forged_hmac', 'schema_v1', 'extra_file')) {
             $tdir = Join-Path $crossRoot "tamper-$tamperCase"
             New-Item -ItemType Directory -Path $tdir -Force | Out-Null

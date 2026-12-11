@@ -1,6 +1,20 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.4.6 — 2026-12-11
+
+**OSCAR 4.4.6** delivers the Wave 3 Windows 11 `wsl-native` visual documentation refresh (`#275` — screenshots `64`, `68`, `69`, new GUI screenshot `70`, refreshed NVENC Videos `#23` & `#40` with 11-language captions, and all 11 localized Operator Manuals) alongside a metadata-only backup-cleanup fast-path (`read-only-cleanup` / `-CleanupMetadataOnly`) in `oscar-storage.{sh,ps1}` that eliminates two redundant multi-gigabyte archive decompressions during single-snapshot rotation and restore.
+
+### Added & Improved
+
+- **Windows 11 `wsl-native` Screenshots, NVENC Video Guides & 11-Language Operator Manuals (`#275`, `oscar-video-guides`, `osh-oakridge-modules`, `docs/VIDEO_GUIDES.md`):**
+  - Refreshed Operator Manual screenshots `64` (live Windows 11 WSL 2 VHDX active `ext4` / reclaimable slack + **Windows Host Maintenance Recommended** guidance banner), `68` (Visual 20-Rule Threshold Editor), and `69` (Zero-SSH Host Administration Console with enabled `Compact WSL Virtual Disk...` control and TLS strictly collapsed), and added screenshot `70-windows-maintenance-utility-gui.png` showing the Windows 11 Dedicated-Admin **OSCAR Maintenance Utility** (`Multi-Admin S4U Broker`, `WAITING_FOR_BACKUP` + `Cancel Wait`, 8 guided actions, live console).
+  - Re-recorded NVENC H.264 workflow Videos `#23` (`53s`, covering `OSCAR-Linux` host prep, embedded Windows Maintenance Utility GUI, 1–8 vs 25–50 OCR sizing, and live `Lane50` `5 Hz` waveforms/video) and `#40` (`68.5s`, recorded live against Windows 11 `wsl-native`), synchronized all 11 WebVTT/SRT caption languages (`880` subtitle tracks), and updated all 11 localized Operator Manuals (`en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`).
+- **Metadata-Only Backup Cleanup & Single-Pass Restore Fast-Path (`dist/release/oscar-storage.{sh,ps1}`, `tools/test-storage-{scripts.sh,powershell.ps1}`):**
+  - Added `read-only-cleanup` mode (`oscar-storage.sh`) and `-CleanupMetadataOnly` (`oscar-storage.ps1`) to `verify_backup_snapshot` / `Test-OscarBackupSnapshot` so `recover_single_backup_state` (when an authenticated `CURRENT` pointer already exists) and `cleanup_noncurrent_backup_snapshots` authenticate the full cryptographic metadata chain (`CURRENT`, `SHA256SUMS.hmac`, `SHA256SUMS`, `epoch.json`, `VERIFIED`, `JOURNAL_CONFIRMED`) in `< 1 s` without re-decompressing `~88 GiB` of `.tar.gz` archives that are already verified or immediately being deleted.
+  - Preserved 100% full deep archive decompression + `pg_verifybackup` + SHA-256 verification on pre-publish `[backup 5/6]`, standalone `oscar backup-verify`, orphan snapshot adoption when `CURRENT` is missing/corrupt, and once during `oscar restore` (eliminating two redundant deep passes during restore).
+  - Fixed WinForms accelerator key escaping (`&&`) for `&` labels (`Current Windows Host && OSCAR-Linux Posture`, `Check System && Security Posture`) in `dist/release/oscar-maintenance-gui.ps1`.
+
 ## 4.4.5 — 2026-12-11
 
 **OSCAR 4.4.5** introduces the dedicated-admin **OSCAR Maintenance Utility** Windows GUI (`#274`) with an All-Users Start Menu UAC shortcut and zero-shared-password Multi-Admin `S4U` Broker, additive `OSCAR-Linux` guest maintenance telemetry and `/health` operator guidance across all 11 locales, and queued wait-for-backup upgrade orchestration (`WAITING_FOR_BACKUP` + live elapsed/budget timer + **Cancel Wait** -> `CANCELLED`) across the Web GUI, CLI, and Windows Maintenance Utility.

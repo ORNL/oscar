@@ -1208,7 +1208,11 @@ verify_prior_release_schema_v2_backup() {
 #   12 = authenticated schema-v2 core without valid acceptance sidecars
 #   13 = authenticated, accepted schema-v2 recovery point from a prior OSCAR release
 accepted_schema_v2_backup_for_cleanup() (
-    local backup_id=$1 supplied_root=${2:-} root schema_version epoch_version marker marker_value owner mode oscar_state_sha oscar_state_count
+    local backup_id=$1 supplied_root=${2:-} verify_depth=${3:-metadata} root schema_version epoch_version marker marker_value owner mode oscar_state_sha oscar_state_count
+    local verify_mode='read-only-cleanup'
+    if [[ $verify_depth == full ]]; then
+        verify_mode='read-only'
+    fi
     valid_backup_id "$backup_id" || return 10
     if [[ -n $supplied_root ]]; then
         root=$supplied_root
@@ -1227,12 +1231,12 @@ accepted_schema_v2_backup_for_cleanup() (
     fi
 
     if [[ -n $supplied_root ]]; then
-        (verify_backup "$backup_id" read-only "$root") >/dev/null 2>&1 || return 10
+        (verify_backup "$backup_id" "$verify_mode" "$root") >/dev/null 2>&1 || return 10
     elif [[ ${_oscar_preverified_backup_id:-} == "$backup_id" &&
             ${_oscar_preverified_oscar_state_sha:-} =~ ^[0-9a-f]{64}$ ]]; then
         (verify_backup "$backup_id" read-only-preverified) >/dev/null 2>&1 || return 10
     else
-        (verify_backup "$backup_id" read-only) >/dev/null 2>&1 || return 10
+        (verify_backup "$backup_id" "$verify_mode") >/dev/null 2>&1 || return 10
     fi
     schema_version=$(backup_schema_version "$root")
     [[ $schema_version == 2 ]] || return 11
@@ -1458,7 +1462,7 @@ cleanup_uncommitted_schema_v2_snapshots() (
             mode=$(file_mode "$path") || fail "Cannot inspect backup deletion tombstone permissions: $path"
             [[ $owner == ${EUID:-$(id -u)} && $mode == 700 ]] ||
                 fail "Backup deletion tombstone must be administrator-owned with mode 0700: $path"
-            if accepted_schema_v2_backup_for_cleanup "$backup_id" "$path"; then
+            if accepted_schema_v2_backup_for_cleanup "$backup_id" "$path" full; then
                 accepted_ids+=("$backup_id")
                 accepted_paths+=("$path")
             else
@@ -1490,7 +1494,7 @@ cleanup_uncommitted_schema_v2_snapshots() (
         [[ ! -e $backup_dir/.deleting-uncommitted-v2-$name &&
            ! -L $backup_dir/.deleting-uncommitted-v2-$name ]] ||
             fail "Both live and uncommitted-v2 deletion snapshots exist without CURRENT: $name"
-        if accepted_schema_v2_backup_for_cleanup "$name"; then
+        if accepted_schema_v2_backup_for_cleanup "$name" '' full; then
             accepted_ids+=("$name")
             accepted_paths+=("$path")
         else
@@ -3080,7 +3084,7 @@ verify_backup() {
     local root image pg_image epoch_id epoch_version epoch_backup_id epoch_format epoch_schema_version epoch_state epoch_lsn line expected_hash relative actual_hash object
     local oscar_state_sha='' archive_sha='' release_config_sha='' wal_archive_sha=''
     local oscar_state_entries=0 archive_entries=0 generation_entries=0 secret_entries=0 epoch_entries=0 image_entries=0 release_entries=0 wal_entries=0 epoch_key
-    local fused_tar_verify=false preverified_commit=false verify_start=$SECONDS verify_phase_start=$SECONDS
+    local fused_tar_verify=false preverified_commit=false cleanup_metadata_only=false verify_start=$SECONDS verify_phase_start=$SECONDS
     valid_backup_id "$backup_id" || fail 'Invalid backup ID.'
     if [[ $verification_mode == accept-preverified || $verification_mode == read-only-preverified ]]; then
         [[ -z $supplied_root &&
@@ -3089,6 +3093,15 @@ verify_backup() {
             fail 'Preverified acceptance is permitted only for the active backup creation lock.'
         preverified_commit=true
         root="$backup_dir/$backup_id"
+    elif [[ $verification_mode == read-only-cleanup ]]; then
+        cleanup_metadata_only=true
+        if [[ -n $supplied_root ]]; then
+            [[ $supplied_root == "$backup_dir/.deleting-$backup_id" ]] ||
+                fail 'Cleanup metadata verification may inspect only its matching private final or .deleting directory.'
+            root=$supplied_root
+        else
+            root="$backup_dir/$backup_id"
+        fi
     elif [[ -n $supplied_root ]]; then
         [[ $verification_mode == read-only &&
            ($supplied_root == "$backup_dir/$backup_id.partial" ||
@@ -3105,13 +3118,13 @@ verify_backup() {
     pg_image=$(postgres_image)
     require_local_image "$image" || fail "Required local OSCAR image is unavailable: $image"
     require_local_image "$pg_image" || fail "Required local PostGIS image is unavailable: $pg_image"
-    if ! $preverified_commit; then
+    if ! $preverified_commit && ! $cleanup_metadata_only; then
         verify_phase_start=$SECONDS
         printf '[backup-verify 1/3] Checking HMAC, manifest inventory, and small payload checksums...\n' >&2
     fi
     verify_checksum_hmac "$root" "$image" || fail 'Backup HMAC verification failed.'
     validate_backup_manifest_inventory "$root" || fail 'Backup manifest inventory validation failed.'
-    if ! $preverified_commit &&
+    if ! $preverified_commit && ! $cleanup_metadata_only &&
        [[ -n ${_oscar_builtin_validate_backup_archive_members_def:-} &&
           -n ${_oscar_builtin_validate_release_config_archive_def:-} &&
           -n ${_oscar_builtin_sha256_file_def:-} &&
@@ -3151,6 +3164,23 @@ verify_backup() {
         if $preverified_commit; then
             continue
         fi
+        if $cleanup_metadata_only; then
+            case $relative in
+                oscar-state.tar.gz|archive.tar.gz)
+                    [[ -s $object ]] || fail "Backup payload archive is empty: $relative"
+                    continue
+                    ;;
+                wal-archive.tar.gz)
+                    [[ -s $object ]] || fail "Backup payload archive is empty: $relative"
+                    continue
+                    ;;
+                postgres/backup_manifest|postgres/PG_VERSION)
+                    ;;
+                postgres/*)
+                    continue
+                    ;;
+            esac
+        fi
         if $fused_tar_verify; then
             case $relative in
                 oscar-state.tar.gz|archive.tar.gz|release-config.tar.gz|wal-archive.tar.gz)
@@ -3171,6 +3201,14 @@ verify_backup() {
     if $preverified_commit; then
         [[ $oscar_state_sha == "$_oscar_preverified_oscar_state_sha" ]] ||
             fail 'Published backup OSCAR-state checksum differs from the preverified candidate.'
+    elif $cleanup_metadata_only; then
+        # Prior accepted snapshots already passed full tar + pg_verifybackup verification
+        # before receiving VERIFIED and HMAC-signed JOURNAL_CONFIRMED sidecars. Avoid
+        # re-decompressing multi-gigabyte archives during pre-backup recovery or post-commit
+        # deletion while still enforcing full HMAC, 1:1 manifest inventory, small-payload
+        # SHA-256, epoch.json, and image-inventory integrity.
+        validate_image_inventory "$root" false ||
+            fail 'Backup image inventory validation failed.'
     else
         printf '[backup-verify 1/3] HMAC and manifest inventory passed (%ds).\n' $((SECONDS - verify_phase_start)) >&2
         verify_phase_start=$SECONDS
@@ -3226,9 +3264,9 @@ verify_backup() {
             printf 'WARNING: post-verification journal-confirmation audit sidecar is invalid; the authenticated recovery core remains usable.\n' >&2
         fi
     fi
-    [[ $verification_mode =~ ^(accept|accept-preverified|read-only|read-only-preverified)$ ]] ||
+    [[ $verification_mode =~ ^(accept|accept-preverified|read-only|read-only-preverified|read-only-cleanup)$ ]] ||
         fail "Unknown backup verification mode: $verification_mode"
-    if [[ $verification_mode != read-only && $verification_mode != read-only-preverified ]]; then
+    if [[ $verification_mode != read-only && $verification_mode != read-only-preverified && $verification_mode != read-only-cleanup ]]; then
         local postgres_running=false
         if compose ps --status running --services 2>/dev/null | grep -Fxq postgres; then
             postgres_running=true
