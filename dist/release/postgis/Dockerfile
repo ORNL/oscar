@@ -5,7 +5,7 @@ FROM postgres:19-trixie@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe
 
 ARG OSCAR_VERSION=local
 LABEL org.opencontainers.image.title="OSCAR PostGIS" \
-      org.opencontainers.image.description="OSCAR multi-architecture PostgreSQL 19 + PostGIS 3.7 database image" \
+      org.opencontainers.image.description="Hardened OSCAR multi-architecture PostgreSQL 19 + PostGIS 3.7 database image" \
       org.opencontainers.image.source="https://github.com/ORNL/oscar" \
       org.opencontainers.image.version="${OSCAR_VERSION}" \
       com.botts.oscar.storage-profile="${OSCAR_VERSION}"
@@ -14,11 +14,14 @@ ENV POSTGIS_MAJOR=3 \
     POSTGIS_VERSION=3.7.0
 ENV OSCAR_STORAGE_PROFILE_VERSION="${OSCAR_VERSION}"
 
-RUN apt-get update \
+RUN export DEBIAN_FRONTEND=noninteractive \
+    && apt-get update \
+    && apt-get upgrade -y --no-install-recommends -o Dpkg::Options::="--force-confold" \
     && apt-get install -y --no-install-recommends \
         postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR} \
         postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR}-scripts \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 
 # PostgreSQL 18+/19+ official images store cluster data under the versioned
 # /var/lib/postgresql/<major>/docker layout inside the /var/lib/postgresql

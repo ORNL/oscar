@@ -13,6 +13,10 @@ on:
       - main
     tags:
       - 'v*'
+  schedule:
+    # Weekly Sunday 04:00 UTC fresh security rebuild so published GHCR images
+    # continuously absorb Debian Trixie and PGDG security updates.
+    - cron: '0 4 * * 0'
   workflow_dispatch:
 
 concurrency:
@@ -59,7 +63,7 @@ jobs:
           fi
 
   smoke-test:
-    name: Smoke test multi-arch PostGIS (${{ matrix.platform }})
+    name: Smoke test & CVE scan PostGIS (${{ matrix.platform }})
     needs: scope
     if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-latest
@@ -91,11 +95,20 @@ jobs:
         run: |
           set -Eeuo pipefail
           tag="ornl-postgis-smoke:${EXPECTED_ARCH}"
+          no_cache_flag=()
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then
+            no_cache_flag=(--no-cache)
+          fi
           docker buildx build \
             --platform "${TARGET_PLATFORM}" \
+            "${no_cache_flag[@]}" \
             --load \
             --tag "${tag}" \
             docker/postgis-base
+
+          suid_count="$(docker run --rm --platform "${TARGET_PLATFORM}" --entrypoint sh "${tag}" -c 'find / -xdev -perm /6000 -type f 2>/dev/null | wc -l' | tr -d '[:space:]')"
+          echo "postgis-base SUID/SGID file count: ${suid_count}"
+          [ "${suid_count}" = "0" ]
 
           cid="postgis-base-smoke-${EXPECTED_ARCH}"
           cleanup() { docker rm -f "${cid}" >/dev/null 2>&1 || true; }
@@ -135,6 +148,16 @@ jobs:
           echo "${postgis_ver}" | grep -Fq 'POSTGIS="3.7.'
           [ "${tpl_count}" = "2" ]
 
+      - name: Trivy CVE scan on postgis-base (${{ matrix.platform }})
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: 'ornl-postgis-smoke:${{ matrix.expected_arch }}'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: 'os'
+          severity: 'CRITICAL,HIGH'
+
       - name: Build and verify OSCAR PostGIS (${{ matrix.platform }})
         env:
           TARGET_PLATFORM: ${{ matrix.platform }}
@@ -143,12 +166,21 @@ jobs:
           set -Eeuo pipefail
           oscar_ver="$(sed -n 's/^[[:space:]]*version = "\([^"]*\)"/\1/p' build.gradle | head -n1)"
           tag="ornl-oscar-postgis-smoke:${EXPECTED_ARCH}"
+          no_cache_flag=()
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then
+            no_cache_flag=(--no-cache)
+          fi
           docker buildx build \
             --platform "${TARGET_PLATFORM}" \
+            "${no_cache_flag[@]}" \
             --build-arg "OSCAR_VERSION=${oscar_ver}" \
             --load \
             --tag "${tag}" \
             dist/release/postgis
+
+          suid_count="$(docker run --rm --platform "${TARGET_PLATFORM}" --entrypoint sh "${tag}" -c 'find / -xdev -perm /6000 -type f 2>/dev/null | wc -l' | tr -d '[:space:]')"
+          echo "oscar-postgis SUID/SGID file count: ${suid_count}"
+          [ "${suid_count}" = "0" ]
 
           env_dump="$(docker image inspect "${tag}" --format '{{range .Config.Env}}{{println .}}{{end}}')"
           echo "${env_dump}" | grep -Fxq 'PG_MAJOR=19'
@@ -206,6 +238,16 @@ jobs:
           echo "${postgis_ver}" | grep -Fq 'POSTGIS="3.7.'
           [ "${checksums}" = "on" ]
           [ "${app_ok}" = "oscar_app" ]
+
+      - name: Trivy CVE scan on oscar-postgis (${{ matrix.platform }})
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: 'ornl-oscar-postgis-smoke:${{ matrix.expected_arch }}'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: 'os'
+          severity: 'CRITICAL,HIGH'
 
   publish:
     name: Publish multi-arch images to GHCR
@@ -297,6 +339,7 @@ jobs:
           context: docker/postgis-base
           file: docker/postgis-base/Dockerfile
           platforms: linux/amd64,linux/arm64
+          no-cache: ${{ github.event_name == 'schedule' }}
           push: true
           tags: ${{ steps.meta.outputs.postgis_tags }}
           provenance: true
@@ -310,6 +353,7 @@ jobs:
           context: dist/release/postgis
           file: dist/release/postgis/Dockerfile
           platforms: linux/amd64,linux/arm64
+          no-cache: ${{ github.event_name == 'schedule' }}
           push: true
           build-args: |
             OSCAR_VERSION=${{ steps.meta.outputs.oscar_version }}

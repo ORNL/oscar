@@ -5,7 +5,7 @@
 FROM postgres:19-trixie@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
 
 LABEL org.opencontainers.image.title="ORNL Multi-Arch PostGIS (PostgreSQL 19 + PostGIS 3.7)" \
-      org.opencontainers.image.description="Native linux/amd64 and linux/arm64 PostgreSQL 19 (Debian Trixie) with PGDG PostGIS 3.7" \
+      org.opencontainers.image.description="Hardened native linux/amd64 and linux/arm64 PostgreSQL 19 (Debian Trixie) with PGDG PostGIS 3.7" \
       org.opencontainers.image.source="https://github.com/ORNL/oscar" \
       org.opencontainers.image.url="https://github.com/ORNL/oscar" \
       org.opencontainers.image.vendor="Oak Ridge National Laboratory" \
@@ -14,11 +14,14 @@ LABEL org.opencontainers.image.title="ORNL Multi-Arch PostGIS (PostgreSQL 19 + P
 ENV POSTGIS_MAJOR=3 \
     POSTGIS_VERSION=3.7.0
 
-RUN apt-get update \
+RUN export DEBIAN_FRONTEND=noninteractive \
+    && apt-get update \
+    && apt-get upgrade -y --no-install-recommends -o Dpkg::Options::="--force-confold" \
     && apt-get install -y --no-install-recommends \
         postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR} \
         postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR}-scripts \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 
 RUN mkdir -p /docker-entrypoint-initdb.d
 COPY 10_postgis.sh /docker-entrypoint-initdb.d/10_postgis.sh

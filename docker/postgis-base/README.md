@@ -38,6 +38,15 @@ Starting with PostgreSQL 18+, the official `postgres` Docker images mount the pe
 | `ghcr.io/ornl/postgis` | `19-3.7`, `19-3.7-trixie`, `19`, `latest` | `linux/amd64`, `linux/arm64` | General-purpose drop-in PostgreSQL 19 + PostGIS 3.7 (`template_postgis`, `postgis`, `postgis_topology`, `update-postgis.sh`). |
 | `ghcr.io/ornl/oscar-postgis` | `<release-version>`, `latest`, `main` | `linux/amd64`, `linux/arm64` | OSCAR-hardened PostGIS image built from `dist/release/postgis/Dockerfile` (SCRAM-SHA-256, data checksums, `oscar_app` role bootstrap, and side-by-side upgrade/restore helpers). |
 
+## Hardening & Supply-Chain Integrity
+
+Both published images preserve Debian Trixie (`glibc 2.41`) collation ABI compatibility while adding zero-breakage security hardening:
+
+- **Digest-pinned base + build-time patching:** Built from SHA-256-pinned `postgres:19-trixie`, applying `apt-get upgrade --no-install-recommends` at build time and purging APT lists.
+- **Zero SUID/SGID binaries:** All setuid and setgid file permission bits are stripped (`find / -xdev -perm /6000 -type f -exec chmod a-s {} +`) and verified in CI (`0` remaining).
+- **Trivy CVE gate & OCI attestations:** Every build is scanned by Trivy for fixable `CRITICAL`/`HIGH` OS vulnerabilities before publishing and ships with OCI SBOM + SLSA build provenance attestations.
+- **Weekly automated security rebuilds:** `.github/workflows/publish-postgis.yml` executes a fresh `--no-cache` rebuild every Sunday at `04:00 UTC` so pulled tags stay current with Debian Trixie and PGDG security updates.
+
 ## Building Locally
 
 ```bash
