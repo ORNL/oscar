@@ -5,6 +5,7 @@ script_path=${BASH_SOURCE[0]}
 case $script_path in */*) script_parent=${script_path%/*} ;; *) script_parent=. ;; esac
 script_dir=$(CDPATH= cd -- "$script_parent" && pwd)
 setup_script="$script_dir/oscar-setup.sh"
+macos_vm_script="$script_dir/oscar-macos-vm.sh"
 
 open_terminal_menu() {
     case "$(uname -s)" in
@@ -60,16 +61,30 @@ parse_menu_command() {
 run_menu_command() {
     local command_name=${1:-}
     shift || true
+    if [[ $(uname -s) == Darwin && -f $macos_vm_script ]]; then
+        case "$command_name" in
+            macos)
+                bash "$macos_vm_script" ${@+"$@"}
+                return $?
+                ;;
+            exit|quit) return 2 ;;
+            '') return 0 ;;
+            *)
+                bash "$macos_vm_script" delegate "$command_name" ${@+"$@"}
+                return $?
+                ;;
+        esac
+    fi
     case "$command_name" in
         init|verify|start|stop|restart|upgrade|update|self-update|refresh-tls|reset-admin-password|prepare-host|stage-site-network|apply-site-network|rollback-network|discover-devices|backup|backup-verify|restore|archive|usb-backup|continual-backup|sandbox|training-sandbox|academy|support-bundle|remote-access|rpm-proxy|ups|host-health|host-admin|wizard|firstboot-wizard|create-autoinstall-usb)
             if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-                bash "$setup_script" "$command_name" "$@"
+                bash "$setup_script" "$command_name" ${@+"$@"}
             else
-                sudo bash "$setup_script" "$command_name" "$@"
+                sudo bash "$setup_script" "$command_name" ${@+"$@"}
             fi
             ;;
-        check|host-check|identify-nics|status|logs|help)
-            bash "$setup_script" "$command_name" "$@"
+        macos|check|host-check|identify-nics|status|logs|help)
+            bash "$setup_script" "$command_name" ${@+"$@"}
             ;;
         exit|quit) return 2 ;;
         '') return 0 ;;
@@ -150,6 +165,9 @@ Enter a command and any options. Examples:
   archive dry-run --store-key KEY --id-scope INT --before YYYY-MM-DDTHH:MM:SSZ
   archive purge --store-key KEY --id-scope INT --plan UUID --token TOKEN
   archive shard-legacy-buckets [--dry-run]
+  macos provision
+  macos check
+  macos install-daemon --harden-power
   help
 
 Enter exit to close this window.
@@ -184,6 +202,14 @@ if [[ $1 == --menu ]]; then
     shift
     interactive_menu
     exit 0
+fi
+
+if [[ $(uname -s) == Darwin && -f $macos_vm_script ]]; then
+    if [[ $1 == macos ]]; then
+        shift
+        exec bash "$macos_vm_script" ${@+"$@"}
+    fi
+    exec bash "$macos_vm_script" delegate "$@"
 fi
 
 exec bash "$setup_script" "$@"

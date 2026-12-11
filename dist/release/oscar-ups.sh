@@ -655,7 +655,13 @@ read_existing_status_field() {
 import json, sys
 try:
     data = json.load(open(sys.argv[1], encoding="utf-8"))
-    val = data.get(sys.argv[2])
+    val = data
+    for part in sys.argv[2].split("."):
+        if isinstance(val, dict):
+            val = val.get(part)
+        else:
+            val = None
+            break
     if val is None:
         pass
     elif isinstance(val, bool):
@@ -1195,13 +1201,27 @@ cmd_status() {
     upd=$(read_existing_status_field updatedAt)
     msg=$(read_existing_status_field message)
 
+    local pol_auto="$cfg_auto_shutdown" pol_min_pct="$cfg_min_battery_pct"
+    local pol_min_rt="$cfg_min_runtime_seconds" pol_poweroff="$cfg_poweroff_host"
+    if [[ $cfg_enabled != true && $file_configured == true ]]; then
+        local f_auto f_pct f_rt f_pw
+        f_auto=$(read_existing_status_field shutdownPolicy.autoShutdownEnabled)
+        f_pct=$(read_existing_status_field shutdownPolicy.minBatteryPct)
+        f_rt=$(read_existing_status_field shutdownPolicy.minRuntimeSeconds)
+        f_pw=$(read_existing_status_field shutdownPolicy.powerOffHost)
+        [[ -z $f_auto ]] || pol_auto=$f_auto
+        [[ -z $f_pct ]] || pol_min_pct=$f_pct
+        [[ -z $f_rt ]] || pol_min_rt=$f_rt
+        [[ -z $f_pw ]] || pol_poweroff=$f_pw
+    fi
+
     printf 'UPS monitoring: %s (driver=%s, ups=%s%s)\n' \
         "${file_status:-UNKNOWN}" "${drv:-$cfg_driver}" "${uname:-${cfg_target:-auto}}" \
         "${mdl:+, model=${mdl}}"
     printf '  Battery: %s%% | Runtime: %ss | Load: %s%% | Input: %sV\n' \
         "${pct:-n/a}" "${rt:-n/a}" "${ld:-n/a}" "${volt:-n/a}"
     printf '  Policy:  autoShutdown=%s, minBattery=%s%%, minRuntime=%ss, powerOffHost=%s\n' \
-        "$cfg_auto_shutdown" "$cfg_min_battery_pct" "$cfg_min_runtime_seconds" "$cfg_poweroff_host"
+        "$pol_auto" "$pol_min_pct" "$pol_min_rt" "$pol_poweroff"
     [[ -z $upd ]] || printf '  Updated: %s\n' "$upd"
     [[ -z $msg ]] || printf '  Message: %s\n' "$msg"
 }

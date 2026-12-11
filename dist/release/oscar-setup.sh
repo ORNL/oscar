@@ -47,6 +47,9 @@ case "$command_name" in
     host-check|prepare-host|identify-nics|stage-site-network|apply-site-network|rollback-network|discover-devices)
         exec bash "$script_dir/configure-ubuntu-host.sh" "$command_name" "$@"
         ;;
+    macos)
+        exec bash "$script_dir/oscar-macos-vm.sh" "$@"
+        ;;
 esac
 
 hostname_value=''
@@ -183,7 +186,7 @@ require_admin() {
 
 require_supported_storage_host() {
     [[ $(uname -s) != Darwin ]] ||
-        fail "OSCAR $(release_version) storage deployment is not supported on macOS Docker Desktop because its unprivileged bind-mount transport cannot preserve both service write access and administrator-only root identity protection. Use Ubuntu 24.04/26.04 LTS or Windows."
+        fail "OSCAR $(release_version) storage deployment is not supported on macOS Docker Desktop because its unprivileged bind-mount transport cannot preserve both service write access and administrator-only root identity protection. On macOS, run 'bash oscar.sh macos provision' followed by 'bash oscar.sh init' to deploy inside the dedicated OSCAR Linux Apple vz VM with native ext4 storage, or use Ubuntu 24.04/26.04 LTS or Windows."
 }
 
 offline_manifest_hash() {

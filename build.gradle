@@ -2,7 +2,7 @@ apply from: gradle.oshCoreDir + '/common.gradle'
 description = ''
 
 allprojects {
-    version = "4.4.7"
+    version = "4.4.8"
 }
 
 subprojects {
@@ -108,6 +108,7 @@ distributions{
                     include 'DIAGNOSTICS_AND_FLIGHT_RECORDER.md'
                     include 'REGRESSION_AND_RELEASE_CERTIFICATION.md'
                     include 'UBUNTU_FIELD_SETUP_GUIDE.md'
+                    include 'MACOS_DEPLOYMENT_GUIDE.md'
                     include 'CONTINUAL_AND_USB_BACKUP_GUIDE.md'
                     include 'PLUGGABLE_EXTENSIONS_GUIDE.md'
                     include 'CARGO_UFF_INTEGRATION.md'
@@ -124,7 +125,7 @@ distributions{
                                 .replace('https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/', '')
                         }
                     }
-                    filesMatching(['RELEASE_NOTES_AND_UPGRADE_GUIDE.md', 'EML_INTEGRATION.md', 'LIVE_VIDEO.md', 'CUSTOM_WIDGET_DASHBOARDS_GUIDE.md', 'VEHICLE_OCR_GUIDE.md', 'IDENTITY_AND_FEDERATION_GUIDE.md', 'STATUS_OF_HEALTH.md', 'PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md', 'UBUNTU_FIELD_SETUP_GUIDE.md', 'CONTINUAL_AND_USB_BACKUP_GUIDE.md', 'PLUGGABLE_EXTENSIONS_GUIDE.md', 'CARGO_UFF_INTEGRATION.md', 'RADIATION_DETECTOR_DRIVER_GUIDE.md', 'TRAINING_SANDBOX_GUIDE.md', 'OSCAR_ACADEMY_GUIDE.md', 'LANE_WEBRELAY_GUIDE.md', 'RPM_EDGE_PROXY_GUIDE.md', 'UPS_MONITORING_GUIDE.md', 'NMT_INTEGRATION_GUIDE.md']) {
+                    filesMatching(['RELEASE_NOTES_AND_UPGRADE_GUIDE.md', 'EML_INTEGRATION.md', 'LIVE_VIDEO.md', 'CUSTOM_WIDGET_DASHBOARDS_GUIDE.md', 'VEHICLE_OCR_GUIDE.md', 'IDENTITY_AND_FEDERATION_GUIDE.md', 'STATUS_OF_HEALTH.md', 'PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md', 'UBUNTU_FIELD_SETUP_GUIDE.md', 'MACOS_DEPLOYMENT_GUIDE.md', 'CONTINUAL_AND_USB_BACKUP_GUIDE.md', 'PLUGGABLE_EXTENSIONS_GUIDE.md', 'CARGO_UFF_INTEGRATION.md', 'RADIATION_DETECTOR_DRIVER_GUIDE.md', 'TRAINING_SANDBOX_GUIDE.md', 'OSCAR_ACADEMY_GUIDE.md', 'LANE_WEBRELAY_GUIDE.md', 'RPM_EDGE_PROXY_GUIDE.md', 'UPS_MONITORING_GUIDE.md', 'NMT_INTEGRATION_GUIDE.md']) {
                         filter { line ->
                             line.replace('../dist/release/ubuntu/', '../../ubuntu/')
                                 .replace('../dist/release/', '')
@@ -185,6 +186,7 @@ distributions{
                     include 'DIAGNOSTICS_AND_FLIGHT_RECORDER.md'
                     include 'REGRESSION_AND_RELEASE_CERTIFICATION.md'
                     include 'UBUNTU_FIELD_SETUP_GUIDE.md'
+                    include 'MACOS_DEPLOYMENT_GUIDE.md'
                     include 'CONTINUAL_AND_USB_BACKUP_GUIDE.md'
                     include 'PLUGGABLE_EXTENSIONS_GUIDE.md'
                     include 'CARGO_UFF_INTEGRATION.md'
@@ -201,7 +203,7 @@ distributions{
                                 .replace('https://github.com/ORNL/osh-oakridge-modules/blob/main/docs/', '')
                         }
                     }
-                    filesMatching(['RELEASE_NOTES_AND_UPGRADE_GUIDE.md', 'EML_INTEGRATION.md', 'LIVE_VIDEO.md', 'CUSTOM_WIDGET_DASHBOARDS_GUIDE.md', 'VEHICLE_OCR_GUIDE.md', 'IDENTITY_AND_FEDERATION_GUIDE.md', 'STATUS_OF_HEALTH.md', 'PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md', 'UBUNTU_FIELD_SETUP_GUIDE.md', 'CONTINUAL_AND_USB_BACKUP_GUIDE.md', 'PLUGGABLE_EXTENSIONS_GUIDE.md', 'CARGO_UFF_INTEGRATION.md', 'RADIATION_DETECTOR_DRIVER_GUIDE.md', 'TRAINING_SANDBOX_GUIDE.md', 'OSCAR_ACADEMY_GUIDE.md', 'LANE_WEBRELAY_GUIDE.md', 'RPM_EDGE_PROXY_GUIDE.md', 'UPS_MONITORING_GUIDE.md', 'NMT_INTEGRATION_GUIDE.md']) {
+                    filesMatching(['RELEASE_NOTES_AND_UPGRADE_GUIDE.md', 'EML_INTEGRATION.md', 'LIVE_VIDEO.md', 'CUSTOM_WIDGET_DASHBOARDS_GUIDE.md', 'VEHICLE_OCR_GUIDE.md', 'IDENTITY_AND_FEDERATION_GUIDE.md', 'STATUS_OF_HEALTH.md', 'PREDICTIVE_SUBSYSTEM_HEALTH_SPEC.md', 'UBUNTU_FIELD_SETUP_GUIDE.md', 'MACOS_DEPLOYMENT_GUIDE.md', 'CONTINUAL_AND_USB_BACKUP_GUIDE.md', 'PLUGGABLE_EXTENSIONS_GUIDE.md', 'CARGO_UFF_INTEGRATION.md', 'RADIATION_DETECTOR_DRIVER_GUIDE.md', 'TRAINING_SANDBOX_GUIDE.md', 'OSCAR_ACADEMY_GUIDE.md', 'LANE_WEBRELAY_GUIDE.md', 'RPM_EDGE_PROXY_GUIDE.md', 'UPS_MONITORING_GUIDE.md', 'NMT_INTEGRATION_GUIDE.md']) {
                         filter { line ->
                             line.replace('../dist/release/ubuntu/', '../ubuntu/')
                                 .replace('../dist/release/', '')
@@ -349,6 +351,7 @@ distributions{
                 include 'oscar-host-health.sh'
                 include 'oscar-host-admin.ps1'
                 include 'oscar-host-admin.sh'
+                include 'oscar-macos-vm.sh'
                 include 'oscar-setup.ps1'
                 include 'oscar-setup.sh'
                 include 'oscar-storage.ps1'

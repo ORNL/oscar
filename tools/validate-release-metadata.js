@@ -260,17 +260,17 @@ requireMatch(
 );
 requirePattern(
     'README.md',
-    new RegExp(`OSCAR ${escapedVersion} storage-profile deployment is intentionally blocked on macOS`),
-    'macOS storage deployment safety boundary',
+    new RegExp(`Docker Desktop for Mac.*cannot satisfy|OSCAR ${escapedVersion} storage-profile deployment is intentionally blocked on macOS Docker Desktop`),
+    'macOS Docker Desktop bind-mount safety boundary',
 );
 requirePattern(
     'dist/release/DEPLOYMENT.md',
-    new RegExp(`The ${escapedVersion} storage profile fails closed on macOS`),
-    'administrator-guide macOS safety boundary',
+    new RegExp(`The ${escapedVersion} storage profile fails closed on macOS Docker Desktop`),
+    'administrator-guide macOS Docker Desktop safety boundary',
 );
 requirePattern(
     'dist/release/QUICKSTART.md',
-    new RegExp(`OSCAR ${escapedVersion} deployment and storage operation are supported only on Windows 11`),
+    new RegExp(`OSCAR ${escapedVersion} supports deployment and storage operation on Windows 11`),
     'quick-start supported-host boundary',
 );
 forbidPattern(
@@ -410,6 +410,7 @@ for (const relativePath of [
     'docs/DIAGNOSTICS_AND_FLIGHT_RECORDER.md',
     'docs/REGRESSION_AND_RELEASE_CERTIFICATION.md',
     'docs/UBUNTU_FIELD_SETUP_GUIDE.md',
+    'docs/MACOS_DEPLOYMENT_GUIDE.md',
     'docs/CONTINUAL_AND_USB_BACKUP_GUIDE.md',
     'docs/PLUGGABLE_EXTENSIONS_GUIDE.md',
     'docs/CARGO_UFF_INTEGRATION.md',
