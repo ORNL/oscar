@@ -24,10 +24,13 @@ admin_password="OscarCiTest!${RANDOM:-4821}97531Aa"
 
 cleanup() {
     local exit_code=$?
-    if ((exit_code != 0)) && [[ -f "$deploy_dir/oscar.sh" ]]; then
-        printf '\n=== Live deployment regression failed (exit=%s); collecting container status and logs ===\n' "$exit_code" >&2
-        sudo bash "$deploy_dir/oscar.sh" status >&2 || true
-        sudo bash "$deploy_dir/oscar.sh" logs --tail 150 >&2 || true
+    if ((exit_code != 0)); then
+        printf '\n=== Live deployment regression failed (exit=%s); collecting host ports, container status, and logs ===\n' "$exit_code" >&2
+        sudo ss -tulpn '( sport = :80 or sport = :443 or sport = :8443 or sport = :9443 )' >&2 || true
+        if [[ -f "$deploy_dir/oscar.sh" ]]; then
+            sudo bash "$deploy_dir/oscar.sh" status >&2 || true
+            sudo bash "$deploy_dir/oscar.sh" logs --tail 150 >&2 || true
+        fi
     fi
     if [[ -f "$deploy_dir/oscar.sh" ]]; then
         sudo bash "$deploy_dir/oscar.sh" stop >/dev/null 2>&1 || true
@@ -37,6 +40,35 @@ cleanup() {
     sudo rm -rf "$work_base" "$suite_dir" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+
+can_bind_tcp_port() {
+    local port=$1
+    local node_bin
+    node_bin=$(command -v node)
+    sudo "$node_bin" -e '
+        const net = require("node:net");
+        const port = Number(process.argv[1]);
+        function probe(host, optional) {
+            return new Promise((resolve, reject) => {
+                const srv = net.createServer();
+                srv.once("error", (err) => {
+                    if (optional && (err.code === "EADDRNOTAVAIL" || err.code === "EAFNOSUPPORT")) {
+                        resolve();
+                    } else {
+                        reject(err);
+                    }
+                });
+                srv.listen({ host, port, exclusive: true }, () => {
+                    srv.close(() => resolve());
+                });
+            });
+        }
+        probe("0.0.0.0", false)
+            .then(() => probe("::", true))
+            .then(() => process.exit(0))
+            .catch(() => process.exit(1));
+    ' "$port" >/dev/null 2>&1
+}
 
 printf '== Step 1: Validate ORNL/oscar-regression oracles and 50-lane fixture ==\n'
 rm -rf "$suite_dir"
@@ -70,11 +102,30 @@ else
 fi
 sudo rm -rf "$work_base/extract"
 
+https_port=''
+for candidate_port in 443 8443 9443 10443; do
+    if can_bind_tcp_port "$candidate_port"; then
+        https_port=$candidate_port
+        break
+    fi
+    if [[ $candidate_port == 443 ]]; then
+        printf 'NOTE: Host port 443 is already bound (e.g., runner outbound-proxy on 127.0.0.2:443); selecting an available HTTPS port.\n'
+        sudo ss -tulpn '( sport = :443 )' 2>/dev/null || true
+    fi
+done
+[[ -n $https_port ]] || { printf 'ERROR: Could not find an available host HTTPS port (checked 443, 8443, 9443, 10443).\n' >&2; exit 1; }
+if [[ $https_port == 443 ]]; then
+    https_origin='https://oscar.local'
+else
+    https_origin="https://oscar.local:${https_port}"
+fi
+printf 'Using packaged gateway HTTPS origin: %s (port %s)\n' "$https_origin" "$https_port"
+
 sudo env OSCAR_SETUP_ADMIN_PASSWORD="$admin_password" \
     bash "$deploy_dir/oscar.sh" init \
     --non-interactive \
     --hostname oscar.local \
-    --port 443 \
+    --port "$https_port" \
     --timezone UTC \
     --tls-san 127.0.0.1 \
     --tls-san localhost \
@@ -93,6 +144,7 @@ printf '== Step 3: Run headless Playwright UI, gateway, ConSys API, and 50-lane 
     cd "$suite_dir"
     NODE_EXTRA_CA_CERTS="$cert_copy" \
     OSCAR_CI_ADMIN_PASSWORD="$admin_password" \
+    OSCAR_CI_HTTPS_ORIGIN="$https_origin" \
     node --input-type=module <<'NODE'
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -102,6 +154,7 @@ import { chromium } from 'playwright';
 
 const password = process.env.OSCAR_CI_ADMIN_PASSWORD;
 assert.ok(password && password.length >= 14, 'Missing CI admin password');
+const httpsOrigin = process.env.OSCAR_CI_HTTPS_ORIGIN || 'https://oscar.local';
 const basicAuth = 'Basic ' + Buffer.from(`admin:${password}`).toString('base64');
 
 function requestOnce(urlString, headers = {}) {
@@ -125,10 +178,10 @@ function requestOnce(urlString, headers = {}) {
 // 1. Port 80 HTTP -> HTTPS 308 redirect
 const httpRedirect = await requestOnce('http://oscar.local/healthz');
 assert.equal(httpRedirect.status, 308, `Expected HTTP 308 redirect, got ${httpRedirect.status}`);
-assert.equal(httpRedirect.headers.location, 'https://oscar.local/healthz');
+assert.equal(httpRedirect.headers.location, `${httpsOrigin}/healthz`);
 
 // 2. Trusted TLS gateway /healthz and security headers
-const healthz = await requestOnce('https://oscar.local/healthz');
+const healthz = await requestOnce(`${httpsOrigin}/healthz`);
 assert.equal(healthz.status, 200);
 assert.equal(healthz.body.trim(), 'ok');
 assert.equal(healthz.headers['x-content-type-options'], 'nosniff');
@@ -136,16 +189,16 @@ assert.equal(healthz.headers['x-frame-options'], 'SAMEORIGIN');
 assert.equal(healthz.headers['referrer-policy'], 'no-referrer');
 
 // 3. Operational view gateway canonicalization & fail-closed malformed paths
-const validView = await requestOnce('https://oscar.local/view/east-gate');
+const validView = await requestOnce(`${httpsOrigin}/view/east-gate`);
 assert.equal(validView.status, 302);
 assert.equal(validView.headers.location, '/?view=east-gate');
 
-const malformedView = await requestOnce('https://oscar.local/view/');
+const malformedView = await requestOnce(`${httpsOrigin}/view/`);
 assert.equal(malformedView.status, 302);
 assert.equal(malformedView.headers.location, '/?view=');
 
 // 4. Unauthenticated ConSys API fails closed without immutable browser caching
-const unauthApi = await requestOnce('https://oscar.local/sensorhub/api/systems');
+const unauthApi = await requestOnce(`${httpsOrigin}/sensorhub/api/systems`);
 assert.equal(unauthApi.status, 401, `Expected 401 on anonymous ConSys API, got ${unauthApi.status}`);
 assert.ok(
     !String(unauthApi.headers['cache-control'] ?? '').includes('immutable'),
@@ -155,7 +208,7 @@ assert.ok(
 // 5. Authenticated ConSys API returns OSCAR system & datastreams
 let systemsJson = null;
 for (let attempt = 1; attempt <= 25; attempt += 1) {
-    const res = await requestOnce('https://oscar.local/sensorhub/api/systems?limit=100', {
+    const res = await requestOnce(`${httpsOrigin}/sensorhub/api/systems?limit=100`, {
         Authorization: basicAuth,
         Accept: 'application/geo+json, application/json',
     });
@@ -171,7 +224,7 @@ for (let attempt = 1; attempt <= 25; attempt += 1) {
 }
 assert.ok(systemsJson, 'Authenticated ConSys /sensorhub/api/systems did not expose urn:ornl:oscar:system:*');
 
-const dsRes = await requestOnce('https://oscar.local/sensorhub/api/datastreams?limit=100', {
+const dsRes = await requestOnce(`${httpsOrigin}/sensorhub/api/datastreams?limit=100`, {
     Authorization: basicAuth,
     Accept: 'application/json',
 });
@@ -218,7 +271,7 @@ try {
         }
     });
 
-    await page.goto('https://oscar.local/', { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.goto(`${httpsOrigin}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     const usernameInput = page.getByLabel('Username');
     if (await usernameInput.isVisible({ timeout: 5000 }).catch(() => false)) {
         await usernameInput.fill('admin');
@@ -228,13 +281,13 @@ try {
             page.getByRole('button', { name: 'Sign in', exact: true }).click(),
         ]);
     }
-    const sessionRes = await context.request.get('https://oscar.local/session');
+    const sessionRes = await context.request.get(`${httpsOrigin}/session`);
     assert.ok(sessionRes.ok(), `Expected /session 200 after login, got ${sessionRes.status()}`);
     const sessionJson = await sessionRes.json();
     assert.equal(sessionJson.username, 'admin', `Expected authenticated session user admin, got ${sessionJson.username}`);
 
     for (const [route, marker] of viewerRoutes) {
-        const response = await page.goto(`https://oscar.local${route}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        const response = await page.goto(`${httpsOrigin}${route}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
         assert.ok(response && response.status() >= 200 && response.status() < 400, `Viewer route ${route} returned HTTP ${response?.status()}`);
         await page.getByRole('heading', { name: marker, exact: true }).first().waitFor({ timeout: 15000 });
         if (route === '/') {
@@ -245,24 +298,24 @@ try {
         const bodyText = await page.locator('body').innerText();
         assert.ok(!/application error|internal server error/i.test(bodyText), `Viewer route ${route} rendered an application error`);
     }
-    const diagRes = await context.request.get('https://oscar.local/sensorhub/oscar/diagnostics/subsystems');
+    const diagRes = await context.request.get(`${httpsOrigin}/sensorhub/oscar/diagnostics/subsystems`);
     assert.equal(diagRes.status(), 200, `Expected 200 from /sensorhub/oscar/diagnostics/subsystems, got ${diagRes.status()}`);
     const diagJson = await diagRes.json();
     assert.ok(Array.isArray(diagJson.indicators), 'Expected indicators array from /sensorhub/oscar/diagnostics/subsystems');
-    const scopedRes = await page.goto('https://oscar.local/view/east-gate', { waitUntil: 'domcontentloaded', timeout: 30000 });
+    const scopedRes = await page.goto(`${httpsOrigin}/view/east-gate`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     assert.ok(scopedRes && scopedRes.status() >= 200 && scopedRes.status() < 400, `Workstation view redirect failed with HTTP ${scopedRes?.status()}`);
     assert.ok(page.url().includes('?view=east-gate'), `Expected workstation URL to canonicalize to ?view=east-gate, got ${page.url()}`);
     assert.ok(sawImmutableNextBundle, 'Expected /_next/static/ assets to serve private immutable Cache-Control');
 
     // 7b. Verify /event-log Priority and Newest-first sort controls & ConSys alarm/offset queries produce 0 HTTP 5xx
-    await page.goto('https://oscar.local/event-log', { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.goto(`${httpsOrigin}/event-log`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     const newestToggle = page.getByTestId('toolbar-sort-time-only').first();
     await newestToggle.waitFor({ state: 'visible', timeout: 15000 });
     assert.equal(await newestToggle.getAttribute('aria-pressed'), 'false');
     await newestToggle.click();
     assert.equal(await newestToggle.getAttribute('aria-pressed'), 'true');
     const cqlOffsetProbe = await context.request.get(
-        'https://oscar.local/sensorhub/api/observations?filter=' +
+        `${httpsOrigin}/sensorhub/api/observations?filter=` +
             encodeURIComponent('gammaAlarm=true AND neutronAlarm=false') +
             '&order=desc&offset=45&limit=15',
         { headers: { Accept: 'application/om+json' } },
@@ -270,19 +323,19 @@ try {
     assert.equal(cqlOffsetProbe.status(), 200, `Expected 200 on offset CQL observation query, got ${cqlOffsetProbe.status()}`);
     assert.equal(obs5xxCount, 0, `Expected 0 HTTP 5xx responses on /sensorhub/api/observations*, got ${obs5xxCount}`);
 
-    const adminRes = await page.goto('https://oscar.local/sensorhub/admin', { waitUntil: 'domcontentloaded', timeout: 30000 });
+    const adminRes = await page.goto(`${httpsOrigin}/sensorhub/admin`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     assert.ok(adminRes && adminRes.status() >= 200 && adminRes.status() < 400, `SensorHub Admin returned HTTP ${adminRes?.status()}`);
     await page.waitForTimeout(2000);
     const adminBody = await page.locator('body').innerText();
     assert.ok(/sensorhub|admin|module|sensor|system/i.test(adminBody) && adminBody.trim().length > 100, 'SensorHub Admin UI did not render module controls');
 
     // 8. Pluggable Runtime Extensions & Regional Packs E2E round-trip (shipped defaults -> custom upload -> HTTP 206 -> 1-click reset)
-    const unauthExt = await requestOnce('https://oscar.local/sensorhub/oscar/extensions/status');
+    const unauthExt = await requestOnce(`${httpsOrigin}/sensorhub/oscar/extensions/status`);
     assert.equal(unauthExt.status, 401, `Expected 401 on anonymous /extensions/status, got ${unauthExt.status}`);
 
     const extHeaders = { 'X-Requested-With': 'OSCAR-Viewer' };
     try {
-        const initExtRes = await context.request.get('https://oscar.local/sensorhub/oscar/extensions/status');
+        const initExtRes = await context.request.get(`${httpsOrigin}/sensorhub/oscar/extensions/status`);
         assert.equal(initExtRes.status(), 200, `Expected 200 from /extensions/status, got ${initExtRes.status()}`);
         const initExt = await initExtRes.json();
         assert.equal(initExt.ocr?.customActive, false, 'Fresh install must start with shipped default OCR');
@@ -292,7 +345,7 @@ try {
         assert.equal(initExt.policyPacks?.customActive, false, 'Fresh install must start with shipped default policy pack');
 
         // Starter template download check
-        const tplRes = await context.request.get('https://oscar.local/sensorhub/oscar/extensions/templates/ocr-pack.zip');
+        const tplRes = await context.request.get(`${httpsOrigin}/sensorhub/oscar/extensions/templates/ocr-pack.zip`);
         assert.equal(tplRes.status(), 200);
         assert.ok((await tplRes.body()).length > 100, 'Expected non-empty OCR starter template ZIP');
 
@@ -307,7 +360,7 @@ try {
             requireDigit: true,
         });
         const ocrUp = await context.request.post(
-            'https://oscar.local/sensorhub/oscar/extensions/ocr/upload?filename=ci-plate-rules.json',
+            `${httpsOrigin}/sensorhub/oscar/extensions/ocr/upload?filename=ci-plate-rules.json`,
             { headers: { ...extHeaders, 'Content-Type': 'application/octet-stream' }, data: Buffer.from(ocrRules, 'utf8') },
         );
         assert.equal(ocrUp.status(), 200, `OCR rules upload failed: ${ocrUp.status()}`);
@@ -337,14 +390,14 @@ try {
         pmBuf.write('{}', 128, 'utf8');
 
         const mapUp = await context.request.post(
-            'https://oscar.local/sensorhub/oscar/extensions/maps/upload?filename=ci-region.pmtiles&displayName=CI%20Offline%20Region&defaultBasemap=true',
+            `${httpsOrigin}/sensorhub/oscar/extensions/maps/upload?filename=ci-region.pmtiles&displayName=CI%20Offline%20Region&defaultBasemap=true`,
             { headers: { ...extHeaders, 'Content-Type': 'application/octet-stream' }, data: pmBuf },
         );
         assert.equal(mapUp.status(), 200, `PMTiles upload failed: ${mapUp.status()}`);
         assert.equal((await mapUp.json()).maps?.customActive, true);
 
         const rangeRes = await context.request.get(
-            'https://oscar.local/sensorhub/oscar/extensions/maps/tiles/ci-region.pmtiles',
+            `${httpsOrigin}/sensorhub/oscar/extensions/maps/tiles/ci-region.pmtiles`,
             { headers: { Range: 'bytes=0-126' } },
         );
         assert.equal(rangeRes.status(), 206, `Expected HTTP 206 Partial Content for PMTiles range, got ${rangeRes.status()}`);
@@ -358,7 +411,7 @@ try {
             isotopes: [{ name: 'Cs-137', category: 'Industrial', energiesKeV: [661.7], windowKeV: 20.0, minSnr: 3.5 }],
         });
         const specUp = await context.request.post(
-            'https://oscar.local/sensorhub/oscar/extensions/spectroscopy/upload?filename=ci-isotopes.json&executionMode=override',
+            `${httpsOrigin}/sensorhub/oscar/extensions/spectroscopy/upload?filename=ci-isotopes.json&executionMode=override`,
             { headers: { ...extHeaders, 'Content-Type': 'application/octet-stream' }, data: Buffer.from(specLib, 'utf8') },
         );
         assert.equal(specUp.status(), 200);
@@ -369,7 +422,7 @@ try {
         // 8d. Private key rejection (HTTP 400) + valid public CA X.509 upload
         const fakeKey = ['-----BEGIN ' + 'PRIVATE KEY-----', 'dGVzdA==', '-----END ' + 'PRIVATE KEY-----'].join('\n');
         const badCert = await context.request.post(
-            'https://oscar.local/sensorhub/oscar/extensions/trusted-certs/upload?filename=bad-key.pem',
+            `${httpsOrigin}/sensorhub/oscar/extensions/trusted-certs/upload?filename=bad-key.pem`,
             { headers: { ...extHeaders, 'Content-Type': 'application/octet-stream' }, data: Buffer.from(fakeKey, 'utf8') },
         );
         assert.equal(badCert.status(), 400, `Expected 400 when private key material is uploaded, got ${badCert.status()}`);
@@ -390,7 +443,7 @@ try {
             '-----END ' + 'CERTIFICATE-----',
         ].join('\n');
         const goodCert = await context.request.post(
-            'https://oscar.local/sensorhub/oscar/extensions/trusted-certs/upload?filename=ci-test-ca.pem',
+            `${httpsOrigin}/sensorhub/oscar/extensions/trusted-certs/upload?filename=ci-test-ca.pem`,
             { headers: { ...extHeaders, 'Content-Type': 'application/octet-stream' }, data: Buffer.from(testCaCert, 'utf8') },
         );
         assert.equal(goodCert.status(), 200, `Expected 200 uploading public X.509 CA cert, got ${goodCert.status()}`);
@@ -405,37 +458,37 @@ try {
             codes: [{ code: 741, label: 'CI Cleared Medical Permit' }],
         });
         const polUp = await context.request.post(
-            'https://oscar.local/sensorhub/oscar/extensions/policy-packs/upload?filename=ci-policy.json',
+            `${httpsOrigin}/sensorhub/oscar/extensions/policy-packs/upload?filename=ci-policy.json`,
             { headers: { ...extHeaders, 'Content-Type': 'application/octet-stream' }, data: Buffer.from(policyDoc, 'utf8') },
         );
         assert.equal(polUp.status(), 200);
         assert.equal((await polUp.json()).policyPacks?.customActive, true);
 
-        const polExp = await context.request.get('https://oscar.local/sensorhub/oscar/extensions/policy-packs/export');
+        const polExp = await context.request.get(`${httpsOrigin}/sensorhub/oscar/extensions/policy-packs/export`);
         assert.equal(polExp.status(), 200);
         assert.ok((await polExp.text()).includes('CI Cleared Medical Permit'));
     } finally {
         // Restore all domains cleanly to shipped defaults
-        await context.request.post('https://oscar.local/sensorhub/oscar/extensions/ocr/action', {
+        await context.request.post(`${httpsOrigin}/sensorhub/oscar/extensions/ocr/action`, {
             headers: { ...extHeaders, 'Content-Type': 'application/json' }, data: { action: 'reset' },
         }).catch(() => {});
-        await context.request.post('https://oscar.local/sensorhub/oscar/extensions/maps/action', {
+        await context.request.post(`${httpsOrigin}/sensorhub/oscar/extensions/maps/action`, {
             headers: { ...extHeaders, 'Content-Type': 'application/json' }, data: { action: 'delete-pack', fileName: 'ci-region.pmtiles' },
         }).catch(() => {});
-        await context.request.post('https://oscar.local/sensorhub/oscar/extensions/maps/action', {
+        await context.request.post(`${httpsOrigin}/sensorhub/oscar/extensions/maps/action`, {
             headers: { ...extHeaders, 'Content-Type': 'application/json' }, data: { action: 'reset' },
         }).catch(() => {});
-        await context.request.post('https://oscar.local/sensorhub/oscar/extensions/spectroscopy/action', {
+        await context.request.post(`${httpsOrigin}/sensorhub/oscar/extensions/spectroscopy/action`, {
             headers: { ...extHeaders, 'Content-Type': 'application/json' }, data: { action: 'reset' },
         }).catch(() => {});
-        await context.request.post('https://oscar.local/sensorhub/oscar/extensions/trusted-certs/action', {
+        await context.request.post(`${httpsOrigin}/sensorhub/oscar/extensions/trusted-certs/action`, {
             headers: { ...extHeaders, 'Content-Type': 'application/json' }, data: { action: 'reset' },
         }).catch(() => {});
-        await context.request.post('https://oscar.local/sensorhub/oscar/extensions/policy-packs/action', {
+        await context.request.post(`${httpsOrigin}/sensorhub/oscar/extensions/policy-packs/action`, {
             headers: { ...extHeaders, 'Content-Type': 'application/json' }, data: { action: 'reset' },
         }).catch(() => {});
     }
-    const postResetRes = await context.request.get('https://oscar.local/sensorhub/oscar/extensions/status');
+    const postResetRes = await context.request.get(`${httpsOrigin}/sensorhub/oscar/extensions/status`);
     assert.equal(postResetRes.status(), 200);
     const postReset = await postResetRes.json();
     assert.equal(postReset.ocr?.customActive, false, 'Expected OCR reset to shipped default');
