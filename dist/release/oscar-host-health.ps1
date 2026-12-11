@@ -359,14 +359,17 @@ function Collect-HostHealthSnapshot {
         backupLastVerifiedAt      = $null
         backupVerifyPassed        = $null
         backupVerifyMessage       = $null
-        containerRuntime          = $containerRuntimeLabel
-        wslVhdxBytes              = $null
-        wslVhdxSparse             = $null
-        wslVhdxExt4UsedBytes      = $null
-        wslVhdxSlackBytes         = $null
-        dockerBackendRssBytes     = $null
-        vmmemWslBytes             = $null
-        hostWatchdogActive        = $false
+        containerRuntime               = $containerRuntimeLabel
+        wslVhdxBytes                   = $null
+        wslVhdxSparse                  = $null
+        wslVhdxExt4UsedBytes           = $null
+        wslVhdxSlackBytes              = $null
+        wslGuestRebootRequired         = $null
+        wslGuestPendingSecurityUpdates = $null
+        wslGuestLastPatchedAt          = $null
+        dockerBackendRssBytes          = $null
+        vmmemWslBytes                  = $null
+        hostWatchdogActive             = $false
     }
 
     # 1. OS family
@@ -681,6 +684,15 @@ function Collect-HostHealthSnapshot {
                 if ($null -ne $inodeStats.PSObject.Properties['Ext4UsedBytes'] -and $null -ne $inodeStats.Ext4UsedBytes) {
                     $snapshot.wslVhdxExt4UsedBytes = [int64]$inodeStats.Ext4UsedBytes
                 }
+                if ($null -ne $inodeStats.PSObject.Properties['GuestRebootRequired'] -and $null -ne $inodeStats.GuestRebootRequired) {
+                    $snapshot.wslGuestRebootRequired = [bool]$inodeStats.GuestRebootRequired
+                }
+                if ($null -ne $inodeStats.PSObject.Properties['GuestPendingSecurityUpdates'] -and $null -ne $inodeStats.GuestPendingSecurityUpdates) {
+                    $snapshot.wslGuestPendingSecurityUpdates = [int]$inodeStats.GuestPendingSecurityUpdates
+                }
+                if ($null -ne $inodeStats.PSObject.Properties['GuestLastPatchedAt'] -and -not [string]::IsNullOrWhiteSpace([string]$inodeStats.GuestLastPatchedAt)) {
+                    $snapshot.wslGuestLastPatchedAt = ([string]$inodeStats.GuestLastPatchedAt).Trim()
+                }
             }
         }
     } catch {}
@@ -852,6 +864,7 @@ function Invoke-Status([string[]]$Tokens = @()) {
     Write-Host "NTP Sync:           synced=$(Get-SafePropValue $d 'ntpSynced'), offset=$(FmtVal (Get-SafePropValue $d 'ntpOffsetMs') ' ms')"
     Write-Host "Container Runtime:  $(FmtVal (Get-SafePropValue $d 'containerRuntime'))"
     Write-Host "WSL VHDX:           bytes=$(FmtVal (Get-SafePropValue $d 'wslVhdxBytes')), ext4Used=$(FmtVal (Get-SafePropValue $d 'wslVhdxExt4UsedBytes')), slack=$(FmtVal (Get-SafePropValue $d 'wslVhdxSlackBytes')), sparse=$(FmtVal (Get-SafePropValue $d 'wslVhdxSparse'))"
+    Write-Host "WSL Guest Maint:    rebootRequired=$(FmtVal (Get-SafePropValue $d 'wslGuestRebootRequired')), pendingSecurityUpdates=$(FmtVal (Get-SafePropValue $d 'wslGuestPendingSecurityUpdates')), lastPatchedAt=$(FmtVal (Get-SafePropValue $d 'wslGuestLastPatchedAt'))"
     Write-Host "Runtime RAM:        vmmemWSL=$(FmtVal (Get-SafePropValue $d 'vmmemWslBytes')) bytes, dockerBackend=$(FmtVal (Get-SafePropValue $d 'dockerBackendRssBytes')) bytes"
     Write-Host "WSL Inodes:         usedPct=$(FmtVal (Get-SafePropValue $d 'inodeUsedPct') '%') ($(FmtVal (Get-SafePropValue $d 'inodeUsedCount')) / $(FmtVal (Get-SafePropValue $d 'inodeTotalCount')))"
     Write-Host "Backup Verify:      passed=$(FmtVal (Get-SafePropValue $d 'backupVerifyPassed')), at=$(FmtVal (Get-SafePropValue $d 'backupLastVerifiedAt')), msg=$(FmtVal (Get-SafePropValue $d 'backupVerifyMessage'))"

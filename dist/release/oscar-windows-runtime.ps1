@@ -1125,11 +1125,14 @@ function Remove-StaleVhdxPendingMarker {
 function Get-OscarWslInodeStats {
     param([string]$ManifestPath = '')
     $empty = [pscustomobject]@{
-        UsedPct        = $null
-        UsedCount      = $null
-        TotalCount     = $null
-        Ext4UsedBytes  = $null
-        Ext4TotalBytes = $null
+        UsedPct                     = $null
+        UsedCount                   = $null
+        TotalCount                  = $null
+        Ext4UsedBytes               = $null
+        Ext4TotalBytes              = $null
+        GuestRebootRequired         = $null
+        GuestPendingSecurityUpdates = $null
+        GuestLastPatchedAt          = $null
     }
     try {
         $rt = Get-OscarWindowsRuntime -ManifestPath $ManifestPath
@@ -1153,9 +1156,9 @@ function Get-OscarWslInodeStats {
         }
         if (-not $isRunning) { return $empty }
 
-        # Quote-free, awk-free, variable-free POSIX df command (GNU coreutils + BusyBox safe)
+        # Quote-free, awk-free, variable-free POSIX df + guest maintenance stamp probe (GNU coreutils + BusyBox safe)
         $shCmd = if ($rt.Runtime -ceq 'wsl-native') {
-            'echo INODE; (df -P -i /var/lib/docker 2>/dev/null || df -P -i /); echo BLOCK; (df -P -k /var/lib/docker 2>/dev/null || df -P -k /)'
+            'echo INODE; (df -P -i /var/lib/docker 2>/dev/null || df -P -i /); echo BLOCK; (df -P -k /var/lib/docker 2>/dev/null || df -P -k /); echo GUEST; [ -f /var/run/reboot-required ] && echo REBOOT=1 || echo REBOOT=0; if [ -f /var/lib/oscar-host/last-patched-at ]; then printf LASTPATCH=; cat /var/lib/oscar-host/last-patched-at 2>/dev/null; echo; elif [ -f /var/lib/apt/periodic/upgrade-stamp ]; then printf LASTPATCH_EPOCH=; stat -c %Y /var/lib/apt/periodic/upgrade-stamp 2>/dev/null; elif [ -f /var/log/dpkg.log ]; then printf LASTPATCH_EPOCH=; stat -c %Y /var/log/dpkg.log 2>/dev/null; fi; if [ -f /var/lib/oscar-host/pending-security-updates ]; then printf SECUPDATES=; cat /var/lib/oscar-host/pending-security-updates 2>/dev/null; echo; elif [ -f /var/lib/update-notifier/updates-available ]; then sed -n s/^/UPDAVAIL=/p /var/lib/update-notifier/updates-available 2>/dev/null; fi'
         } else {
             'echo INODE; df -P -i /; echo BLOCK; df -P -k /'
         }
@@ -1168,6 +1171,9 @@ function Get-OscarWslInodeStats {
         $totalCount = $null
         $ext4UsedBytes = $null
         $ext4TotalBytes = $null
+        $guestRebootRequired = $null
+        $guestPendingSec = $null
+        $guestLastPatchedAt = $null
         $section = ''
         $cleanDf = $dfRes.StdOut.Replace([string][char]0, '').Replace([string][char]0xFEFF, '')
         foreach ($rawLine in @($cleanDf -split '\r?\n')) {
@@ -1175,6 +1181,38 @@ function Get-OscarWslInodeStats {
             if ([string]::IsNullOrWhiteSpace($line)) { continue }
             if ($line -ceq 'INODE') { $section = 'INODE'; continue }
             if ($line -ceq 'BLOCK') { $section = 'BLOCK'; continue }
+            if ($line -ceq 'GUEST') { $section = 'GUEST'; continue }
+            if ($section -ceq 'GUEST') {
+                if ($line -ceq 'REBOOT=1') {
+                    $guestRebootRequired = $true
+                } elseif ($line -ceq 'REBOOT=0') {
+                    $guestRebootRequired = $false
+                } elseif ($line -cmatch '^LASTPATCH=(.+)$') {
+                    $cand = $Matches[1].Trim()
+                    $dto = [DateTimeOffset]::MinValue
+                    if ([DateTimeOffset]::TryParse($cand, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$dto)) {
+                        $guestLastPatchedAt = $dto.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+                    }
+                } elseif ($line -cmatch '^LASTPATCH_EPOCH=(\d+)$') {
+                    $ep = [int64]0
+                    if ([int64]::TryParse($Matches[1], [ref]$ep) -and $ep -gt 946684800) {
+                        $guestLastPatchedAt = [DateTimeOffset]::FromUnixTimeSeconds($ep).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+                    }
+                } elseif ($line -cmatch '^SECUPDATES=(\d+)$') {
+                    $nSec = 0
+                    if ([int]::TryParse($Matches[1], [ref]$nSec) -and $nSec -ge 0) {
+                        $guestPendingSec = $nSec
+                    }
+                } elseif ($line -cmatch '^UPDAVAIL=(\d+)\s+.*security') {
+                    $nSec = 0
+                    if ([int]::TryParse($Matches[1], [ref]$nSec) -and $nSec -ge 0) {
+                        if ($null -eq $guestPendingSec -or $nSec -gt $guestPendingSec) {
+                            $guestPendingSec = $nSec
+                        }
+                    }
+                }
+                continue
+            }
             if ($line -match '^Filesystem\s+') { continue }
             $cols = @($line -split '\s+')
             if ($section -ceq 'INODE' -and $null -eq $totalCount -and $cols.Count -ge 4 -and $cols[1] -match '^\d+$' -and $cols[2] -match '^\d+$') {
@@ -1195,11 +1233,14 @@ function Get-OscarWslInodeStats {
             }
         }
         return [pscustomobject]@{
-            UsedPct        = $usedPct
-            UsedCount      = $usedCount
-            TotalCount     = $totalCount
-            Ext4UsedBytes  = $ext4UsedBytes
-            Ext4TotalBytes = $ext4TotalBytes
+            UsedPct                     = $usedPct
+            UsedCount                   = $usedCount
+            TotalCount                  = $totalCount
+            Ext4UsedBytes               = $ext4UsedBytes
+            Ext4TotalBytes              = $ext4TotalBytes
+            GuestRebootRequired         = $guestRebootRequired
+            GuestPendingSecurityUpdates = $guestPendingSec
+            GuestLastPatchedAt          = $guestLastPatchedAt
         }
     } catch {}
     return $empty
@@ -1348,4 +1389,185 @@ function Stop-OscarWslKeepalive {
     } catch {
         return $false
     }
+}
+
+# ---------------------------------------------------------------------------
+# Multi-Admin S4U Maintenance Broker & All-Users Start Menu Shortcut (#274)
+# ---------------------------------------------------------------------------
+function Get-OscarMaintenanceQueueDir {
+    if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_MAINTENANCE_QUEUE_DIR)) {
+        return [System.IO.Path]::GetFullPath($env:OSCAR_MAINTENANCE_QUEUE_DIR)
+    }
+    $progData = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
+    return [System.IO.Path]::Combine($progData, 'OSCAR', 'maintenance-queue')
+}
+
+function Get-OscarMaintenanceShortcutPath {
+    if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_MAINTENANCE_SHORTCUT_PATH)) {
+        return [System.IO.Path]::GetFullPath($env:OSCAR_MAINTENANCE_SHORTCUT_PATH)
+    }
+    $progData = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
+    return [System.IO.Path]::Combine($progData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'OSCAR', 'OSCAR Maintenance Utility.lnk')
+}
+
+function Initialize-OscarMaintenanceQueueDirectory {
+    param(
+        [string]$QueueDir = '',
+        [string]$OwnerSid = ''
+    )
+    $root = if (-not [string]::IsNullOrWhiteSpace($QueueDir)) { [System.IO.Path]::GetFullPath($QueueDir) } else { Get-OscarMaintenanceQueueDir }
+    Assert-OscarRuntimeNoReparse $root
+    foreach ($sub in @('', 'requests', 'results', 'logs', 'staging')) {
+        $dirPath = if ($sub) { Join-Path $root $sub } else { $root }
+        if (-not (Test-Path -LiteralPath $dirPath -PathType Container)) {
+            New-Item -ItemType Directory -Path $dirPath -Force | Out-Null
+        }
+        Assert-OscarRuntimeNoReparse $dirPath
+    }
+
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        try {
+            $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+            if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+                $acl = New-Object System.Security.AccessControl.DirectorySecurity
+                $acl.SetAccessRuleProtection($true, $false)
+                $inheritFlags = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+                $propFlags = [System.Security.AccessControl.PropagationFlags]::None
+                $full = [System.Security.AccessControl.FileSystemRights]::FullControl
+                $allow = [System.Security.AccessControl.AccessControlType]::Allow
+
+                $sysSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+                $admSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+                $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sysSid, $full, $inheritFlags, $propFlags, $allow)))
+                $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($admSid, $full, $inheritFlags, $propFlags, $allow)))
+
+                $resolvedOwner = $OwnerSid
+                if ([string]::IsNullOrWhiteSpace($resolvedOwner)) {
+                    try { $resolvedOwner = (Get-OscarWindowsRuntime).OwnerSid } catch {}
+                }
+                if (-not [string]::IsNullOrWhiteSpace($resolvedOwner) -and $resolvedOwner -cmatch '^S-1-[0-9-]+$') {
+                    try {
+                        $ownSidObj = New-Object System.Security.Principal.SecurityIdentifier($resolvedOwner)
+                        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($ownSidObj, $full, $inheritFlags, $propFlags, $allow)))
+                    } catch {}
+                }
+                Set-Acl -LiteralPath $root -AclObject $acl
+            }
+        } catch {}
+    }
+    return $root
+}
+
+function Test-OscarMaintenanceAdminAuthorized {
+    param(
+        [string]$RequiredGroup = ''
+    )
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+        return [pscustomobject]@{ Authorized = $false; Reason = 'Windows host required.'; IsOwner = $false; AccountName = ''; Sid = '' }
+    }
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($id)
+    $acct = if ($null -ne $id) { [string]$id.Name } else { '' }
+    $sid = if ($null -ne $id -and $null -ne $id.User) { [string]$id.User.Value } else { '' }
+    $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $rt = Get-OscarWindowsRuntime
+    $isOwner = (-not [string]::IsNullOrWhiteSpace($rt.OwnerSid)) -and ([String]::Equals($sid, $rt.OwnerSid, [StringComparison]::OrdinalIgnoreCase))
+
+    if (-not $isAdmin) {
+        return [pscustomobject]@{
+            Authorized  = $false
+            Reason      = 'Windows Administrator elevation (UAC) is required to run OSCAR Maintenance Utility.'
+            IsOwner     = $isOwner
+            AccountName = $acct
+            Sid         = $sid
+        }
+    }
+
+    $groupName = if (-not [string]::IsNullOrWhiteSpace($RequiredGroup)) {
+        $RequiredGroup.Trim()
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:OSCAR_MAINTENANCE_ADMIN_GROUP)) {
+        $env:OSCAR_MAINTENANCE_ADMIN_GROUP.Trim()
+    } else {
+        ''
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($groupName) -and -not $isOwner) {
+        $inGroup = $false
+        try { $inGroup = $principal.IsInRole($groupName) } catch {}
+        if (-not $inGroup) {
+            return [pscustomobject]@{
+                Authorized  = $false
+                Reason      = "Account '$acct' is not a member of the authorized maintenance group '$groupName'."
+                IsOwner     = $false
+                AccountName = $acct
+                Sid         = $sid
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        Authorized  = $true
+        Reason      = if ($isOwner) { 'Direct owner Administrator session.' } else { 'Elevated Administrator session via Multi-Admin S4U Broker.' }
+        IsOwner     = $isOwner
+        AccountName = $acct
+        Sid         = $sid
+    }
+}
+
+function Install-OscarMaintenanceWorkerTask {
+    param(
+        [Parameter(Mandatory = $true)][string]$ReleaseDir,
+        [string]$TaskName = 'OSCAR-Maintenance-Worker'
+    )
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { return $false }
+    if ($env:OSCAR_MAINTENANCE_SKIP_TASK -eq '1') { return $false }
+    if (-not (Get-Command Register-ScheduledTask -ErrorAction SilentlyContinue)) { return $false }
+    $guiScript = Join-Path ([System.IO.Path]::GetFullPath($ReleaseDir)) 'oscar-maintenance-gui.ps1'
+    if (-not (Test-Path -LiteralPath $guiScript -PathType Leaf)) { return $false }
+
+    $rt = Get-OscarWindowsRuntime
+    [void](Initialize-OscarMaintenanceQueueDirectory -OwnerSid $rt.OwnerSid)
+
+    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $action = New-ScheduledTaskAction -Execute $psExe -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$guiScript`" -WorkerProcessQueue" -WorkingDirectory ([System.IO.Path]::GetFullPath($ReleaseDir))
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2) -Priority 5
+    $principal = Get-OscarAgentTaskPrincipal
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Settings $settings -Principal $principal -Description 'OSCAR Multi-Admin S4U Maintenance Worker (executes admin-queued WSL maintenance under ownerSid without shared passwords).' -Force | Out-Null
+    return $true
+}
+
+function Install-OscarMaintenanceShortcut {
+    param(
+        [Parameter(Mandatory = $true)][string]$ReleaseDir,
+        [string]$ShortcutPath = ''
+    )
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { return '' }
+    $guiScript = Join-Path ([System.IO.Path]::GetFullPath($ReleaseDir)) 'oscar-maintenance-gui.ps1'
+    if (-not (Test-Path -LiteralPath $guiScript -PathType Leaf)) { return '' }
+
+    $lnkPath = if (-not [string]::IsNullOrWhiteSpace($ShortcutPath)) { [System.IO.Path]::GetFullPath($ShortcutPath) } else { Get-OscarMaintenanceShortcutPath }
+    $lnkDir = Split-Path -Parent $lnkPath
+    Assert-OscarRuntimeNoReparse $lnkDir
+    if (-not (Test-Path -LiteralPath $lnkDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $lnkDir -Force | Out-Null
+    }
+    Assert-OscarRuntimeNoReparse $lnkDir
+
+    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $shell = New-Object -ComObject WScript.Shell
+    $sc = $shell.CreateShortcut($lnkPath)
+    $sc.TargetPath = $psExe
+    $sc.Arguments = "-NoLogo -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$guiScript`""
+    $sc.WorkingDirectory = [System.IO.Path]::GetFullPath($ReleaseDir)
+    $sc.Description = 'OSCAR Maintenance Utility (Guided Windows host and OSCAR-Linux maintenance; prompts for Administrator UAC)'
+    $sc.IconLocation = (Join-Path $env:SystemRoot 'System32\shell32.dll') + ',21'
+    $sc.Save()
+
+    # Set ShellLinkDataFlags SLDF_RUNAS_USER (bit 0x20 at byte offset 0x15) so clicking triggers Windows UAC natively.
+    $bytes = [System.IO.File]::ReadAllBytes($lnkPath)
+    if ($bytes.Length -gt 0x15) {
+        $bytes[0x15] = $bytes[0x15] -bor 0x20
+        [System.IO.File]::WriteAllBytes($lnkPath, $bytes)
+    }
+    return $lnkPath
 }

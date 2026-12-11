@@ -149,6 +149,7 @@ while (($#)); do
         --skip-start) skip_start=true; shift ;;
         --backup-mode) backup_mode_value=${2:?missing backup mode}; shift 2 ;;
         --backup-dir) backup_directory_value=${2:?missing backup directory}; shift 2 ;;
+        --wait-for-backup-seconds) wait_for_backup_seconds=${2:?missing wait-for-backup seconds}; shift 2 ;;
         --prerequisites) prerequisites_mode=${2:?missing prerequisite mode}; shift 2 ;;
         --service) log_service=${2:?missing service}; shift 2 ;;
         --tail) log_tail=${2:?missing tail count}; log_tail_explicit=true; shift 2 ;;
@@ -2428,11 +2429,73 @@ case "$command_name" in
         sync_local_firefox_tls_policy "$(get_env_value OSCAR_HOSTNAME)" "$(get_env_value OSCAR_HTTPS_PORT)" || true
         printf 'Preparing OSCAR %s\n' "$target_version"
         prepare_deployment_images
+        # Direct CLI upgrade wait-for-backup gate (when not orchestrated by oscar-update.sh):
+        # pause continual backup timer and wait cleanly for any in-flight backup/storage lock
+        # BEFORE prepare-directories (which acquires the deployment storage lock) so direct
+        # `oscar.sh upgrade` never collides with an active backup.
+        upgrade_wait_budget=${wait_for_backup_seconds:-1800}
+        if [[ ! $upgrade_wait_budget =~ ^[0-9]+$ ]] || (( upgrade_wait_budget < 0 || upgrade_wait_budget > 3600 )); then
+            fail "--wait-for-backup-seconds must be an integer between 0 and 3600 (received: $upgrade_wait_budget)."
+        fi
+        upgrade_paused_cb_timer=0
+        restore_upgrade_cb_timer() {
+            if (( upgrade_paused_cb_timer == 1 )); then
+                upgrade_paused_cb_timer=0
+                systemctl --no-ask-password start oscar-continual-backup.timer >/dev/null 2>&1 || true
+            fi
+        }
+        if [[ ${OSCAR_UPDATE_MANAGED:-0} != 1 ]]; then
+            trap restore_upgrade_cb_timer EXIT INT TERM
+            if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+                if systemctl --no-ask-password is-active --quiet oscar-continual-backup.timer 2>/dev/null; then
+                    systemctl --no-ask-password stop oscar-continual-backup.timer >/dev/null 2>&1 || true
+                    upgrade_paused_cb_timer=1
+                fi
+            fi
+            upgrade_wait_start=$(date +%s)
+            upgrade_last_log=-999
+            upgrade_dep_id=$(get_env_value OSCAR_DEPLOYMENT_ID)
+            upgrade_lock_file="${OSCAR_STORAGE_LOCK_DIR:-/run/lock/oscar-storage}/${upgrade_dep_id}.lock"
+            upgrade_poll_sec=${OSCAR_UPDATE_WAIT_POLL_SECONDS:-2}
+            [[ $upgrade_poll_sec =~ ^[1-9][0-9]*$ ]] || upgrade_poll_sec=2
+            while true; do
+                upgrade_busy=""
+                if [[ -n ${OSCAR_UPDATE_SIMULATE_BUSY_FILE:-} && -e ${OSCAR_UPDATE_SIMULATE_BUSY_FILE} ]]; then
+                    upgrade_busy="simulated-backup-busy"
+                elif [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+                    case "$(systemctl --no-ask-password show -p ActiveState --value oscar-continual-backup.service 2>/dev/null || true)" in
+                        active|activating|deactivating) upgrade_busy="continual-backup" ;;
+                    esac
+                fi
+                if [[ -z $upgrade_busy && -n $upgrade_dep_id && -f $upgrade_lock_file && ! -L $upgrade_lock_file ]] && command -v flock >/dev/null 2>&1; then
+                    if ! ( exec 9<"$upgrade_lock_file" && flock -n 9 ) 2>/dev/null; then
+                        upgrade_busy="storage-backup-lock"
+                    fi
+                fi
+                if [[ -z $upgrade_busy ]]; then
+                    upgrade_usb_cid=$(docker ps -q --filter 'label=com.docker.compose.project=oscar-usb-backup' --filter 'status=running' 2>/dev/null | head -n 1 || true)
+                    [[ -z $upgrade_usb_cid ]] || upgrade_busy="usb-backup-container"
+                fi
+                [[ -n $upgrade_busy ]] || break
+                upgrade_elapsed=$(( $(date +%s) - upgrade_wait_start ))
+                if (( upgrade_wait_budget == 0 || upgrade_elapsed >= upgrade_wait_budget )); then
+                    fail "Timed out after ${upgrade_elapsed}s waiting for active backup (${upgrade_busy}) to finish before starting upgrade."
+                fi
+                if (( upgrade_elapsed - upgrade_last_log >= 15 )); then
+                    printf 'Waiting for active backup to complete before starting upgrade (%ss / %ss; %s)... Press Ctrl+C to cancel.\n' \
+                        "$upgrade_elapsed" "$upgrade_wait_budget" "$upgrade_busy" >&2
+                    upgrade_last_log=$upgrade_elapsed
+                fi
+                sleep "$upgrade_poll_sec"
+            done
+        fi
         bash "$script_dir/oscar-storage.sh" prepare-directories
         # The storage command keeps its deployment-scoped lock across the
         # ordered stop, PostgreSQL major-version upgrade (when needed), and
         # force-recreated restart. Persistent named volumes are retained throughout.
         bash "$script_dir/oscar-storage.sh" upgrade-state
+        restore_upgrade_cb_timer
+        trap - EXIT INT TERM
         ensure_storage_database_features
         finalize_pending_fresh_init
         harden_runtime_config_permissions

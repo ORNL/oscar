@@ -1576,7 +1576,7 @@ printf 'ua=%s|rb=%s|dv=%s\n' "$ua" "$rb" "$dv"
     if ($rebootReq) {
         return [pscustomobject]@{ Status = 'WARN'; Summary = "Guest security updates inside $distro require a planned distro restart (/var/run/reboot-required present; docker-ce=$dockerVer); run .\oscar-migrate-wsl.ps1 -Mode patch during a maintenance window" }
     }
-    return [pscustomobject]@{ Status = 'PASS'; Summary = "unattended-upgrades enabled in $distro, no guest reboot pending, docker-ce=$dockerVer (held; run -Mode patch -UpgradeDocker and wsl --update quarterly)" }
+    return [pscustomobject]@{ Status = 'PASS'; Summary = "unattended-upgrades enabled in $distro, no guest reboot pending, docker-ce=$dockerVer (held; run -Mode patch -IncludeDocker and wsl --update quarterly)" }
 }
 
 function Test-WslVhdxSparseFlag {
@@ -1881,6 +1881,12 @@ function Invoke-WindowsHostApply([string[]]$ResolvedSshKeys) {
                 }
                 Start-Sleep -Seconds 3
             }
+        }
+        if (Get-Command Install-OscarMaintenanceWorkerTask -ErrorAction SilentlyContinue) {
+            try { [void](Install-OscarMaintenanceWorkerTask -ReleaseDir $ScriptRoot) } catch {}
+        }
+        if (Get-Command Install-OscarMaintenanceShortcut -ErrorAction SilentlyContinue) {
+            try { [void](Install-OscarMaintenanceShortcut -ReleaseDir $ScriptRoot) } catch {}
         }
     } else {
         $dockerService = Get-Service -Name 'com.docker.service' -ErrorAction SilentlyContinue
@@ -2250,6 +2256,14 @@ function Get-WindowsHostReadinessReport {
         & $addCheck 'wsl-native-owner-account' $ownerAcctCheck.Status $ownerAcctCheck.Summary
         $guestPatchCheck = Test-WslNativeGuestPatchPosture -RuntimeInfo $rtInfo -DockerEngineOk ([bool]$dockerEngineOk)
         & $addCheck 'wsl-native-guest-patching' $guestPatchCheck.Status $guestPatchCheck.Summary
+        $maintShortcutPath = if (Get-Command Get-OscarMaintenanceShortcutPath -ErrorAction SilentlyContinue) { Get-OscarMaintenanceShortcutPath } else { '' }
+        $maintShortcutOk = (-not [string]::IsNullOrWhiteSpace($maintShortcutPath)) -and (Test-Path -LiteralPath $maintShortcutPath -PathType Leaf)
+        $maintWorkerTask = if (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) { Get-ScheduledTask -TaskName 'OSCAR-Maintenance-Worker' -ErrorAction SilentlyContinue } else { $null }
+        if ($maintShortcutOk -and $null -ne $maintWorkerTask) {
+            & $addCheck 'wsl-maintenance-utility' 'PASS' "All-Users Start Menu shortcut ($maintShortcutPath) and Multi-Admin S4U task OSCAR-Maintenance-Worker are installed"
+        } else {
+            & $addCheck 'wsl-maintenance-utility' 'WARN' "OSCAR Maintenance Utility shortcut (present=$maintShortcutOk) or S4U task OSCAR-Maintenance-Worker (present=$($null -ne $maintWorkerTask)) not yet installed (run -Mode apply)"
+        }
     } else {
         $dockerAutoStart = Ensure-DockerDesktopAutoStart $false
         $dockerBootTask = Ensure-DockerDesktopBootStartTask $false

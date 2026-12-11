@@ -528,6 +528,10 @@ const LINUX_ONLY_SUBCOMMANDS = new Set([
     'wizard',              // Alias for firstboot-wizard
 ]);
 
+const WINDOWS_ONLY_SUBCOMMANDS = new Set([
+    'maintenance-gui',     // Windows WinForms GUI Maintenance Utility (Start Menu + S4U broker)
+]);
+
 function checkCliSubcommandParity() {
     const oscarSh = fs.readFileSync(path.join(repositoryRoot, 'dist/release/oscar.sh'), 'utf8');
     const setupSh = fs.readFileSync(path.join(repositoryRoot, 'dist/release/oscar-setup.sh'), 'utf8');
@@ -608,8 +612,13 @@ function checkCliSubcommandParity() {
         }
     }
     for (const cmd of winCmds) {
-        if (!setupShCmds.has(cmd)) {
+        if (!WINDOWS_ONLY_SUBCOMMANDS.has(cmd) && !setupShCmds.has(cmd)) {
             fail('cli-parity', `Subcommand "${cmd}" exists in Windows (oscar.bat/oscar-setup.ps1) but is missing in Linux (oscar.sh/oscar-setup.sh).`);
+        }
+    }
+    for (const cmd of WINDOWS_ONLY_SUBCOMMANDS) {
+        if (!winCmds.has(cmd)) {
+            fail('cli-parity', `WINDOWS_ONLY_SUBCOMMANDS contains stale entry "${cmd}" not present in oscar.bat/oscar-setup.ps1.`);
         }
     }
     for (const cmd of LINUX_ONLY_SUBCOMMANDS) {
