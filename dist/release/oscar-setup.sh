@@ -2131,6 +2131,14 @@ case "$command_name" in
         ensure_host_ipc_directories
         allow_docker_desktop_bind_mount_access
         set_env_value OSCAR_VERSION "$(release_version)"
+        if [[ ! -f $script_dir/offline-images.tar ]]; then
+            host_arch=$(uname -m 2>/dev/null || true)
+            if [[ $host_arch == aarch64 || $host_arch == arm64 ]] && ! grep -Eq '^OSCAR_POSTGIS_PLATFORM=' "$script_dir/.env" 2>/dev/null; then
+                set_env_value OSCAR_POSTGIS_PLATFORM linux/arm64
+            elif [[ ($host_arch == aarch64 || $host_arch == arm64) && $(get_env_value OSCAR_POSTGIS_PLATFORM) == linux/amd64 && ! -e $script_dir/.oscar-init-state ]]; then
+                set_env_value OSCAR_POSTGIS_PLATFORM linux/arm64
+            fi
+        fi
         set_env_value OSCAR_HTTPS_PORT "$port_value"
         set_env_value OSCAR_HOSTNAME "$hostname_value"
         [[ -z $backup_mode_value ]] || set_env_value OSCAR_BACKUP_MODE "$backup_mode_value"

@@ -5520,10 +5520,15 @@ grep -Fq 'eclipse-temurin:25.0.5.1_2-jre-resolute@sha256:' "$repo_root/dist/rele
     exit 1
 }
 
-# Verify PostgreSQL 19 + PostGIS 3.7 native versioned PGDATA layout, retired tiger removal,
+# Verify multi-arch PostgreSQL 19 + PostGIS 3.7 native versioned PGDATA layout, retired tiger removal,
 # gateway MQTT WebSocket unbuffered routing, and side-by-side major-upgrade guards.
-grep -Fq 'FROM postgis/postgis:19-3.7@sha256:' "$repo_root/dist/release/postgis/Dockerfile" || {
-    printf 'Expected postgis/postgis:19-3.7 digest pin in dist/release/postgis/Dockerfile.\n' >&2
+grep -Fq 'FROM postgres:19-trixie@sha256:' "$repo_root/dist/release/postgis/Dockerfile" || {
+    printf 'Expected multi-arch postgres:19-trixie digest pin in dist/release/postgis/Dockerfile.\n' >&2
+    exit 1
+}
+grep -Fq 'POSTGIS_MAJOR=3' "$repo_root/dist/release/postgis/Dockerfile" &&
+grep -Fq 'postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR}' "$repo_root/dist/release/postgis/Dockerfile" || {
+    printf 'Expected PGDG PostGIS 3.7 package installation and POSTGIS_MAJOR=3 in dist/release/postgis/Dockerfile.\n' >&2
     exit 1
 }
 grep -Fq 'ENV PGDATA=/var/lib/postgresql/19/docker' "$repo_root/dist/release/postgis/Dockerfile" || {

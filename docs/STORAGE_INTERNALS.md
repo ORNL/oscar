@@ -197,14 +197,14 @@ Run the fast unit/invariant suite locally (no Docker/PostgreSQL required) before
   --tests org.sensorhub.impl.datastore.postgis.archive.TestCqlMutatedGenerationCountCache
 ```
 
-Run the real-PostgreSQL tiered storage & multi-tier compaction integration suites against a disposable pinned PostGIS 19 container (matching `.github/workflows/ci.yml` `tiered-storage-postgres`):
+Run the real-PostgreSQL tiered storage & multi-tier compaction integration suites against a disposable multi-architecture (`linux/amd64` + `linux/arm64`) PostGIS 19 + 3.7 container:
 
 ```bash
 # 1. Start a disposable PostgreSQL 19 + PostGIS 3.7 container on localhost:5432
 docker run -d --rm --name oscar-pg-it \
   -e POSTGRES_DB=gis -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
   -p 127.0.0.1:5432:5432 \
-  postgis/postgis:19-3.7@sha256:094e684e5fb28521c4a476bb8507653ecfc03bcea54a696cd0d827f4cc08065a
+  ghcr.io/ornl/postgis:19-3.7
 
 # 2. Execute the disposable PostgreSQL & multi-tier Parquet compaction suites
 TZ=UTC OSCAR_IT_EXPECTED_ZONE=UTC OSCAR_IT_ARCHIVE_DIR=/tmp/oscar-tiered-it \

@@ -1,11 +1,28 @@
-FROM postgis/postgis:19-3.7@sha256:094e684e5fb28521c4a476bb8507653ecfc03bcea54a696cd0d827f4cc08065a
+# Multi-architecture (linux/amd64 + linux/arm64) PostgreSQL 19 + PostGIS 3.7
+# built on the official Debian Trixie PostgreSQL image and PGDG packages so
+# both x86_64 and ARM64 (Apple Silicon / ARM64 Linux) run natively without emulation.
+FROM postgres:19-trixie@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
 
 ARG OSCAR_VERSION=local
 LABEL org.opencontainers.image.title="OSCAR PostGIS" \
+      org.opencontainers.image.description="Hardened OSCAR multi-architecture PostgreSQL 19 + PostGIS 3.7 database image" \
+      org.opencontainers.image.source="https://github.com/ORNL/oscar" \
       org.opencontainers.image.version="${OSCAR_VERSION}" \
       com.botts.oscar.storage-profile="${OSCAR_VERSION}"
 
+ENV POSTGIS_MAJOR=3 \
+    POSTGIS_VERSION=3.7.0
 ENV OSCAR_STORAGE_PROFILE_VERSION="${OSCAR_VERSION}"
+
+RUN export DEBIAN_FRONTEND=noninteractive \
+    && apt-get update \
+    && apt-get upgrade -y --no-install-recommends -o Dpkg::Options::="--force-confold" \
+    && apt-get install -y --no-install-recommends \
+        postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR} \
+        postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR}-scripts \
+    && rm -rf /var/lib/apt/lists/* \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+
 # PostgreSQL 18+/19+ official images store cluster data under the versioned
 # /var/lib/postgresql/<major>/docker layout inside the /var/lib/postgresql
 # volume. Pre-create the PG 19 directory tree with postgres:postgres 0700

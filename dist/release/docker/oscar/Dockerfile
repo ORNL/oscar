@@ -23,7 +23,7 @@ COPY --chown=root:root docker/oscar/atomic-publish.c /tmp/oscar-atomic-publish.c
 COPY --chown=root:root docker/oscar/tar-validate.c /tmp/oscar-tar-validate.c
 
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends curl ca-certificates tzdata pigz gcc libc6-dev \
+    && apt-get install --yes --no-install-recommends curl ca-certificates tzdata pigz libva-drm2 gcc libc6-dev \
     && gcc -O2 -Wall -Wextra -Werror -o /usr/local/bin/oscar-atomic-publish /tmp/oscar-atomic-publish.c \
     && gcc -O2 -Wall -Wextra -Werror -o /usr/local/bin/oscar-tar-validate /tmp/oscar-tar-validate.c \
     && sha256sum /tmp/oscar-atomic-publish.c | awk '{print $1}' > /usr/local/share/oscar-atomic-publish.source.sha256 \

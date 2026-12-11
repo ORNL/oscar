@@ -1,0 +1,375 @@
+name: Publish Multi-Arch PostGIS Images
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'docker/postgis-base/**'
+      - 'dist/release/postgis/**'
+      - '.github/workflows/publish-postgis.yml'
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  schedule:
+    # Weekly Sunday 04:00 UTC fresh security rebuild so published GHCR images
+    # continuously absorb Debian Trixie and PGDG security updates.
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+
+concurrency:
+  group: publish-postgis-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    name: Check PostGIS publish scope
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - name: Checkout code
+        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          submodules: false
+
+      - name: Determine whether PostGIS images changed
+        id: check
+        run: |
+          set -Eeuo pipefail
+          if [ "${GITHUB_EVENT_NAME}" != "push" ] || [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          before="${{ github.event.before }}"
+          if [ -z "${before}" ] || [ "${before}" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${before}^{commit}" 2>/dev/null; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "${before}" "${GITHUB_SHA}" -- \
+            'docker/postgis-base/' \
+            'dist/release/postgis/' \
+            '.github/workflows/publish-postgis.yml' | grep -q .; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  smoke-test:
+    name: Smoke test & CVE scan PostGIS (${{ matrix.platform }})
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            expected_arch: x86_64
+          - platform: linux/arm64
+            expected_arch: aarch64
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build and verify general-purpose postgis-base (${{ matrix.platform }})
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
+          EXPECTED_ARCH: ${{ matrix.expected_arch }}
+        run: |
+          set -Eeuo pipefail
+          tag="ornl-postgis-smoke:${EXPECTED_ARCH}"
+          no_cache_flag=()
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then
+            no_cache_flag=(--no-cache)
+          fi
+          docker buildx build \
+            --platform "${TARGET_PLATFORM}" \
+            "${no_cache_flag[@]}" \
+            --load \
+            --tag "${tag}" \
+            docker/postgis-base
+
+          suid_count="$(docker run --rm --platform "${TARGET_PLATFORM}" --entrypoint sh "${tag}" -c 'find / -xdev -perm /6000 -type f 2>/dev/null | wc -l' | tr -d '[:space:]')"
+          echo "postgis-base SUID/SGID file count: ${suid_count}"
+          [ "${suid_count}" = "0" ]
+
+          cid="postgis-base-smoke-${EXPECTED_ARCH}"
+          cleanup() { docker rm -f "${cid}" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+
+          docker run -d \
+            --name "${cid}" \
+            --platform "${TARGET_PLATFORM}" \
+            -e POSTGRES_PASSWORD=smoke-test-password \
+            -e POSTGRES_DB=gis \
+            "${tag}"
+
+          ready=false
+          for _ in $(seq 1 90); do
+            if docker exec -e PGPASSWORD=smoke-test-password "${cid}" \
+               psql -h 127.0.0.1 -U postgres -d gis -tAc "SELECT 1 FROM pg_extension WHERE extname='postgis';" 2>/dev/null | grep -qx '1'; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [ "${ready}" != "true" ]; then
+            docker logs "${cid}" >&2 || true
+            echo "::error::postgis-base (${TARGET_PLATFORM}) did not become ready with PostGIS installed"
+            exit 1
+          fi
+
+          pg_ver="$(docker exec -e PGPASSWORD=smoke-test-password "${cid}" psql -h 127.0.0.1 -U postgres -d gis -tAc 'SELECT version();')"
+          postgis_ver="$(docker exec -e PGPASSWORD=smoke-test-password "${cid}" psql -h 127.0.0.1 -U postgres -d gis -tAc 'SELECT PostGIS_Full_Version();')"
+          tpl_count="$(docker exec -e PGPASSWORD=smoke-test-password "${cid}" psql -h 127.0.0.1 -U postgres -d template_postgis -tAc "SELECT count(*) FROM pg_extension WHERE extname IN ('postgis','postgis_topology');")"
+          echo "PostgreSQL version: ${pg_ver}"
+          echo "PostGIS version: ${postgis_ver}"
+          echo "template_postgis extensions: ${tpl_count}"
+
+          echo "${pg_ver}" | grep -Fq "PostgreSQL 19."
+          echo "${pg_ver}" | grep -Fq "${EXPECTED_ARCH}"
+          echo "${postgis_ver}" | grep -Fq 'POSTGIS="3.7.'
+          [ "${tpl_count}" = "2" ]
+
+      - name: Trivy CVE scan on postgis-base (${{ matrix.platform }})
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: 'ornl-postgis-smoke:${{ matrix.expected_arch }}'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: 'os'
+          severity: 'CRITICAL,HIGH'
+
+      - name: Build and verify OSCAR PostGIS (${{ matrix.platform }})
+        env:
+          TARGET_PLATFORM: ${{ matrix.platform }}
+          EXPECTED_ARCH: ${{ matrix.expected_arch }}
+        run: |
+          set -Eeuo pipefail
+          oscar_ver="$(sed -n 's/^[[:space:]]*version = "\([^"]*\)"/\1/p' build.gradle | head -n1)"
+          tag="ornl-oscar-postgis-smoke:${EXPECTED_ARCH}"
+          no_cache_flag=()
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ]; then
+            no_cache_flag=(--no-cache)
+          fi
+          docker buildx build \
+            --platform "${TARGET_PLATFORM}" \
+            "${no_cache_flag[@]}" \
+            --build-arg "OSCAR_VERSION=${oscar_ver}" \
+            --load \
+            --tag "${tag}" \
+            dist/release/postgis
+
+          suid_count="$(docker run --rm --platform "${TARGET_PLATFORM}" --entrypoint sh "${tag}" -c 'find / -xdev -perm /6000 -type f 2>/dev/null | wc -l' | tr -d '[:space:]')"
+          echo "oscar-postgis SUID/SGID file count: ${suid_count}"
+          [ "${suid_count}" = "0" ]
+
+          env_dump="$(docker image inspect "${tag}" --format '{{range .Config.Env}}{{println .}}{{end}}')"
+          echo "${env_dump}" | grep -Fxq 'PG_MAJOR=19'
+          echo "${env_dump}" | grep -Fxq 'POSTGIS_MAJOR=3'
+          echo "${env_dump}" | grep -Fxq 'PGDATA=/var/lib/postgresql/19/docker'
+
+          scratch="$(mktemp -d)"
+          printf '%s\n' 'smoke-oscar-app-password' > "${scratch}/oscar-db-password.txt"
+          chmod 0644 "${scratch}/oscar-db-password.txt"
+
+          cid="oscar-postgis-smoke-${EXPECTED_ARCH}"
+          cleanup() {
+            docker rm -f "${cid}" >/dev/null 2>&1 || true
+            rm -rf -- "${scratch}"
+          }
+          trap cleanup EXIT
+
+          docker run -d \
+            --name "${cid}" \
+            --platform "${TARGET_PLATFORM}" \
+            -e POSTGRES_PASSWORD=smoke-bootstrap-password \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_DB=gis \
+            -e OSCAR_DB_PASSWORD_FILE=/run/secrets/oscar_db_password \
+            -v "${scratch}/oscar-db-password.txt:/run/secrets/oscar_db_password:ro" \
+            "${tag}"
+
+          ready=false
+          for _ in $(seq 1 90); do
+            if docker exec "${cid}" test -f /var/lib/postgresql/19/docker/.oscar-data-checksum-init 2>/dev/null && \
+               docker exec -e PGPASSWORD=smoke-bootstrap-password "${cid}" \
+                 psql -h 127.0.0.1 -U postgres -d gis -tAc "SELECT count(*) FROM pg_extension WHERE extname IN ('pg_trgm','btree_gist','btree_gin','fuzzystrmatch','postgis','postgis_topology','pg_stat_statements');" 2>/dev/null | grep -qx '7'; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [ "${ready}" != "true" ]; then
+            docker logs "${cid}" >&2 || true
+            echo "::error::oscar-postgis (${TARGET_PLATFORM}) did not become ready with all 7 extensions"
+            exit 1
+          fi
+
+          pg_ver="$(docker exec -e PGPASSWORD=smoke-bootstrap-password "${cid}" psql -h 127.0.0.1 -U postgres -d gis -tAc 'SELECT version();')"
+          postgis_ver="$(docker exec -e PGPASSWORD=smoke-bootstrap-password "${cid}" psql -h 127.0.0.1 -U postgres -d gis -tAc 'SELECT PostGIS_Full_Version();')"
+          checksums="$(docker exec -e PGPASSWORD=smoke-bootstrap-password "${cid}" psql -h 127.0.0.1 -U postgres -d gis -tAc 'SHOW data_checksums;')"
+          app_ok="$(docker exec -e PGPASSWORD=smoke-oscar-app-password "${cid}" psql -h 127.0.0.1 -U oscar_app -d gis -tAc 'SELECT current_user;')"
+
+          echo "OSCAR PostgreSQL version: ${pg_ver}"
+          echo "OSCAR PostGIS version: ${postgis_ver}"
+          echo "data_checksums: ${checksums}, oscar_app login: ${app_ok}"
+
+          echo "${pg_ver}" | grep -Fq "PostgreSQL 19."
+          echo "${pg_ver}" | grep -Fq "${EXPECTED_ARCH}"
+          echo "${postgis_ver}" | grep -Fq 'POSTGIS="3.7.'
+          [ "${checksums}" = "on" ]
+          [ "${app_ok}" = "oscar_app" ]
+
+      - name: Trivy CVE scan on oscar-postgis (${{ matrix.platform }})
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: 'ornl-oscar-postgis-smoke:${{ matrix.expected_arch }}'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: 'os'
+          severity: 'CRITICAL,HIGH'
+
+  publish:
+    name: Publish multi-arch images to GHCR
+    needs: smoke-test
+    if: github.event_name != 'pull_request' && github.repository == 'ORNL/oscar'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Resolve release and image tags
+        id: meta
+        run: |
+          set -Eeuo pipefail
+          short_sha="$(git rev-parse --short=12 HEAD)"
+          gradle_ver="$(sed -n 's/^[[:space:]]*version = "\([^"]*\)"/\1/p' build.gradle | head -n1)"
+          is_tag=false
+          is_prerelease=false
+          oscar_version="${gradle_ver}"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            is_tag=true
+            oscar_version="${GITHUB_REF_NAME#v}"
+            if [[ "${oscar_version}" == *-* ]]; then
+              is_prerelease=true
+            fi
+          fi
+
+          postgis_tags="$(printf '%s\n' \
+            "ghcr.io/ornl/postgis:19-3.7" \
+            "ghcr.io/ornl/postgis:19-3.7-trixie" \
+            "ghcr.io/ornl/postgis:19" \
+            "ghcr.io/ornl/postgis:latest" \
+            "ghcr.io/ornl/postgis:sha-${short_sha}")"
+
+          if [ "${is_tag}" = "true" ]; then
+            if [ "${is_prerelease}" = "true" ]; then
+              oscar_postgis_tags="$(printf '%s\n' \
+                "ghcr.io/ornl/oscar-postgis:${oscar_version}" \
+                "ghcr.io/ornl/oscar-postgis:sha-${short_sha}")"
+              verify_oscar_tag="ghcr.io/ornl/oscar-postgis:${oscar_version}"
+            else
+              oscar_postgis_tags="$(printf '%s\n' \
+                "ghcr.io/ornl/oscar-postgis:${oscar_version}" \
+                "ghcr.io/ornl/oscar-postgis:latest" \
+                "ghcr.io/ornl/oscar-postgis:sha-${short_sha}")"
+              verify_oscar_tag="ghcr.io/ornl/oscar-postgis:${oscar_version}"
+            fi
+          else
+            oscar_postgis_tags="$(printf '%s\n' \
+              "ghcr.io/ornl/oscar-postgis:main" \
+              "ghcr.io/ornl/oscar-postgis:sha-${short_sha}")"
+            verify_oscar_tag="ghcr.io/ornl/oscar-postgis:main"
+          fi
+
+          {
+            echo "oscar_version=${oscar_version}"
+            echo "verify_oscar_tag=${verify_oscar_tag}"
+            echo "postgis_tags<<EOF"
+            echo "${postgis_tags}"
+            echo "EOF"
+            echo "oscar_postgis_tags<<EOF"
+            echo "${oscar_postgis_tags}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push ghcr.io/ornl/postgis (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@v7
+        with:
+          context: docker/postgis-base
+          file: docker/postgis-base/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          no-cache: ${{ github.event_name == 'schedule' }}
+          push: true
+          tags: ${{ steps.meta.outputs.postgis_tags }}
+          provenance: true
+          sbom: true
+          cache-from: type=gha,scope=postgis-base
+          cache-to: type=gha,mode=max,scope=postgis-base
+
+      - name: Build and push ghcr.io/ornl/oscar-postgis (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@v7
+        with:
+          context: dist/release/postgis
+          file: dist/release/postgis/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          no-cache: ${{ github.event_name == 'schedule' }}
+          push: true
+          build-args: |
+            OSCAR_VERSION=${{ steps.meta.outputs.oscar_version }}
+          tags: ${{ steps.meta.outputs.oscar_postgis_tags }}
+          provenance: true
+          sbom: true
+          cache-from: type=gha,scope=oscar-postgis
+          cache-to: type=gha,mode=max,scope=oscar-postgis
+
+      - name: Verify published multi-arch OCI manifests on GHCR
+        run: |
+          set -Eeuo pipefail
+          for image in "ghcr.io/ornl/postgis:19-3.7" "${{ steps.meta.outputs.verify_oscar_tag }}"; do
+            echo "=== Inspecting ${image} ==="
+            manifest="$(docker buildx imagetools inspect "${image}")"
+            echo "${manifest}"
+            echo "${manifest}" | grep -Fq 'linux/amd64'
+            echo "${manifest}" | grep -Fq 'linux/arm64'
+          done

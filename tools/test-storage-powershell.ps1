@@ -2179,7 +2179,8 @@ public static class OscarLongPathTestHelper {
     $postgisDockerfileText = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\postgis\Dockerfile'))
     $initExtText = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\postgis\init-extensions.sql'))
     $gatewayConfText = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\docker\gateway\default.conf'))
-    Assert-True ($postgisDockerfileText.Contains('FROM postgis/postgis:19-3.7@sha256:')) 'postgis/Dockerfile must pin postgis/postgis:19-3.7 by digest.'
+    Assert-True ($postgisDockerfileText.Contains('FROM postgres:19-trixie@sha256:')) 'postgis/Dockerfile must pin multi-arch postgres:19-trixie by digest.'
+    Assert-True ($postgisDockerfileText.Contains('POSTGIS_MAJOR=3') -and $postgisDockerfileText.Contains('postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR}')) 'postgis/Dockerfile must set POSTGIS_MAJOR=3 and install PGDG PostGIS 3.7.'
     Assert-True ($postgisDockerfileText.Contains('ENV PGDATA=/var/lib/postgresql/19/docker')) 'postgis/Dockerfile must use native versioned PGDATA=/var/lib/postgresql/19/docker.'
     Assert-True ($postgisDockerfileText.Contains('/usr/local/bin/oscar-upgrade-pg-cluster')) 'postgis/Dockerfile must install /usr/local/bin/oscar-upgrade-pg-cluster.'
     Assert-True (-not $initExtText.Contains('postgis_tiger_geocoder')) 'postgis/init-extensions.sql must not install retired postgis_tiger_geocoder.'

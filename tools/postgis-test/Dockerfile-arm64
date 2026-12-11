@@ -1,6 +1,21 @@
-FROM kartoza/postgis:16-3.4
+# Native ARM64 (and AMD64) PostgreSQL 19 + PostGIS 3.7 test image.
+# Uses the official multi-architecture postgres:19-trixie image and PGDG packages.
+FROM postgres:19-trixie@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
 
-#RUN echo "host all all all md5" >> /etc/postgresql/16/main/pg_hba.conf
+ENV POSTGIS_MAJOR=3 \
+    POSTGIS_VERSION=3.7.0
+
+RUN export DEBIAN_FRONTEND=noninteractive \
+    && apt-get update \
+    && apt-get upgrade -y --no-install-recommends -o Dpkg::Options::="--force-confold" \
+    && apt-get install -y --no-install-recommends \
+        postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR} \
+        postgresql-${PG_MAJOR}-postgis-${POSTGIS_MAJOR}-scripts \
+    && rm -rf /var/lib/apt/lists/* \
+    && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+
+ENV PGDATA=/var/lib/postgresql/19/docker
+RUN install -d -o postgres -g postgres -m 0700 /var/lib/postgresql /var/lib/postgresql/19 /var/lib/postgresql/19/docker
 
 COPY init-extensions.sql /docker-entrypoint-initdb.d/init-extensions.sql
 

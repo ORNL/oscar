@@ -29,14 +29,17 @@ The configured HTTPS port and a port 80 HTTPS redirect are published. PostgreSQL
 | **2. Supported Alternative** | **Existing Ubuntu Server or Ubuntu Desktop 24.04 / 26.04 LTS Host** (`oscar.sh`) | Deploying onto an already-provisioned Ubuntu Server or Desktop host (`prepare-host` + `init`) | [Quick Start](dist/release/QUICKSTART.md) · [Administrator Guide](dist/release/DEPLOYMENT.md) |
 | **3. Supported Alternative** | **Windows 11 x86-64 + Docker Desktop / WSL 2** (`oscar.bat`) | Windows-standardized sites, single all-in-one Windows workstations, or evaluation laptops (`1–8` lanes with OCR; bare-metal Ubuntu strongly recommended for `9–50` lanes) | [Quick Start](dist/release/QUICKSTART.md) · [Administrator Guide](dist/release/DEPLOYMENT.md) |
 
-OSCAR 4.4.6 storage-profile deployment is intentionally blocked on macOS. Docker Desktop for Mac
+OSCAR 4.4.7 storage-profile deployment is intentionally blocked on macOS. Docker Desktop for Mac
 cannot satisfy the tested bind-root ownership and recovery-media isolation contract used by this
-release. Build/source inspection remains possible there, but initialize and operate OSCAR 4.4.6 on a
+release. Build/source inspection remains possible there, and ORNL publishes native multi-architecture
+(`linux/amd64` + `linux/arm64`) PostgreSQL 19 + PostGIS 3.7 images at
+`ghcr.io/ornl/postgis:19-3.7` (see [`docker/postgis-base/README.md`](https://github.com/ORNL/oscar/blob/main/docker/postgis-base/README.md))
+for Apple Silicon and ARM64 development/testing, but initialize and operate OSCAR 4.4.7 on a
 supported Ubuntu or Windows host.
 
 There is no default administrator password. The administrator supplies it during `oscar init` (or pre-hashes it in memory via the Autoinstall USB Creator), and deployment-specific database credentials are generated automatically.
 
-## Key operational & administration capabilities (`OSCAR 4.4.6 Gelato`)
+## Key operational & administration capabilities (`OSCAR 4.4.7 Gelato`)
 
 - **Zero-SSH Host Administration Console (`/health?tab=infrastructure`):** Day-to-day host tasks run from the browser through the detached `oscar-host-admin.sh` / `oscar-host-admin.ps1` (`oscar host-admin`) bridge with zero `docker.sock` inside containers. Administrators manage UPS policy and dry-runs, TLS Root CA download and SAN refresh, archive verification and legal holds, `host-check`, host health, redacted container logs, read-only sensor discovery, Federation Hub enrollment, and CAS RPM Proxy status while destructive or bootstrap operations remain host-CLI-only.
 - **Visual 20-Rule Predictive Maintenance Editor (`/extensions?tab=diagnostics`):** Administrators toggle rules and adjust `[min, max]`-bounded thresholds visually across all 20 built-in and custom diagnostic rules, saving upgrade-safe delta-only packs without hand-editing JSON.
@@ -49,7 +52,7 @@ There is no default administrator password. The administrator supplies it during
 
 | Topic | Guide |
 | --- | --- |
-| **Release Overview & Upgrade Path** | [OSCAR 4.4.6 (Gelato) Release Overview & Upgrade Guide](docs/RELEASE_NOTES_AND_UPGRADE_GUIDE.md) — cumulative architecture since `3.8`/`3.9`, 10-year projections, fresh installs, and `4.0.0+` in-place GUI/CLI upgrades |
+| **Release Overview & Upgrade Path** | [OSCAR 4.4.7 (Gelato) Release Overview & Upgrade Guide](docs/RELEASE_NOTES_AND_UPGRADE_GUIDE.md) — cumulative architecture since `3.8`/`3.9`, 10-year projections, fresh installs, and `4.0.0+` in-place GUI/CLI upgrades |
 | **New Installations (Fastest Path)** | [Quick Start](dist/release/QUICKSTART.md) — Bare-Metal Autoinstall USB (preferred), existing Ubuntu Server, and Windows 11 setup from [GitHub Releases](https://github.com/ORNL/oscar/releases) |
 | **Site, Sizing & Administration** | [Administrator Guide](dist/release/DEPLOYMENT.md) — hardware/camera sizing (`5`-lane vs. `50`-lane), `prepare-host`/`host-check`, TLS trust, offline installs, lifecycle CLI, security verification, and upgrades |
 | **Localized Operator Manuals** | [English](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README.md) · [Español](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_es.md) · [Français](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_fr.md) · [Ελληνικά](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_el.md) (also published as release PDFs) |
@@ -92,7 +95,7 @@ Hardware-dependent tests remain outside these packaging scripts and must be run 
 
 The Viewer bundle and Java modules are built into the versioned `oscar` container image; rebuilding the ZIP does not update a running deployment, and `oscar restart` reuses the existing image.
 
-- **Fresh test deployment:** Extract `build/distributions/oscar-<version>.zip` (`~476 MiB`) into a clean directory and run `oscar init`. OSCAR 4.4.6 therefore runs the tiered database (`PARQUET_PRIMARY` across 25 persisted streams + live-only `dailyFile`, sparse `oscar_archive_stream_set` catalog, DuckDB `1.5.6.0` read-session pool, and WGS-84 spatial catalog envelopes), direct daily-file journal, native versioned PostgreSQL 19.0 + PostGIS 3.7.0 (`PGDATA=/var/lib/postgresql/19/docker`, `archive_mode=off`, no PITR), Next.js 16 Rust SWC Viewer, `gzip`-compressed Nginx TLS gateway, and optional USB NVMe (`continual`/`occasional`) or opt-in `single`-snapshot backups (`OSCAR_BACKUP_MODE=disabled` by default).
+- **Fresh test deployment:** Extract `build/distributions/oscar-<version>.zip` (`~476 MiB`) into a clean directory and run `oscar init`. OSCAR 4.4.7 therefore runs the tiered database (`PARQUET_PRIMARY` across 25 persisted streams + live-only `dailyFile`, sparse `oscar_archive_stream_set` catalog, DuckDB `1.5.6.0` read-session pool, and WGS-84 spatial catalog envelopes), direct daily-file journal, native versioned PostgreSQL 19.0 + PostGIS 3.7.0 (`PGDATA=/var/lib/postgresql/19/docker`, `archive_mode=off`, no PITR), Next.js 16 Rust SWC Viewer, `gzip`-compressed Nginx TLS gateway, and optional USB NVMe (`continual`/`occasional`) or opt-in `single`-snapshot backups (`OSCAR_BACKUP_MODE=disabled` by default).
 - **In-place `4.0.0+` upgrade test:** Take and verify a snapshot if backup mode is enabled, extract the new ZIP into a clean sibling directory, copy only `.env`, `secrets/`, and `tls/`, and run `oscar upgrade`. Setup enforces the fail-closed `>= 4.0.0` floor, validates external volumes (`oscar_oscar_state`, `oscar_postgres_data`) and `.oscar-storage-root` identities, runs any PostgreSQL major-version upgrade side-by-side with `.oscar-rollback-*` zero-copy rollback safety, and force-recreates every container. Pre-4.0 pilot sites (`3.5`–`3.12`) perform a one-time clean `oscar init` (legacy adoption switches are retired). See [DEPLOYMENT.md](dist/release/DEPLOYMENT.md#upgrade).
 - **Tag immutability & rebuild behavior:** Never replace a published version tag with different image contents. Connected `init` and `upgrade` rebuild `oscar:<version>` and `oscar-postgis:<version>` even when cached tags exist (Windows uses bounded explicit `docker build` contexts to avoid the Docker Compose 5.6 entitlement regression).
 - **Isolated Viewer iteration:** Requires Node.js `22.12+` (even release line `22`, `24`, or `26`). Run `cd web/oscar-viewer && npm ci && npm run audit:dependencies && npm run dev` for UI iteration, then validate final changes using the packaged release ZIP.
