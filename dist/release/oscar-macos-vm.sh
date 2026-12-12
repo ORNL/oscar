@@ -226,6 +226,72 @@ provision:
     install -d -o root -g root -m 0755 /srv/oscar/oscar-storage /var/lib/oscar-host
     printf 'macos-vz-lima\n' >/var/lib/oscar-host/runtime-mode
 
+    # Store Docker images, build cache, and container layers on the dedicated
+    # APFS-sparse ext4 disk (/srv/oscar/docker -> /var/lib/docker) so 10-year
+    # portals never exhaust the VM root disk, and order docker.service behind
+    # both mounts on every cold reboot.
+    install -d -o root -g root -m 0711 /srv/oscar/docker /var/lib/docker
+    if ! grep -Eq '^[[:space:]]*/srv/oscar/docker[[:space:]]+/var/lib/docker[[:space:]]' /etc/fstab; then
+      printf '/srv/oscar/docker /var/lib/docker none bind 0 0\n' >>/etc/fstab
+    fi
+    if ! findmnt -n /var/lib/docker >/dev/null 2>&1; then
+      mount /var/lib/docker
+    fi
+    install -d -o root -g root -m 0755 /etc/systemd/system/docker.service.d
+    cat >/etc/systemd/system/docker.service.d/require-oscar-data.conf <<'EODOCKERUNIT'
+    [Unit]
+    RequiresMountsFor=/srv/oscar /var/lib/docker
+    EODOCKERUNIT
+
+    # Pre-create the private deployment storage lock directory across cold VM
+    # boots (/run/lock is tmpfs) and seed the active deployment's .lock file
+    # before Docker starts so storage-health passes immediately post-reboot.
+    install -d -o root -g root -m 0755 /etc/tmpfiles.d /usr/local/libexec
+    cat >/etc/tmpfiles.d/oscar-storage.conf <<'EOTMPFILES'
+    d /run/lock/oscar-storage 0700 root root -
+    EOTMPFILES
+    systemd-tmpfiles --create /etc/tmpfiles.d/oscar-storage.conf || install -d -o root -g root -m 0700 /run/lock/oscar-storage
+
+    cat >/usr/local/libexec/oscar-storage-lock-init.sh <<'EOLOCKSCRIPT'
+    #!/bin/sh
+    set -eu
+    lock_dir=/run/lock/oscar-storage
+    [ ! -L "\$lock_dir" ] || exit 1
+    install -d -o root -g root -m 0700 "\$lock_dir"
+    [ -s /srv/oscar/.active-release ] || exit 0
+    rel=\$(head -n 1 /srv/oscar/.active-release | tr -d '\r\n')
+    [ -n "\$rel" ] && [ -f "\$rel/.env" ] || exit 0
+    dep=\$(awk -F= '\$1 == "OSCAR_DEPLOYMENT_ID" { print substr(\$0, index(\$0, "=") + 1); exit }' "\$rel/.env" | tr -d '\r\n ')
+    case "\$dep" in
+      [0-9a-fA-F]*-*-*-*-*)
+        lock_file="\$lock_dir/\$dep.lock"
+        [ ! -L "\$lock_file" ] || exit 1
+        if [ ! -f "\$lock_file" ]; then
+          (umask 077; : >"\$lock_file")
+        fi
+        chmod 0600 "\$lock_file"
+        ;;
+    esac
+    EOLOCKSCRIPT
+    chmod 0755 /usr/local/libexec/oscar-storage-lock-init.sh
+
+    cat >/etc/systemd/system/oscar-storage-lock-init.service <<'EOLOCKUNIT'
+    [Unit]
+    Description=Initialize OSCAR deployment storage lock directory and file after boot
+    After=local-fs.target systemd-tmpfiles-setup.service
+    Before=docker.service
+    RequiresMountsFor=/srv/oscar
+
+    [Service]
+    Type=oneshot
+    ExecStart=/usr/local/libexec/oscar-storage-lock-init.sh
+
+    [Install]
+    WantedBy=multi-user.target
+    EOLOCKUNIT
+    systemctl daemon-reload
+    systemctl enable oscar-storage-lock-init.service || true
+
     # Tune Linux kernel limits for 50-lane OSCAR + PostgreSQL 19 workloads.
     cat >/etc/sysctl.d/99-oscar.conf <<'EOSYSCTL'
     vm.max_map_count = 262144
@@ -281,6 +347,8 @@ probes:
     set -euo pipefail
     timeout 60s bash -c 'until sudo docker info >/dev/null 2>&1; do sleep 2; done'
     [ "\$(findmnt -n -o FSTYPE /srv/oscar 2>/dev/null || true)" = "ext4" ]
+    [ "\$(findmnt -n -o FSTYPE /var/lib/docker 2>/dev/null || true)" = "ext4" ]
+    [ -d /run/lock/oscar-storage ] && [ ! -L /run/lock/oscar-storage ]
   hint: Inspect /var/log/cloud-init-output.log inside the OSCAR Linux VM.
 
 # Strict port-forwarding allowlist: expose only OSCAR HTTPS, HTTP redirect,

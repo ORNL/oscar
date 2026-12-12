@@ -815,6 +815,40 @@ ensure_host_ipc_directories() {
     chmod 0750 "$ipc_root"
 }
 
+ensure_deployment_storage_lock() {
+    local dep_id lock_dir lock_file
+    dep_id=$(get_env_value OSCAR_DEPLOYMENT_ID)
+    [[ $dep_id =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || return 0
+    if [[ -n ${OSCAR_STORAGE_LOCK_DIR:-} ]]; then
+        lock_dir=$OSCAR_STORAGE_LOCK_DIR
+    else
+        case $(uname -s) in
+            Linux) lock_dir=/run/lock/oscar-storage ;;
+            Darwin) lock_dir=/private/var/run/oscar-storage ;;
+            *) lock_dir=/var/run/oscar-storage ;;
+        esac
+    fi
+    if [[ -e $lock_dir || -L $lock_dir ]]; then
+        [[ -d $lock_dir && ! -L $lock_dir ]] || fail "Storage lock directory is unsafe: $lock_dir"
+    else
+        (umask 077; mkdir -p "$lock_dir") || fail "Cannot create storage lock directory: $lock_dir"
+    fi
+    chmod 0700 "$lock_dir"
+    lock_file="$lock_dir/$dep_id.lock"
+    if [[ -e $lock_file || -L $lock_file ]]; then
+        [[ -f $lock_file && ! -L $lock_file ]] || fail "Storage administration lock is not a regular file: $lock_file"
+    else
+        (umask 077; : >"$lock_file") || fail "Cannot create storage administration lock: $lock_file"
+    fi
+    chmod 0600 "$lock_file"
+    if [[ $(uname -s) == Linux && ${EUID:-$(id -u)} -eq 0 && -d /etc/tmpfiles.d && ! -L /etc/tmpfiles.d && -z ${OSCAR_STORAGE_LOCK_DIR:-} ]]; then
+        if [[ ! -f /etc/tmpfiles.d/oscar-storage.conf ]]; then
+            printf 'd /run/lock/oscar-storage 0700 root root -\n' >/etc/tmpfiles.d/oscar-storage.conf
+            chmod 0644 /etc/tmpfiles.d/oscar-storage.conf
+        fi
+    fi
+}
+
 assert_deployment_paths_safe() {
     local directory leaf ipc_root sub
     assert_safe_creatable_directory_path "$script_dir"
@@ -2169,6 +2203,7 @@ case "$command_name" in
             || fail "Unknown IANA timezone: $timezone_value"
         set_env_value OSCAR_TIMEZONE "$timezone_value"
         bash "$script_dir/oscar-storage.sh" prepare-directories
+        ensure_deployment_storage_lock
         initialize_tls "$hostname_value"
         protect_deployment_files
         sync_local_firefox_tls_policy "$hostname_value" "$port_value" || true
@@ -2198,6 +2233,7 @@ case "$command_name" in
         assert_deployment_paths_safe
         mkdir -p "$script_dir/ups" "$script_dir/host-health" && chmod 0755 "$script_dir/ups" "$script_dir/host-health"
         ensure_host_ipc_directories
+        ensure_deployment_storage_lock
         allow_docker_desktop_bind_mount_access
         assert_deployment_volume_ownership
         assert_deployment_images_available
@@ -2223,6 +2259,7 @@ case "$command_name" in
         assert_deployment_paths_safe
         mkdir -p "$script_dir/ups" "$script_dir/host-health" && chmod 0755 "$script_dir/ups" "$script_dir/host-health"
         ensure_host_ipc_directories
+        ensure_deployment_storage_lock
         allow_docker_desktop_bind_mount_access
         assert_deployment_volume_ownership
         assert_deployment_images_available
@@ -2435,6 +2472,7 @@ case "$command_name" in
         fi
         mkdir -p "$script_dir/ups" "$script_dir/host-health" && chmod 0755 "$script_dir/ups" "$script_dir/host-health"
         ensure_host_ipc_directories
+        ensure_deployment_storage_lock
         allow_docker_desktop_bind_mount_access
         protect_deployment_files
         sync_local_firefox_tls_policy "$(get_env_value OSCAR_HOSTNAME)" "$(get_env_value OSCAR_HTTPS_PORT)" || true
@@ -2501,6 +2539,7 @@ case "$command_name" in
             done
         fi
         bash "$script_dir/oscar-storage.sh" prepare-directories
+        ensure_deployment_storage_lock
         # The storage command keeps its deployment-scoped lock across the
         # ordered stop, PostgreSQL major-version upgrade (when needed), and
         # force-recreated restart. Persistent named volumes are retained throughout.

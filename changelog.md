@@ -1,6 +1,23 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.4.9 — 2026-12-12
+
+**OSCAR 4.4.9** delivers dark-mode WCAG 2.1 AA contrast compliance on the Dashboard exception strip (`ORNL/oscar-viewer#157`), full 11-language localization of the built-in default Organization SOP playbook (`ORNL/oscar#285`), 10-year scale Docker storage and cold-boot storage-lock defaults for the headless macOS `oscar-linux` `vz` appliance (`dist/release/oscar-macos-vm.sh` & `dist/release/oscar-setup.sh`), single-point imported alarm chart plot-bound visibility, and Wave 5 dependency updates.
+
+### Added & Improved
+
+- **Dark-Mode WCAG 2.1 AA Exception-Strip Contrast (`ORNL/oscar-viewer#157`):**
+  - Scoped filled error and warning pill tokens on `CollapsedLaneExceptionStrip.tsx` (`#c62828` / `#ffffff`, `5.62:1` contrast; hover `#b71c1c`, `6.87:1`; warning `#ffa726` / `#121212` `9.0:1` in dark mode and `#9a3412` / `#ffffff` `6.68:1` in light mode) so `button[data-testid="exception-pill-maintenance"]` and sibling exception pills pass WCAG 2.1 AA (`>= 4.5:1`) in both dark and light themes across LTR and RTL (`ar`, `ur`) without regressing outlined error text contrast.
+- **11-Language Built-In Default Organization SOP Localization (`ORNL/oscar#285`):**
+  - Added localized `sopDefaultPack` translations and `sopPlaybook.codeChipLabel` across all 11 OSCAR Viewer locale packs (`en`, `es`, `fr`, `el`, `zh`, `hi`, `ar` [RTL], `bn`, `pt`, `ru`, `ur` [RTL]) with field-level canonical English comparison (`localizeSopPack.ts`) so unmodified default SOP metadata, 4 escalation contacts, 6 response scenarios, 11 disposition code playbooks, and group badges render in the operator's active language while preserving site-customized SOP prose 100% verbatim and retaining semantic chip colors.
+- **macOS `oscar-linux` 10-Year Scale Storage & Cold-Boot Lock Defaults (`dist/release/oscar-macos-vm.sh`, `dist/release/oscar-setup.sh`, `tools/test-macos-vm.sh`, `docs/MACOS_DEPLOYMENT_GUIDE.md`):**
+  - Bound `/srv/oscar/docker -> /var/lib/docker` in `/etc/fstab` with a systemd `docker.service.d/require-oscar-data.conf` (`RequiresMountsFor=/srv/oscar /var/lib/docker`) drop-in so Docker volumes and images scale on the dedicated `oscar-data` `ext4` disk instead of the Lima OS root volume.
+  - Added `/etc/tmpfiles.d/oscar-storage.conf`, `/usr/local/libexec/oscar-storage-lock-init.sh` + `oscar-storage-lock-init.service`, and `ensure_deployment_storage_lock()` in `oscar-setup.sh` (`init`, `start`, `restart`, `upgrade`) so `/var/lock/oscar-storage/<deployment_id>.lock` is present immediately after cold VM boot and before the first backup cycle.
+- **Imported Alarm Chart Single-Point Visibility & Wave 5 Dependency Updates:**
+  - Updated `AlarmTransferCharts.tsx` with explicit point fills for single-sample imported alarms and `canvas.dataset.plot{Left,Top,Right,Bottom}` chart-area telemetry.
+  - Integrated verified Wave 5 Dependabot updates (`ORNL/oscar#283`, `ORNL/oscar-viewer#148`, `#149`, `#151`: Next.js `16.5.1`, ESLint `10.2.0`, `@eslint/js` `10.0.1`, `actions/download-artifact` `v8`).
+
 ## 4.4.8 — 2026-12-11
 
 **OSCAR 4.4.8** adds first-class **Apple Silicon (`arm64`) and Intel (`x86_64`) macOS** deployment through a dedicated headless Ubuntu LTS virtual machine (`oscar-linux`) powered by Apple `Virtualization.framework` (`vz`), open-source Lima (`limactl`), and a dedicated native Linux `ext4` virtual disk (`/srv/oscar`) with zero macOS `virtiofs` bind mounts, transparent `oscar.sh` Darwin delegation, native macOS `pmset` battery/USB-HID UPS bridging, and headless boot-before-login `LaunchDaemon` support.
