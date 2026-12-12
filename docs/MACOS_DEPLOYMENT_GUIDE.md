@@ -1,9 +1,9 @@
-# OSCAR 4.4.8 macOS Deployment Guide (Apple Silicon & Intel via Headless `OSCAR-Linux` `vz` VM)
+# OSCAR 4.4.9 macOS Deployment Guide (Apple Silicon & Intel via Headless `OSCAR-Linux` `vz` VM)
 
 > [!IMPORTANT]
 > **Active Development Notice:** OSCAR is an open-source research and development project from Oak Ridge National Laboratory (ORNL) that is **still under active development**. Features, APIs, workflows, and configuration defaults may evolve between releases, and sites should evaluate releases in a non-operational test environment and validate them against local operational requirements before field use. Please report bugs or share feedback via [GitHub Issues](https://github.com/ORNL/oscar/issues).
 
-OSCAR 4.4.8 supports first-class deployment on **Apple Silicon (`arm64`: M1, M2, M3, M4)** and **Intel (`x86_64`)** macOS hosts using a dedicated, headless Ubuntu LTS Linux virtual machine (`oscar-linux`) powered by **Apple `Virtualization.framework` (`vz`)** and open-source **Lima (`limactl`)**, backed by a dedicated native Linux **`ext4`** virtual disk (`/srv/oscar`).
+OSCAR 4.4.9 supports first-class deployment on **Apple Silicon (`arm64`: M1, M2, M3, M4)** and **Intel (`x86_64`)** macOS hosts using a dedicated, headless Ubuntu LTS Linux virtual machine (`oscar-linux`) powered by **Apple `Virtualization.framework` (`vz`)** and open-source **Lima (`limactl`)**, backed by a dedicated native Linux **`ext4`** virtual disk (`/srv/oscar`).
 
 ---
 
@@ -14,7 +14,8 @@ Raw **Docker Desktop for Mac** host-folder bind mounts (`virtiofs` / gRPC-FUSE) 
 `oscar-macos-vm.sh` solves this cleanly using the exact same architecture as Windows 11's headless `OSCAR-Linux` (`wsl-native`) runtime:
 
 - **Zero host macOS filesystem mounts (`mounts: []`):** Neither `$HOME` nor APFS folders are exposed over `virtiofs` into the OSCAR VM.
-- **Dedicated native `ext4` storage disk (`oscar-data` / `/srv/oscar`):** Stored as an APFS-sparse raw virtual disk (`--format raw`), giving PostgreSQL 19.0 + PostGIS 3.7.0 (`UID 999`), OSCAR Java 25 (`UID 10001`), and host secrets (`root:root 0700`) authentic Linux POSIX ownership, `fsync`, and atomic rename durability.
+- **Dedicated native `ext4` storage disk (`oscar-data` / `/srv/oscar`):** Stored as an APFS-sparse raw virtual disk (`--format raw`), giving PostgreSQL 19.0 + PostGIS 3.7.0 (`UID 999`), OSCAR Java 25 (`UID 10001`), and host secrets (`root:root 0700`) authentic Linux POSIX ownership, `fsync`, and atomic rename durability. Provisioning orders Docker behind Lima's `cloud-final.service` disk mount via `oscar-vm-boot.service` (`WantedBy=cloud-init.target`) and a fail-closed `docker.service.d/require-oscar-data.conf` (`ExecStartPre=/usr/local/libexec/oscar-docker-storage-mount.sh`) drop-in that verifies `/srv/oscar` is mounted on the dedicated `ext4` block device before bind-mounting `/srv/oscar/docker -> /var/lib/docker`, ensuring Docker volumes and images scale cleanly on `oscar-data` (including 10-year 50-lane archives) across every cold VM reboot.
+- **Cold-boot storage lock readiness:** Provisioning installs `/etc/tmpfiles.d/oscar-storage.conf` (`0700 root:root /run/lock/oscar-storage`) and runs `/usr/local/libexec/oscar-storage-lock-init.sh` inside `oscar-vm-boot.service` (paired with `oscar-setup.sh`'s startup lock initialization and per-deployment `tmpfiles.d` rule), ensuring `/run/lock/oscar-storage/<deployment_id>.lock` is recreated automatically on cold VM boot before Docker starts or any backup/storage-health probe runs.
 - **Native `linux/arm64` execution on Apple Silicon (zero emulation):** Rosetta is explicitly disabled (`rosetta.enabled: false`). All containers — `oscar` (Java 25 LTS, DuckDB `1.5.6.0`, ONNX Runtime `1.32.0`, FFmpeg `7.1.1` + `libva-drm2`, `mediamtx v1.12.2`, compiled C helpers), `oscar-postgis` (hardened multi-arch `postgres:19-trixie` + PGDG PostGIS 3.7, `0` SUID/SGID binaries), and `nginx/nginx-unprivileged` — execute natively on `aarch64`.
 - **Zero Docker Desktop license required:** Runs official open-source Docker Engine (`docker-ce` + Compose v2) inside the Ubuntu LTS VM via Apache-2.0 Lima.
 - **Strict port-forwarding allowlist:** Only OSCAR HTTPS (default `0.0.0.0:443`), HTTP-to-HTTPS redirect (`0.0.0.0:80`), and the loopback Training Sandbox (`127.0.0.1:8444`) are forwarded to macOS; all other guest ports (including PostgreSQL `5432` and internal `8282`) are explicitly blocked (`ignore: true`).
@@ -45,7 +46,7 @@ bash oscar.sh macos check
 #    (Optional flags: --cpus 4 --memory 8 --disk-size 100 --https-port 443 --ubuntu 24.04)
 bash oscar.sh macos provision
 
-# 3. Initialize OSCAR 4.4.8 natively inside the ext4 VM
+# 3. Initialize OSCAR 4.4.9 natively inside the ext4 VM
 #    Standard oscar.sh commands automatically delegate into the OSCAR Linux VM on macOS.
 bash oscar.sh init --hostname oscar-portal.local --timezone America/New_York
 
