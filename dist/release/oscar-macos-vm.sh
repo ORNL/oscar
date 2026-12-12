@@ -781,7 +781,7 @@ cmd_ups_sync() {
         ' _ "$active_rel"
         vm_exec_root sh -eu -c '
             rel_dir=$1
-            if docker ps --format "{{.Names}}" | awk '$0 == "oscar-postgres-1" { found = 1 } END { exit (found ? 0 : 1) }'; then
+            if [ -n "$(docker ps --filter "name=^/oscar-postgres-1$" --format "{{.Names}}")" ]; then
                 pg_pw=$(head -n 1 "$rel_dir/secrets/postgres-bootstrap-password.txt" | tr -d "\r\n")
                 docker exec -e PGPASSWORD="$pg_pw" oscar-postgres-1 psql -h 127.0.0.1 -U oscar_bootstrap -d gis -c "CHECKPOINT;" >/dev/null 2>&1 || true
             fi
@@ -855,7 +855,7 @@ cmd_compact() {
     if [ -n "$active_rel" ]; then
         vm_exec_root sh -eu -c '
             rel_dir=$1
-            if docker ps --format "{{.Names}}" | awk '$0 == "oscar-postgres-1" { found = 1 } END { exit (found ? 0 : 1) }'; then
+            if [ -n "$(docker ps --filter "name=^/oscar-postgres-1$" --format "{{.Names}}")" ]; then
                 pg_pw=$(head -n 1 "$rel_dir/secrets/postgres-bootstrap-password.txt" | tr -d "\r\n")
                 docker exec -e PGPASSWORD="$pg_pw" oscar-postgres-1 psql -h 127.0.0.1 -U oscar_bootstrap -d gis -c "CHECKPOINT;" >/dev/null 2>&1 || true
             fi
