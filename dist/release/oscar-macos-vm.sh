@@ -113,17 +113,18 @@ release_version() {
 }
 
 vm_exists() {
-    "$limactl_bin" list --format '{{.Name}}' 2>/dev/null | grep -Fxq "$vm_name"
+    "$limactl_bin" list --format '{{.Name}}' 2>/dev/null |
+        awk -v name="$vm_name" '$0 == name { found = 1 } END { exit (found ? 0 : 1) }'
 }
 
 vm_status() {
     "$limactl_bin" list --format '{{.Name}}|{{.Status}}' 2>/dev/null |
-        awk -F'|' -v name="$vm_name" '$1 == name { print $2; exit }'
+        awk -F'|' -v name="$vm_name" '!found && $1 == name { print $2; found = 1 }'
 }
 
 disk_exists() {
     "$limactl_bin" disk ls 2>/dev/null |
-        awk -v name="$disk_name" 'NR > 1 && $1 == name { found = 1; exit } END { exit (found ? 0 : 1) }'
+        awk -v name="$disk_name" 'NR > 1 && $1 == name { found = 1 } END { exit (found ? 0 : 1) }'
 }
 
 default_vm_cpus() {
@@ -767,7 +768,7 @@ cmd_ups_sync() {
         mv -f "$tmp" "$rel_dir/ups/status.json"
     ' _ "$active_rel"
 
-    if [ "$auto_sd" = "true" ] && printf '%s\n' "$payload" | grep -Fq '"lowBattery": true'; then
+    if [ "$auto_sd" = "true" ] && case "$payload" in *'"lowBattery": true'*) true ;; *) false ;; esac; then
         warn 'macOS UPS low-battery threshold reached: initiating graceful PostgreSQL CHECKPOINT and OSCAR stop.'
         local sd_payload
         sd_payload=$(build_macos_ups_json "$pmset_out" "$min_pct" "$min_rt" "$auto_sd" "true")
@@ -780,7 +781,7 @@ cmd_ups_sync() {
         ' _ "$active_rel"
         vm_exec_root sh -eu -c '
             rel_dir=$1
-            if docker ps --format "{{.Names}}" | grep -Fxq oscar-postgres-1; then
+            if docker ps --format "{{.Names}}" | awk '$0 == "oscar-postgres-1" { found = 1 } END { exit (found ? 0 : 1) }'; then
                 pg_pw=$(head -n 1 "$rel_dir/secrets/postgres-bootstrap-password.txt" | tr -d "\r\n")
                 docker exec -e PGPASSWORD="$pg_pw" oscar-postgres-1 psql -h 127.0.0.1 -U oscar_bootstrap -d gis -c "CHECKPOINT;" >/dev/null 2>&1 || true
             fi
@@ -826,8 +827,7 @@ cmd_restart_vm() {
     "$limactl_bin" stop "$vm_name"
     "$limactl_bin" start --tty=false "$vm_name"
     vm_exec_root sh -eu -c '
-        if systemctl list-unit-files oscar-vm-boot.service >/dev/null 2>&1 &&
-           systemctl list-unit-files oscar-vm-boot.service | grep -q oscar-vm-boot.service; then
+        if systemctl cat oscar-vm-boot.service >/dev/null 2>&1; then
             systemctl start oscar-vm-boot.service
         fi
     '
@@ -855,7 +855,7 @@ cmd_compact() {
     if [ -n "$active_rel" ]; then
         vm_exec_root sh -eu -c '
             rel_dir=$1
-            if docker ps --format "{{.Names}}" | grep -Fxq oscar-postgres-1; then
+            if docker ps --format "{{.Names}}" | awk '$0 == "oscar-postgres-1" { found = 1 } END { exit (found ? 0 : 1) }'; then
                 pg_pw=$(head -n 1 "$rel_dir/secrets/postgres-bootstrap-password.txt" | tr -d "\r\n")
                 docker exec -e PGPASSWORD="$pg_pw" oscar-postgres-1 psql -h 127.0.0.1 -U oscar_bootstrap -d gis -c "CHECKPOINT;" >/dev/null 2>&1 || true
             fi
