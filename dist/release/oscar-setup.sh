@@ -846,6 +846,11 @@ ensure_deployment_storage_lock() {
             printf 'd /run/lock/oscar-storage 0700 root root -\n' >/etc/tmpfiles.d/oscar-storage.conf
             chmod 0644 /etc/tmpfiles.d/oscar-storage.conf
         fi
+        local dep_tmpfile="/etc/tmpfiles.d/oscar-storage-${dep_id}.conf"
+        if [[ ! -L $dep_tmpfile ]]; then
+            printf 'f /run/lock/oscar-storage/%s.lock 0600 root root -\n' "$dep_id" >"$dep_tmpfile"
+            chmod 0644 "$dep_tmpfile"
+        fi
     fi
 }
 
