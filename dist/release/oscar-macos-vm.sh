@@ -228,25 +228,47 @@ provision:
 
     # Store Docker images, build cache, and container layers on the dedicated
     # APFS-sparse ext4 disk (/srv/oscar/docker -> /var/lib/docker) so 10-year
-    # portals never exhaust the VM root disk, and order docker.service behind
-    # both mounts on every cold reboot.
+    # portals never exhaust the VM root disk. Because Lima mounts additionalDisks
+    # (/srv/oscar) inside cloud-final.service (after local-fs.target and
+    # multi-user.target), NEVER place /var/lib/docker in /etc/fstab (which would
+    # bind-mount an empty root-disk directory before /srv/oscar mounts). Instead,
+    # run docker.service strictly behind oscar-vm-boot.service (After=cloud-final.service,
+    # WantedBy=cloud-init.target) and guard every docker start via ExecStartPre.
+    install -d -o root -g root -m 0755 /etc/tmpfiles.d /usr/local/libexec /etc/systemd/system/docker.service.d
+    cat >/usr/local/libexec/oscar-docker-storage-mount.sh <<'EOMOUNTSCRIPT'
+    #!/bin/sh
+    set -eu
+    root_dev=\$(stat -c %d /)
+    oscar_dev=\$(stat -c %d /srv/oscar)
+    oscar_fs=\$(findmnt -n -o FSTYPE /srv/oscar 2>/dev/null || true)
+    if [ "\$oscar_fs" != "ext4" ] || [ "\$oscar_dev" = "\$root_dev" ]; then
+      echo "ERROR: /srv/oscar must be mounted on the dedicated ext4 oscar-data disk before Docker starts (fs=\${oscar_fs:-unmounted}, dev=\$oscar_dev, root=\$root_dev)" >&2
+      exit 1
+    fi
     install -d -o root -g root -m 0711 /srv/oscar/docker /var/lib/docker
-    if ! grep -Eq '^[[:space:]]*/srv/oscar/docker[[:space:]]+/var/lib/docker[[:space:]]' /etc/fstab; then
-      printf '/srv/oscar/docker /var/lib/docker none bind 0 0\n' >>/etc/fstab
+    docker_dev=\$(stat -c %d /var/lib/docker)
+    if [ "\$docker_dev" != "\$oscar_dev" ]; then
+      if findmnt -n /var/lib/docker >/dev/null 2>&1; then
+        umount /var/lib/docker
+      fi
+      mount --bind /srv/oscar/docker /var/lib/docker
     fi
-    if ! findmnt -n /var/lib/docker >/dev/null 2>&1; then
-      mount /var/lib/docker
+    if [ "\$(stat -c %d /var/lib/docker)" != "\$oscar_dev" ]; then
+      echo "ERROR: /var/lib/docker is not bound to the dedicated oscar-data disk." >&2
+      exit 1
     fi
-    install -d -o root -g root -m 0755 /etc/systemd/system/docker.service.d
+    EOMOUNTSCRIPT
+    chmod 0755 /usr/local/libexec/oscar-docker-storage-mount.sh
+    /usr/local/libexec/oscar-docker-storage-mount.sh
+
     cat >/etc/systemd/system/docker.service.d/require-oscar-data.conf <<'EODOCKERUNIT'
-    [Unit]
-    RequiresMountsFor=/srv/oscar /var/lib/docker
+    [Service]
+    ExecStartPre=/usr/local/libexec/oscar-docker-storage-mount.sh
     EODOCKERUNIT
 
     # Pre-create the private deployment storage lock directory across cold VM
     # boots (/run/lock is tmpfs) and seed the active deployment's .lock file
     # before Docker starts so storage-health passes immediately post-reboot.
-    install -d -o root -g root -m 0755 /etc/tmpfiles.d /usr/local/libexec
     cat >/etc/tmpfiles.d/oscar-storage.conf <<'EOTMPFILES'
     d /run/lock/oscar-storage 0700 root root -
     EOTMPFILES
@@ -275,22 +297,24 @@ provision:
     EOLOCKSCRIPT
     chmod 0755 /usr/local/libexec/oscar-storage-lock-init.sh
 
-    cat >/etc/systemd/system/oscar-storage-lock-init.service <<'EOLOCKUNIT'
+    cat >/etc/systemd/system/oscar-vm-boot.service <<'EOBOOTUNIT'
     [Unit]
-    Description=Initialize OSCAR deployment storage lock directory and file after boot
-    After=local-fs.target systemd-tmpfiles-setup.service
-    Before=docker.service
-    RequiresMountsFor=/srv/oscar
+    Description=Mount OSCAR Docker storage on oscar-data, initialize storage lock, and start Docker after Lima disks mount
+    After=cloud-final.service systemd-tmpfiles-setup.service
+    Before=cloud-init.target
 
     [Service]
     Type=oneshot
+    RemainAfterExit=yes
+    ExecStart=/usr/local/libexec/oscar-docker-storage-mount.sh
     ExecStart=/usr/local/libexec/oscar-storage-lock-init.sh
+    ExecStart=/bin/systemctl start docker.socket docker.service
 
     [Install]
-    WantedBy=multi-user.target
-    EOLOCKUNIT
+    WantedBy=cloud-init.target
+    EOBOOTUNIT
     systemctl daemon-reload
-    systemctl enable oscar-storage-lock-init.service || true
+    systemctl enable oscar-vm-boot.service || true
 
     # Tune Linux kernel limits for 50-lane OSCAR + PostgreSQL 19 workloads.
     cat >/etc/sysctl.d/99-oscar.conf <<'EOSYSCTL'
@@ -325,7 +349,8 @@ provision:
         docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
     fi
 
-    # Configure bounded Docker JSON logging and enable daemon.
+    # Configure bounded Docker JSON logging and hand boot startup to
+    # oscar-vm-boot.service so Docker never starts before Lima mounts /srv/oscar.
     install -d -m 0755 /etc/docker
     cat >/etc/docker/daemon.json <<'EODAEMON'
     {
@@ -337,7 +362,11 @@ provision:
       "live-restore": false
     }
     EODAEMON
-    systemctl enable --now docker
+    systemctl daemon-reload
+    systemctl disable docker.service docker.socket || true
+    /usr/local/libexec/oscar-docker-storage-mount.sh
+    /usr/local/libexec/oscar-storage-lock-init.sh
+    systemctl restart docker.socket docker.service
     systemctl enable --now unattended-upgrades || true
     date -u +%Y-%m-%dT%H:%M:%SZ >/var/lib/oscar-host/last-patched-at
 
@@ -347,7 +376,8 @@ probes:
     set -euo pipefail
     timeout 60s bash -c 'until sudo docker info >/dev/null 2>&1; do sleep 2; done'
     [ "\$(findmnt -n -o FSTYPE /srv/oscar 2>/dev/null || true)" = "ext4" ]
-    [ "\$(findmnt -n -o FSTYPE /var/lib/docker 2>/dev/null || true)" = "ext4" ]
+    [ "\$(stat -c %d /srv/oscar)" != "\$(stat -c %d /)" ]
+    [ "\$(stat -c %d /var/lib/docker)" = "\$(stat -c %d /srv/oscar)" ]
     [ -d /run/lock/oscar-storage ] && [ ! -L /run/lock/oscar-storage ]
   hint: Inspect /var/log/cloud-init-output.log inside the OSCAR Linux VM.
 
@@ -795,6 +825,12 @@ cmd_restart_vm() {
     fi
     "$limactl_bin" stop "$vm_name"
     "$limactl_bin" start --tty=false "$vm_name"
+    vm_exec_root sh -eu -c '
+        if systemctl list-unit-files oscar-vm-boot.service >/dev/null 2>&1 &&
+           systemctl list-unit-files oscar-vm-boot.service | grep -q oscar-vm-boot.service; then
+            systemctl start oscar-vm-boot.service
+        fi
+    '
     if [ -n "$active_rel" ]; then
         vm_exec_root bash "$active_rel/oscar.sh" start
     fi
