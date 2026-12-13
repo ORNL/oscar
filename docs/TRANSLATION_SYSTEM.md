@@ -640,9 +640,6 @@ include/osh-oakridge-modules/sensors/zwave/sensorhub-zwave-comms/
 include/osh-oakridge-modules/sensors/sensorhub-utils-rad/
   src/main/resources/org/sensorhub/impl/utils/rad/dailyfile/i18n/ConfigMessages.properties
 
-include/osh-oakridge-modules/processing/sensorhub-process-occupancy/
-  src/main/resources/com/botts/impl/process/occupancy/i18n/ConfigMessages.properties
-
 include/osh-oakridge-modules/processing/sensorhub-process-rs350-occupancy/
   src/main/resources/com/botts/impl/process/rs350/occupancy/i18n/ConfigMessages.properties
 

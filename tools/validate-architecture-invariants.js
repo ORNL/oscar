@@ -850,9 +850,23 @@ function checkZeroVaadinLegacy() {
         }
     }
 
-    const retiredWebUiDir = path.join(repositoryRoot, 'include/osh-oakridge-modules/tools/sensorhub-webui-oscar');
-    if (fs.existsSync(retiredWebUiDir)) {
-        fail('zero-vaadin', `Retired legacy Vaadin module directory still exists: ${rel(retiredWebUiDir)}`);
+    const retiredDirs = [
+        path.join(repositoryRoot, 'include/osh-oakridge-modules/tools/sensorhub-webui-oscar'),
+        path.join(repositoryRoot, 'include/osh-oakridge-modules/processing/sensorhub-process-occupancy'),
+        path.join(repositoryRoot, 'include/osh-core/sensorhub-webui-core'),
+    ];
+    for (const retiredDir of retiredDirs) {
+        if (fs.existsSync(retiredDir)) {
+            fail('zero-vaadin', `Retired legacy module directory still exists: ${rel(retiredDir)}`);
+        }
+    }
+
+    const rootBuildGradle = path.join(repositoryRoot, 'build.gradle');
+    if (fs.existsSync(rootBuildGradle)) {
+        const rootBuildSrc = fs.readFileSync(rootBuildGradle, 'utf8');
+        if (/sensorhub-datastore-h2|sensorhub-service-video|sensorhub-driver-rtpcam|sensorhub-process-occupancy/i.test(rootBuildSrc)) {
+            fail('zero-vaadin', `${rel(rootBuildGradle)} still declares a retired runtime dependency (H2/video/rtpcam/legacy occupancy).`);
+        }
     }
 
     const standardConfigPath = path.join(repositoryRoot, 'dist/config/standard/config.json');

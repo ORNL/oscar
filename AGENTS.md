@@ -26,7 +26,7 @@ Companion developer playbooks in `docs/`:
 | Repository | Workspace Path (in `ORNL/oscar`) | Default Branch | Role | Repo-Local Agent Guide |
 | --- | --- | --- | --- | --- |
 | [`ORNL/oscar`](https://github.com/ORNL/oscar) | `.` (root) | `main` | Gradle composite build, Docker/Compose, setup/upgrade/backup scripts, release bundles, docs, roadmap | [`AGENTS.md`](AGENTS.md) |
-| [`ORNL/osh-core`](https://github.com/ORNL/osh-core) | `include/osh-core` | `OSCAR` | OpenSensorHub core runtime, Jetty HTTP server, ConSys API, `FederatedObsStore`, module registry | Inherited from root `AGENTS.md` |
+| [`ORNL/osh-core`](https://github.com/ORNL/osh-core) | `include/osh-core` | `OSCAR` | OpenSensorHub core runtime, Jetty HTTP server, ConSys API, `FederatedObsStore`, module registry | [`include/osh-core/AGENTS.md`](https://github.com/ORNL/osh-core/blob/OSCAR/AGENTS.md) |
 | [`ORNL/osh-addons`](https://github.com/ORNL/osh-addons) | `include/osh-addons` | `OSCAR` | `OscarTieredObsStore` (`PARQUET_PRIMARY`), PostGIS hot store, DuckDB Parquet federation, FFmpeg/HLS | [`include/osh-addons/AGENTS.md`](https://github.com/ORNL/osh-addons/blob/OSCAR/AGENTS.md) |
 | [`ORNL/osh-oakridge-modules`](https://github.com/ORNL/osh-oakridge-modules) | `include/osh-oakridge-modules` | `main` | `LaneSystem`, Rapiscan/Aspect/RS-350/D5 drivers, EML, OCR, Cargo UFF, BasicSession auth, Admin REST API & 4-Level Site Reference | [`include/osh-oakridge-modules/AGENTS.md`](https://github.com/ORNL/osh-oakridge-modules/blob/main/AGENTS.md) |
 | [`ORNL/oscar-viewer`](https://github.com/ORNL/oscar-viewer) | `web/oscar-viewer` | `main` | Next.js / React / TypeScript operator & unified admin console (`/` Dashboard, `/admin`, `/event-log`, `/lane-view`, `/map`, `/health`, `/report`, `/servers`, `/users`) | [`web/oscar-viewer/AGENTS.md`](https://github.com/ORNL/oscar-viewer/blob/main/AGENTS.md) |
@@ -34,6 +34,8 @@ Companion developer playbooks in `docs/`:
 | [`ORNL/oscar-video-guides`](https://github.com/ORNL/oscar-video-guides) | *(bundled at build time into `/video-guides/`)* | `main` | `40` localized (`en`, `es`, `fr`, `el`) `< 2 min` MP4 workflow guides + WebVTT/SRT captions | — |
 | [`ORNL/oscar-regression`](https://github.com/ORNL/oscar-regression) | *(standalone Playwright + TypeScript E2E suite)* | `main` | `28` end-to-end functional, storage-lifecycle, fault/alarm injection, OCR, UFF, sandbox, and multi-node federation scenarios + portable 10-year 50-lane Btrfs torture harness (`tools/ten-year-seeder`) | — |
 | [`ORNL/oscar-federation-hub`](https://github.com/ORNL/oscar-federation-hub) | *(standalone hub deployment)* | `main` | Multi-site Zero-Trust federation & tunnel gateway | — |
+
+> **Fork Repository PR Guardrail (NON-NEGOTIABLE):** `ORNL/osh-core` and `ORNL/osh-addons` are GitHub forks of upstream `opensensorhub/*` tracking branch **`OSCAR`** (not `main`). **NEVER** open a pull request against upstream `opensensorhub/*` and never push to any `opensensorhub/*` remote. Always run `gh repo set-default ORNL/osh-core` / `gh repo set-default ORNL/osh-addons` in local submodule checkouts, push strictly to `origin` (`ORNL/*`), and pass explicit `-R ORNL/osh-core --base OSCAR` / `-R ORNL/osh-addons --base OSCAR` on every `gh pr create`, `gh pr checks`, and `gh pr merge` command.
 
 ---
 
