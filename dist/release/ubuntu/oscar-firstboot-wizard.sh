@@ -377,7 +377,7 @@ INFRA_CLASSES = {
     "org.sensorhub.impl.security.session.BasicSessionConfig",
     "org.sensorhub.impl.service.HttpServerConfig",
     "org.sensorhub.impl.security.BasicSecurityRealmConfig",
-    "org.sensorhub.ui.AdminUIConfig",
+    "org.sensorhub.ui.AdminUIConfig",  # Retired pre-4.5 Vaadin 8 Admin UI — never copied on import
     "org.sensorhub.impl.service.consys.ConSysApiServiceConfig",
     "com.botts.impl.service.oscar.OSCARServiceConfig",
     "com.botts.impl.service.dailyfile.DailyFileJournalServiceConfig",

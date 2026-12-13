@@ -76,7 +76,7 @@ run_menu_command() {
         esac
     fi
     case "$command_name" in
-        init|verify|start|stop|restart|upgrade|update|self-update|refresh-tls|reset-admin-password|prepare-host|stage-site-network|apply-site-network|rollback-network|discover-devices|backup|backup-verify|restore|archive|usb-backup|continual-backup|sandbox|training-sandbox|academy|support-bundle|remote-access|rpm-proxy|ups|host-health|host-admin|wizard|firstboot-wizard|create-autoinstall-usb)
+        init|verify|start|stop|restart|upgrade|update|self-update|refresh-tls|reset-admin-password|prepare-host|stage-site-network|apply-site-network|rollback-network|discover-devices|backup|backup-verify|restore|archive|usb-backup|continual-backup|sandbox|training-sandbox|academy|support-bundle|site-reference|remote-access|rpm-proxy|ups|host-health|host-admin|wizard|firstboot-wizard|create-autoinstall-usb)
             if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
                 bash "$setup_script" "$command_name" ${@+"$@"}
             else
@@ -121,6 +121,7 @@ Enter a command and any options. Examples:
   logs --service oscar --tail 200
   logs --service postgres --follow
   support-bundle
+  site-reference [--format html|json] [--lang en] [--output PATH]
   check
   verify
   upgrade

@@ -2,7 +2,7 @@
 
 This 1-page mechanical runbook explains how any maintainer or international partner site can add a new language — left-to-right (**LTR**) or right-to-left (**RTL**) — to OSCAR without editing React/TypeScript components, bloating the initial client JS bundle, or hitting hardcoded locale barriers.
 
-For deep architectural internals of the Vaadin Admin + React Viewer cookie/session bridge (`osh-language`), see [OSCAR Translation System](TRANSLATION_SYSTEM.md).
+For deep architectural internals of the unified Next.js Viewer + Admin (`osh-language` cookie & backend `ModuleI18nResolver` bridge), see [OSCAR Translation System](TRANSLATION_SYSTEM.md).
 
 ---
 

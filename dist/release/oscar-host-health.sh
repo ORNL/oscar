@@ -233,6 +233,13 @@ val_backup_last_verified_at=''
 val_backup_verify_passed=''
 val_backup_verify_message=''
 val_host_watchdog_active=false
+val_host_arch=''
+val_host_cpu_model=''
+val_host_cpu_cores=''
+val_host_mem_total_bytes=''
+val_host_shm_bytes=''
+val_usb_backup_mode=''
+val_usb_backup_target_label=''
 
 reset_metrics() {
     val_os_family=''
@@ -265,6 +272,41 @@ reset_metrics() {
     val_backup_verify_passed=''
     val_backup_verify_message=''
     val_host_watchdog_active=false
+    val_host_arch=''
+    val_host_cpu_model=''
+    val_host_cpu_cores=''
+    val_host_mem_total_bytes=''
+    val_host_shm_bytes=''
+    val_usb_backup_mode=''
+    val_usb_backup_target_label=''
+}
+
+collect_host_hardware() {
+    val_host_arch=$(uname -m 2>/dev/null || true)
+    if [[ -r /proc/cpuinfo ]]; then
+        val_host_cpu_model=$(awk -F: '
+            /^[[:space:]]*(model name|Model|Hardware)[[:space:]]*:/ {
+                v = $2
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+                gsub(/[[:space:]]+/, " ", v)
+                if (length(v) > 0) {
+                    print substr(v, 1, 120)
+                    exit
+                }
+            }
+        ' /proc/cpuinfo 2>/dev/null || true)
+    fi
+    if command -v nproc >/dev/null 2>&1; then
+        val_host_cpu_cores=$(nproc 2>/dev/null | tr -d '[:space:]' || true)
+    elif [[ -r /proc/cpuinfo ]]; then
+        val_host_cpu_cores=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || true)
+    fi
+    if [[ -r /proc/meminfo ]]; then
+        val_host_mem_total_bytes=$(awk '/^MemTotal:[[:space:]]+[0-9]+/ { printf "%.0f", ($2 + 0) * 1024; exit }' /proc/meminfo 2>/dev/null || true)
+    fi
+    if [[ -d /dev/shm ]]; then
+        val_host_shm_bytes=$(run_with_timeout 3 df -B1 --output=size /dev/shm 2>/dev/null | awk 'NR==2 && $1 ~ /^[0-9]+$/ { print $1 }' || true)
+    fi
 }
 
 collect_os_family() {
@@ -815,15 +857,26 @@ collect_usb_backup_health() {
     single_mode=$(env_file_value "$script_dir/.env" OSCAR_BACKUP_MODE 'disabled')
     if [[ $single_mode == single ]]; then
         val_backup_enabled=true
+        val_usb_backup_mode='single'
     fi
 
     if [[ -f $usb_backup_config && ! -L $usb_backup_config && -r $usb_backup_config ]]; then
         usb_mode=$(env_file_value "$usb_backup_config" USB_BACKUP_MODE 'disabled')
         usb_mount=$(env_file_value "$usb_backup_config" USB_BACKUP_MOUNT '')
         usb_uuid=$(env_file_value "$usb_backup_config" USB_BACKUP_FS_UUID '')
+        local usb_label=''
+        usb_label=$(env_file_value "$usb_backup_config" USB_BACKUP_LABEL '')
         case "$usb_mode" in
-            continual|occasional) val_backup_enabled=true ;;
+            continual|occasional)
+                val_backup_enabled=true
+                val_usb_backup_mode=$usb_mode
+                ;;
         esac
+        if [[ -n $usb_label ]]; then
+            val_usb_backup_target_label=$usb_label
+        elif [[ -n $usb_mount ]]; then
+            val_usb_backup_target_label=$(basename "$usb_mount")
+        fi
 
         if [[ -n $usb_mount && -d "$usb_mount/OSCAR-Backup" && ! -L "$usb_mount/OSCAR-Backup" ]]; then
             local latest_file="$usb_mount/OSCAR-Backup/LATEST"
@@ -1170,7 +1223,15 @@ write_snapshot_json() {
   "wslVhdxSparse": null,
   "dockerBackendRssBytes": null,
   "vmmemWslBytes": null,
-  "hostWatchdogActive": $(json_bool "$val_host_watchdog_active")
+  "hostWatchdogActive": $(json_bool "$val_host_watchdog_active"),
+  "hostOsPrettyName": $(json_string_or_null "$val_os_family"),
+  "hostArchitecture": $(json_string_or_null "$val_host_arch"),
+  "hostCpuModel": $(json_string_or_null "$val_host_cpu_model"),
+  "hostCpuCores": $(json_int_or_null "$val_host_cpu_cores"),
+  "hostMemoryTotalBytes": $(json_int_or_null "$val_host_mem_total_bytes"),
+  "hostShmBytes": $(json_int_or_null "$val_host_shm_bytes"),
+  "usbBackupMode": $(json_string_or_null "$val_usb_backup_mode"),
+  "usbBackupTargetLabel": $(json_string_or_null "$val_usb_backup_target_label")
 }
 EOF
     chmod 0644 "$tmp_json"
@@ -1222,6 +1283,7 @@ cmd_snapshot() {
 
     reset_metrics
     collect_os_family
+    collect_host_hardware
     collect_disk_usage
     collect_inode_usage
     collect_max_flat_dir_entries

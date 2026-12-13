@@ -192,11 +192,11 @@ Add a unit test in `SpreadsheetParserTest` verifying round-trip CSV parsing, val
 
 ### Step 7 — Add 4-Language Admin Labels & In-UI `README` Tabs (`en`, `es`, `fr`, `el`)
 
-OSCAR enforces 100% 4-language parity across English, Spanish (`es`), French (`fr`), and Greek (`el`) in both OSCAR Viewer and OpenSensorHub Vaadin Admin:
+OSCAR enforces 100% 11-language parity (`en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`) across OSCAR Viewer and the unified Next.js Admin Console (`/admin/`):
 
 1. Create `ConfigMessages.properties`, `ConfigMessages_es.properties`, `ConfigMessages_fr.properties`, and `ConfigMessages_el.properties` under `src/main/resources/com/botts/impl/sensor/acme/i18n/` covering every public/inherited `@DisplayInfo` field on `AcmeConfig`, and add `AcmeRPMConfig.type.name` + field keys to `sensorhub-system-lane/.../config/i18n/ConfigMessages*.properties`.
-2. Create plain-language `README.md`, `README_es.md`, `README_fr.md`, and `README_el.md` in the same `i18n/` resource folder explaining every setting, network port, and radiation term in plain operator language (displayed when an administrator clicks the **`README`** tab in `/sensorhub/admin`).
-3. Register `"/com/botts/impl/sensor/acme/i18n/ConfigMessages"` and `AcmeConfig.class` in [`OakridgeSensorI18nTest.java`](https://github.com/ORNL/osh-oakridge-modules/blob/main/tools/sensorhub-webui-oscar/src/test/java/com/botts/ui/oscar/forms/OakridgeSensorI18nTest.java) (`BUNDLE_PATHS`, `MODULE_CONFIGS`, and `README_CONFIGS`) and `LaneConfigI18nTest.java`.
+2. Create plain-language `README.md`, `README_es.md`, `README_fr.md`, and `README_el.md` in the same `i18n/` resource folder explaining every setting, network port, and radiation term in plain operator language (displayed when an administrator opens the **Manual / README** drawer in `/admin/`).
+3. Register `"/com/botts/impl/sensor/acme/i18n/ConfigMessages"` and `AcmeConfig.class` in [`ModuleI18nParityTest.java`](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/test/java/com/botts/impl/service/oscar/admin/ModuleI18nParityTest.java) (`BUNDLE_PATHS`, `MODULE_CONFIGS`, and `README_CONFIGS`) and `LaneConfigI18nTest.java`.
 
 ---
 
@@ -226,8 +226,7 @@ Run the verification suite from the `ORNL/oscar` checkout root before opening a 
 ./gradlew --no-parallel \
   :sensorhub-driver-acme:test \
   :sensorhub-system-lane:test \
-  :sensorhub-service-oscar:test \
-  :sensorhub-webui-oscar:test
+  :sensorhub-service-oscar:test
 
 # 2. Viewer locale & component checks (confirming zero broken stream discovery assumptions)
 (cd web/oscar-viewer && npm run validate:locales && npm test)
@@ -250,9 +249,9 @@ For full 50-lane continuous soak and fault-injection certification, add a determ
 
 OSCAR includes a dedicated first-class system module—**Mobile Detector System** ([`MobileDetectorSystem.java`](https://github.com/ORNL/osh-oakridge-modules/blob/main/sensors/sensorhub-system-lane/src/main/java/com/botts/impl/system/lane/mobile/MobileDetectorSystem.java), SensorML system definition `http://sensorml.com/ont/swe/system/MobileDetectorLane` and keyword `oscar:mobile-detector:true`; see [`README-mobile-detector.md`](https://github.com/ORNL/osh-oakridge-modules/blob/main/sensors/sensorhub-system-lane/README-mobile-detector.md))—for deploying wearable **RS-350** backpacks and handheld **Kromek D5** RIID walkers alongside fixed vehicle portals:
 
-- **Curated SensorHub Admin Provisioning (`MobileDetectorConfigForm`):**
-  - In **SensorHub Admin (`/sensorhub/admin`)**, right-click **Sensors -> Add New Module -> Mobile Detector System**.
-  - [`MobileDetectorConfigForm`](https://github.com/ORNL/osh-oakridge-modules/blob/main/tools/sensorhub-webui-oscar/src/main/java/com/botts/ui/oscar/forms/MobileDetectorConfigForm.java) presents only mobile-applicable settings: **Module Name** (`12` characters or fewer, for example `Walker01`), **Unique ID** (mapped to `urn:osh:system:lane:<uniqueID>`), optional **Operational View Keys**, and **Detector Connection** (**RS-350 Backpack** or **Kromek D5** plus **Remote Host** and **Remote Port**, such as `198.51.100.40` port `10110` or `10111`).
+- **Curated Admin Console Provisioning (`AdminConfigSchemaReflector`):**
+  - In the unified **Admin Console (`/admin/`)**, open the **Mobile Detectors** tab and click **Add Mobile Detector**.
+  - [`AdminConfigSchemaReflector`](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/java/com/botts/impl/service/oscar/admin/AdminConfigSchemaReflector.java) presents only mobile-applicable settings for `MobileDetectorConfig`: **Module Name** (`12` characters or fewer, for example `Walker01`), **Unique ID** (mapped to `urn:osh:system:lane:<uniqueID>`), optional **Operational View Keys**, and **Detector Connection** (**RS-350 Backpack** or **Kromek D5** plus **Remote Host** and **Remote Port**, such as `198.51.100.40` port `10110` or `10111`).
   - `MobileDetectorSystem.doInit()` automatically enables `outputs.enableLocationOutput = true` on the underlying `RS350Config` or `D5Config` child driver so live GPS `location` fixes stream without manual submodule edits, while fixed-portal RS-350 and Kromek D5 lanes keep `enableLocationOutput = false` cleanly separated. Fixed-portal options that do not apply to walkers—RTSP cameras (`ffmpegConfig = null`), **Vehicle OCR** (`ocrConfig.enabled = false`), **Extended Occupancy** (`isExtendedOccupancyMonitoringEnabled() == false`, preventing false `Fault - Extended Occupancy` or `Code 9998` dispositions), **WebRelay-Quad** (`webRelayConfig.enabled = false`), and static portal coordinates—are automatically suppressed.
 - **25-Stream `PARQUET_PRIMARY` Archival & Indoor / No-GPS Liveness Fallback:**
   - `TieredArchiveConfig.DEFAULT_OUTPUT_NAMES` includes all **25** persisted operational, evidentiary, and mobile datastreams (adding `location`, `alarm`, `KromekDetectorRadiometricsV1Report`, and `KromekSerialRadiometricStatusReport`, while `"dailyFile"` is configured in `DEFAULT_LIVE_ONLY_OUTPUT_NAMES`), ensuring 1 Hz GPS trails, radiometric status reports, and 1,024-/4,096-channel spectra seal into 30-minute stage partitions and Zstandard Parquet cold archives without growing `ONLY oscar.obs`.

@@ -1147,6 +1147,41 @@ cmd_delegate() {
             vm_exec_root rm -f "$guest_out"
             printf 'Copied redacted support bundle to macOS host: %s\n' "$host_out"
             ;;
+        site-reference)
+            active_rel=$(vm_active_release_dir)
+            if [ -z "$active_rel" ]; then
+                sync_release_into_vm
+                active_rel=$target_dir
+            fi
+            local sr_format='html' sr_lang='en' sr_host_out='' sr_skip_mode='' a
+            local sr_args=()
+            for a in ${@+"$@"}; do
+                case "$sr_skip_mode" in
+                    output) sr_host_out=$a; sr_skip_mode=''; continue ;;
+                    format) sr_format=$a; sr_args+=(--format "$a"); sr_skip_mode=''; continue ;;
+                    lang) sr_lang=$a; sr_args+=(--lang "$a"); sr_skip_mode=''; continue ;;
+                esac
+                case "$a" in
+                    --output|--destination|-o) sr_skip_mode='output' ;;
+                    --format) sr_skip_mode='format' ;;
+                    --lang) sr_skip_mode='lang' ;;
+                    *) sr_args+=("$a") ;;
+                esac
+            done
+            local sr_ext='html'
+            if [ "${sr_format}" = "json" ]; then sr_ext='json'; fi
+            local sr_guest_out="/tmp/oscar-site-reference-$$.${sr_ext}"
+            if [ -z "$sr_host_out" ]; then
+                sr_host_out="$(pwd)/oscar-site-reference-${sr_lang}-$(date -u +%Y%m%dT%H%M%SZ).${sr_ext}"
+            elif [ -d "$sr_host_out" ]; then
+                sr_host_out="${sr_host_out%/}/oscar-site-reference-${sr_lang}-$(date -u +%Y%m%dT%H%M%SZ).${sr_ext}"
+            fi
+            vm_exec_root bash "$active_rel/oscar.sh" site-reference --output "$sr_guest_out" ${sr_args[@]+"${sr_args[@]}"}
+            "$limactl_bin" shell --workdir / "$vm_name" -- sudo cat "$sr_guest_out" >"$sr_host_out"
+            chmod 0644 "$sr_host_out"
+            vm_exec_root rm -f "$sr_guest_out"
+            printf 'Copied zero-secret Site Architecture & Network Reference to macOS host: %s\n' "$sr_host_out"
+            ;;
         *)
             active_rel=$(vm_active_release_dir)
             if [ -z "$active_rel" ]; then
@@ -1190,7 +1225,7 @@ Commands:
 Standard OSCAR commands run via `bash oscar.sh <cmd>` on macOS automatically
 delegate into the native ext4 OSCAR Linux VM (init, upgrade, status, start, stop,
 restart, logs, backup, backup-verify, restore, archive, sandbox, support-bundle,
-host-check, host-health, host-admin, update, remote-access, rpm-proxy, ups).
+site-reference, host-check, host-health, host-admin, update, remote-access, rpm-proxy, ups).
 EOF
 }
 

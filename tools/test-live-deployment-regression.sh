@@ -323,11 +323,16 @@ try {
     assert.equal(cqlOffsetProbe.status(), 200, `Expected 200 on offset CQL observation query, got ${cqlOffsetProbe.status()}`);
     assert.equal(obs5xxCount, 0, `Expected 0 HTTP 5xx responses on /sensorhub/api/observations*, got ${obs5xxCount}`);
 
-    const adminRes = await page.goto(`${httpsOrigin}/sensorhub/admin`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    assert.ok(adminRes && adminRes.status() >= 200 && adminRes.status() < 400, `SensorHub Admin returned HTTP ${adminRes?.status()}`);
+    // 7b. Retired Vaadin /sensorhub/admin bookmark cleanly redirects to unified Next.js /admin/
+    const legacyAdminRes = await requestOnce(`${httpsOrigin}/sensorhub/admin`);
+    assert.equal(legacyAdminRes.status, 302, `Expected 302 redirect from /sensorhub/admin, got ${legacyAdminRes.status}`);
+    assert.ok(String(legacyAdminRes.headers?.location || '').endsWith('/admin/'), `Expected redirect to /admin/, got ${legacyAdminRes.headers?.location}`);
+
+    const adminRes = await page.goto(`${httpsOrigin}/admin/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    assert.ok(adminRes && adminRes.status() >= 200 && adminRes.status() < 400, `Unified Admin Console returned HTTP ${adminRes?.status()}`);
     await page.waitForTimeout(2000);
     const adminBody = await page.locator('body').innerText();
-    assert.ok(/sensorhub|admin|module|sensor|system/i.test(adminBody) && adminBody.trim().length > 100, 'SensorHub Admin UI did not render module controls');
+    assert.ok(/admin|module|lane|site reference|service/i.test(adminBody) && adminBody.trim().length > 100, 'Unified Admin Console UI did not render controls');
 
     // 8. Pluggable Runtime Extensions & Regional Packs E2E round-trip (shipped defaults -> custom upload -> HTTP 206 -> 1-click reset)
     const unauthExt = await requestOnce(`${httpsOrigin}/sensorhub/oscar/extensions/status`);

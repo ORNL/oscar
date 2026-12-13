@@ -835,6 +835,48 @@ function checkDiagnosticsMetricContract() {
 }
 
 // =============================================================================
+// Check 7: Zero EOL Vaadin 8 / sensorhub-webui Dependencies & Config Guard
+// =============================================================================
+function checkZeroVaadinLegacy() {
+    const gradleFiles = [
+        path.join(repositoryRoot, 'build.gradle'),
+        path.join(repositoryRoot, 'tools/sensorhub-test/build.gradle'),
+    ];
+    for (const filePath of gradleFiles) {
+        if (!fs.existsSync(filePath)) continue;
+        const src = fs.readFileSync(filePath, 'utf8');
+        if (/sensorhub-webui-(?:core|oscar)|com\.vaadin/i.test(src)) {
+            fail('zero-vaadin', `${rel(filePath)} still declares a retired Vaadin 8 / sensorhub-webui dependency.`);
+        }
+    }
+
+    const retiredWebUiDir = path.join(repositoryRoot, 'include/osh-oakridge-modules/tools/sensorhub-webui-oscar');
+    if (fs.existsSync(retiredWebUiDir)) {
+        fail('zero-vaadin', `Retired legacy Vaadin module directory still exists: ${rel(retiredWebUiDir)}`);
+    }
+
+    const standardConfigPath = path.join(repositoryRoot, 'dist/config/standard/config.json');
+    if (fs.existsSync(standardConfigPath)) {
+        const cfg = fs.readFileSync(standardConfigPath, 'utf8');
+        if (/org\.sensorhub\.ui\.AdminUI(?:Config|Module)/i.test(cfg)) {
+            fail('zero-vaadin', `${rel(standardConfigPath)} still contains retired Vaadin 8 AdminUIConfig/AdminUIModule.`);
+        }
+    }
+
+    const gatewayConfPath = path.join(repositoryRoot, 'dist/release/docker/gateway/default.conf');
+    if (fs.existsSync(gatewayConfPath)) {
+        const conf = fs.readFileSync(gatewayConfPath, 'utf8');
+        if (!conf.includes('location ^~ /sensorhub/oscar/admin/')) {
+            fail('zero-vaadin', `${rel(gatewayConfPath)} is missing /sensorhub/oscar/admin/ route.`);
+        }
+        if (!conf.includes('location = /sensorhub/admin') || !conf.includes('return 302 /admin/;')) {
+            fail('zero-vaadin', `${rel(gatewayConfPath)} must redirect retired /sensorhub/admin bookmarks to /admin/.`);
+        }
+    }
+    return true;
+}
+
+// =============================================================================
 // Main
 // =============================================================================
 const containerManifestCount = checkZeroDockerSock();
@@ -843,6 +885,7 @@ const cliStats = checkCliSubcommandParity();
 const syncedDocCount = checkVersionToolDocLockstep();
 const sanitizedFileCount = checkRepositorySanitization();
 const diagMetricStats = checkDiagnosticsMetricContract();
+checkZeroVaadinLegacy();
 
 if (failures.length > 0) {
     console.error(`OSCAR architectural invariant validation failed (${failures.length} violation(s)):`);

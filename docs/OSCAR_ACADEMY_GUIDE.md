@@ -1,4 +1,4 @@
-# OSCAR 4.4.9 Multi-Tenant Academy Remote Onboarding Guide (`oscar.sh academy`)
+# OSCAR 4.5.0 Multi-Tenant Academy Remote Onboarding Guide (`oscar.sh academy`)
 
 OSCAR Academy is an opt-in multi-tenant training launcher for classroom cohorts and remote Federation Hub onboarding. Each authenticated trainee receives an isolated, short-lived OSCAR sandbox backed by private containers, a private zero-egress network, and disposable storage volumes.
 
@@ -142,7 +142,7 @@ sudo bash oscar.sh academy init \
   --hub-secret-file /root/academy-proxy-secret.txt
 ```
 
-Your upstream reverse proxy must terminate HTTPS, strip untrusted client headers, inject the configured shared secret header (`>= 16` characters), and forward WebSocket upgrades for `/sensorhub/mqtt` and `/sensorhub/admin`.
+Your upstream reverse proxy must terminate HTTPS, strip untrusted client headers, inject the configured shared secret header (`>= 16` characters), and forward WebSocket upgrades for `/sensorhub/mqtt`.
 
 ---
 

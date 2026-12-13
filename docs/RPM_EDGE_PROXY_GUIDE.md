@@ -1,6 +1,6 @@
-# OSCAR 4.4.9 Side-by-Side CAS Rapiscan RPM Real-Time Edge Proxy Guide (`oscar-rpm-proxy`)
+# OSCAR 4.5.0 Side-by-Side CAS Rapiscan RPM Real-Time Edge Proxy Guide (`oscar-rpm-proxy`)
 
-This guide documents the optional **OSCAR Rapiscan RPM Real-Time Edge Proxy (`oscar-rpm-proxy`)** bundled in **OSCAR 4.4.9** for ports of entry and facilities where OSCAR is installed **side by side with an existing Central Alarm Station (CAS)** across **1 to 50+ Rapiscan Radiation Portal Monitors (RPMs)**.
+This guide documents the optional **OSCAR Rapiscan RPM Real-Time Edge Proxy (`oscar-rpm-proxy`)** bundled in **OSCAR 4.5.0** for ports of entry and facilities where OSCAR is installed **side by side with an existing Central Alarm Station (CAS)** across **1 to 50+ Rapiscan Radiation Portal Monitors (RPMs)**.
 
 ---
 
@@ -8,7 +8,7 @@ This guide documents the optional **OSCAR Rapiscan RPM Real-Time Edge Proxy (`os
 
 Rapiscan RPM controllers expose a single-client TCP data-stream listener (typically TCP port `1600`) that emits continuous `1 Hz` radiation count frames (`GA`, `GB`, `NB`, `NS`, `GX`), occupancy triggers, tamper alarms (`TT` / `TC`), and setup/daily reports (`SG1..SG3`, `SN1..SN2`). On standard controller firmware, **only one downstream TCP client can hold that socket at a time** — if OSCAR and an existing Central Alarm Station both connect directly to `:1600`, one system receives `Connection Refused` or causes connection flapping.
 
-`oscar-rpm-proxy` solves this cleanly as an opt-in, isolated edge container (`compose.rpm-proxy.yaml`) in the OSCAR 4.4.9 release stack:
+`oscar-rpm-proxy` solves this cleanly as an opt-in, isolated edge container (`compose.rpm-proxy.yaml`) in the OSCAR 4.5.0 release stack:
 
 ```mermaid
 flowchart LR
@@ -19,7 +19,7 @@ flowchart LR
 
     subgraph OscarHost["Ubuntu Server 24.04 LTS Host"]
         Proxy["oscar-rpm-proxy (Isolated Compose Project)\n• 1 upstream TCP socket per RPM\n• Line-framed (\\n) zero-interleave fan-out\n• SG1..SG3 / SN1..SN2 + active TT cache replay\n• <= 4.0 s upstream-gated disconnect propagation"]
-        OSCAR["OSCAR 4.4.9 Service\n(Loopback 127.0.0.1:11601..11650)"]
+        OSCAR["OSCAR 4.5.0 Service\n(Loopback 127.0.0.1:11601..11650)"]
     end
 
     CAS["Existing Central Alarm Station (CAS)\n(Port-Mapped :11601..11650 OR Virtual-IP :1600)"]
@@ -123,7 +123,7 @@ Suppose you have an OSCAR 20-column lane spreadsheet (`site-lanes.csv`) listing 
    ```
 
 2. **Point OSCAR at the local proxy ports:**
-   - Import `/srv/oscar/seed/oscar-proxied-lanes.csv` (which preserves all 20 columns — cameras, coordinates, WebRelay I/O, EML flags — while rewriting `RPMHost` to `127.0.0.1` and `RPMPort` to `11601..11650`) via SensorHub Admin (`/sensorhub/admin`) or verify node connectivity in OSCAR Viewer under **Servers & Nodes** (**cloud icon** in the left navigation rail).
+   - Import `/srv/oscar/seed/oscar-proxied-lanes.csv` (which preserves all 20 columns — cameras, coordinates, WebRelay I/O, EML flags — while rewriting `RPMHost` to `127.0.0.1` and `RPMPort` to `11601..11650`) via the unified Admin Console (`/admin/?tab=lanes`) or verify node connectivity in OSCAR Viewer under **Servers & Nodes** (**cloud icon** in the left navigation rail).
 3. **Point the Central Alarm Station (CAS) at `<OSCAR_SERVER_IP>:11601..11650`.**
 
 ### Option B — Transparent Virtual-IP Mode (`:1600` per Lane on Ubuntu 24.04)

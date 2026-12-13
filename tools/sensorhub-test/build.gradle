@@ -5,7 +5,6 @@ dependencies {
     implementation 'org.sensorhub:sensorhub-core:' + oshCoreVersion
     implementation 'org.sensorhub:sensorhub-datastore-h2:' + oshCoreVersion
     implementation 'org.sensorhub:sensorhub-service-swe:' + oshCoreVersion
-    implementation 'org.sensorhub:sensorhub-webui-core:' + oshCoreVersion
     implementation 'org.sensorhub:sensorhub-service-consys'
 
     // FROM OSH-ADDONS
@@ -37,7 +36,6 @@ dependencies {
 
   // Additional Modules
     implementation project(':sensorhub-system-lane')
-    implementation project(':sensorhub-webui-oscar')
     implementation project(':sensorhub-service-oscar')
     implementation project(':sensorhub-service-bucket')
 

@@ -464,7 +464,7 @@ if install_profile == "desktop":
             "ManagedBookmarks": [
                 {"toplevel_name": "OSCAR"},
                 {"name": "OSCAR Console", "url": f"https://{hostname}/"},
-                {"name": "SensorHub Admin", "url": f"https://{hostname}/sensorhub/admin"},
+                {"name": "OSCAR Admin", "url": f"https://{hostname}/admin/"},
             ],
         }
     }
@@ -1036,7 +1036,7 @@ def draw_kv_table(rows):
 draw_section_header("1. SYSTEM IDENTITY, PASSWORDS & PASSPHRASES")
 sec1_rows = [
     ("Install Profile", profile_display, False, 1),
-    ("Target Hostname / URLs", f"{hostname}  |  https://{hostname}/  |  /sensorhub/admin", True, 2),
+    ("Target Hostname / URLs", f"{hostname}  |  https://{hostname}/  |  /admin/", True, 2),
     ("Linux Admin Username", f"{username}   (SSH: ssh {username}@{hostname})", True, 1),
     ("Linux Admin Password", linux_pw_display, linux_pw_mono, 2),
 ]
@@ -1091,7 +1091,7 @@ checklist_steps = [
     f"2. Complete Unattended Install: Ubuntu ({'Desktop Minimal + Local Firefox' if install_profile == 'desktop' else 'Server'}) installs onto the internal NVMe/SSD (100% LVM; USB drives protected) and unpacks OSCAR into /srv/oscar/. Remove USB when prompted and press Enter.",
     f"3. Unlock & Sign In: {'Enter the LUKS2 Boot Passphrase above when prompted. ' if luks_pass else ''}Log in as admin '{username}'{' (daily operators sign in as ' + repr(operator_user) + ')' if install_profile == 'desktop' else ' on console or SSH'}.",
     step4,
-    "5. Hardware & Ops Check: Verify SensorHub Admin (/sensorhub/admin), time sync, and lanes. Power 1-4 TB M.2 NVMe USB backup drives via a mains-powered USB 3.2 Gen 2 hub or 15W USB-C port (USB-NVMe quirks pre-installed).",
+    "5. Hardware & Ops Check: Verify Admin Console (/admin/), time sync, and lanes. Power 1-4 TB M.2 NVMe USB backup drives via a mains-powered USB 3.2 Gen 2 hub or 15W USB-C port (USB-NVMe quirks pre-installed).",
     "6. Handover & Cleanup: Record the assigned site IP below, file this printed one-sheet in the site binder, and securely delete the local PDF copy from the staging workstation.",
 ]
 

@@ -184,6 +184,9 @@ expected_keys = {
     "backupLastVerifiedAt", "backupVerifyPassed", "backupVerifyMessage",
     "containerRuntime", "wslVhdxBytes", "wslVhdxSparse",
     "dockerBackendRssBytes", "vmmemWslBytes", "hostWatchdogActive",
+    # v4.5.0 additive non-secret Site Architecture & Network Reference metadata fields
+    "hostOsPrettyName", "hostArchitecture", "hostCpuModel", "hostCpuCores",
+    "hostMemoryTotalBytes", "hostShmBytes", "usbBackupMode", "usbBackupTargetLabel",
 }
 assert set(d.keys()) == expected_keys, f"Schema key mismatch: extra={set(d.keys()) - expected_keys}, missing={expected_keys - set(d.keys())}"
 assert d["schemaVersion"] == 1, d["schemaVersion"]
@@ -218,6 +221,13 @@ if d["inodeTotalCount"] is not None:
 assert d["maxFlatDirEntries"] == 12, d["maxFlatDirEntries"]
 assert d["backupLastVerifiedAt"] == expected_verify_ts, d["backupLastVerifiedAt"]
 assert d["backupVerifyPassed"] is True, d["backupVerifyPassed"]
+# v4.5.0 additive Site Architecture & Network Reference metadata assertions
+assert d["hostOsPrettyName"] == "Ubuntu 24.04.2 LTS", d["hostOsPrettyName"]
+assert isinstance(d["hostArchitecture"], str) and len(d["hostArchitecture"]) > 0, d["hostArchitecture"]
+assert isinstance(d["hostCpuCores"], int) and d["hostCpuCores"] > 0, d["hostCpuCores"]
+assert isinstance(d["hostMemoryTotalBytes"], int) and d["hostMemoryTotalBytes"] > 0, d["hostMemoryTotalBytes"]
+assert d["usbBackupMode"] == "continual", d["usbBackupMode"]
+assert isinstance(d["usbBackupTargetLabel"], str) and len(d["usbBackupTargetLabel"]) > 0, d["usbBackupTargetLabel"]
 assert d["backupVerifyMessage"] == "Snapshot snap-20261203T013000Z verified", d["backupVerifyMessage"]
 assert d["containerRuntime"] == "linux-dockerd", d["containerRuntime"]
 assert d["wslVhdxBytes"] is None, d["wslVhdxBytes"]

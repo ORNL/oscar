@@ -2,7 +2,7 @@ apply from: gradle.oshCoreDir + '/common.gradle'
 description = ''
 
 allprojects {
-    version = "4.4.9"
+    version = "4.5.0"
 }
 
 subprojects {
@@ -15,7 +15,6 @@ dependencies {
     implementation 'org.sensorhub:sensorhub-core-osgi:' + oshCoreVersion
     implementation 'org.sensorhub:sensorhub-datastore-h2:' + oshCoreVersion
     implementation 'org.sensorhub:sensorhub-service-swe:' + oshCoreVersion
-    implementation 'org.sensorhub:sensorhub-webui-core:' + oshCoreVersion
     // Connected Systems
     implementation 'org.sensorhub:sensorhub-service-consys'
 
@@ -47,7 +46,6 @@ dependencies {
 
     // Additional Modules
     implementation project(':sensorhub-system-lane')
-    implementation project(':sensorhub-webui-oscar')
     implementation project(':sensorhub-service-oscar')
     implementation project(':sensorhub-service-bucket')
     implementation project(':sensorhub-service-dailyfile-journal')
