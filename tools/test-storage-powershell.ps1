@@ -3301,7 +3301,9 @@ exit 0
                 'containerRuntime', 'wslVhdxBytes', 'wslVhdxSparse',
                 'wslVhdxExt4UsedBytes', 'wslVhdxSlackBytes',
                 'wslGuestRebootRequired', 'wslGuestPendingSecurityUpdates', 'wslGuestLastPatchedAt',
-                'dockerBackendRssBytes', 'vmmemWslBytes', 'hostWatchdogActive'
+                'dockerBackendRssBytes', 'vmmemWslBytes', 'hostWatchdogActive',
+                'hostOsPrettyName', 'hostArchitecture', 'hostCpuModel', 'hostCpuCores',
+                'hostMemoryTotalBytes', 'hostShmBytes', 'usbBackupMode', 'usbBackupTargetLabel'
             )
             $actualHhKeys = @($parsedHh.PSObject.Properties | ForEach-Object { $_.Name })
             Assert-True ($actualHhKeys.Count -eq $expectedHhKeys.Count) "Host health snapshot expected $($expectedHhKeys.Count) keys, found $($actualHhKeys.Count)."
