@@ -1843,14 +1843,15 @@ SELECT 'single quote '' and $dollar';
     $wslMaintTestPath = Join-Path $preloginScriptDir 'wsl-maintenance.ps1'
     $wslMaintContent = Get-WslMaintenanceScriptContent
     Assert-True ($wslMaintContent.Contains('SReclaimable') -and $wslMaintContent.Contains('/proc/buddyinfo') -and
-        $wslMaintContent.Contains('vm.min_free_kbytes=65536') -and
+        $wslMaintContent.Contains('$4 == "Normal"') -and
+        $wslMaintContent.Contains('vm.min_free_kbytes=131072') -and
         $wslMaintContent.Contains('vm.watermark_scale_factor=200') -and
         $wslMaintContent.Contains('echo 2 >/proc/sys/vm/drop_caches') -and
         $wslMaintContent.Contains('echo 1 >/proc/sys/vm/compact_memory') -and
         (-not $wslMaintContent.Contains('echo 3 >/proc/sys/vm/drop_caches')) -and
         (-not $wslMaintContent.Contains('sync;')) -and
         (-not $wslMaintContent.Contains('fstrim'))) `
-        'WslMaintenance script must reclaim slab caches via echo 2 + compact_memory without sync or daily fstrim.'
+        'WslMaintenance script must check Normal-zone buddyinfo and reclaim slab caches via echo 2 + compact_memory without sync, echo 3, or daily fstrim.'
     Set-ProtectedSystemAdminScript $wslMaintTestPath $wslMaintContent
     Assert-ScriptParses $wslMaintTestPath
     $wslBootTestPath = Join-Path $preloginScriptDir 'start-oscar-wsl-boot.ps1'
@@ -4600,6 +4601,16 @@ public static class ZeroPollMockDocker {
         $setupTxtV442 = [IO.File]::ReadAllText($setupScript)
         Assert-True ($setupTxtV442.Contains('Start-OscarWslKeepalive') -and $setupTxtV442.Contains('Stop-OscarWslKeepalive')) `
             'oscar-setup.ps1 must wire Start-OscarWslKeepalive and Stop-OscarWslKeepalive into lifecycle commands.'
+        Assert-True ($setupTxtV442.Contains('Invoke-SetupDefragmentWslKernel') -and
+            $setupTxtV442.Contains('Sync-SetupWslGuestMemoryMaintenance') -and
+            $setupTxtV442.Contains('oscar-wsl-mem-maintenance.timer') -and
+            $setupTxtV442.Contains('$cmd.IsWslNative -and $LASTEXITCODE -eq -1')) `
+            'oscar-setup.ps1 must compact WSL memory around upgrade image operations, sync the 15-min in-VM timer, and retry transient -1 WSL probe timeouts once.'
+        Assert-True ($migrateWslTxt.Contains('oscar-wsl-mem-maintenance.timer') -and
+            $migrateWslTxt.Contains('vm.min_free_kbytes=131072') -and
+            $hostPrepTxtV442.Contains('function Ensure-WslGuestMemoryTimer') -and
+            $hostPrepTxtV442.Contains('oscar-wsl-mem-maintenance.timer')) `
+            'oscar-migrate-wsl.ps1 and configure-windows-host.ps1 must configure vm.min_free_kbytes=131072 and the 15-min in-VM oscar-wsl-mem-maintenance.timer.'
         Assert-True ($setupTxtV442.Contains('prune-after-upgrade') -and $setupTxtV442.Contains('OSCAR_UPDATE_MANAGED')) `
             'oscar-setup.ps1 upgrade must invoke oscar-update.ps1 prune-after-upgrade on direct CLI upgrades.'
         $updTxtV442 = [IO.File]::ReadAllText($updateScript)

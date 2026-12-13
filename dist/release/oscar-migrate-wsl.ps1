@@ -623,7 +623,7 @@ function Invoke-DefragmentRunningWslKernel {
         $runningDistros = @($runningRaw | ForEach-Object { ([string]$_).Replace([string][char]0, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         if ($runningDistros.Count -eq 0) { return }
         $dropLevel = if ($DropFileCache) { '3' } else { '2' }
-        $cmd = "sysctl -w vm.min_free_kbytes=65536 >/dev/null 2>&1 || true; sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true; echo $dropLevel >/proc/sys/vm/drop_caches 2>/dev/null || true; echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true`n"
+        $cmd = "sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true; sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true; echo $dropLevel >/proc/sys/vm/drop_caches 2>/dev/null || true; echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true`n"
         foreach ($probeDistro in $runningDistros) {
             $cmd | & $wslExe -d $probeDistro -u root -- sh -s *> $null
             if ($LASTEXITCODE -eq 0) { break }
@@ -913,8 +913,48 @@ mkdir -p /etc/sysctl.d /etc/docker /etc/apt/apt.conf.d
 cat >/etc/sysctl.d/99-oscar.conf <<'EOF'
 vm.vfs_cache_pressure=200
 vm.swappiness=10
-vm.min_free_kbytes=65536
+vm.min_free_kbytes=131072
 vm.watermark_scale_factor=200
+EOF
+
+mkdir -p /usr/local/sbin /etc/systemd/system
+cat >/usr/local/sbin/oscar-wsl-mem-maintenance <<'EOF'
+#!/bin/sh
+set -u
+sysctl -w vm.vfs_cache_pressure=200 >/dev/null 2>&1 || true
+sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true
+sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true
+sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true
+sreclaim_kb=$(awk '/^SReclaimable:/ { print $2 + 0; exit }' /proc/meminfo 2>/dev/null || echo 0)
+hi_order=$(awk '$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
+if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then
+    [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
+    [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+fi
+exit 0
+EOF
+chmod 0755 /usr/local/sbin/oscar-wsl-mem-maintenance
+
+cat >/etc/systemd/system/oscar-wsl-mem-maintenance.service <<'EOF'
+[Unit]
+Description=OSCAR WSL 2 slab reclaim and contiguous-memory compaction
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/oscar-wsl-mem-maintenance
+EOF
+
+cat >/etc/systemd/system/oscar-wsl-mem-maintenance.timer <<'EOF'
+[Unit]
+Description=Run OSCAR WSL 2 slab reclaim and compaction every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
 EOF
 
 cat >/etc/docker/daemon.json <<'EOF'
@@ -991,7 +1031,7 @@ apt-mark hold docker-compose-plugin >/dev/null 2>&1 || true
 systemctl enable docker.service containerd.service >/dev/null 2>&1 || true
 systemctl disable --now fstrim.timer >/dev/null 2>&1 || true
 systemctl mask --now wsl-pro.service >/dev/null 2>&1 || true
-systemctl enable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
+systemctl enable apt-daily.timer apt-daily-upgrade.timer oscar-wsl-mem-maintenance.timer >/dev/null 2>&1 || true
 '@.Replace('__OSCAR_OFFLINE_DEB_DIR__', $offlineDebWslPath).Replace('__OSCAR_DOCKER_GPG_FPR__', $DockerAptGpgFingerprint)
 
     Write-Host "Configuring systemd, sysctl, and native docker-ce inside $WslDistro ..." -ForegroundColor Cyan

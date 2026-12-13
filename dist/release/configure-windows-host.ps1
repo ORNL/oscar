@@ -1025,21 +1025,93 @@ if ($runningNames -notcontains $targetDistro) { exit 0 }
 
 # Tune kernel cache pressure and swappiness, reclaim ONLY Linux slab/dentry/inode
 # caches (echo 2, without sync) and compact kernel memory when SReclaimable exceeds
-# 2 GiB (2097152 kB) OR contiguous order>=7 (512 KiB+) blocks drop below 16 so
+# 2 GiB (2097152 kB) OR Normal-zone contiguous order>=7 (512 KiB+) blocks drop below 16 so
 # PostgreSQL/DuckDB page caches stay hot while vmbus/9p allocations never fragment.
 $tuneLines = @(
     'sysctl -w vm.vfs_cache_pressure=200 >/dev/null 2>&1 || true',
     'sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true',
-    'sysctl -w vm.min_free_kbytes=65536 >/dev/null 2>&1 || true',
+    'sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true',
     'sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true',
     'sreclaim_kb=$(awk ''/^SReclaimable:/ { print $2 + 0; exit }'' /proc/meminfo 2>/dev/null || echo 0)',
-    'hi_order=$(awk ''{ s += $12 + $13 + $14 + $15 } END { print s + 0 }'' /proc/buddyinfo 2>/dev/null || echo 16)',
+    'hi_order=$(awk ''$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }'' /proc/buddyinfo 2>/dev/null || echo 16)',
     'if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true; [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true; fi'
 )
 $tuneCmd = ($tuneLines -join "`n") + "`n"
 $tuneCmd | & $wslExe -d $targetDistro -u root -- sh -s *> $null
 exit 0
 '@.Replace("`r`n", "`n") + "`n")
+}
+
+function Ensure-WslGuestMemoryTimer([string]$WslDistro = 'OSCAR-Linux') {
+    $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
+    if (-not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { return $false }
+    $runningRaw = @(& $wslExe --list --running --quiet 2>$null)
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $runningNames = @($runningRaw | ForEach-Object { ([string]$_).Replace([string][char]0, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($runningNames -notcontains $WslDistro) { return $false }
+
+    $guestScript = (@'
+mkdir -p /etc/sysctl.d /usr/local/sbin /etc/systemd/system
+cat >/etc/sysctl.d/99-oscar.conf <<'OSCAR_EOF'
+vm.vfs_cache_pressure=200
+vm.swappiness=10
+vm.min_free_kbytes=131072
+vm.watermark_scale_factor=200
+OSCAR_EOF
+sysctl -p /etc/sysctl.d/99-oscar.conf >/dev/null 2>&1 || true
+
+cat >/usr/local/sbin/oscar-wsl-mem-maintenance <<'OSCAR_EOF'
+#!/bin/sh
+set -u
+sysctl -w vm.vfs_cache_pressure=200 >/dev/null 2>&1 || true
+sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true
+sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true
+sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true
+sreclaim_kb=$(awk '/^SReclaimable:/ { print $2 + 0; exit }' /proc/meminfo 2>/dev/null || echo 0)
+hi_order=$(awk '$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
+if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then
+    [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
+    [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+fi
+exit 0
+OSCAR_EOF
+chmod 0755 /usr/local/sbin/oscar-wsl-mem-maintenance
+
+cat >/etc/systemd/system/oscar-wsl-mem-maintenance.service <<'OSCAR_EOF'
+[Unit]
+Description=OSCAR WSL 2 slab reclaim and contiguous-memory compaction
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/oscar-wsl-mem-maintenance
+OSCAR_EOF
+
+cat >/etc/systemd/system/oscar-wsl-mem-maintenance.timer <<'OSCAR_EOF'
+[Unit]
+Description=Run OSCAR WSL 2 slab reclaim and compaction every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
+OSCAR_EOF
+
+systemctl daemon-reload >/dev/null 2>&1 || true
+systemctl enable --now oscar-wsl-mem-maintenance.timer >/dev/null 2>&1 || true
+'@).Replace("`r`n", "`n") + "`n"
+    $prev = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'SilentlyContinue'
+        $guestScript | & $wslExe -d $WslDistro -u root -- sh -s *> $null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    } finally {
+        $ErrorActionPreference = $prev
+    }
 }
 
 function Ensure-WslMaintenanceTask([bool]$ApplyChanges) {
@@ -1882,6 +1954,7 @@ function Invoke-WindowsHostApply([string[]]$ResolvedSshKeys) {
                 Start-Sleep -Seconds 3
             }
         }
+        [void](Ensure-WslGuestMemoryTimer $rtInfo.WslDistro)
         if (Get-Command Install-OscarMaintenanceWorkerTask -ErrorAction SilentlyContinue) {
             try { [void](Install-OscarMaintenanceWorkerTask -ReleaseDir $ScriptRoot) } catch {}
         }

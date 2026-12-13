@@ -253,9 +253,118 @@ function Invoke-ExternalProbe([scriptblock]$Action) {
     }
 }
 
+function Invoke-SetupDefragmentWslKernel([bool]$AllowPageCacheFallback = $false) {
+    $cmd = Resolve-SetupDockerCommand @('info')
+    if (-not $cmd.IsWslNative) { return }
+    $distro = if ($cmd.Runtime -and -not [string]::IsNullOrWhiteSpace([string]$cmd.Runtime.WslDistro)) {
+        [string]$cmd.Runtime.WslDistro
+    } else {
+        'OSCAR-Linux'
+    }
+    $fallbackFlag = if ($AllowPageCacheFallback) { '1' } else { '0' }
+    $script = (@"
+sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true
+sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true
+[ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
+[ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+if [ "$fallbackFlag" = "1" ]; then
+    hi_order=`$(awk '`$4 == "Normal" { n = `$12 + `$13 + `$14 + `$15; has_n = 1 } { t += `$12 + `$13 + `$14 + `$15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
+    if [ "`${hi_order:-16}" -lt 16 ]; then
+        [ -w /proc/sys/vm/drop_caches ] && echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true
+        [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+    fi
+fi
+"@).Replace("`r`n", "`n") + "`n"
+    $previousErrorPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'SilentlyContinue'
+        $script | & $cmd.FilePath -d $distro -u root -- sh -s *> $null
+    } catch {} finally {
+        $ErrorActionPreference = $previousErrorPreference
+    }
+}
+
+function Sync-SetupWslGuestMemoryMaintenance {
+    $cmd = Resolve-SetupDockerCommand @('info')
+    if (-not $cmd.IsWslNative) { return }
+    $distro = if ($cmd.Runtime -and -not [string]::IsNullOrWhiteSpace([string]$cmd.Runtime.WslDistro)) {
+        [string]$cmd.Runtime.WslDistro
+    } else {
+        'OSCAR-Linux'
+    }
+    $script = (@'
+mkdir -p /etc/sysctl.d /usr/local/sbin /etc/systemd/system
+cat >/etc/sysctl.d/99-oscar.conf <<'OSCAR_EOF'
+vm.vfs_cache_pressure=200
+vm.swappiness=10
+vm.min_free_kbytes=131072
+vm.watermark_scale_factor=200
+OSCAR_EOF
+sysctl -p /etc/sysctl.d/99-oscar.conf >/dev/null 2>&1 || true
+
+cat >/usr/local/sbin/oscar-wsl-mem-maintenance <<'OSCAR_EOF'
+#!/bin/sh
+set -u
+sysctl -w vm.vfs_cache_pressure=200 >/dev/null 2>&1 || true
+sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true
+sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true
+sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true
+sreclaim_kb=$(awk '/^SReclaimable:/ { print $2 + 0; exit }' /proc/meminfo 2>/dev/null || echo 0)
+hi_order=$(awk '$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
+if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then
+    [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
+    [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+fi
+exit 0
+OSCAR_EOF
+chmod 0755 /usr/local/sbin/oscar-wsl-mem-maintenance
+
+cat >/etc/systemd/system/oscar-wsl-mem-maintenance.service <<'OSCAR_EOF'
+[Unit]
+Description=OSCAR WSL 2 slab reclaim and contiguous-memory compaction
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/oscar-wsl-mem-maintenance
+OSCAR_EOF
+
+cat >/etc/systemd/system/oscar-wsl-mem-maintenance.timer <<'OSCAR_EOF'
+[Unit]
+Description=Run OSCAR WSL 2 slab reclaim and compaction every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
+OSCAR_EOF
+
+systemctl daemon-reload >/dev/null 2>&1 || true
+systemctl enable --now oscar-wsl-mem-maintenance.timer >/dev/null 2>&1 || true
+'@).Replace("`r`n", "`n") + "`n"
+    $previousErrorPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'SilentlyContinue'
+        $script | & $cmd.FilePath -d $distro -u root -- sh -s *> $null
+    } catch {} finally {
+        $ErrorActionPreference = $previousErrorPreference
+    }
+}
+
 function Test-DockerProbe([string[]]$Arguments) {
     $cmd = Resolve-SetupDockerCommand $Arguments
-    return (Invoke-ExternalProbe { $cmdSplatArgs = @($cmd.Arguments); & $cmd.FilePath @cmdSplatArgs })
+    $ok = Invoke-ExternalProbe { $cmdSplatArgs = @($cmd.Arguments); & $cmd.FilePath @cmdSplatArgs }
+    if ($ok) { return $true }
+    # Retry once when wsl.exe returns transport exit code -1 (e.g. Wsl/Service/0x8007274c
+    # after heavy multi-GiB image I/O); do not retry normal Docker exit code 1 ("not found").
+    if ($cmd.IsWslNative -and $LASTEXITCODE -eq -1) {
+        Invoke-SetupDefragmentWslKernel -AllowPageCacheFallback $false
+        Start-Sleep -Seconds 2
+        return (Invoke-ExternalProbe { $cmdSplatArgs = @($cmd.Arguments); & $cmd.FilePath @cmdSplatArgs })
+    }
+    return $false
 }
 
 function Get-DockerOutput([string[]]$Arguments) {
@@ -1185,6 +1294,7 @@ function Prepare-DeploymentImages {
         # image archive before checking the required inventory.
         Write-Heading 'Importing offline container images'
         Invoke-External 'docker' @('load', '--input', $offlineArchive)
+        Invoke-SetupDefragmentWslKernel -AllowPageCacheFallback $true
     } else {
         # Connected releases build both local contexts on every mutating init/
         # upgrade. A matching mutable pre-release tag is not proof that its
@@ -1192,6 +1302,7 @@ function Prepare-DeploymentImages {
         # older PostGIS restore helper paired with a newer OSCAR image).
         Write-Heading 'Building deployment images'
         Build-ConnectedDeploymentImages
+        Invoke-SetupDefragmentWslKernel -AllowPageCacheFallback $true
 
         # Recheck the complete inventory after building the two local images.
         # If the pinned gateway tag is already present, pulling it again is
@@ -3098,6 +3209,7 @@ try {
             if (Test-Path -LiteralPath $hostAdminScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hostAdminScript install-agent | Out-Null } catch {} }
             Invoke-UpsSubcommand @('install-agent') $true
             Invoke-HostHealthSubcommand @('install', '-Quiet') $true
+            Sync-SetupWslGuestMemoryMaintenance
             Invoke-RemoteAccessSubcommand @('sync')
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
             if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) { [void](Remove-StaleVhdxPendingMarker) }
@@ -3131,6 +3243,7 @@ try {
             if (Test-Path -LiteralPath $hostAdminScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hostAdminScript install-agent | Out-Null } catch {} }
             Invoke-UpsSubcommand @('install-agent') $true
             Invoke-HostHealthSubcommand @('install', '-Quiet') $true
+            Sync-SetupWslGuestMemoryMaintenance
             Invoke-RemoteAccessSubcommand @('sync')
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
             if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) { [void](Remove-StaleVhdxPendingMarker) }
@@ -3295,6 +3408,7 @@ try {
             Assert-UpgradeableEnvironmentBindings
             Assert-UpgradeSourceVersionSupported
             Write-Heading 'Upgrade preflight'
+            Invoke-SetupDefragmentWslKernel -AllowPageCacheFallback $false
             $sourceBackupMode = Initialize-UpgradeBackupMode
             Set-RequestedBackupConfiguration $sourceBackupMode
             Assert-CanonicalCredentialBindings
@@ -3332,6 +3446,7 @@ try {
             if (Test-Path -LiteralPath $hostAdminScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hostAdminScript install-agent | Out-Null } catch {} }
             Invoke-UpsSubcommand @('install-agent') $true
             Invoke-HostHealthSubcommand @('install', '-Quiet') $true
+            Sync-SetupWslGuestMemoryMaintenance
             if (Test-Path -LiteralPath (Join-Path $ScriptRoot 'offline-images.tar')) {
                 Invoke-RemoteAccessSubcommand @('sync')
             } else {
