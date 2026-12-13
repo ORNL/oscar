@@ -446,7 +446,7 @@ const forbidden = [
     /(^|\/)(?:CMU_metric\.csv|featureBuilderVM250\.xml|vm250Transform\.xml|vm250LaneConfigurations\.csv|vm250LaneDatabase\.xml|vm250Queries\.bak|vm250RecordDatabase\.xml|vm250RecordManipulator\.xml|vm250StandardFeatureExtractor\.xml|vm250VehicleClassifier\.xml\.gz|vm250Analysis\.xml|(?:multi_site|uber_SSL_model)_(?:un)?collimated\.txt)$/i,
     /(^|\/)osh-node-oscar\/config(?:\/|$)/,
     /(^|\/)eml-plugin(?:\/|$)/,
-    /(^|\/)osh-node-oscar\/lib\/(?:vaadin|gwt|atmosphere|sensorhub-webui-)[^/]*\.jar$/i,
+    /(^|\/)osh-node-oscar\/lib\/(?:vaadin|gwt|atmosphere|sensorhub-webui-|sensorhub-datastore-h2|sensorhub-service-video|sensorhub-process-occupancy|sensorhub-driver-rtpcam|isoparser|mp4parser)[^/]*\.jar$/i,
 ];
 const allowedOfflineFiles = new Set(['offline-images.tar', 'SHA256SUMS']);
 for (const relative of files) {
