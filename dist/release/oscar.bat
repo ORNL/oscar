@@ -181,6 +181,7 @@ echo   status
 echo   logs -Service oscar -Tail 200
 echo   logs -Service postgres -Follow
 echo   support-bundle
+echo   site-reference [-Format html^|json] [-Lang en] [-Destination PATH]
 echo   check
 echo   host-check
 echo   prepare-host

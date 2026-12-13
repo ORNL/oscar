@@ -1,17 +1,20 @@
 # OSCAR Translation System
 
-This document is the implementation guide and maintenance checklist for localization in OSCAR. It explains how language selection crosses the React viewer and the server-rendered OpenSensorHub administration interface, how every type of translated resource is resolved, and every change required to add or restore a language without leaving partially translated screens.
+> [!NOTE]
+> **OSCAR `4.5.0+` Architecture Update:** Legacy Vaadin 8 (`/sensorhub/admin`) has been completely retired. Administration now runs natively inside the unified Next.js **Admin Console (`/admin/`)**, backed by `/sensorhub/oscar/admin/...` and `ModuleI18nResolver` (which still loads the exact same Java `ConfigMessages*.properties` and `README*.md` resource families across all **11** supported languages: `en`, `es`, `fr`, `el`, `zh`, `hi`, `ar` RTL, `bn`, `pt`, `ru`, `ur` RTL). Historical references to Vaadin below apply only to pre-`4.5.0` archives.
+
+This document is the implementation guide and maintenance checklist for localization in OSCAR. It explains how language selection works across the unified Next.js OSCAR Viewer & Admin Console and backend Java resource bundles, how every type of translated resource is resolved, and every change required to add or restore a language without leaving partially translated screens.
 
 The rules in this document apply to:
 
-- the React/Next.js OSCAR viewer;
-- the Vaadin OpenSensorHub administration and landing interfaces;
+- the unified React/Next.js OSCAR Viewer and Admin Console (`/admin/`);
+- backend `/sensorhub/oscar/admin/...` schema/manual endpoints (`ModuleI18nResolver`) and 4-level Site Reference (`SiteReferenceMessages*.properties`);
 - generic and custom module configuration forms;
 - OSCAR sensor and Lane System configuration forms;
 - module names, descriptions, enum captions, validation messages, and custom controls; and
-- context-sensitive Markdown help shown in the administration interface.
+- context-sensitive Markdown help shown in the Admin Console Manual drawer.
 
-English is the canonical/base language. Spanish (`es`), French (`fr`), and Greek (`el`) are currently enabled. Adding a resource file does **not** enable a language by itself: a complete language must be registered in both UI stacks, supplied in every applicable resource family, added to the automated coverage checks, and manually verified.
+English is the canonical/base language; 11 languages (`en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`) are shipped. Adding a resource file does **not** enable a language by itself: a complete language must be registered in the locale packs and backend resolvers, supplied in every applicable resource family, verified by automated parity checks (`npm run validate:locales` & `ModuleI18nParityTest`), and manually verified.
 
 ## 1. Non-negotiable rules
 

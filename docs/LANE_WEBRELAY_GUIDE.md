@@ -1,6 +1,6 @@
-# OSCAR 4.4.9 Per-Lane Physical RPM Lights & Sound Control (`WebRelay-Quad`)
+# OSCAR 4.5.0 Per-Lane Physical RPM Lights & Sound Control (`WebRelay-Quad`)
 
-OSCAR 4.4.9 adds optional per-lane physical radiation portal monitor (RPM) lights and sounder control over standard Ethernet using **ControlByWeb® WebRelay-Quad™** (`X-WR-4R3-E` PoE / non-PoE and `X-410`) network relay modules.
+OSCAR 4.5.0 adds optional per-lane physical radiation portal monitor (RPM) lights and sounder control over standard Ethernet using **ControlByWeb® WebRelay-Quad™** (`X-WR-4R3-E` PoE / non-PoE and `X-410`) network relay modules.
 
 ---
 
@@ -8,7 +8,7 @@ OSCAR 4.4.9 adds optional per-lane physical radiation portal monitor (RPM) light
 
 At high-throughput ports of entry, benign Naturally Occurring Radioactive Material (`NORM`) cargo and stationary vehicles holding a lane frequently trigger raw RPM gamma alarms. Without software relay gatekeeping, every raw gamma trigger activates the lane's physical red beacon and audible sounder — creating gatehouse alarm fatigue while operators still need immediate physical visual/audible signaling for real un-suppressed Gamma and Neutron threats.
 
-OSCAR 4.4.9 solves this per lane with **zero clutter when unconfigured** (`enabled = false` by default: `0` background threads, `0` open sockets, and `0` extra UI chips on disabled lanes) and **hardware fail-safe pass-through**:
+OSCAR 4.5.0 solves this per lane with **zero clutter when unconfigured** (`enabled = false` by default: `0` background threads, `0` open sockets, and `0` extra UI chips on disabled lanes) and **hardware fail-safe pass-through**:
 
 | Logical Relay Channel | Function in `AUTO` Gatekeeping Mode | State When De-Energized (`0`) | State When Energized (`1`) |
 | :--- | :--- | :--- | :--- |
@@ -61,9 +61,9 @@ Administrators can configure and control per-lane `WebRelay-Quad` hardware from 
 
 > **Role Visibility:** Non-admin `Operator` and `Viewer` sessions never see relay mutation buttons or unconfigured WebRelay controls. When a lane has `enabled = true`, operators see read-only `WebRelay (AUTO)` / `Offline` health chips on `/health` so gatehouse staff know immediately if a configured relay module goes offline.
 
-### 3.2 SensorHub Admin (`/sensorhub/admin`)
+### 3.2 Unified Admin Console (`/admin/`)
 
-1. Open `https://oscar.local/sensorhub/admin`, expand **Sensors**, and select a **Lane System**.
+1. Open `https://oscar.local/admin/`, select the **Lanes & CSV** tab, and click **Edit** on a **Lane System**.
 2. Locate **RPM Lights & Sound (`WebRelayConfig`)** to edit `enabled`, `operatingMode`, `host`, `port`, `username`, `password`, `pulseDurationSeconds`, `pollIntervalSeconds`, `suppressExtendedOccupancyGamma`, and optional secondary unit fields, plus live commissioning buttons (**Return to AUTO**, **Test Gamma Light + Sound**, **Test Neutron Blue Light**, **Silence / Re-Arm**, **Pass-Through `0,0,0,0`**).
 3. Click **Apply Changes** and **Save** in the top toolbar to persist to `config.json`.
 

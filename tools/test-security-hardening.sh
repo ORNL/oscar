@@ -357,7 +357,10 @@ root = pathlib.Path(sys.argv[1]) / "dist" / "release"
 
 update_ps1 = (root / "oscar-update.ps1").read_text(encoding="utf-8")
 assert r"oscar-[0-9A-Za-z._-]+\.zip" in update_ps1, "C-6: strict bundleLeaf regex missing in oscar-update.ps1"
-assert "-c $copyScript -- $bundleLeaf" in update_ps1, "C-6: positional arg '-- $bundleLeaf' missing in oscar-update.ps1"
+assert (
+    "-c $copyScript -- $bundleLeaf" in update_ps1
+    or "'-c', $copyScript, '--', $bundleLeaf" in update_ps1
+), "C-6: positional arg '-- $bundleLeaf' missing in oscar-update.ps1"
 assert "stagedTmpDir" in update_ps1 and "${stagedTmpDir}:/hosttmp" in update_ps1, "C-6: isolated temp dir mount missing in oscar-update.ps1"
 assert "Expand-ValidatedReleaseZip" in update_ps1, "H-11: Zip-Slip validator missing in oscar-update.ps1"
 assert "Assert-ReleaseSignature" in update_ps1, "C-4: Ed25519 signature verifier missing in oscar-update.ps1"
@@ -524,7 +527,7 @@ assert "X-Content-Type-Options nosniff" in conf, "nosniff missing"
 assert "Referrer-Policy no-referrer" in conf, "Referrer-Policy missing"
 assert "map $uri $oscar_content_security_policy" in conf, "Viewer-scoped CSP map missing"
 assert "add_header Content-Security-Policy $oscar_content_security_policy always;" in conf, "CSP add_header missing"
-# Verify 2g body limit appears ONLY in the 5 upload location blocks, and /sensorhub/admin is capped at 256m for EML JAR/CSV uploads
+# Verify 2g body limit appears ONLY in the 5 upload location blocks, and /sensorhub/oscar/admin/ is capped at 256m for CSV/Site Diagram uploads
 locs_with_2g = re.findall(r"location\s+\^~\s+([^\s{]+)\s*\{[^}]*client_max_body_size\s+2g;", conf, re.S)
 expected = {
     "/sensorhub/buckets/videos/",
@@ -536,7 +539,9 @@ expected = {
 assert set(locs_with_2g) == expected, f"Unexpected 2g locations: {locs_with_2g}"
 assert conf.count("client_max_body_size 2g;") == len(expected), "2g body limit leaked outside upload routes"
 locs_with_256m = re.findall(r"location\s+\^~\s+([^\s{]+)\s*\{[^}]*client_max_body_size\s+256m;", conf, re.S)
-assert set(locs_with_256m) == {"/sensorhub/admin"}, f"Unexpected 256m locations: {locs_with_256m}"
+assert set(locs_with_256m) == {"/sensorhub/oscar/admin/"}, f"Unexpected 256m locations: {locs_with_256m}"
+assert "location = /sensorhub/admin {" in conf and "return 302 /admin/;" in conf, "Missing /sensorhub/admin 302 redirect to /admin/"
+assert "location ^~ /sensorhub/admin/ {" in conf and "return 404;" in conf, "Missing /sensorhub/admin/* 404 fail-closed route"
 PY
 
 if command -v docker >/dev/null 2>&1 && docker image inspect nginx/nginx-unprivileged:1.30.8-alpine >/dev/null 2>&1; then
@@ -1254,7 +1259,7 @@ assert p["OverrideFirstRunPage"] == "", f"Unexpected OverrideFirstRunPage: {p.ge
 assert p["DontCheckDefaultBrowser"] is True, f"Unexpected DontCheckDefaultBrowser: {p.get('DontCheckDefaultBrowser')}"
 bms = p["ManagedBookmarks"]
 assert {"name": "OSCAR Console", "url": "https://workstation.local:8443/"} in bms, f"Missing Console bookmark: {bms}"
-assert {"name": "SensorHub Admin", "url": "https://workstation.local:8443/sensorhub/admin"} in bms, f"Missing Admin bookmark: {bms}"
+assert {"name": "OSCAR Admin", "url": "https://workstation.local:8443/admin/"} in bms, f"Missing Admin bookmark: {bms}"
 PY
 pass "Firefox sync_local_firefox_tls_policy wrote valid policies.json and byte-identical oscar-local.crt (0644)"
 
@@ -1269,7 +1274,7 @@ expected_cert = str(pol_dir / "certificates" / "oscar-local.crt")
 assert p["Certificates"]["Install"] == [expected_cert], f"Duplicate Certificates.Install on re-sync: {p['Certificates']}"
 bms = p["ManagedBookmarks"]
 assert {"name": "OSCAR Console", "url": "https://portal.local/"} in bms, f"Port 443 Console URL wrong: {bms}"
-assert {"name": "SensorHub Admin", "url": "https://portal.local/sensorhub/admin"} in bms, f"Port 443 Admin URL wrong: {bms}"
+assert {"name": "OSCAR Admin", "url": "https://portal.local/admin/"} in bms, f"Port 443 Admin URL wrong: {bms}"
 PY
 pass "Firefox sync_local_firefox_tls_policy is idempotent across hostname/port updates"
 

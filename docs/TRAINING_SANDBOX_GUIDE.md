@@ -1,6 +1,6 @@
-# OSCAR 4.4.9 Guided Walkthrough Refresher (`:443`) & Ephemeral Hands-On Training Sandbox (`oscar-sandbox` `:8444`)
+# OSCAR 4.5.0 Guided Walkthrough Refresher (`:443`) & Ephemeral Hands-On Training Sandbox (`oscar-sandbox` `:8444`)
 
-OSCAR 4.4.9 provides two complementary, built-in training and refresher experiences for gatehouse operators, shift supervisors, and system administrators:
+OSCAR 4.5.0 provides two complementary, built-in training and refresher experiences for gatehouse operators, shift supervisors, and system administrators:
 
 1. **Anytime Live Console Guided Walkthrough (`:443` — Read-Only Refresher Mode):** Click **Guided Walkthrough** (*graduation-cap icon* in the top navigation bar, or inside **Help (`?`)** — *circled question-mark icon* — `-> Manual & Video Guides`) at any time during a live shift to open the side-by-side coach (`READ-ONLY REFRESHER` badge). Designed as a complete, self-contained primary learning path for operators, supervisors, and administrators, users can browse all **23 role-based labs** (100% localized across `en`, `es`, `fr`, `el` with per-lab **Plain-Language Key Terms** glossaries, **Watch Out / Common Pitfalls** callouts, role permission summaries, and track progress bars), watch offline `1080p` 4-language captioned videos, view annotated `1920×1080` reference screenshots, read inline visual symbol introductions for every navigation icon, navigate to pages, and click **Highlight [Page / Tool] Icon** with **zero** simulated alarm injections, **zero** `/stage-track` server mutations, and **zero** background polling when closed.
 2. **Isolated Ephemeral Hands-On Practice Sandbox (`oscar-sandbox` on `:8444`):** Launch a completely isolated disposable practice stack (`1-click` from inside **Guided Walkthrough** or **Help (`?`)** when `enable-ui-bridge` is active on Ubuntu, or via `oscar.sh` / `oscar.bat sandbox start`) to inject simulated radiation alarms and detector faults, upload practice `.n42` / `.uff` / `.csv` / `.pmtiles` files, and practice **Split-Pane SensorHub Admin** edits with 100% zero impact on live PostgreSQL, Parquet archives, `config.json`, or physical RPM relays.
@@ -49,7 +49,7 @@ A core requirement of radiation portal operations is that training data, practic
 
 ### 2.1 Ubuntu Server 24.04 & 26.04 LTS CLI
 
-From the extracted OSCAR 4.4.9 release directory:
+From the extracted OSCAR 4.5.0 release directory:
 
 ```bash
 # Launch the isolated sandbox on HTTPS port 8444 (default 120-minute auto-expiry TTL)
@@ -73,7 +73,7 @@ sudo bash oscar.sh sandbox stop
 
 ### 2.2 Windows 11 + Docker Desktop (WSL 2) CLI
 
-From an Administrator PowerShell or Command Prompt in the OSCAR 4.4.9 release directory:
+From an Administrator PowerShell or Command Prompt in the OSCAR 4.5.0 release directory:
 
 ```powershell
 # Launch the isolated sandbox on HTTPS port 8444
@@ -169,7 +169,7 @@ Not every facility deploys the same optional hardware or software capabilities. 
 
 ### Track 3 — System Administrator (`administrator`, 9 Labs)
 *Resets to a Day-1 Blank Slate (`0` lanes configured) while loopback Rapiscan `127.0.0.1:10099`, loopback WebRelay `127.0.0.1:10180`, loopback RS-350 walker `127.0.0.1:10110`, and RTSP `127.0.0.1:8554/tutorial-cam` run in the background.*
-- **Lab 3.1 (`adm-1`) — Manual Lane, Rapiscan RPM, Site Diagram & Loopback RTSP Setup:** Configure `DemoLane01` from scratch inside **Split-Pane SensorHub Admin** (`/sensorhub/admin`), set coordinates, and review georeferenced Site Diagram upload.
+- **Lab 3.1 (`adm-1`) — Manual Lane, Rapiscan RPM, Site Diagram & Loopback RTSP Setup:** Configure `DemoLane01` from scratch inside **Split-Pane Admin Console** (`/admin/`), set coordinates, and review georeferenced Site Diagram upload.
 - **Lab 3.2 (`adm-2`) — 1-Click Bulk Lane Spreadsheet Import (`config.csv`):** Download `tutorial-1-lane.csv` and provision 1–50 lanes, cameras, coordinates, and `OperationalViews` in bulk via `Services -> OSCAR Service`.
 - **Lab 3.3 (`adm-eml-ocr`) — EML Plugins, Per-Lane OCR, Extended Occupancy & CAS RPM Proxy:** Upload external EML `.jar` plugins & custom codes, right-size per-lane Container/Plate OCR (`<= 6` lanes on Windows WSL 2 vs. `50` on bare-metal Ubuntu), tune `extendedOccupancyThresholdMinutes`, and share single-client Rapiscan ports with a legacy CAS via `oscar-rpm-proxy`.
 - **Lab 3.4 (`adm-3`) — Users, RBAC View Scoping, Bulk QR Invites, Passkeys & SSO:** Create `allowedViews`-scoped accounts, generate printable 1-tap QR enrollment invites or phone-free temporary passwords, configure Corporate/Federation Hub OIDC/Tunnel SSO, mint `oscar_fed_...` tokens, and use break-glass `reset-admin-password`.

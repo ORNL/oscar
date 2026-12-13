@@ -80,40 +80,6 @@
     "name": "Users"
   },
   {
-    "objClass": "org.sensorhub.ui.AdminUIConfig",
-    "widgetSet": "org.sensorhub.ui.SensorHubWidgetSet",
-    "bundleRepoUrls": [],
-    "customPanels": [],
-    "customForms": [
-      {
-        "objClass": "org.sensorhub.ui.CustomUIConfig",
-        "configClass": "com.botts.impl.system.lane.config.LaneOptionsConfig",
-        "uiClass": "com.botts.ui.oscar.forms.LaneConfigForm"
-      },
-      {
-        "objClass": "org.sensorhub.ui.CustomUIConfig",
-        "configClass": "org.sensorhub.api.sensor.PositionConfig.LLALocation",
-        "uiClass": "com.botts.ui.oscar.forms.SiteDiagramForm"
-      },
-      {
-        "objClass": "org.sensorhub.ui.CustomUIConfig",
-        "configClass": "com.botts.impl.service.oscar.OSCARServiceConfig",
-        "uiClass": "com.botts.ui.oscar.forms.OSCARServiceForm"
-      },
-      {
-        "objClass": "org.sensorhub.ui.CustomUIConfig",
-        "configClass": "com.botts.impl.service.oscar.siteinfo.SiteDiagramConfig",
-        "uiClass": "com.botts.ui.oscar.forms.OSCARServiceForm"
-      }
-    ],
-    "deploymentName": "OSCAR 3.0.0-alpha.1",
-    "enableLandingPage": false,
-    "id": "5cb05c9c-9123-4fa1-8731-ffaa51489678",
-    "autoStart": true,
-    "moduleClass": "org.sensorhub.ui.AdminUIModule",
-    "name": "Admin UI"
-  },
-  {
     "objClass": "org.sensorhub.impl.service.consys.ConSysApiServiceConfig",
     "databaseID": "a445cf15-c2ab-4d92-beab-3241667a8976",
     "customFormats": [],

@@ -370,19 +370,60 @@ function Collect-HostHealthSnapshot {
         dockerBackendRssBytes          = $null
         vmmemWslBytes                  = $null
         hostWatchdogActive             = $false
+        hostOsPrettyName               = $null
+        hostArchitecture               = $null
+        hostCpuModel                   = $null
+        hostCpuCores                   = $null
+        hostMemoryTotalBytes           = $null
+        hostShmBytes                   = $null
+        usbBackupMode                  = $null
+        usbBackupTargetLabel           = $null
     }
 
-    # 1. OS family
+    # 1. OS family & host hardware metadata (read-only WMI/CIM, zero secrets)
     try {
         $osInfo = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
         $caption = [string](Get-SafePropValue $osInfo 'Caption')
         if (-not [string]::IsNullOrWhiteSpace($caption)) {
             $snapshot.osFamily = ($caption.Trim() -replace '\s+', ' ')
+            $snapshot.hostOsPrettyName = $snapshot.osFamily
+        }
+        $osArch = [string](Get-SafePropValue $osInfo 'OSArchitecture')
+        if (-not [string]::IsNullOrWhiteSpace($osArch)) {
+            $snapshot.hostArchitecture = ($osArch.Trim() -replace '\s+', ' ')
         }
     } catch {}
     if ($null -eq $snapshot.osFamily) {
         $snapshot.osFamily = [System.Environment]::OSVersion.VersionString
+        $snapshot.hostOsPrettyName = $snapshot.osFamily
     }
+    if ($null -eq $snapshot.hostArchitecture) {
+        $snapshot.hostArchitecture = if ([Environment]::Is64BitOperatingSystem) { 'x86_64' } else { 'x86' }
+    }
+    try {
+        $cpuInfo = Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Select-Object -First 1
+        if ($null -ne $cpuInfo) {
+            $cpuName = [string](Get-SafePropValue $cpuInfo 'Name')
+            if (-not [string]::IsNullOrWhiteSpace($cpuName)) {
+                $cleanCpu = ($cpuName.Trim() -replace '\s+', ' ')
+                if ($cleanCpu.Length -gt 120) { $cleanCpu = $cleanCpu.Substring(0, 120) }
+                $snapshot.hostCpuModel = $cleanCpu
+            }
+        }
+    } catch {}
+    try {
+        $lp = [Environment]::ProcessorCount
+        if ($lp -gt 0) { $snapshot.hostCpuCores = [int]$lp }
+    } catch {}
+    try {
+        $csInfo = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop | Select-Object -First 1
+        if ($null -ne $csInfo) {
+            $totMem = Get-SafePropValue $csInfo 'TotalPhysicalMemory'
+            if ($null -ne $totMem -and [int64]$totMem -gt 0) {
+                $snapshot.hostMemoryTotalBytes = [int64]$totMem
+            }
+        }
+    } catch {}
 
     # 2. Target disk usage (Get-Volume with DriveInfo fallback)
     $targetPath = Resolve-TargetDiskPath
@@ -488,6 +529,7 @@ function Collect-HostHealthSnapshot {
     $singleBackupMode = Get-EnvFileValue (Join-Path $ScriptRoot '.env') 'OSCAR_BACKUP_MODE' 'disabled'
     if ($singleBackupMode -ceq 'single') {
         $snapshot.backupEnabled = $true
+        $snapshot.usbBackupMode = 'single'
     }
     $usbCfgItem = Get-Item -LiteralPath $UsbBackupConfigFile -Force -ErrorAction SilentlyContinue
     if ($usbCfgItem -and -not $usbCfgItem.PSIsContainer -and ($usbCfgItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) {
@@ -497,9 +539,17 @@ function Collect-HostHealthSnapshot {
                 $usbMode = ([string](Get-SafePropValue $usbCfg 'mode')).Trim().ToLowerInvariant()
                 if ($usbMode -in @('continual', 'occasional')) {
                     $snapshot.backupEnabled = $true
+                    $snapshot.usbBackupMode = $usbMode
+                }
+                $usbLabel = [string](Get-SafePropValue $usbCfg 'volumeLabel')
+                if (-not [string]::IsNullOrWhiteSpace($usbLabel)) {
+                    $snapshot.usbBackupTargetLabel = $usbLabel.Trim()
                 }
                 $snapTsStr = $null
                 $usbTarget = [string](Get-SafePropValue $usbCfg 'targetPath')
+                if ([string]::IsNullOrWhiteSpace($snapshot.usbBackupTargetLabel) -and -not [string]::IsNullOrWhiteSpace($usbTarget)) {
+                    $snapshot.usbBackupTargetLabel = (Split-Path -Leaf ($usbTarget.TrimEnd('\', '/')))
+                }
                 if (-not [string]::IsNullOrWhiteSpace($usbTarget)) {
                     $backupRoot = Join-Path $usbTarget 'OSCAR-Backup'
                     $backupRootItem = Get-Item -LiteralPath $backupRoot -Force -ErrorAction SilentlyContinue

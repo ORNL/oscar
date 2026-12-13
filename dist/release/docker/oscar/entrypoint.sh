@@ -172,6 +172,15 @@ if ! chmod 0600 "${CONFIG_FILE}"; then
     exit 1
 fi
 
+# Strip retired Vaadin 8 AdminUIConfig entries from upgraded or restored pre-4.5
+# config.json files before SensorHub loads module classes (idempotent, preserves
+# deploymentName on OSCARServiceConfig, writes a 0600 backup before mutating).
+if [ -f "${CONFIG_FILE}" ] && grep -q 'AdminUI' "${CONFIG_FILE}" 2>/dev/null; then
+    java -classpath '/opt/oscar/lib/*' \
+        com.botts.impl.service.oscar.admin.LegacyAdminConfigMigrator \
+        "${CONFIG_FILE}"
+fi
+
 # Enforce owner-only permissions on rotated config.json backups, temporary files,
 # and identity metadata so secrets stored in config.json.bak* are never group- or
 # world-readable across upgrades or restores (defense-in-depth alongside umask 077).

@@ -25,7 +25,7 @@ Pair this document with:
 | `ORNL/osh-oakridge-modules` | `include/osh-oakridge-modules` | `main` | `LaneSystem`, Rapiscan/Aspect/RS-350/D5 drivers, EML, OCR, UFF, Diagnostics, BasicSession, Admin UI | `.github/workflows/ci.yml` |
 | `ORNL/oscar-viewer` | `web/oscar-viewer` | `main` | Next.js 16 / React 19 / TypeScript operator console (`npm run validate:locales`, lint, Cypress, build) | `.github/workflows/ci.yml` |
 | `ORNL/osh-js` | *(npm tarball pin in `web/oscar-viewer/package.json`)* | `add-consys` | Connected Systems REST / MQTT / WebSocket JavaScript client SDK | Tested via `oscar-viewer` build |
-| `ORNL/oscar-video-guides` | *(bundled into `docs/video-guides/`)* | `main` | 40 localized (`en`/`es`/`fr`/`el`) `< 2 min` 1080p MP4 workflow guides + WebVTT/SRT captions | Packaging verification |
+| `ORNL/oscar-video-guides` | *(bundled into `docs/video-guides/`)* | `main` | 42 localized (`en`/`es`/`fr`/`el`) `< 2 min` 1080p MP4 workflow guides + WebVTT/SRT captions | Packaging verification |
 | `ORNL/oscar-regression` | *(standalone runner)* | `main` | 28 Playwright + TypeScript E2E scenarios + `tools/ten-year-seeder` 10-year Btrfs/ZFS torture harness | `npm run check && npm test` |
 | `ORNL/oscar-federation-hub` | *(standalone hub)* | `main` | Turnkey Zero-Trust Headscale + Caddy + Authentik multi-site federation hub | Hub CI |
 

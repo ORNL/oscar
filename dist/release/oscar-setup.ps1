@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('init', 'check', 'host-check', 'prepare-host', 'verify', 'start', 'stop', 'restart', 'status', 'logs', 'support-bundle', 'refresh-tls', 'reset-admin-password', 'upgrade', 'backup', 'backup-verify', 'restore', 'archive', 'ups', 'host-health', 'host-admin', 'help')]
+    [ValidateSet('init', 'check', 'host-check', 'prepare-host', 'verify', 'start', 'stop', 'restart', 'status', 'logs', 'support-bundle', 'site-reference', 'refresh-tls', 'reset-admin-password', 'upgrade', 'backup', 'backup-verify', 'restore', 'archive', 'ups', 'host-health', 'host-admin', 'help')]
     [string]$Command = 'help',
     [string]$StorageAction,
     [string]$HoldAction,
@@ -39,6 +39,9 @@ param(
     [string]$Generation,
     [Alias('Output', 'OutputPath')]
     [string]$Destination,
+    [ValidateSet('html', 'json')]
+    [string]$Format = 'html',
+    [string]$Lang = 'en',
     [string]$Observation,
     [string]$StoreKey,
     [string]$IdScope,
@@ -1830,7 +1833,160 @@ function Get-ConfiguredEndpoint {
             if ($line -match '^OSCAR_HTTPS_PORT=(.*)$' -and $Matches[1]) { $portValue = $Matches[1] }
         }
     }
-    return "https://${hostnameValue}:$portValue/sensorhub/admin"
+    return "https://${hostnameValue}:$portValue/admin/"
+}
+
+function Export-SiteReference {
+    $fmt = if ([string]::IsNullOrWhiteSpace($Format)) { 'html' } else { $Format.Trim().ToLowerInvariant() }
+    if ($fmt -notin @('html', 'json')) {
+        throw '-Format must be html or json.'
+    }
+    $langCode = if ([string]::IsNullOrWhiteSpace($Lang)) { 'en' } else { $Lang.Trim() }
+    if ($langCode -cnotmatch '^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$') {
+        throw "Invalid -Lang code: $langCode"
+    }
+
+    Assert-Docker
+    Assert-Configured
+    Assert-DeploymentPathsSafe
+
+    $imageRef = Get-OscarImage
+    if (-not (Test-ContainerImage $imageRef)) {
+        throw "Required OSCAR image is not available locally: $imageRef"
+    }
+    $releaseVer = ''
+    try { $releaseVer = Get-ReleaseVersion } catch { $releaseVer = '' }
+
+    $tsCompact = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ', [Globalization.CultureInfo]::InvariantCulture)
+    $scriptRootFull = [IO.Path]::GetFullPath($ScriptRoot).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    if ([string]::IsNullOrWhiteSpace($Destination)) {
+        $defaultDir = Split-Path -Parent $scriptRootFull
+        if ([string]::IsNullOrWhiteSpace($defaultDir)) { $defaultDir = [IO.Path]::GetTempPath() }
+        $targetPath = [IO.Path]::GetFullPath((Join-Path $defaultDir "oscar-site-reference-$langCode-$tsCompact.$fmt"))
+    } elseif (Test-Path -LiteralPath $Destination -PathType Container) {
+        $targetPath = [IO.Path]::GetFullPath((Join-Path $Destination "oscar-site-reference-$langCode-$tsCompact.$fmt"))
+    } else {
+        $targetPath = [IO.Path]::GetFullPath($Destination)
+    }
+
+    if ((Test-Path -LiteralPath (Join-Path $ScriptRoot 'SHA256SUMS') -PathType Leaf) -and
+        ($targetPath.Equals($scriptRootFull, [StringComparison]::OrdinalIgnoreCase) -or
+         $targetPath.StartsWith($scriptRootFull + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase))) {
+        throw 'Choose a -Destination path outside the offline bundle directory so SHA256SUMS verification remains intact.'
+    }
+    $targetParent = Split-Path -Parent $targetPath
+    if ($targetParent -and -not (Test-Path -LiteralPath $targetParent -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $targetParent | Out-Null
+    }
+    $existingTarget = Get-Item -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue
+    if ($existingTarget -and ($existingTarget.PSIsContainer -or ($existingTarget.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        throw "Site reference output path must be a regular non-reparse file path: $targetPath"
+    }
+
+    Write-Heading 'Generating zero-secret Site Architecture & Network Reference'
+
+    $dockerArgs = New-Object System.Collections.Generic.List[string]
+    foreach ($tok in @(
+        'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+        '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--workdir', '/tmp', '--entrypoint', 'java',
+        '--volume', 'oscar_oscar_state:/var/lib/oscar:ro'
+    )) { [void]$dockerArgs.Add($tok) }
+
+    $cliArgs = New-Object System.Collections.Generic.List[string]
+    foreach ($tok in @(
+        '-Xms32m', '-Xmx256m', '-Djava.io.tmpdir=/tmp',
+        '-cp', '/opt/oscar/lib/*',
+        'com.botts.impl.service.oscar.admin.siteref.SiteReferenceCli',
+        '--config', '/var/lib/oscar/config.json',
+        '--format', $fmt,
+        '--lang', $langCode
+    )) { [void]$cliArgs.Add($tok) }
+
+    if (-not [string]::IsNullOrWhiteSpace($releaseVer)) {
+        [void]$cliArgs.Add('--version')
+        [void]$cliArgs.Add($releaseVer)
+    }
+
+    $hhDir = Join-Path $ScriptRoot 'host-health'
+    $hhItem = Get-Item -LiteralPath $hhDir -Force -ErrorAction SilentlyContinue
+    if ($hhItem -and $hhItem.PSIsContainer -and ($hhItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
+        [void]$dockerArgs.Add('--volume')
+        [void]$dockerArgs.Add("${hhDir}:/run/oscar-host-health:ro")
+        [void]$cliArgs.Add('--host-health')
+        [void]$cliArgs.Add('/run/oscar-host-health/status.json')
+    }
+    $upsDir = Join-Path $ScriptRoot 'ups'
+    $upsItem = Get-Item -LiteralPath $upsDir -Force -ErrorAction SilentlyContinue
+    if ($upsItem -and $upsItem.PSIsContainer -and ($upsItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
+        [void]$dockerArgs.Add('--volume')
+        [void]$dockerArgs.Add("${upsDir}:/run/oscar-ups:ro")
+        [void]$cliArgs.Add('--ups-status')
+        [void]$cliArgs.Add('/run/oscar-ups/status.json')
+    }
+    $tlsDir = Join-Path $ScriptRoot 'tls'
+    $tlsCert = Join-Path $tlsDir 'server.crt'
+    $tlsCertItem = Get-Item -LiteralPath $tlsCert -Force -ErrorAction SilentlyContinue
+    if ($tlsCertItem -and -not $tlsCertItem.PSIsContainer -and ($tlsCertItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
+        [void]$dockerArgs.Add('--volume')
+        [void]$dockerArgs.Add("${tlsDir}:/tls:ro")
+        [void]$cliArgs.Add('--tls-cert')
+        [void]$cliArgs.Add('/tls/server.crt')
+    }
+
+    [void]$dockerArgs.Add($imageRef)
+    foreach ($tok in $cliArgs) { [void]$dockerArgs.Add($tok) }
+
+    $resolved = Resolve-SetupDockerCommand ($dockerArgs.ToArray())
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $resolved.FilePath
+    $quotedArgs = @($resolved.Arguments | ForEach-Object {
+        $s = [string]$_
+        if ($s.Length -eq 0) { '""' }
+        elseif ($s -notmatch '[\s"]') { $s }
+        else { '"' + ($s -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+    })
+    $psi.Arguments = ($quotedArgs -join ' ')
+    $psi.WorkingDirectory = $ScriptRoot
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $Utf8NoBom
+    $psi.StandardErrorEncoding = $Utf8NoBom
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    $stdoutText = ''
+    $stderrText = ''
+    try {
+        [void]$proc.Start()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        $proc.WaitForExit()
+        $stdoutText = $outTask.Result
+        $stderrText = $errTask.Result
+        if ($proc.ExitCode -ne 0) {
+            throw "Site reference generation failed (exit $($proc.ExitCode)): $($stderrText.Trim())"
+        }
+    } finally {
+        $proc.Dispose()
+    }
+
+    if ([string]::IsNullOrWhiteSpace($stdoutText)) {
+        throw 'Site Architecture & Network Reference output was empty.'
+    }
+    $tmpFile = Join-Path $targetParent ('.oscar-site-reference-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::WriteAllText($tmpFile, $stdoutText, $Utf8NoBom)
+        Move-Item -LiteralPath $tmpFile -Destination $targetPath -Force
+    } finally {
+        if (Test-Path -LiteralPath $tmpFile) {
+            Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Write-Host "Site Architecture & Network Reference written to: $targetPath" -ForegroundColor Green
+    Write-Host 'Redaction status: verified zero secrets (credentials, passwords, tokens, private keys, and RTSP userinfo excluded).'
 }
 
 function Export-HostSupportBundle([int]$EffectiveTail, [bool]$ExplicitDestination) {
@@ -2666,6 +2822,7 @@ OSCAR deployment administration
   .\oscar.bat upgrade [-BackupMode disabled|single] [-BackupDir ABSOLUTE_PATH]
   .\oscar.bat logs [-Service all|oscar|postgres|gateway] [-Tail 200] [-Follow]
   .\oscar.bat support-bundle [-Tail 2500] [-Destination PATH]
+  .\oscar.bat site-reference [-Format html|json] [-Lang en] [-Destination PATH]
   .\oscar.bat refresh-tls [-Hostname oscar.local] [-TlsMode self-signed|import]
       [-CertificatePath FILE -PrivateKeyPath FILE] [-TlsSan DNS_OR_IP[,DNS_OR_IP...]]
       [-NoAutoNetworkSans] [-AddHostsEntry] [-SkipHostsEntry]
@@ -2917,7 +3074,7 @@ try {
                 if (Get-Command Install-OscarMaintenanceWorkerTask -ErrorAction SilentlyContinue) { try { [void](Install-OscarMaintenanceWorkerTask -ReleaseDir $ScriptRoot) } catch {} }
                 if (Get-Command Install-OscarMaintenanceShortcut -ErrorAction SilentlyContinue) { try { [void](Install-OscarMaintenanceShortcut -ReleaseDir $ScriptRoot) } catch {} }
             }
-            Write-Host "`nOSCAR setup complete: https://${Hostname}:$Port/sensorhub/admin" -ForegroundColor Green
+            Write-Host "`nOSCAR setup complete: https://${Hostname}:$Port/admin/" -ForegroundColor Green
             Write-ClientAccessInstructions $resolvedTlsSans
         }
         'start' {
@@ -3002,6 +3159,9 @@ try {
         'support-bundle' {
             $effectiveSupportTail = if ($PSBoundParameters.ContainsKey('Tail')) { $Tail } else { 2500 }
             Export-HostSupportBundle $effectiveSupportTail (-not [string]::IsNullOrWhiteSpace($Destination))
+        }
+        'site-reference' {
+            Export-SiteReference
         }
         'refresh-tls' {
             Invoke-RefreshTls

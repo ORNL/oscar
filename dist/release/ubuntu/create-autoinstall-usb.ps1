@@ -639,7 +639,7 @@ public static class OscarOneSheetPdfWriter {
         drawSectionHeader("1. SYSTEM IDENTITY, PASSWORDS & PASSPHRASES");
         List<RowDef> sec1Rows = new List<RowDef>();
         sec1Rows.Add(new RowDef("Install Profile", profileDisplay, false, 1));
-        sec1Rows.Add(new RowDef("Target Hostname / URLs", hostname + "  |  https://" + hostname + "/  |  /sensorhub/admin", true, 2));
+        sec1Rows.Add(new RowDef("Target Hostname / URLs", hostname + "  |  https://" + hostname + "/  |  /admin/", true, 2));
         sec1Rows.Add(new RowDef("Linux Admin Username", username + "   (SSH: ssh " + username + "@" + hostname + ")", true, 1));
         sec1Rows.Add(new RowDef("Linux Admin Password", linuxPwDisplay, linuxPwMono, 2));
         if (isDesktop) {
@@ -687,7 +687,7 @@ public static class OscarOneSheetPdfWriter {
             step2,
             step3,
             step4,
-            "5. Hardware & Ops Check: Verify SensorHub Admin (/sensorhub/admin), time sync, and lanes. Power 1-4 TB M.2 NVMe USB backup drives via a mains-powered USB 3.2 Gen 2 hub or 15W USB-C port (USB-NVMe quirks pre-installed).",
+            "5. Hardware & Ops Check: Verify Admin Console (/admin/), time sync, and lanes. Power 1-4 TB M.2 NVMe USB backup drives via a mains-powered USB 3.2 Gen 2 hub or 15W USB-C port (USB-NVMe quirks pre-installed).",
             "6. Handover & Cleanup: Record the assigned site IP below, file this printed one-sheet in the site binder, and securely delete the local PDF copy from the staging workstation."
         };
 
@@ -1228,8 +1228,8 @@ __OP_PW_BLOCK__
               "url": "https://__HOST_VAL__/"
             },
             {
-              "name": "SensorHub Admin",
-              "url": "https://__HOST_VAL__/sensorhub/admin"
+              "name": "OSCAR Admin",
+              "url": "https://__HOST_VAL__/admin/"
             }
           ]
         }

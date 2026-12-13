@@ -280,7 +280,7 @@ for needle in [
     "DontCheckDefaultBrowser",
     "ManagedBookmarks",
     "https://desktop-station-01/",
-    "https://desktop-station-01/sensorhub/admin",
+    "https://desktop-station-01/admin/",
 ]:
     assert needle in joined_late, f"Missing expected desktop late-command content: {needle}"
 
