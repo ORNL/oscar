@@ -1,6 +1,6 @@
 FROM docker.io/tailscale/tailscale:v1.106.4 AS tailscale-bin
 
-FROM nginx/nginx-unprivileged:1.31.10-alpine
+FROM nginx/nginx-unprivileged:1.31.11-alpine
 
 USER root
 
