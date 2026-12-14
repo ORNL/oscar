@@ -1,6 +1,6 @@
 # Contributing to OSCAR
 
-Thank you for contributing to **OSCAR (Open Source Central Alarm Monitoring)** at [`https://github.com/ORNL/oscar`](https://github.com/ORNL/oscar).
+Thank you for contributing to **OSCAR (Open Source Central Alarm and Response)** at [`https://github.com/ORNL/oscar`](https://github.com/ORNL/oscar).
 
 ## Repository Architecture
 
