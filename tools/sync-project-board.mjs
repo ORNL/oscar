@@ -463,12 +463,19 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 163, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-federation-hub', kind: 'pr', number: 22, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 293, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 171, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 164, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 294, targetColumn: 'Done' },
 
-    // In Progress (v4.6.0 Feature Track — Mobile Phone Detector / OSCAR-MIKE & Upstream Integrations)
-    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 167, targetColumn: 'In Progress' },
-    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 168, targetColumn: 'In Progress' },
-    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 161, targetColumn: 'In Progress' },
-    { repo: 'ORNL/oscar', kind: 'pr', number: 290, targetColumn: 'In Progress' },
+    // Incorporated (v4.5.4 Gelato — OSCAR-MIKE Phone Detector Integration, Per-Bucket Scoping, Hardened mobile-ingest Lifecycle & Opt-In Federation Hub L7 Route)
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 167, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 168, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 172, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 161, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 165, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-federation-hub', kind: 'pr', number: 23, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 290, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 295, targetColumn: 'Done' },
 ];
 
 function ghGraphql(query, variables = {}) {
