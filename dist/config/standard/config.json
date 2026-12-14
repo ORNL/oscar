@@ -80,7 +80,10 @@
           "bucketservice[*]/list/spreadsheets",
           "bucketservice[*]/put/spreadsheets",
           "bucketservice[*]/create/spreadsheets",
-          "bucketservice[*]/delete/spreadsheets"
+          "bucketservice[*]/delete/spreadsheets",
+          "bucketservice[*]/put/mobile",
+          "bucketservice[*]/create/mobile",
+          "bucketservice[*]/delete/mobile"
         ]
       },
       {
@@ -197,7 +200,7 @@
       "ocrCropRetentionDays": 365
     },
     "nodeId": "default",
-    "deploymentName": "OSCAR 4.5.3",
+    "deploymentName": "OSCAR 4.5.4",
     "databaseID": "a445cf15-c2ab-4d92-beab-3241667a8976",
     "statsFrequencyMinutes": 60,
     "delegateObservationLifecycleToDatabase": true,

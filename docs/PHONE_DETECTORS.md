@@ -22,9 +22,10 @@ The standard `config.json` (`dist/config/standard/config.json`) has both additio
 The `location` output that carries the phone's GPS track is already archived, so the storage
 lists need nothing.
 
-A node that is already running keeps its own `config.json`. Add the two entries above to it by
-hand (the role goes in the `BasicSecurityRealmConfig` `roles` list, the bucket in the Bucket
-Storage Service's `initialBuckets`) and restart the node.
+Upgraded nodes (`4.0.0+` -> `4.5.4+`) automatically register the `mobile` bucket on startup
+(`OSCARServiceModule`) and seed the least-privilege `mobile-ingest` realm role (while denying
+`operator` writes/deletes on `mobile`), so existing deployments do not need to edit `config.json`
+by hand.
 
 ## A lane per phone
 
@@ -45,7 +46,10 @@ Then **Edit** the new lane to set the phone's settings under its detector:
   the `mobile` bucket may post to the lane.
 - **Silence Timeout (s)**: how long without a live upload before the lane shows offline (30).
 - **Automatic Web-ID** and **Web-ID DRF**: send each alarm spectrum to Web-ID. Off by default;
-  the node needs internet access for it. The phone can also ask for it per event.
+  the node needs internet access for it. External Web-ID transmission is controlled strictly by this
+  lane setting (when off, client per-event Web-ID flags are ignored so air-gapped or restricted
+  sites never initiate outbound Web-ID traffic; when on, the phone's `webId.drf` hint is used if
+  the lane DRF is blank).
 
 The lane needs no occupancy process and no cameras: the phone sends its alarms as finished events.
 
@@ -56,10 +60,13 @@ its lane and nothing else (not the Connected Systems API, other buckets or other
 
 On the viewer's Users page, **Add User** with the phone's name and the role **OSCAR-MIKE Phone
 Upload** (`mobile-ingest`). Let it generate a password or give one of 14 or more characters. The
-account gets no operational views, no web sign-in invite, and is never asked to change its
-password (the phone could not, and Basic sign-in is refused while a change is pending). The node's
-security realm must define the `mobile-ingest` role (`dist/config/standard/config.json` does);
-without it the Users page says so. Then add the name to the lane's **Allowed Users**.
+account gets no operational views, no web sign-in invite (`oscar_inv_*` tokens are never minted for
+`mobile-ingest`), cannot use self-service `/sensorhub/session/account/password` or Passkey
+registration, and is never asked to change its password (the phone could not, and Basic sign-in is
+refused while a change is pending). Disabling or resetting the password of a `mobile-ingest`
+account immediately revokes its active sessions and locks or rotates its realm credential. Always
+add the phone's username to that lane's **Allowed Users** so each phone can post only to its own
+lane.
 
 On the phone, enter the node's address, the lane key, this user and its password, and use **Test
 connection**. The phone sends Basic credentials until the node sets an `OSCAR_SESSION` cookie,
@@ -67,28 +74,69 @@ then reuses the cookie. The node sets one when it verifies the password afresh; 
 verification it answers Basic requests from a cache without a new session, so a phone that
 restarts within that time sends Basic for up to 30 s.
 
-## Reaching the node over Tailscale
+## Network transport by deployment mode
 
-The phone reaches the node by its MagicDNS name, `https://<node>.<tailnet>.ts.net`. Android apps do
-not trust a self-signed certificate, so give the node one the phone trusts. Either:
+OSCAR does not install or require Tailscale for phone detectors—the phone simply uses HTTPS. Choose
+the transport that matches your facility's security boundary:
 
-- **`tailscale cert`** on the node writes a publicly trusted certificate for its MagicDNS name:
+### 1. Mode 1 (Air-Gapped / Facility Private Wi-Fi or Private LTE — Recommended for fixed facilities)
 
-  ```sh
-  sudo tailscale cert --cert-file server.crt --key-file server.key <node>.<tailnet>.ts.net
-  ```
+Place OSCAR-MIKE phones on a dedicated **Mobile Client Wi-Fi or Private LTE VLAN** that is strictly
+firewalled from the Sensor VLAN and administrative hosts:
+- Allow **only TCP `:443`** from the mobile client VLAN to the OSCAR HTTPS gateway.
+- Block SSH (`:22`), host management ports, Sensor VLAN access, and lateral phone-to-phone traffic.
+- Install OSCAR's site CA certificate on managed Android phones (via MDM or Android User CA trust
+  configuration) so the app validates the node's TLS certificate without internet access.
 
-  Use it at `init` with `--tls-mode import --certificate server.crt --private-key server.key`, or
-  on an existing deployment copy both files into `tls/` and run
-  `docker compose up -d --force-recreate gateway` (see `dist/release/DEPLOYMENT.md`). The
-  certificate covers only the MagicDNS name, so LAN clients that use another name will then see a
-  warning, and it lasts 90 days: run `tailscale cert` again before it expires.
-- **`tailscale serve`** keeps the node's own certificate and puts Tailscale's HTTPS in front of it
-  on the tailnet only, for example `sudo tailscale serve --bg --https=8443 https+insecure://127.0.0.1:443`;
-  the phone then uses `https://<node>.<tailnet>.ts.net:8443`. Pick a port the gateway does not
-  already hold on the node.
+### 2. Mode 3 (Self-Hosted `ORNL/oscar-federation-hub` — Recommended for cellular / remote patrols)
 
-In the tailnet ACLs, tag the phones and allow that tag to reach only the node's HTTPS port.
+Sites connected to an [`ORNL/oscar-federation-hub`](https://github.com/ORNL/oscar-federation-hub)
+(Headscale WireGuard + Caddy HTTPS + Authentik SSO) can route OSCAR-MIKE live uplinks directly over
+`https://<site>.<hub-domain>` **with no VPN client on the phones, no flat tailnet access, no host
+SSH exposure, and automatic Android-trusted HTTPS certificates**:
+
+```sh
+# On the Hub server — opt-in per site (disabled by default on every site)
+sudo ./oscar-hub.sh mobile-ingest on <site-slug>
+```
+
+When enabled for a site, Caddy exposes **only** `GET`/`POST` on
+`/sensorhub/buckets/mobile/<lane>[/live|/event[/<eventId>]]` over the site's isolated `oscar-tunnel`
+WireGuard sidecar, explicitly strips `X-Authentik-*`, `X-Oscar-Tunnel-Secret`, and
+`X-Hub-Internal-Secret` headers, respects Hub Maintenance Mode (`503`), and keeps every other route
+(`/`, `/login`, `/admin`, `/sensorhub/api/*`, other buckets) locked behind Authentik Zero-Trust
+Forward-Auth at the Hub edge. Secondary inspection calls (`/sensorhub/api/*`) stay on local
+facility Wi-Fi/Private LTE or a strictly ACL'd private VPN rather than opening `/sensorhub/api/*`
+to public Basic auth.
+
+### 3. Mode 2 (Locked-Down Tailscale / WireGuard — Optional alternative)
+
+If a site uses Tailscale over cellular instead of `ORNL/oscar-federation-hub`, **never leave
+Tailscale's default allow-all ACL (`* -> *:*`) active**—a default flat tailnet lets every enrolled
+phone reach SSH (`:22`), host services, and other devices. Enforce all of the following:
+
+- **Deny-by-default per-site ACLs:** Tag phones and nodes per site (for example
+  `tag:oscar-phone-<site>` -> `tag:oscar-node-<site>:443` or `:8443` only). Block phone-to-phone
+  traffic, block SSH (`:22`), and **never** run `--advertise-routes` (subnet routing) on an OSCAR
+  server.
+- **Host firewall on `tailscale0`:** Allow only the single OSCAR HTTPS port on `tailscale0` in
+  `ufw`/`nftables` and drop all other inbound ports (including `:22`).
+- **Trusted TLS certificate:** Android apps do not trust a self-signed certificate. Either:
+  - **`tailscale cert`** writes a 90-day publicly trusted certificate for the node's MagicDNS name:
+
+    ```sh
+    sudo tailscale cert --cert-file server.crt --key-file server.key <node>.<tailnet>.ts.net
+    ```
+
+    Use it at `init` with `--tls-mode import --certificate server.crt --private-key server.key`, or
+    copy both files into `tls/` and run `docker compose up -d --force-recreate gateway` (see
+    `dist/release/DEPLOYMENT.md`). Renew before 90 days.
+  - **`tailscale serve`** keeps the node's own certificate and terminates Tailscale HTTPS on the
+    tailnet only, for example
+    `sudo tailscale serve --bg --https=8443 https+insecure://127.0.0.1:443`; the phone then uses
+    `https://<node>.<tailnet>.ts.net:8443`. Pick a port the gateway does not already hold.
+- **Lost-device revocation:** Immediately revoke both the phone's Tailscale device key and its
+  dedicated `mobile-ingest` account in `/users`.
 
 ## What to expect
 
@@ -117,7 +165,7 @@ the lane key, user and password (see `tools/mobile-detector-mocks/README.md`).
 |---|---|
 | `GET` | `{laneUid, laneKey, started, connected, serverTime, lastLiveAt}` |
 | `POST /live`, JSON, ≤ 512 KiB, ≤ 600 samples | `{accepted, dropped, serverTime, laneUid}`; samples at or before the last accepted time, or more than 5 min ahead of the node's clock, are dropped |
-| `POST /event`, multipart: field `event`, optional file `foreground` (`<eventId>.n42`) | 201 `{status: "linked", eventId, occupancyObsId, laneUid, n42, webId}`; a retry of the same event gets 200 and the same body; the same ID with a different summary gets 409 |
+| `POST /event`, multipart: field `event` (≤ 64 KiB, nesting depth ≤ 16), optional file `foreground` (`<eventId>.n42`, ≤ 8 MiB) | 201 `{status: "linked", eventId, occupancyObsId, laneUid, n42, webId}`; a retry of the same event gets 200 and the same body; the same ID with a different summary gets 409 |
 | `GET /event/<eventId>` | the node's record of that event |
 
 401 means the sign-in failed; 403 that the user may not post to that lane; 404 that the lane does
