@@ -2,7 +2,7 @@ apply from: gradle.oshCoreDir + '/common.gradle'
 description = ''
 
 allprojects {
-    version = "4.5.3"
+    version = "4.5.4"
 }
 
 subprojects {
@@ -31,6 +31,7 @@ dependencies {
     implementation project(':sensorhub-driver-rapiscan')
     implementation project(':sensorhub-driver-aspect')
     implementation project(':sensorhub-driver-kromek-d5')
+    implementation project(':sensorhub-driver-phone')
 
     // Processes
     implementation project(':sensorhub-process-ocr')

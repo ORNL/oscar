@@ -1,6 +1,25 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.4 — 2026-12-14
+
+**OSCAR 4.5.4** integrates the **OSCAR-MIKE Android Phone Detector** as a first-class Mobile Detector System type across `ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`, `ORNL/oscar-federation-hub`, and `ORNL/oscar`, complete with per-bucket permission scoping, localized no-web-access sign-out handling, hardened `mobile-ingest` account lifecycle and upload bounds, automatic role/bucket seeding on upgraded nodes, opt-in Layer-7 Federation Hub ingest routing, and the stdlib `phone_mock.py` simulator.
+
+### Added & Improved
+
+- **OSCAR-MIKE Phone Detector Backend, Per-Bucket Scoping & Hardening (`ORNL/osh-oakridge-modules#167`, `#168`):**
+  - Added `sensorhub-driver-phone` (`PhonePushSensor`, `PhonePushConfig`, `PhoneRPMConfig`, `PhoneLiveBatch`, `PhoneEvent`) and `MobileIngestHandler` / `MobileEventLedger` on `/sensorhub/buckets/mobile/<lane>` (`GET`, `POST /live`, `POST /event`, `GET /event/<eventId>`) reusing existing archived output names with zero new database streams or SQL indexes, full 11-locale `ConfigMessages_*.properties` and `README_*.md` parity, and idempotent event deduplication.
+  - Scoped `BucketHandler` authorization to per-bucket permissions (`bucketservice[*]/<op>/<bucket>`) while preserving admin-only protections on `spreadsheets`/`sitemap`, adding `mobile` to `PROTECTED_SYSTEM_BUCKETS`, overriding `MobileIngestHandler.doDelete` (`405`), and preserving custom realm roles across legacy password rehashes.
+  - Added a localized 11-language (including RTL `ar`/`ur`) no-web-access sign-out page with strict security headers in `BasicSessionAuthenticator` for signed-in accounts without `fileserver[*]` permissions.
+  - Hardened the `mobile-ingest` account lifecycle: auto-seeds the least-privilege `mobile-ingest` role on upgraded nodes while denying `operator` writes/deletes on `mobile` and rejecting `svc-fed-*` federation tokens on phone lanes; suppresses `oscar_inv_*` web enrollment invites; blocks self-service `/sensorhub/session/account/password` and Passkey registration; and revokes active sessions, invites, and passkeys on role switch into `mobile-ingest`.
+  - Enforced server-side `autoWebId` egress control, lazy disk-backed N42 reading in `webIdExecutor` (avoiding heap pinning), `synchronized (output)` N42 attachment, browser-header CSRF checks on `MobileIngestHandler.doPost`, `64 KiB` / depth-16 / 64-nuclide `event` JSON bounds, `fileCountMax(64)` in `MultipartRequestParser`, calendar-year timestamp validation (`2000–2100`), and `fix.t` skew guards preventing future timestamps from latching GPS tracking.
+- **OSCAR Viewer Map, Admin Console & Users Page (`ORNL/oscar-viewer#161`):**
+  - Added live OSCAR-MIKE phone walker tracking, live alarm transitions, stale-fix `"Position as of …"` titles, HTML-escaped live count/dose/battery map popups, the **OSCAR-MIKE Phone** detector option in `/admin` Mobile Detectors, and the **OSCAR-MIKE Phone Upload** (`mobile-ingest`) role in `/users` across all 11 locales (`4,665` validated strings).
+  - Preserved `liveCounts` on GPS-only phone lanes without static GeoJSON coordinates, guarded closed/unchanged map popups against 1–2 Hz DOM churn, hardened `toEpochMs`, used RTL-safe logical CSS and BiDi isolation on popup readings and upload paths, and ensured `mobile-ingest` password resets never force password change or expose web QR invites.
+- **Zero-Trust Hub L7 Route, Distribution Packaging & Phone Simulator (`ORNL/oscar-federation-hub`, `ORNL/oscar#290`):**
+  - Added opt-in per-site `oscar-hub.sh mobile-ingest on|off|status <site>` (default OFF) in `ORNL/oscar-federation-hub`, exposing only `GET`/`POST /sensorhub/buckets/mobile/<lane>[/live|/event[/<eventId>]]` over Caddy while stripping `X-Authentik-*` and tunnel-secret headers and keeping every other route behind Authentik Forward-Auth.
+  - Bundled `sensorhub-driver-phone` in `build.gradle`, updated `dist/config/standard/config.json`, added `tools/mobile-detector-mocks/phone_mock.py` + `test_phone_mock.py`, and published `docs/PHONE_DETECTORS.md` covering Mode 1 isolated Wi-Fi/Private LTE, Mode 3 Federation Hub, and locked-down Mode 2 Tailscale ACLs.
+
 ## 4.5.3 — 2026-12-14
 
 **OSCAR 4.5.3** is a compact storage-concurrency, driver/HLS-reliability, Academy/Hub-operations, and Linux documentation maintenance release across `ORNL/osh-addons`, `ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`, `ORNL/oscar-federation-hub`, and `ORNL/oscar`: completes local 9p cache pre-staging outside DuckDB execution permits and caps in-memory reader metadata caches; hardens coalescer worker lifecycle and JDBC UTC timestamp handling; bounds Aspect RPM occupancy sample batches and guards inactive HLS lease teardown; reserves RAM for concurrent starting Academy sessions and cleans post-backup site/schema state during Federation Hub restores; and adds the unified Ubuntu Server Browser-Managed vs. CLI-Only Maintenance Matrix.
