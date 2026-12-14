@@ -107,6 +107,17 @@
           "bucketservice[*]/create",
           "bucketservice[*]/delete"
         ]
+      },
+      {
+        "objClass": "org.sensorhub.impl.security.BasicSecurityRealmConfig$RoleConfig",
+        "id": "mobile-ingest",
+        "name": "Mobile Ingest (Phone Upload)",
+        "description": "OSCAR-MIKE phones: post live readings and alarm events to the mobile bucket, nothing else",
+        "allow": [
+          "bucketservice[*]/create/mobile",
+          "bucketservice[*]/get/mobile"
+        ],
+        "deny": []
       }
     ],
     "id": "bd112969-8838-4f62-8d10-1edf1baa6669",
@@ -232,7 +243,8 @@
       "videos",
       "dailyfiles",
       "adjudication",
-      "spreadsheets"
+      "spreadsheets",
+      "mobile"
     ],
     "fileStoreRootDir": "files",
     "endPoint": "/buckets",
