@@ -1463,7 +1463,7 @@ function Initialize-OscarMaintenanceQueueDirectory {
     $root = if (-not [string]::IsNullOrWhiteSpace($QueueDir)) { [System.IO.Path]::GetFullPath($QueueDir) } else { Get-OscarMaintenanceQueueDir }
     Assert-OscarRuntimeNoReparse $root
     $parentRoot = Split-Path -Parent $root
-    if ([string]::IsNullOrWhiteSpace($QueueRoot)) {
+    if ([string]::IsNullOrWhiteSpace($QueueDir) -and [string]::IsNullOrWhiteSpace($env:OSCAR_MAINTENANCE_QUEUE_DIR)) {
         [void](Protect-OscarProgramDataRoot -RootPath $parentRoot)
     }
     foreach ($sub in @('', 'requests', 'results', 'logs', 'staging')) {
