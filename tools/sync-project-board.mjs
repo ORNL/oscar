@@ -444,7 +444,7 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/osh-core', kind: 'pr', number: 22, targetColumn: 'Done' },
     { repo: 'ORNL/osh-addons', kind: 'pr', number: 47, targetColumn: 'Done' },
     { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 166, targetColumn: 'Done' },
-    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 157, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'issue', number: 157, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 160, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 289, targetColumn: 'Done' },
 
