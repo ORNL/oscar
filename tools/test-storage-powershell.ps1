@@ -4882,7 +4882,7 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
                 }
                 Assert-True $sawWait 'oscar-update.ps1 did not enter WAITING_FOR_BACKUP while busy marker was present.'
                 $exited = $updProc.WaitForExit(15000)
-                Assert-True ($exited -and $updProc.ExitCode -eq 0) "oscar-update.ps1 did not exit cleanly after cancel-wait.json (exited=$exited code=$($updProc.ExitCode))."
+                Assert-True ($exited -and $updProc.ExitCode -eq 130) "oscar-update.ps1 did not exit with cancellation code 130 after cancel-wait.json (exited=$exited code=$($updProc.ExitCode))."
                 $finalSt = ([IO.File]::ReadAllText((Join-Path $updIpc 'status.json'))) | ConvertFrom-Json
                 Assert-True ($finalSt.state -eq 'CANCELLED' -and $finalSt.cancellable -eq $false) "Expected final state CANCELLED/cancellable=false, got $($finalSt | ConvertTo-Json -Compress)."
             } finally {
