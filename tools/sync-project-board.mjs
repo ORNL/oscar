@@ -438,8 +438,36 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 154, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-regression', kind: 'pr', number: 122, targetColumn: 'Done' },
 
-    // Active / Upcoming Post-v4.4.6 Waves
-    { repo: 'ORNL/oscar', kind: 'issue', number: 276, targetColumn: 'Todo' },
+    // Incorporated (v4.4.7–v4.5.1 Gelato — Multi-Arch PG 19, Headless macOS Appliance, Wave 4 Unified /admin Console #276, 11-Locale SOP & Legacy Module Pruning)
+    { repo: 'ORNL/oscar', kind: 'issue', number: 276, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 285, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-core', kind: 'pr', number: 22, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-addons', kind: 'pr', number: 47, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 166, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 157, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 160, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 289, targetColumn: 'Done' },
+
+    // Incorporated (v4.5.2 Gelato — Neutron Safety Invariant, Admin/Host-Bridge Hardening, Replay Stream Lifecycle & Windows Maintenance Fixes)
+    { repo: 'ORNL/osh-core', kind: 'pr', number: 23, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-addons', kind: 'pr', number: 48, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 169, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 162, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-federation-hub', kind: 'pr', number: 21, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 291, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 292, targetColumn: 'Done' },
+
+    // Incorporated (v4.5.3 Gelato — Parquet Pre-Staging & Bounded Caches, Coalescer/JDBC Safety, Aspect/HLS Reliability, Academy/Hub Hardening & Linux Maintenance Matrix)
+    { repo: 'ORNL/osh-addons', kind: 'pr', number: 49, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 170, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 163, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-federation-hub', kind: 'pr', number: 22, targetColumn: 'Done' },
+
+    // In Progress (v4.6.0 Feature Track — Mobile Phone Detector / OSCAR-MIKE & Upstream Integrations)
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 167, targetColumn: 'In Progress' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 168, targetColumn: 'In Progress' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 161, targetColumn: 'In Progress' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 290, targetColumn: 'In Progress' },
 ];
 
 function ghGraphql(query, variables = {}) {

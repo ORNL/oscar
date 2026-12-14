@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.5.2'
+  RELEASE_VERSION: '4.5.3'
   RELEASE_CODENAME: 'Gelato'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
@@ -333,6 +333,9 @@ jobs:
           fi
 
           sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service 2>/dev/null || true
+          # Remove unrelated third-party APT repos (e.g. packages.microsoft.com on GitHub
+          # Ubuntu 26.04 runners) so upstream 403/outage errors never fail official Ubuntu APT updates.
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources 2>/dev/null || true
 
           packages=(
             fonts-noto-core

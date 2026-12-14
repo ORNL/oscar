@@ -441,6 +441,44 @@ assert json.loads(snap_text).get("orgSopConfigured") is False, "Expected session
 assert any(c == "network connect oscar_academy_s_aaaa11112222 oscar-academy-proxy" for c in cmds), \
     "Proxy container was not connected to trainee session network"
 
+# 3c-2. Concurrent starting-session RAM reservation & check=True on network connect
+spec = importlib.util.spec_from_file_location("oscar_academy_agent", os.path.join(rel_dir, "oscar-academy-agent.py"))
+mod = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = mod
+spec.loader.exec_module(mod)
+tmp_mem = pathlib.Path(runtime_dir) / "ram-conc-meminfo"
+tmp_arc = pathlib.Path(runtime_dir) / "ram-conc-arcstats"
+tmp_mem.write_text("MemAvailable: 6291456 kB\n", encoding="utf-8")  # 6144 MiB (fits 1 starting=5120, not 2 starting=7168)
+tmp_arc.write_text("", encoding="utf-8")
+conc_cfg = mod.AgentConfig(
+    runtime_dir=runtime_dir,
+    max_sessions=4,
+    per_session_ram_mib=2048,
+    reserve_ram_mib=3072,
+    meminfo_file=str(tmp_mem),
+    zfs_arcstats_file=str(tmp_arc),
+)
+conc_mgr = mod.AcademyManager(conc_cfg)
+conc_mgr.sessions["111122223333"] = mod.SessionRecord(
+    user_hash="111122223333",
+    username="starting-user",
+    groups="",
+    auth_mode="hub",
+    generation=1,
+    status="starting",
+    phase="booting",
+    started_at=time.time(),
+    last_touch=time.time(),
+    tunnel_secret="0" * 64,
+)
+conc_res = conc_mgr.op_ensure("444455556666", "second-user", "", "hub")
+assert conc_res["ok"] is False and conc_res["phase"] == "insufficient_memory", \
+    f"Expected concurrent starting-session RAM reservation rejection, got {conc_res}"
+assert "7168 MiB required" in conc_res["error"], f"Expected 7168 MiB required in error, got {conc_res}"
+agent_src = pathlib.Path(rel_dir, "oscar-academy-agent.py").read_text(encoding="utf-8")
+assert 'self._docker(["network", "connect", net, self.cfg.proxy_container], check=True)' in agent_src, \
+    "Expected check=True on docker network connect for proxy attachment"
+
 # 3d. ACADEMY_MAX_SESSIONS=2 cap enforcement
 res2 = rpc({"verb": "ensure", "userHash": "bbbb33334444", "username": "bob", "authMode": "hub"})
 assert res2["ok"] is True

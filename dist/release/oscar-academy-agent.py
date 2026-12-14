@@ -792,6 +792,11 @@ class AcademyManager:
         self.persist_sessions_snapshot()
         return resp
 
+    def _required_ram_for_new_session_unlocked(self) -> int:
+        """Account for host reserve plus this session and any concurrently starting sessions."""
+        starting_count = sum(1 for rec in self.sessions.values() if rec.status == "starting")
+        return self.cfg.reserve_ram_mib + (starting_count + 1) * self.cfg.per_session_ram_mib
+
     def op_ensure(self, user_hash: str, username: str, groups: str, auth_mode: str) -> dict[str, Any]:
         now = time.time()
         org_sop_configured = self._is_org_sop_configured()
@@ -834,11 +839,11 @@ class AcademyManager:
                     "error": f"Academy pool at capacity ({len(self.sessions)}/{self.cfg.max_sessions})",
                 }
 
-            # Enforce OpenZFS-ARC-aware RAM preflight before admitting a new session.
+            # Enforce OpenZFS-ARC-aware RAM preflight (including concurrently starting sessions).
             eff_mib, mem_mib, arc_mib = effective_available_ram_mib(
                 self.cfg.meminfo_file, self.cfg.zfs_arcstats_file
             )
-            required_mib = self.cfg.reserve_ram_mib + self.cfg.per_session_ram_mib
+            required_mib = self._required_ram_for_new_session_unlocked()
             if not self.cfg.allow_low_memory and eff_mib < required_mib:
                 return {
                     "ok": False,
@@ -948,7 +953,7 @@ class AcademyManager:
                 eff_mib, mem_mib, arc_mib = effective_available_ram_mib(
                     self.cfg.meminfo_file, self.cfg.zfs_arcstats_file
                 )
-                required_mib = self.cfg.reserve_ram_mib + self.cfg.per_session_ram_mib
+                required_mib = self._required_ram_for_new_session_unlocked()
                 if not self.cfg.allow_low_memory and eff_mib < required_mib:
                     return {
                         "ok": False,
@@ -1337,7 +1342,7 @@ class AcademyManager:
             # Because academy-proxy binds strictly to its academy_edge_net IP, the trainee
             # container cannot initiate inbound connections to academy-proxy.
             if self.cfg.proxy_container:
-                self._docker(["network", "connect", net, self.cfg.proxy_container], check=False)
+                self._docker(["network", "connect", net, self.cfg.proxy_container], check=True)
 
             ip_res = self._docker(
                 [
