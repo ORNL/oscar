@@ -2218,7 +2218,7 @@ function Invoke-RestartOscarLinuxGuest {
         }
         $stackStopped = $false
 
-        $gwOk = Test-OscarGatewayHealthy -EnvFilePath $envFile -TimeoutSeconds 120
+        $gwOk = Test-CompactLocalHealthz -EnvFilePath $envFile -TimeoutSeconds 120
         $rebootCleared = $true
         $prevR = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
         try {

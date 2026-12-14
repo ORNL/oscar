@@ -1188,6 +1188,7 @@ function Invoke-PrepareDrive([string[]]$Tokens) {
     $interval = 15
     $confirm = ''
     $skipSync = $false
+    $requireUsb = $false
 
     $i = 0
     while ($i -lt $Tokens.Count) {
@@ -1195,6 +1196,7 @@ function Invoke-PrepareDrive([string[]]$Tokens) {
             '^(-DriveLetter|--drive-letter)$' { $driveLetter = Get-RequiredOptionValue $Tokens $i; $i += 2; continue }
             '^(-Path|--path)$'                { $pathOnly = Get-RequiredOptionValue $Tokens $i; $i += 2; continue }
             '^(-Format|--format)$'            { $doFormat = $true; $i += 1; continue }
+            '^(-RequireUsb|--require-usb)$'   { $requireUsb = $true; $i += 1; continue }
             '^(-Mode|--mode)$'                { $mode = (Get-RequiredOptionValue $Tokens $i).ToLowerInvariant(); $i += 2; continue }
             '^(-IntervalMinutes|--interval-minutes)$' { $interval = Get-RequiredIntOptionValue $Tokens $i; $i += 2; continue }
             '^(-Confirm|--confirm)$'          { $confirm = Get-RequiredOptionValue $Tokens $i; $i += 2; continue }
@@ -1208,6 +1210,9 @@ function Invoke-PrepareDrive([string[]]$Tokens) {
 
     $diskNum = -1
     $targetRoot = ''
+    $archiveReal = Resolve-ArchiveDirectory
+    $scriptNorm = ([System.IO.Path]::GetFullPath($ScriptRoot)).TrimEnd('\') + '\'
+    $archiveNorm = ([System.IO.Path]::GetFullPath($archiveReal)).TrimEnd('\') + '\'
     if (-not [string]::IsNullOrWhiteSpace($driveLetter)) {
         $dl = ($driveLetter -replace ':','').Trim().ToUpperInvariant()
         $sysDl = ($env:SystemDrive -replace ':','').ToUpperInvariant()
@@ -1216,6 +1221,17 @@ function Invoke-PrepareDrive([string[]]$Tokens) {
         if ($null -eq $part) { Fail "Drive ${dl}: was not found." }
         $disk = Get-Disk -Number $part.DiskNumber
         if ($disk.IsBoot -or $disk.IsSystem) { Fail "Refusing to target OS boot/system disk $($disk.Number)." }
+        if ($requireUsb -and ($disk.BusType -ne 'USB')) {
+            Fail "Refusing non-USB disk $($disk.Number) (BusType=$($disk.BusType)) over the host bridge. Use the host CLI to configure non-USB local backup targets."
+        }
+        $targetRoot = "${dl}:\"
+        $targetNorm = ([System.IO.Path]::GetFullPath($targetRoot)).TrimEnd('\') + '\'
+        if ($targetNorm.StartsWith($scriptNorm, [StringComparison]::OrdinalIgnoreCase) -or
+            $scriptNorm.StartsWith($targetNorm, [StringComparison]::OrdinalIgnoreCase) -or
+            $targetNorm.StartsWith($archiveNorm, [StringComparison]::OrdinalIgnoreCase) -or
+            $archiveNorm.StartsWith($targetNorm, [StringComparison]::OrdinalIgnoreCase)) {
+            Fail "USB backup target ($targetRoot) must not overlap the release directory or live archive directory."
+        }
         $diskNum = [int]$disk.Number
         if ($doFormat) {
             if ($confirm -cne 'FORMAT') {
@@ -1229,21 +1245,21 @@ function Invoke-PrepareDrive([string[]]$Tokens) {
                 Fail "Drive ${dl}: is formatted as $($vol.FileSystem). Format it as NTFS (-Format -Confirm FORMAT) so permissions and large archives are supported."
             }
         }
-        $targetRoot = "${dl}:\"
     } elseif (-not [string]::IsNullOrWhiteSpace($pathOnly)) {
         $targetRoot = Assert-SafeOperatorPath $pathOnly '-Path'
+        $targetNorm = ([System.IO.Path]::GetFullPath($targetRoot)).TrimEnd('\') + '\'
+        if ($targetNorm.StartsWith($scriptNorm, [StringComparison]::OrdinalIgnoreCase) -or
+            $scriptNorm.StartsWith($targetNorm, [StringComparison]::OrdinalIgnoreCase) -or
+            $targetNorm.StartsWith($archiveNorm, [StringComparison]::OrdinalIgnoreCase) -or
+            $archiveNorm.StartsWith($targetNorm, [StringComparison]::OrdinalIgnoreCase)) {
+            Fail "USB backup target ($targetRoot) must not overlap the release directory or live archive directory."
+        }
         if (-not (Test-Path -LiteralPath $targetRoot)) {
             New-Item -ItemType Directory -Path $targetRoot -Force | Out-Null
         }
         $targetRoot = Assert-SafeOperatorPath $targetRoot '-Path'
     } else {
         Fail 'Specify either -DriveLetter R [-Format -Confirm FORMAT] or -Path D:\OSCAR-USB-Backup.'
-    }
-
-    $archiveReal = Resolve-ArchiveDirectory
-    if ($targetRoot.StartsWith($ScriptRoot, [StringComparison]::OrdinalIgnoreCase) -or
-        $targetRoot.StartsWith($archiveReal, [StringComparison]::OrdinalIgnoreCase)) {
-        Fail "USB backup target ($targetRoot) must not overlap the release directory or live archive directory."
     }
 
     $ejectedMarker = Join-Path $targetRoot '.oscar-ejected'
@@ -3349,7 +3365,7 @@ function Invoke-AgentTick([switch]$StatusOnly) {
     switch ($act) {
         'prepare-drive' {
             $dl = ([string]$req.device -replace ':','').Trim()
-            $subArgs += @('prepare-drive', '-DriveLetter', $dl, '-Mode', ([string]$req.mode), '-IntervalMinutes', "$([int]$req.intervalMinutes)")
+            $subArgs += @('prepare-drive', '-DriveLetter', $dl, '-RequireUsb', '-Mode', ([string]$req.mode), '-IntervalMinutes', "$([int]$req.intervalMinutes)")
             if (-not [bool]$req.noFormat) {
                 $subArgs += @('-Format', '-Confirm', ([string]$req.confirm))
             }

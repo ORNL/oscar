@@ -127,6 +127,7 @@ http {
             proxy_set_header Host \$public_host;
             proxy_set_header X-Forwarded-Host \$public_host;
             proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Oscar-Tunnel-Secret "";
             proxy_set_header Upgrade \$http_upgrade;
             proxy_set_header Connection \$connection_upgrade;
             proxy_connect_timeout 3s;

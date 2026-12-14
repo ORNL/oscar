@@ -2763,7 +2763,77 @@ if command -v gcc >/dev/null 2>&1; then
     printf 'x\n' >"$journal_scope_root/bad-reserved/archive/nope.txt"
     tar -C "$journal_scope_root/bad-reserved" -cf "$journal_scope_root/bad-reserved.tar" .
     if "$tar_validator_bin" oscar-state <"$journal_scope_root/bad-reserved.tar" >/dev/null 2>&1; then
-        printf 'oscar-tar-validate accepted reserved oscar-state archive/ path.\n' >&2
+        printf 'oscar-tar-validate accepted a reserved archive/ path.\n' >&2
+        exit 1
+    fi
+    # Verify strict PAX allowlist, global PAX size rejection, mixed x/L rejection, post-./ drive-letter rejection, and nodot strip-components reserved-path rejection
+    python3 - "$journal_scope_root" <<'PY'
+import io, os, sys, tarfile
+
+out_dir = sys.argv[1]
+
+def make_hdr(name: bytes, typeflag: bytes, size: int, magic: bytes = b"ustar\x00", version: bytes = b"00") -> bytes:
+    buf = bytearray(512)
+    buf[0:len(name)] = name[:100]
+    buf[100:108] = b"0000644\x00"
+    buf[108:116] = b"0000000\x00"
+    buf[116:124] = b"0000000\x00"
+    buf[124:136] = f"{size:011o}\x00".encode("ascii")
+    buf[136:148] = b"00000000000\x00"
+    buf[148:156] = b"        "
+    buf[156:157] = typeflag
+    buf[257:257+len(magic)] = magic
+    buf[263:263+len(version)] = version
+    chksum = sum(buf)
+    buf[148:156] = f"{chksum:06o}\x00 ".encode("ascii")
+    return bytes(buf)
+
+def pad(data: bytes) -> bytes:
+    rem = len(data) % 512
+    return data if rem == 0 else data + b"\x00" * (512 - rem)
+
+def pax_rec(k: str, v: str) -> bytes:
+    body = f"{k}={v}\n".encode("utf-8")
+    n = len(body) + 2
+    while True:
+        rec = f"{n} ".encode("ascii") + body
+        if len(rec) == n:
+            return rec
+        n = len(rec)
+
+# 1. Disallowed PAX key GNU.sparse.name
+p1 = pax_rec("GNU.sparse.name", "archive/evil.txt")
+with open(os.path.join(out_dir, "bad-pax-key.tar"), "wb") as f:
+    f.write(make_hdr(b"PaxHeaders/x", b"x", len(p1)) + pad(p1) + make_hdr(b"./safe.txt", b"0", 2) + pad(b"hi") + b"\x00" * 1024)
+
+# 2. Global PAX header setting size
+p2 = pax_rec("size", "2")
+with open(os.path.join(out_dir, "bad-global-size.tar"), "wb") as f:
+    f.write(make_hdr(b"PaxHeaders/g", b"g", len(p2)) + pad(p2) + make_hdr(b"./safe.txt", b"0", 2) + pad(b"hi") + b"\x00" * 1024)
+
+# 3. Mixed PAX x + GNU L
+p3 = pax_rec("path", "./safe.txt")
+l3 = b"./safe2.txt\x00"
+with open(os.path.join(out_dir, "bad-mixed-xl.tar"), "wb") as f:
+    f.write(make_hdr(b"PaxHeaders/x", b"x", len(p3)) + pad(p3) + make_hdr(b"././@LongLink", b"L", len(l3)) + pad(l3) + make_hdr(b"./safe.txt", b"0", 2) + pad(b"hi") + b"\x00" * 1024)
+
+# 4. Drive letter hidden behind ./
+with open(os.path.join(out_dir, "bad-dot-drive.tar"), "wb") as f:
+    f.write(make_hdr(b"./C:/evil.txt", b"0", 2) + pad(b"hi") + b"\x00" * 1024)
+
+# 5. nodot entry that lands in reserved archive/ after --strip-components=1
+with open(os.path.join(out_dir, "bad-nodot-strip-reserved.tar"), "wb") as f:
+    f.write(make_hdr(b"x/archive/evil.txt", b"0", 2) + pad(b"hi") + b"\x00" * 1024)
+PY
+    for bad_tar in bad-pax-key.tar bad-global-size.tar bad-mixed-xl.tar bad-dot-drive.tar bad-nodot-strip-reserved.tar; do
+        if "$tar_validator_bin" oscar-state <"$journal_scope_root/$bad_tar" >/dev/null 2>&1; then
+            printf 'oscar-tar-validate accepted adversarial archive: %s\n' "$bad_tar" >&2
+            exit 1
+        fi
+    done
+    # Verify cold-archive requires leading ./ (rejects nodot)
+    if "$tar_validator_bin" cold-archive <"$journal_scope_root/bad-nodot-strip-reserved.tar" >/dev/null 2>&1; then
+        printf 'oscar-tar-validate accepted nodot member for cold-archive.\n' >&2
         exit 1
     fi
     head -c 512 "$journal_scope_root/bad-reserved.tar" >"$journal_scope_root/truncated.tar"

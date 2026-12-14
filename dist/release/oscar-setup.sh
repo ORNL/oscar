@@ -815,7 +815,7 @@ ensure_host_ipc_directories() {
         fi
     done
     if [[ ${EUID:-$(id -u)} -eq 0 && $(uname -s) != Darwin ]]; then
-        chown 10001:10001 "$ipc_root"
+        chown 0:10001 "$ipc_root"
     fi
     chmod 0750 "$ipc_root"
 }
@@ -1683,7 +1683,7 @@ export_site_reference() {
         cli_args+=(--ups-status /run/oscar-ups/status.json)
     fi
     if [[ -f $script_dir/tls/server.crt && ! -L $script_dir/tls/server.crt ]]; then
-        docker_args+=(--volume "$script_dir/tls:/tls:ro")
+        docker_args+=(--volume "$script_dir/tls/server.crt:/tls/server.crt:ro")
         cli_args+=(--tls-cert /tls/server.crt)
     fi
 

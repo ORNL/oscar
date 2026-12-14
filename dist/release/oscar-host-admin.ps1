@@ -1155,11 +1155,41 @@ function Test-ValidateActionParams([string]$ActionName, $ParamsObj, [string]$Req
             if (-not ($poweroff -is [bool])) {
                 return @{ Error = 'poweroffHost must be a boolean.' }
             }
+            if ($poweroff) {
+                return @{ Error = 'Enabling physical host power-off (poweroffHost=true) is restricted to the host CLI (.\oscar.bat ups configure -PowerOffHost true).' }
+            }
             $upsName = Get-SafePropValue $ParamsObj 'upsName' $null
             $upsNameStr = ''
             if ($null -ne $upsName -and ([string]$upsName).Length -gt 0) {
                 if (-not ($upsName -is [string]) -or $upsName.StartsWith('-') -or ($upsName -cnotmatch $UpsNameRegex)) {
                     return @{ Error = "upsName must match ^[A-Za-z0-9._:@/-]{1,64}$ and not start with '-'." }
+                }
+                $isLocalTarget = $true
+                $checkHost = ''
+                if ($driver -ceq 'apcupsd') {
+                    $checkHost = $upsName
+                } elseif ($driver -ceq 'nut' -or $driver -ceq 'auto') {
+                    if ($upsName.Contains('@')) {
+                        $checkHost = $upsName.Substring($upsName.IndexOf('@') + 1)
+                    } elseif ($upsName.Contains(':')) {
+                        $checkHost = $upsName
+                    }
+                } elseif ($upsName.Contains('@') -or $upsName.Contains(':')) {
+                    $isLocalTarget = $false
+                }
+                if ($isLocalTarget -and -not [string]::IsNullOrWhiteSpace($checkHost)) {
+                    $h = $checkHost.Trim().ToLowerInvariant()
+                    if ($h.StartsWith('[') -and $h.Contains(']')) {
+                        $h = $h.Substring(1, $h.IndexOf(']') - 1)
+                    } elseif (($h.Split(':').Length - 1) -eq 1) {
+                        $h = $h.Split(':')[0]
+                    }
+                    if ($h -cnotin @('localhost', '127.0.0.1', '::1')) {
+                        $isLocalTarget = $false
+                    }
+                }
+                if (-not $isLocalTarget) {
+                    return @{ Error = 'Remote network UPS targets must be configured on the host CLI; the browser bridge accepts local or loopback targets only.' }
                 }
                 $upsNameStr = $upsName
             }

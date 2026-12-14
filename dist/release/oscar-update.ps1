@@ -16,6 +16,8 @@ param(
     [string]$Sha256 = '',
     [switch]$Staged,
     [switch]$BackupFirst,
+    [switch]$AllowUnsigned,
+    [switch]$AllowDowngrade,
     [ValidateRange(0, 3600)]
     [int]$WaitForBackupSeconds = 1800,
     [switch]$Json,
@@ -58,6 +60,10 @@ for ($i = 0; $i -lt $ExtraArgs.Count; $i++) {
         '-staged' { $Staged = [switch]::Present }
         '--backup-first' { $BackupFirst = [switch]::Present }
         '-backupfirst' { $BackupFirst = [switch]::Present }
+        '--allow-unsigned' { $AllowUnsigned = [switch]::Present }
+        '-allowunsigned' { $AllowUnsigned = [switch]::Present }
+        '--allow-downgrade' { $AllowDowngrade = [switch]::Present }
+        '-allowdowngrade' { $AllowDowngrade = [switch]::Present }
         '--json' { $Json = [switch]::Present }
         '-json' { $Json = [switch]::Present }
         '--yes' { }
@@ -731,9 +737,10 @@ function Test-ValidSha256Hex {
 }
 
 function Test-SignedUpdatesRequired {
+    param([string]$DefaultValue = 'true')
     $raw = $env:OSCAR_REQUIRE_SIGNED_UPDATES
     if ([string]::IsNullOrWhiteSpace($raw)) {
-        $raw = Get-EnvFileValue -Key 'OSCAR_REQUIRE_SIGNED_UPDATES' -DefaultValue 'false'
+        $raw = Get-EnvFileValue -Key 'OSCAR_REQUIRE_SIGNED_UPDATES' -DefaultValue $DefaultValue
     }
     switch ($raw.Trim().ToLowerInvariant()) {
         '1' { return $true }
@@ -1213,14 +1220,19 @@ function Assert-ReleaseSignature {
     param(
         [Parameter(Mandatory = $true)][string]$ZipPath,
         [Parameter(Mandatory = $true)][string]$WorkTmp,
-        [string]$DownloadUrl = ''
+        [string]$DownloadUrl = '',
+        [bool]$AllowUnsigned = $false
     )
-    $required = Test-SignedUpdatesRequired
+    $required = if ($AllowUnsigned) { $false } else { Test-SignedUpdatesRequired -DefaultValue 'true' }
     $pubKey = Resolve-ReleaseSigningPubKey
     if ([string]::IsNullOrWhiteSpace($pubKey)) {
         if ($required) {
-            throw 'OSCAR_REQUIRE_SIGNED_UPDATES=true is set, but no release signing public key was found at secrets\release-signing-pubkey.pem, release-signing-pubkey.pem, or %ProgramData%\OSCAR\release-signing-pubkey.pem.'
+            throw 'Signed release verification is required by default (pass CLI -AllowUnsigned or set OSCAR_REQUIRE_SIGNED_UPDATES=false to opt out), but no release signing public key was found at secrets\release-signing-pubkey.pem, release-signing-pubkey.pem, or %ProgramData%\OSCAR\release-signing-pubkey.pem.'
         }
+        return
+    }
+    if ($AllowUnsigned) {
+        Write-Warning 'Proceeding without release signature verification due to explicit CLI -AllowUnsigned opt-out.'
         return
     }
 
@@ -1243,9 +1255,10 @@ function Assert-ReleaseSignature {
         foreach ($pair in @(@{ Ext = '.sig'; Kind = 'ed25519' }, @{ Ext = '.minisig'; Kind = 'minisign' })) {
             $dlSig = Join-Path $WorkTmp ("release.zip" + $pair.Ext)
             $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+            $curlProtoArgs = if ($env:OSCAR_UPDATE_ALLOW_CUSTOM_BASE_URL -eq '1') { @() } else { @('--proto', '=https', '--proto-redir', '=https') }
             try {
                 if (Test-Path -LiteralPath $curlExe) {
-                    & $curlExe -fsSL --connect-timeout 8 --max-time 15 -A 'OSCAR-SystemUpdater/4.0' -o $dlSig "$DownloadUrl$($pair.Ext)" *> $null
+                    & $curlExe @curlProtoArgs -fsSL --connect-timeout 8 --max-time 15 -A 'OSCAR-SystemUpdater/4.0' -o $dlSig "$DownloadUrl$($pair.Ext)" *> $null
                     if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $dlSig) -and (Get-Item -LiteralPath $dlSig).Length -gt 0) {
                         $sigPath = $dlSig
                         $sigKind = $pair.Kind
@@ -1573,7 +1586,9 @@ function Expand-ValidatedReleaseZip {
             throw 'OSCAR release archive must expand to a single top-level directory.'
         }
 
-        # Pass 2: extract validated entries safely.
+        # Pass 2: extract validated entries safely with actual decompressed byte ceiling.
+        $writtenBytes = [int64]0
+        $copyBuf = New-Object byte[] 1048576
         foreach ($entry in $zip.Entries) {
             $norm = ([string]$entry.FullName) -replace '\\', '/'
             $segments = @($norm.Split('/', [StringSplitOptions]::RemoveEmptyEntries))
@@ -1595,7 +1610,15 @@ function Expand-ValidatedReleaseZip {
             try {
                 $outStream = [IO.File]::Open($targetFull, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
                 try {
-                    $inStream.CopyTo($outStream)
+                    while ($true) {
+                        $n = $inStream.Read($copyBuf, 0, $copyBuf.Length)
+                        if ($n -le 0) { break }
+                        $writtenBytes += $n
+                        if ($writtenBytes -gt $maxTotalBytes) {
+                            throw 'Rejected release archive exceeding 8 GiB decompressed byte limit.'
+                        }
+                        $outStream.Write($copyBuf, 0, $n)
+                    }
                 } finally {
                     $outStream.Dispose()
                 }
@@ -1960,8 +1983,14 @@ function Invoke-SystemUpgrade {
         [string]$ReqId = 'cli',
         [string]$JobAction = 'upgrade',
         [string]$TargetChannel = '',
-        [int]$WaitBudgetSeconds = 1800
+        [int]$WaitBudgetSeconds = 1800,
+        [bool]$AllowUnsigned = $false,
+        [bool]$AllowDowngrade = $false
     )
+    if ($JobAction -notlike 'cli-*') {
+        $AllowUnsigned = $false
+        $AllowDowngrade = $false
+    }
     if ($WaitBudgetSeconds -lt 0 -or $WaitBudgetSeconds -gt 3600) {
         throw "WaitForBackupSeconds must be between 0 and 3600 (received $WaitBudgetSeconds)."
     }
@@ -2010,6 +2039,7 @@ function Invoke-SystemUpgrade {
             if (Test-UpdateCancelWaitRequested -ExpectedReqId $ReqId) {
                 Write-BridgeStatusJson -State 'CANCELLED' -Stage 'CANCELLED' -Pct 0 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message 'Queued upgrade wait was cancelled before modifying containers.' -Cancellable $false
                 Write-Host 'Queued upgrade wait cancelled by administrator before modifying containers.' -ForegroundColor Yellow
+                if ($JobAction -like 'cli-*') { exit 130 }
                 return
             }
             $busyReason = Get-ActiveBackupBusyReason
@@ -2034,8 +2064,14 @@ function Invoke-SystemUpgrade {
         if (Test-UpdateCancelWaitRequested -ExpectedReqId $ReqId) {
             Write-BridgeStatusJson -State 'CANCELLED' -Stage 'CANCELLED' -Pct 0 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message 'Queued upgrade wait was cancelled before modifying containers.' -Cancellable $false
             Write-Host 'Queued upgrade wait cancelled by administrator right before starting upgrade.' -ForegroundColor Yellow
+            if ($JobAction -like 'cli-*') { exit 130 }
             return
         }
+
+        $curVer = Get-OscarVersion
+        $curIsSemVer40 = $false
+        try { Assert-SemVer40 $curVer; $curIsSemVer40 = $true } catch { $curIsSemVer40 = $false }
+        $curlProtoArgs = if ($env:OSCAR_UPDATE_ALLOW_CUSTOM_BASE_URL -eq '1') { @() } else { @('--proto', '=https', '--proto-redir', '=https') }
 
         if (-not $ZipSource) {
             Write-BridgeStatusJson -State 'RUNNING' -Stage 'CHECKING' -Pct 10 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message 'Checking GitHub Releases (no login required)...'
@@ -2046,6 +2082,9 @@ function Invoke-SystemUpgrade {
                 if (-not $ExpectedSha) { $ExpectedSha = $rel.ExpectedSha256 }
             }
             Assert-SemVer40 $TargetVer
+            if ((-not $AllowDowngrade) -and $curIsSemVer40 -and (Test-SemVerGreater -A $curVer -B $TargetVer)) {
+                throw "Refusing downgrade from installed OSCAR $curVer to $TargetVer (pass CLI -AllowDowngrade to override)."
+            }
             if (-not $ExpectedSha) {
                 $shaUrl = "$GitHubBase/releases/download/v$TargetVer/oscar-$TargetVer.zip.sha256"
                 $shaResp = Invoke-WebRequest -UseBasicParsing -Uri $shaUrl -Headers @{ 'User-Agent' = 'OSCAR-SystemUpdater/4.0' } -TimeoutSec 15
@@ -2061,7 +2100,7 @@ function Invoke-SystemUpgrade {
             if ($zipItem.PSIsContainer -or (($zipItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
                 throw "Refused unsafe release bundle path: $ZipSource"
             }
-            # C-4: Require valid 64-hex SHA-256 on ALL staged updates (never allow blank expectedSha256).
+            # Require valid 64-hex SHA-256 on ALL staged updates (never allow blank expectedSha256).
             if ([string]::IsNullOrWhiteSpace($ExpectedSha) -and ($JobAction -ne 'upgrade-staged') -and (Test-Path -LiteralPath "$ZipSource.sha256")) {
                 $sidecarItem = Get-Item -LiteralPath "$ZipSource.sha256" -Force
                 if (-not $sidecarItem.PSIsContainer -and (($sidecarItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
@@ -2074,10 +2113,22 @@ function Invoke-SystemUpgrade {
                     throw 'Rejected update bundle: a valid 64-character hexadecimal expectedSha256 is required before extraction.'
                 }
             }
-            if (-not $TargetVer) {
-                $TargetVer = Get-ValidatedReleaseZipVersion -ZipPath $ZipSource
+            # Copy caller-supplied bundle into private workTmp before verifying digest, signature, or ZIP headers.
+            $stagedInput = Join-Path $workTmp 'input-bundle.zip'
+            Copy-Item -LiteralPath $ZipSource -Destination $stagedInput -Force
+            foreach ($sigExt in @('.sig', '.minisig')) {
+                $candSig = "$ZipSource$sigExt"
+                if (Test-Path -LiteralPath $candSig) {
+                    $sItem = Get-Item -LiteralPath $candSig -Force
+                    if ((-not $sItem.PSIsContainer) -and (($sItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                        Copy-Item -LiteralPath $candSig -Destination "$stagedInput$sigExt" -Force
+                    }
+                }
             }
-            Assert-SemVer40 $TargetVer
+            $ZipSource = $stagedInput
+            if ($TargetVer) {
+                Assert-SemVer40 $TargetVer
+            }
         }
 
         if ($CreateBackupFirst) {
@@ -2100,7 +2151,7 @@ function Invoke-SystemUpgrade {
             Write-BridgeStatusJson -State 'RUNNING' -Stage 'DOWNLOADING' -Pct 38 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message "Downloading oscar-$TargetVer.zip from GitHub Releases..."
             $curlExe = Join-Path $env:SystemRoot 'System32\curl.exe'
             if (Test-Path -LiteralPath $curlExe) {
-                & $curlExe -fL --retry 2 --connect-timeout 15 -A 'OSCAR-SystemUpdater/4.0' -o $dlDest $dlUrl
+                & $curlExe @curlProtoArgs -fL --retry 2 --connect-timeout 15 -A 'OSCAR-SystemUpdater/4.0' -o $dlDest $dlUrl
                 if ($LASTEXITCODE -ne 0) { throw "Download failed for $dlUrl" }
             } else {
                 $prevProgress = $ProgressPreference
@@ -2114,13 +2165,25 @@ function Invoke-SystemUpgrade {
             $ZipSource = $dlDest
         }
 
-        Write-BridgeStatusJson -State 'RUNNING' -Stage 'VERIFYING_SHA256' -Pct 52 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message "Verifying SHA-256 cryptographic digest of oscar-$TargetVer.zip..."
+        Write-BridgeStatusJson -State 'RUNNING' -Stage 'VERIFYING_SHA256' -Pct 52 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message 'Verifying SHA-256 cryptographic digest of release archive...'
         $actualSha = (Get-FileHash -LiteralPath $ZipSource -Algorithm SHA256).Hash.ToLowerInvariant()
         if ((-not (Test-ValidSha256Hex $ExpectedSha)) -or ($ExpectedSha.Trim().ToLowerInvariant() -cne $actualSha)) {
             throw "SHA-256 verification failed on $ZipSource (expected $ExpectedSha, computed $actualSha)."
         }
 
-        Assert-ReleaseSignature -ZipPath $ZipSource -WorkTmp $workTmp -DownloadUrl $dlUrl
+        Assert-ReleaseSignature -ZipPath $ZipSource -WorkTmp $workTmp -DownloadUrl $dlUrl -AllowUnsigned $AllowUnsigned
+
+        # Inspect embedded .env.example version AFTER digest + signature verification and enforce version match & monotonicity.
+        $embeddedVer = Get-ValidatedReleaseZipVersion -ZipPath $ZipSource
+        if (-not $TargetVer) {
+            $TargetVer = $embeddedVer
+        } elseif ($embeddedVer -cne $TargetVer) {
+            throw "Release archive version mismatch: requested $TargetVer, archive contains $embeddedVer."
+        }
+        Assert-SemVer40 $TargetVer
+        if ((-not $AllowDowngrade) -and $curIsSemVer40 -and (Test-SemVerGreater -A $curVer -B $TargetVer)) {
+            throw "Refusing downgrade from installed OSCAR $curVer to $TargetVer (pass CLI -AllowDowngrade to override)."
+        }
 
         Write-BridgeStatusJson -State 'RUNNING' -Stage 'EXTRACTING' -Pct 64 -TargetVer $TargetVer -ReqId $ReqId -JobAction $JobAction -Message 'Extracting verified release into clean sibling directory...'
         $expandDir = Join-Path $workTmp 'expanded'
@@ -2492,11 +2555,11 @@ switch ($Action.ToLowerInvariant()) {
             throw 'Use GUI Apply on staged bundles or specify -FromZip <path-to-oscar.zip>.'
         }
         $unixNow = [int64][Math]::Floor(([DateTime]::UtcNow - [DateTime]::SpecifyKind([DateTime]'1970-01-01', [DateTimeKind]::Utc)).TotalSeconds)
-        Invoke-SystemUpgrade -TargetVer $Version -ZipSource $zipPath -ExpectedSha $Sha256 -CreateBackupFirst ([bool]$BackupFirst) -ReqId "cli-$unixNow" -JobAction 'cli-upgrade' -TargetChannel $reqChan -WaitBudgetSeconds $WaitForBackupSeconds
+        Invoke-SystemUpgrade -TargetVer $Version -ZipSource $zipPath -ExpectedSha $Sha256 -CreateBackupFirst ([bool]$BackupFirst) -ReqId "cli-$unixNow" -JobAction 'cli-upgrade' -TargetChannel $reqChan -WaitBudgetSeconds $WaitForBackupSeconds -AllowUnsigned ([bool]$AllowUnsigned) -AllowDowngrade ([bool]$AllowDowngrade)
     }
     'upgrade' {
         $reqChan = if ($Channel) { Assert-ChannelArg $Channel } else { '' }
-        Invoke-SystemUpgrade -TargetVer $Version -ZipSource $FromZip -ExpectedSha $Sha256 -CreateBackupFirst ([bool]$BackupFirst) -ReqId 'cli' -JobAction 'cli-upgrade' -TargetChannel $reqChan -WaitBudgetSeconds $WaitForBackupSeconds
+        Invoke-SystemUpgrade -TargetVer $Version -ZipSource $FromZip -ExpectedSha $Sha256 -CreateBackupFirst ([bool]$BackupFirst) -ReqId 'cli' -JobAction 'cli-upgrade' -TargetChannel $reqChan -WaitBudgetSeconds $WaitForBackupSeconds -AllowUnsigned ([bool]$AllowUnsigned) -AllowDowngrade ([bool]$AllowDowngrade)
     }
     'channel' {
         if (-not $Channel) {
@@ -2545,7 +2608,7 @@ switch ($Action.ToLowerInvariant()) {
     default {
         Write-Host 'Usage:'
         Write-Host '  .\oscar.bat update check [--channel stable|dev] [-Json]'
-        Write-Host '  .\oscar.bat update apply [--channel stable|dev] [-Version X.Y.Z] [-FromZip FILE] [-Sha256 HEX] [-BackupFirst] [-WaitForBackupSeconds 0..3600]'
+        Write-Host '  .\oscar.bat update apply [--channel stable|dev] [-Version X.Y.Z] [-FromZip FILE] [-Sha256 HEX] [-BackupFirst] [-WaitForBackupSeconds 0..3600] [-AllowUnsigned] [-AllowDowngrade]'
         Write-Host '  .\oscar.bat update channel [stable|dev]'
         Write-Host '  .\oscar.bat update status [-Json]'
         Write-Host '  .\oscar.bat update enable-ui-bridge | disable-ui-bridge'

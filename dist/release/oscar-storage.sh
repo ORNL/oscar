@@ -3464,25 +3464,60 @@ install_prepared_credentials_exact() {
     if [[ -d $source/remote-access && -f $source/remote-access/tunnel.env ]]; then
         local target_ra_dir="$(dirname "$archive_dir")/remote-access"
         local target_state_dir="$target_ra_dir/state"
+        local ra_tmp_env=""
+        assert_no_symlink_components "$target_ra_dir"
         install -d -m 0700 "$target_ra_dir" "$target_state_dir"
-        chown 10002:10002 "$target_state_dir" 2>/dev/null || chmod 0777 "$target_state_dir" 2>/dev/null || true
+        assert_no_symlink_components "$target_state_dir"
+        chmod 0700 "$target_ra_dir" "$target_state_dir"
+        if [[ ${EUID:-$(id -u)} -eq 0 && $(uname -s) != Darwin ]]; then
+            chown 10002:10002 "$target_state_dir" ||
+                fail "Unable to assign remote-access tunnel state ownership: $target_state_dir"
+        fi
         if [[ -f $source/remote-access/tunnel-auth-key.txt ]]; then
-            cp "$source/remote-access/tunnel-auth-key.txt" "$target_ra_dir/tunnel-auth-key.txt"
-            chown 10002:10002 "$target_ra_dir/tunnel-auth-key.txt" 2>/dev/null || chmod 0644 "$target_ra_dir/tunnel-auth-key.txt"
-            chmod 0400 "$target_ra_dir/tunnel-auth-key.txt" 2>/dev/null || true
+            local target_key="$target_ra_dir/tunnel-auth-key.txt"
+            [[ ! -L $target_key ]] || fail "Refusing symlinked tunnel-auth-key.txt: $target_key"
+            local tmp_key
+            tmp_key=$(mktemp "$target_ra_dir/.tunnel-auth-key.tmp.XXXXXX")
+            chmod 0400 "$tmp_key"
+            cat -- "$source/remote-access/tunnel-auth-key.txt" >"$tmp_key"
+            if [[ ${EUID:-$(id -u)} -eq 0 && $(uname -s) != Darwin ]]; then
+                chown 10002:10002 "$tmp_key" || {
+                    rm -f -- "$tmp_key"
+                    fail "Unable to assign tunnel-auth-key ownership: $target_key"
+                }
+            fi
+            chmod 0400 "$tmp_key"
+            mv -f -- "$tmp_key" "$target_key"
         fi
         if [[ -f $source/remote-access/tailscaled.state ]]; then
-            install -d -m 0700 "$target_state_dir/node"
-            cp "$source/remote-access/tailscaled.state" "$target_state_dir/node/tailscaled.state"
-            chown -R 10002:10002 "$target_state_dir" 2>/dev/null || true
-            chmod 0600 "$target_state_dir/node/tailscaled.state" 2>/dev/null || true
+            local target_node_dir="$target_state_dir/node"
+            local target_ts_state="$target_node_dir/tailscaled.state"
+            install -d -m 0700 "$target_node_dir"
+            assert_no_symlink_components "$target_node_dir"
+            [[ ! -L $target_ts_state ]] || fail "Refusing symlinked tailscaled.state: $target_ts_state"
+            local tmp_ts
+            tmp_ts=$(mktemp "$target_node_dir/.tailscaled.state.tmp.XXXXXX")
+            chmod 0600 "$tmp_ts"
+            cat -- "$source/remote-access/tailscaled.state" >"$tmp_ts"
+            if [[ ${EUID:-$(id -u)} -eq 0 && $(uname -s) != Darwin ]]; then
+                chown -R 10002:10002 "$target_state_dir" || {
+                    rm -f -- "$tmp_ts"
+                    fail "Unable to assign remote-access tunnel state ownership: $target_state_dir"
+                }
+            fi
+            chmod 0600 "$tmp_ts"
+            mv -f -- "$tmp_ts" "$target_ts_state"
         fi
+        [[ ! -L "$target_ra_dir/tunnel.env" ]] || fail "Refusing symlinked tunnel.env: $target_ra_dir/tunnel.env"
+        ra_tmp_env=$(mktemp "$target_ra_dir/.tunnel.env.tmp.XXXXXX")
+        chmod 0600 "$ra_tmp_env"
         awk -F= -v keyf="$target_ra_dir/tunnel-auth-key.txt" -v sdir="$target_state_dir" '
             $1 == "TUNNEL_AUTH_KEY_FILE" { print "TUNNEL_AUTH_KEY_FILE=" keyf; next }
             $1 == "TUNNEL_STATE_DIR" { print "TUNNEL_STATE_DIR=" sdir; next }
             { print }
-        ' "$source/remote-access/tunnel.env" >"$target_ra_dir/tunnel.env"
-        chmod 0600 "$target_ra_dir/tunnel.env"
+        ' "$source/remote-access/tunnel.env" >"$ra_tmp_env"
+        chmod 0600 "$ra_tmp_env"
+        mv -f -- "$ra_tmp_env" "$target_ra_dir/tunnel.env"
     fi
 }
 

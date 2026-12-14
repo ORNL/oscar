@@ -347,15 +347,18 @@ static bool al_load(AllowlistExtractor *al, const char *allowlist_path, const ch
             if (al->prefix_count == al->prefix_cap) {
                 size_t next = al->prefix_cap ? al->prefix_cap * 2 : 16;
                 char **np = (char **)realloc(al->prefixes, next * sizeof(char *));
-                size_t *nl = (size_t *)realloc(al->prefix_lens, next * sizeof(size_t));
-                if (!np || !nl) {
-                    free(np);
-                    free(nl);
+                if (!np) {
                     free(line);
                     fclose(f);
                     return false;
                 }
                 al->prefixes = np;
+                size_t *nl = (size_t *)realloc(al->prefix_lens, next * sizeof(size_t));
+                if (!nl) {
+                    free(line);
+                    fclose(f);
+                    return false;
+                }
                 al->prefix_lens = nl;
                 al->prefix_cap = next;
             }
@@ -527,6 +530,19 @@ static bool verify_tar_checksum(const unsigned char hdr[TAR_BLOCK_SIZE]) {
     return sum == expected;
 }
 
+static bool is_allowed_pax_key(const unsigned char *key, size_t key_len) {
+    static const char *const allowed[] = {
+        "path", "size", "mtime", "atime", "ctime", "uid", "gid", "uname", "gname"
+    };
+    for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
+        size_t alen = strlen(allowed[i]);
+        if (key_len == alen && memcmp(key, allowed[i], alen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool parse_pax_payload(const unsigned char *data, size_t len, bool is_global,
                               char **pax_path, bool *has_pax_size, uint64_t *pax_size) {
     size_t pos = 0;
@@ -550,6 +566,10 @@ static bool parse_pax_payload(const unsigned char *data, size_t len, bool is_glo
         const unsigned char *val = eq + 1;
         size_t val_len = (size_t)((data + rec_end - 1) - val);
 
+        if (!is_allowed_pax_key(data + pos, key_len)) {
+            return false;
+        }
+
         if (key_len == 4 && memcmp(data + pos, "path", 4) == 0) {
             if (is_global) return false;
             if (val_len == 0 || val_len >= MAX_MEMBER_PATH) return false;
@@ -560,6 +580,7 @@ static bool parse_pax_payload(const unsigned char *data, size_t len, bool is_glo
             memcpy(*pax_path, val, val_len);
             (*pax_path)[val_len] = '\0';
         } else if (key_len == 4 && memcmp(data + pos, "size", 4) == 0) {
+            if (is_global) return false;
             if (val_len == 0 || val_len > 20) return false;
             uint64_t parsed = 0;
             for (size_t k = 0; k < val_len; k++) {
@@ -568,10 +589,8 @@ static bool parse_pax_payload(const unsigned char *data, size_t len, bool is_glo
                 if (parsed > (UINT64_MAX - digit) / 10) return false;
                 parsed = parsed * 10 + digit;
             }
-            if (!is_global) {
-                *pax_size = parsed;
-                *has_pax_size = true;
-            }
+            *pax_size = parsed;
+            *has_pax_size = true;
         }
         pos = rec_end;
     }
@@ -867,6 +886,7 @@ int main(int argc, char **argv) {
     unsigned char hdr[TAR_BLOCK_SIZE];
     char *gnu_longname = NULL;
     char *pax_path = NULL;
+    bool saw_pax_x = false;
     bool has_pax_size = false;
     uint64_t pax_size = 0;
     size_t zero_blocks = 0;
@@ -906,7 +926,8 @@ int main(int argc, char **argv) {
         unsigned char typeflag = hdr[156];
 
         if (typeflag == 'L') {
-            if (gnu_longname != NULL || hdr_size == 0 || hdr_size > MAX_GNU_LONGNAME) {
+            if (gnu_longname != NULL || saw_pax_x || pax_path != NULL || has_pax_size
+                || hdr_size == 0 || hdr_size > MAX_GNU_LONGNAME) {
                 fprintf(stderr, "%s archive contains an invalid GNU longname header\n", label);
                 goto done;
             }
@@ -932,6 +953,10 @@ int main(int argc, char **argv) {
         }
 
         if (typeflag == 'x' || typeflag == 'g') {
+            if (typeflag == 'x' && (saw_pax_x || gnu_longname != NULL)) {
+                fprintf(stderr, "%s archive contains stacked or mixed extended headers\n", label);
+                goto done;
+            }
             if (hdr_size > MAX_PAX_HEADER) {
                 fprintf(stderr, "%s archive contains an oversized PAX header\n", label);
                 goto done;
@@ -949,6 +974,9 @@ int main(int argc, char **argv) {
             if (!ok) {
                 fprintf(stderr, "%s archive contains a malformed PAX header\n", label);
                 goto done;
+            }
+            if (typeflag == 'x') {
+                saw_pax_x = true;
             }
             uint64_t pad = (TAR_BLOCK_SIZE - (hdr_size % TAR_BLOCK_SIZE)) % TAR_BLOCK_SIZE;
             if (!sr_skip_exact(&sr, pad)) {
@@ -988,7 +1016,7 @@ int main(int argc, char **argv) {
         } else {
             size_t name_len = strnlen((const char *)hdr, 100);
             size_t prefix_len = 0;
-            if (memcmp(hdr + 257, "ustar", 5) == 0 && hdr[345] != '\0') {
+            if (memcmp(hdr + 257, "ustar\0", 6) == 0 && hdr[345] != '\0') {
                 prefix_len = strnlen((const char *)(hdr + 345), 155);
             }
             if (prefix_len > 0) {
@@ -1031,12 +1059,15 @@ int main(int argc, char **argv) {
         /* Canonicalize. */
         const char *canon_src = member;
         size_t canon_len = member_len;
+        bool had_dot_prefix = false;
         if (strcmp(member, ".") == 0 || strcmp(member, "./") == 0) {
             canon_src = ".";
             canon_len = 1;
+            had_dot_prefix = true;
         } else if (member_len >= 2 && member[0] == '.' && member[1] == '/') {
             canon_src = member + 2;
             canon_len = member_len - 2;
+            had_dot_prefix = true;
         }
 
         char *canon_heap = NULL;
@@ -1046,7 +1077,9 @@ int main(int argc, char **argv) {
         memcpy(canonical, canon_src, canon_len);
         canonical[canon_len] = '\0';
 
-        if (canon_len == 0 || strcmp(canonical, "..") == 0 ||
+        if (canon_len == 0 || canonical[0] == '/' ||
+            (canon_len >= 2 && isalpha((unsigned char)canonical[0]) && canonical[1] == ':') ||
+            strcmp(canonical, "..") == 0 ||
             strncmp(canonical, "../", 3) == 0 || strstr(canonical, "/../") != NULL ||
             (canon_len >= 3 && strcmp(canonical + canon_len - 3, "/..") == 0) ||
             strncmp(canonical, "./", 2) == 0 || strstr(canonical, "//") != NULL ||
@@ -1086,13 +1119,30 @@ int main(int argc, char **argv) {
 
         /* Label-specific per-member layout enforcement. */
         if (strcmp(label, "oscar-state") == 0) {
-            if (strcmp(canonical, "archive") == 0 || strncmp(canonical, "archive/", 8) == 0 ||
-                strcmp(canonical, "backups") == 0 || strncmp(canonical, "backups/", 8) == 0) {
+            bool reserved = (strcmp(canonical, "archive") == 0 || strncmp(canonical, "archive/", 8) == 0 ||
+                             strcmp(canonical, "backups") == 0 || strncmp(canonical, "backups/", 8) == 0);
+            if (!reserved && !had_dot_prefix) {
+                const char *after_first = strchr(canonical, '/');
+                if (after_first != NULL) {
+                    const char *stripped = after_first + 1;
+                    if (strcmp(stripped, "archive") == 0 || strncmp(stripped, "archive/", 8) == 0 ||
+                        strcmp(stripped, "backups") == 0 || strncmp(stripped, "backups/", 8) == 0 ||
+                        contains_storage_root_component(stripped, strlen(stripped))) {
+                        reserved = true;
+                    }
+                }
+            }
+            if (reserved) {
                 fprintf(stderr, "oscar-state archive contains a reserved live-mount path: %s\n", canonical);
                 free(canon_heap);
                 goto done;
             }
         } else if (strcmp(label, "cold-archive") == 0) {
+            if (!had_dot_prefix) {
+                fprintf(stderr, "cold-archive member must use a leading './' prefix for --strip-components=1 extraction: %s\n", member);
+                free(canon_heap);
+                goto done;
+            }
             if (!validate_cold_archive_member(canonical, canon_len, member_type)) {
                 free(canon_heap);
                 goto done;
@@ -1131,11 +1181,12 @@ int main(int argc, char **argv) {
         gnu_longname = NULL;
         free(pax_path);
         pax_path = NULL;
+        saw_pax_x = false;
         has_pax_size = false;
         pax_size = 0;
     }
 
-    if (gnu_longname != NULL || pax_path != NULL || has_pax_size) {
+    if (gnu_longname != NULL || saw_pax_x || pax_path != NULL || has_pax_size) {
         fprintf(stderr, "%s archive contains a dangling extended header at EOF\n", label);
         goto done;
     }

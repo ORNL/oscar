@@ -92,7 +92,7 @@ resolve_lock_file() {
     if [[ -n ${OSCAR_HOST_ADMIN_LOCK_FILE:-} ]]; then
         printf '%s' "$OSCAR_HOST_ADMIN_LOCK_FILE"
     elif [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-        printf '/run/lock/oscar-host-admin.lock'
+        printf '/run/oscar/host-admin.lock'
     else
         printf '%s/oscar-host-admin-%s.lock' "${TMPDIR:-/tmp}" "${EUID:-$(id -u)}"
     fi
@@ -637,6 +637,30 @@ def check_allowed_keys(params: dict, allowed: set):
     return None
 
 
+def is_loopback_ups_host(host: str) -> bool:
+    h = host.strip().lower()
+    if h.startswith("[") and "]" in h:
+        h = h[1 : h.index("]")]
+    elif h.count(":") == 1:
+        h = h.split(":", 1)[0]
+    return h in {"localhost", "127.0.0.1", "::1"}
+
+
+def is_local_ups_target(driver: str, ups_name: str) -> bool:
+    if not ups_name:
+        return True
+    if driver == "apcupsd":
+        return is_loopback_ups_host(ups_name)
+    if driver in {"nut", "auto"}:
+        if "@" in ups_name:
+            _, host_part = ups_name.split("@", 1)
+            return is_loopback_ups_host(host_part)
+        if ":" in ups_name:
+            return is_loopback_ups_host(ups_name)
+        return True
+    return ("@" not in ups_name) and (":" not in ups_name)
+
+
 def validate_action_params(action: str, params: dict, requested_by: str):
     if params is None:
         params = {}
@@ -683,6 +707,12 @@ def validate_action_params(action: str, params: dict, requested_by: str):
         poweroff = params["poweroffHost"] if has_lower else params.get("powerOffHost")
         if not isinstance(poweroff, bool):
             return None, None, "poweroffHost must be a boolean."
+        if poweroff:
+            return (
+                None,
+                None,
+                "Enabling physical host power-off (poweroffHost=true) is restricted to the host CLI (sudo ./oscar.sh ups configure --poweroff-host true).",
+            )
         ups_name = params.get("upsName")
         if ups_name is not None and ups_name != "":
             if (
@@ -691,6 +721,12 @@ def validate_action_params(action: str, params: dict, requested_by: str):
                 or not UPS_NAME_RE.fullmatch(ups_name)
             ):
                 return None, None, "upsName must match ^[A-Za-z0-9._:@/-]{1,64}$ and not start with '-'."
+            if not is_local_ups_target(driver, ups_name):
+                return (
+                    None,
+                    None,
+                    "Remote network UPS targets must be configured on the host CLI; the browser bridge accepts local or loopback targets only.",
+                )
         else:
             ups_name = ""
 
@@ -1548,7 +1584,11 @@ do_process_once() {
     local lock_file lock_parent
     lock_file=$(resolve_lock_file)
     lock_parent=$(dirname "$lock_file")
-    mkdir -p "$lock_parent" 2>/dev/null || true
+    if [[ ${EUID:-$(id -u)} -eq 0 && $lock_parent == /run/oscar ]]; then
+        install -d -m 0700 "$lock_parent" 2>/dev/null || true
+    else
+        mkdir -p "$lock_parent" 2>/dev/null || true
+    fi
 
     if command -v flock >/dev/null 2>&1; then
         exec 9>"$lock_file"

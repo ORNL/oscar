@@ -904,7 +904,6 @@ collect_usb_backup_health() {
     [[ -n ${OSCAR_HOST_HEALTH_BACKUP_VERIFY_FILE:-} ]] && verify_candidates+=("$OSCAR_HOST_HEALTH_BACKUP_VERIFY_FILE")
     [[ -n $usb_mount && ! -L "$usb_mount/OSCAR-Backup" ]] && verify_candidates+=("$usb_mount/OSCAR-Backup/last-verify.json")
     verify_candidates+=("$(dirname "$usb_backup_config")/usb-backup-last-verify.json")
-    verify_candidates+=("$script_dir/host-ipc/usb-backup-control/last-verify.json")
     local vfile='' vparsed='' vk='' vv='' vline=''
     for vfile in "${verify_candidates[@]}"; do
         [[ -n $vfile && -f $vfile && ! -L $vfile && -r $vfile ]] || continue

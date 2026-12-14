@@ -225,6 +225,39 @@ function Write-OscarAtomicUtf8File {
     }
 }
 
+function Protect-OscarProgramDataRoot {
+    param([string]$RootPath = '')
+    $progData = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
+    $oscarRoot = if (-not [string]::IsNullOrWhiteSpace($RootPath)) {
+        [System.IO.Path]::GetFullPath($RootPath)
+    } else {
+        [System.IO.Path]::Combine($progData, 'OSCAR')
+    }
+    Assert-OscarRuntimeNoReparse $oscarRoot
+    if (-not (Test-Path -LiteralPath $oscarRoot -PathType Container)) {
+        New-Item -ItemType Directory -Path $oscarRoot -Force | Out-Null
+    }
+    Assert-OscarRuntimeNoReparse $oscarRoot
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+        if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            $acl = New-Object System.Security.AccessControl.DirectorySecurity
+            $acl.SetAccessRuleProtection($true, $false)
+            $inheritFlags = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+            $propFlags = [System.Security.AccessControl.PropagationFlags]::None
+            $full = [System.Security.AccessControl.FileSystemRights]::FullControl
+            $allow = [System.Security.AccessControl.AccessControlType]::Allow
+            $sysSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+            $admSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+            $acl.SetOwner($admSid)
+            $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sysSid, $full, $inheritFlags, $propFlags, $allow)))
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($admSid, $full, $inheritFlags, $propFlags, $allow)))
+            Set-Acl -LiteralPath $oscarRoot -AclObject $acl
+        }
+    }
+    return $oscarRoot
+}
+
 function Get-OscarRuntimeManifestPath {
     if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_RUNTIME_MANIFEST_PATH)) {
         return [System.IO.Path]::GetFullPath($env:OSCAR_RUNTIME_MANIFEST_PATH)
@@ -329,9 +362,13 @@ function Write-OscarWindowsRuntime {
     }
     $path = if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) { [System.IO.Path]::GetFullPath($ManifestPath) } else { Get-OscarRuntimeManifestPath }
     $parentDir = Split-Path -Parent $path
-    Assert-OscarRuntimeNoReparse $parentDir
-    if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
-        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+    if ([string]::IsNullOrWhiteSpace($ManifestPath)) {
+        [void](Protect-OscarProgramDataRoot -RootPath $parentDir)
+    } else {
+        Assert-OscarRuntimeNoReparse $parentDir
+        if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+        }
     }
     $doc = [ordered]@{
         schemaVersion = 1
@@ -735,14 +772,22 @@ function Initialize-OscarHostIpcDirectories {
                     '*S-1-5-32-544:(OI)(CI)F',
                     "${identityName}:(OI)(CI)F"
                 )
+                $hasDockerUsers = $false
                 if ($DockerUsersPermission -ne 'None') {
                     & net.exe localgroup docker-users *> $null
                     if ($LASTEXITCODE -eq 0) {
-                        $grants += "docker-users:(OI)(CI)$DockerUsersPermission"
+                        $hasDockerUsers = $true
+                        $grants += 'docker-users:RX'
                     }
                 }
                 $grants += '/Q'
                 & icacls.exe @grants *> $null
+                if ($hasDockerUsers) {
+                    foreach ($subName in @('usb-backup-control', 'sandbox-control', 'host-admin-control', 'update-control')) {
+                        $subPath = Join-Path $ipcBase $subName
+                        & icacls.exe $subPath '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${identityName}:(OI)(CI)F" "docker-users:(OI)(CI)$DockerUsersPermission" '/Q' *> $null
+                    }
+                }
             }
         } catch {} finally {
             $ErrorActionPreference = $prev
@@ -1417,6 +1462,10 @@ function Initialize-OscarMaintenanceQueueDirectory {
     )
     $root = if (-not [string]::IsNullOrWhiteSpace($QueueDir)) { [System.IO.Path]::GetFullPath($QueueDir) } else { Get-OscarMaintenanceQueueDir }
     Assert-OscarRuntimeNoReparse $root
+    $parentRoot = Split-Path -Parent $root
+    if ([string]::IsNullOrWhiteSpace($QueueDir) -and [string]::IsNullOrWhiteSpace($env:OSCAR_MAINTENANCE_QUEUE_DIR)) {
+        [void](Protect-OscarProgramDataRoot -RootPath $parentRoot)
+    }
     foreach ($sub in @('', 'requests', 'results', 'logs', 'staging')) {
         $dirPath = if ($sub) { Join-Path $root $sub } else { $root }
         if (-not (Test-Path -LiteralPath $dirPath -PathType Container)) {

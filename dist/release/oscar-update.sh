@@ -103,7 +103,7 @@ update_lock_dir() {
     if [[ -n ${OSCAR_UPDATE_LOCK_DIR:-} ]]; then
         printf '%s' "$OSCAR_UPDATE_LOCK_DIR"
     elif [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-        printf '/run/lock/oscar-update'
+        printf '/run/oscar/update'
     else
         printf '%s/oscar-update-lock-%s' "${TMPDIR:-/tmp}" "${EUID:-$(id -u)}"
     fi
@@ -698,13 +698,18 @@ discover_latest_github_release() {
     discovered_channel="$channel"
     discovered_prerelease=false
 
+    local -a proto_args=()
+    if [[ ${OSCAR_UPDATE_ALLOW_CUSTOM_BASE_URL:-0} != 1 ]]; then
+        proto_args=(--proto '=https' --proto-redir '=https')
+    fi
+
     local stable_version="" headers loc
-    headers=$(curl -sI --connect-timeout 8 --max-time 15 \
+    headers=$(curl "${proto_args[@]}" -sI --connect-timeout 8 --max-time 15 \
         -A "OSCAR-SystemUpdater/4.0" \
         "${github_base}/releases/latest" 2>/dev/null || true)
     loc=$(printf '%s\n' "$headers" | awk 'tolower($1) == "location:" { sub(/^[^:]+:[[:space:]]*/, ""); gsub(/\r/, ""); print; exit }')
     if [[ -z $loc ]]; then
-        headers=$(curl -sD - -o /dev/null --connect-timeout 8 --max-time 15 \
+        headers=$(curl "${proto_args[@]}" -sD - -o /dev/null --connect-timeout 8 --max-time 15 \
             -A "OSCAR-SystemUpdater/4.0" \
             "${github_base}/releases/latest" 2>/dev/null || true)
         loc=$(printf '%s\n' "$headers" | awk 'tolower($1) == "location:" { sub(/^[^:]+:[[:space:]]*/, ""); gsub(/\r/, ""); print; exit }')
@@ -715,7 +720,7 @@ discover_latest_github_release() {
 
     if [[ $channel == dev ]]; then
         local atom cand best=""
-        atom=$(curl -fsSL --connect-timeout 8 --max-time 15 \
+        atom=$(curl "${proto_args[@]}" -fsSL --connect-timeout 8 --max-time 15 \
             -A "OSCAR-SystemUpdater/4.0" \
             "${github_base}/releases.atom" 2>/dev/null || true)
         while IFS= read -r cand; do
@@ -733,7 +738,7 @@ discover_latest_github_release() {
         discovered_version=$stable_version
         if [[ -z $discovered_version ]]; then
             local atom
-            atom=$(curl -fsSL --connect-timeout 8 --max-time 15 \
+            atom=$(curl "${proto_args[@]}" -fsSL --connect-timeout 8 --max-time 15 \
                 -A "OSCAR-SystemUpdater/4.0" \
                 "${github_base}/releases.atom" 2>/dev/null || true)
             discovered_version=$(printf '%s\n' "$atom" | sed -n 's|.*/releases/tag/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)["/?<].*|\1|p' | head -n 1)
@@ -746,7 +751,7 @@ discover_latest_github_release() {
 
     discovered_url="${github_base}/releases/download/v${discovered_version}/oscar-${discovered_version}.zip"
     local sha_raw
-    sha_raw=$(curl -fsSL --connect-timeout 8 --max-time 15 \
+    sha_raw=$(curl "${proto_args[@]}" -fsSL --connect-timeout 8 --max-time 15 \
         -A "OSCAR-SystemUpdater/4.0" \
         "${discovered_url}.sha256" 2>/dev/null || true)
     discovered_sha256=$(printf '%s\n' "$sha_raw" | grep -Eo '\b[0-9a-fA-F]{64}\b' | head -n 1 | tr 'A-F' 'a-f' || true)
@@ -827,19 +832,61 @@ copy_deployment_state_into_target() {
             cp -pf "$src_dir/$receipt" "$dst_dir/$receipt"
         fi
     done
-    # Preserve small non-secret host IPC metadata (release channel preference & last backup verify receipt)
+    # Preserve small non-secret host IPC metadata safely via O_NOFOLLOW|O_NONBLOCK bounded copy
     if [[ -d "$src_dir/host-ipc" && ! -L "$src_dir/host-ipc" ]]; then
+        install -d -m 0750 "$dst_dir/host-ipc"
+        local sub_ipc
+        for sub_ipc in usb-backup-control sandbox-control host-admin-control update-control; do
+            if [[ $sub_ipc == host-admin-control ]]; then
+                install -d -m 0750 "$dst_dir/host-ipc/$sub_ipc"
+            else
+                install -d -m 0700 "$dst_dir/host-ipc/$sub_ipc"
+            fi
+            if [[ ${EUID:-$(id -u)} -eq 0 && $(uname -s) != Darwin ]]; then
+                chown 10001:10001 "$dst_dir/host-ipc/$sub_ipc" 2>/dev/null || true
+            fi
+        done
+        if [[ ${EUID:-$(id -u)} -eq 0 && $(uname -s) != Darwin ]]; then
+            chown 0:10001 "$dst_dir/host-ipc" 2>/dev/null || true
+        fi
         local ipc_rel src_ipc dst_ipc
         for ipc_rel in update-control/channel.json usb-backup-control/last-verify.json; do
             src_ipc="$src_dir/host-ipc/$ipc_rel"
             dst_ipc="$dst_dir/host-ipc/$ipc_rel"
-            if [[ -f $src_ipc && ! -L $src_ipc && ! -L "$(dirname "$src_ipc")" ]]; then
-                install -d -m 0750 "$dst_dir/host-ipc"
-                install -d -m 0700 "$(dirname "$dst_ipc")"
-                cp -pf "$src_ipc" "$dst_ipc"
-                if [[ ${EUID:-$(id -u)} -eq 0 && $(uname -s) != Darwin ]]; then
-                    chown 10001:10001 "$dst_dir/host-ipc" "$(dirname "$dst_ipc")" "$dst_ipc" 2>/dev/null || true
-                fi
+            python3 - "$src_dir/host-ipc" "$ipc_rel" "$dst_ipc" <<'PY' 2>/dev/null || true
+import os, stat, sys
+ipc_root, rel, dst = sys.argv[1], sys.argv[2], sys.argv[3]
+sub, leaf = rel.split("/", 1)
+root_fd = os.open(ipc_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    sub_fd = os.open(sub, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+    try:
+        fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=sub_fd)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
+                raise SystemExit(0)
+            data = os.read(fd, 65537)
+            if len(data) > 65536:
+                raise SystemExit(0)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(sub_fd)
+finally:
+    os.close(root_fd)
+dst_dir = os.path.dirname(dst)
+tmp_path = os.path.join(dst_dir, f".{leaf}.copy.{os.getpid()}")
+out_fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+try:
+    os.write(out_fd, data)
+    os.fsync(out_fd)
+finally:
+    os.close(out_fd)
+os.replace(tmp_path, dst)
+PY
+            if [[ -f $dst_ipc && ${EUID:-$(id -u)} -eq 0 && $(uname -s) != Darwin ]]; then
+                chown 10001:10001 "$dst_ipc" 2>/dev/null || true
             fi
         done
     fi
@@ -850,8 +897,9 @@ is_valid_sha256_hex() {
 }
 
 is_signed_updates_required() {
+    local default_val=${1:-true}
     local val=${OSCAR_REQUIRE_SIGNED_UPDATES:-}
-    [[ -n $val ]] || val=$(env_value OSCAR_REQUIRE_SIGNED_UPDATES 'false')
+    [[ -n $val ]] || val=$(env_value OSCAR_REQUIRE_SIGNED_UPDATES "$default_val")
     case "${val,,}" in
         1|true|yes|required) return 0 ;;
         *) return 1 ;;
@@ -900,9 +948,13 @@ resolve_signing_pubkey() {
 #      /etc/oscar/release-signing-pubkey.pem. Set OSCAR_REQUIRE_SIGNED_UPDATES=true
 #      in .env to fail closed if no pinned public key is present.
 verify_release_signature() {
-    local zip_path=$1 work_tmp=$2 dl_url=${3:-} log_file=$4
+    local zip_path=$1 work_tmp=$2 dl_url=${3:-} log_file=$4 allow_unsigned=${5:-false}
     local pubkey="" required=false
-    is_signed_updates_required && required=true
+    if [[ $allow_unsigned == true ]]; then
+        required=false
+    elif is_signed_updates_required true; then
+        required=true
+    fi
     # fail inside resolve_signing_pubkey only exits this command substitution, so an unsafe
     # pinned key (symlink, not root-owned, writable) must be caught here rather than read as "no key".
     if ! pubkey=$(resolve_signing_pubkey 2>>"$log_file"); then
@@ -911,12 +963,20 @@ verify_release_signature() {
     fi
     if [[ -z $pubkey ]]; then
         if $required; then
-            printf 'ERROR: OSCAR_REQUIRE_SIGNED_UPDATES=true is set, but no root-owned release signing public key was found at secrets/release-signing-pubkey.pem, release-signing-pubkey.pem, or /etc/oscar/release-signing-pubkey.pem.\n' >>"$log_file"
+            printf 'ERROR: Signed release verification is required (default for bridge updates; pass CLI --allow-unsigned or set OSCAR_REQUIRE_SIGNED_UPDATES=false to opt out), but no root-owned release signing public key was found at secrets/release-signing-pubkey.pem, release-signing-pubkey.pem, or /etc/oscar/release-signing-pubkey.pem.\n' >>"$log_file"
             return 1
         fi
         return 0
     fi
+    if [[ $allow_unsigned == true ]]; then
+        printf 'WARNING: Proceeding without release signature verification due to explicit CLI --allow-unsigned opt-out.\n' >>"$log_file"
+        return 0
+    fi
 
+    local -a proto_args=()
+    if [[ ${OSCAR_UPDATE_ALLOW_CUSTOM_BASE_URL:-0} != 1 ]]; then
+        proto_args=(--proto '=https' --proto-redir '=https')
+    fi
     local sig_file="" sig_kind=""
     if [[ -f "${zip_path}.sig" && ! -L "${zip_path}.sig" ]]; then
         sig_file="${zip_path}.sig"
@@ -925,10 +985,10 @@ verify_release_signature() {
         sig_file="${zip_path}.minisig"
         sig_kind="minisign"
     elif [[ -n $dl_url ]]; then
-        if curl -fsSL --connect-timeout 8 --max-time 15 -A "OSCAR-SystemUpdater/4.0" -o "$work_tmp/release.zip.sig" "${dl_url}.sig" 2>>"$log_file"; then
+        if curl "${proto_args[@]}" -fsSL --connect-timeout 8 --max-time 15 -A "OSCAR-SystemUpdater/4.0" -o "$work_tmp/release.zip.sig" "${dl_url}.sig" 2>>"$log_file"; then
             sig_file="$work_tmp/release.zip.sig"
             sig_kind="ed25519"
-        elif curl -fsSL --connect-timeout 8 --max-time 15 -A "OSCAR-SystemUpdater/4.0" -o "$work_tmp/release.zip.minisig" "${dl_url}.minisig" 2>>"$log_file"; then
+        elif curl "${proto_args[@]}" -fsSL --connect-timeout 8 --max-time 15 -A "OSCAR-SystemUpdater/4.0" -o "$work_tmp/release.zip.minisig" "${dl_url}.minisig" 2>>"$log_file"; then
             sig_file="$work_tmp/release.zip.minisig"
             sig_kind="minisign"
         fi
@@ -1047,6 +1107,7 @@ with zipfile.ZipFile(zip_path, "r") as zf:
         raise SystemExit(f"Release archive must expand into a single top-level directory (found: {sorted(top_roots)})")
 
     # Pass 2: extract validated entries without preserving setuid/setgid/sticky bits.
+    actual_written = 0
     for info in infos:
         parts = [p for p in info.filename.split("/") if p != ""]
         target = dst_root.joinpath(*parts)
@@ -1061,6 +1122,9 @@ with zipfile.ZipFile(zip_path, "r") as zf:
                 buf = src_fh.read(1024 * 1024)
                 if not buf:
                     break
+                actual_written += len(buf)
+                if actual_written > MAX_UNCOMPRESSED_BYTES:
+                    raise SystemExit("Rejected release archive exceeding 8 GiB decompressed byte limit")
                 dst_fh.write(buf)
         unix_mode = info.external_attr >> 16
         if unix_mode:
@@ -1099,8 +1163,12 @@ with zipfile.ZipFile(sys.argv[1], "r") as zf:
         if file_type and file_type not in (stat.S_IFREG, stat.S_IFDIR):
             raise SystemExit("Rejected symlink/special file in release zip")
     for info in zf.infolist():
-        if info.filename.endswith("/.env.example") and not info.is_dir() and info.file_size < 65536:
-            for line in zf.read(info).decode("utf-8", errors="ignore").splitlines():
+        if info.filename.endswith("/.env.example") and not info.is_dir():
+            with zf.open(info, "r") as fh:
+                raw = fh.read(65537)
+            if len(raw) > 65536:
+                raise SystemExit("Rejected oversized .env.example in release zip")
+            for line in raw.decode("utf-8", errors="ignore").splitlines():
                 if line.startswith("OSCAR_VERSION="):
                     print(line.split("=", 1)[1].strip())
                     raise SystemExit(0)
@@ -1360,7 +1428,12 @@ prune_superseded_releases_and_artifacts() {
 }
 
 perform_upgrade() {
-    local target_ver=${1:-} zip_source=${2:-} expected_sha=${3:-} backup_first=${4:-false} req_id=${5:-cli} action_name=${6:-upgrade} channel=${7:-} wait_budget_raw=${8:-1800}
+    local target_ver=${1:-} zip_source=${2:-} expected_sha=${3:-} backup_first=${4:-false} req_id=${5:-cli} action_name=${6:-upgrade} channel=${7:-} wait_budget_raw=${8:-1800} allow_unsigned=${9:-false} allow_downgrade=${10:-false}
+    # Only explicit CLI invocations may opt out of signature or monotonic-version enforcement.
+    if [[ $action_name != cli-* ]]; then
+        allow_unsigned=false
+        allow_downgrade=false
+    fi
     local wait_budget_sec
     wait_budget_sec=$(validate_wait_for_backup_seconds "${wait_budget_raw:-1800}")
     [[ -n $channel ]] || channel=$(get_persisted_channel)
@@ -1442,7 +1515,14 @@ perform_upgrade() {
         return 0
     fi
 
-    local downloaded_zip="" dl_url=""
+    local -a proto_args=()
+    if [[ ${OSCAR_UPDATE_ALLOW_CUSTOM_BASE_URL:-0} != 1 ]]; then
+        proto_args=(--proto '=https' --proto-redir '=https')
+    fi
+    local cur_ver
+    cur_ver=$(oscar_version)
+
+    local downloaded_zip="" dl_url="" local_zip_verified=false
     if [[ -z $zip_source ]]; then
         write_bridge_status "RUNNING" "CHECKING" 10 "$target_ver" "$req_id" "$action_name" "Checking GitHub Releases (no login required)..." "$log_file"
         assert_allowed_github_origin
@@ -1456,9 +1536,14 @@ perform_upgrade() {
             rm -rf -- "$work_tmp"
             fail "In-place system update requires OSCAR 4.0.0 or newer (received $target_ver)."
         fi
+        if [[ $allow_downgrade != true ]] && is_semver_40 "$cur_ver" && semver_gt "$cur_ver" "$target_ver"; then
+            write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Refusing downgrade from installed OSCAR ${cur_ver} to ${target_ver}." "$log_file"
+            rm -rf -- "$work_tmp"
+            fail "Refusing downgrade from installed OSCAR ${cur_ver} to ${target_ver} (pass CLI --allow-downgrade to override)."
+        fi
         if [[ -z $expected_sha ]]; then
             local sha_url="${github_base}/releases/download/v${target_ver}/oscar-${target_ver}.zip.sha256"
-            expected_sha=$(curl -fsSL --connect-timeout 8 --max-time 15 -A "OSCAR-SystemUpdater/4.0" "$sha_url" 2>>"$log_file" | grep -Eo '\b[0-9a-fA-F]{64}\b' | head -n 1 | tr 'A-F' 'a-f' || true)
+            expected_sha=$(curl "${proto_args[@]}" -fsSL --connect-timeout 8 --max-time 15 -A "OSCAR-SystemUpdater/4.0" "$sha_url" 2>>"$log_file" | grep -Eo '\b[0-9a-fA-F]{64}\b' | head -n 1 | tr 'A-F' 'a-f' || true)
         fi
         if ! is_valid_sha256_hex "$expected_sha"; then
             write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Valid 64-character SHA-256 checksum not found for v${target_ver}." "$log_file"
@@ -1471,7 +1556,7 @@ perform_upgrade() {
             rm -rf -- "$work_tmp"
             fail "Bundle zip file not found: $zip_source"
         }
-        # C-4: Require valid 64-hex SHA-256 on ALL staged updates (never allow blank expectedSha256).
+        # Require valid 64-hex SHA-256 on ALL staged updates (never allow blank expectedSha256).
         if [[ -z $expected_sha && $action_name != "upgrade-staged" && -f "${zip_source}.sha256" && ! -L "${zip_source}.sha256" ]]; then
             expected_sha=$(grep -Eo '\b[0-9a-fA-F]{64}\b' "${zip_source}.sha256" | head -n 1 | tr 'A-F' 'a-f' || true)
         fi
@@ -1482,14 +1567,18 @@ perform_upgrade() {
                 fail "Refusing update bundle without a valid 64-character SHA-256 expectedSha256."
             fi
         fi
-        if [[ -z $target_ver ]]; then
-            if ! target_ver=$(inspect_zip_version_safe "$zip_source" 2>>"$log_file"); then
-                write_bridge_status "FAILED" "FAILED" 0 "" "$req_id" "$action_name" "Rejected unsafe or malformed release zip archive." "$log_file"
-                rm -rf -- "$work_tmp"
-                fail "Rejected unsafe or malformed release archive: $zip_source"
+        # Copy caller-supplied bundle into root-private work_tmp before verifying digest, signature, or ZIP headers.
+        local staged_copy="$work_tmp/input-bundle.zip"
+        cp -f -- "$zip_source" "$staged_copy"
+        chmod 0600 "$staged_copy"
+        for sig_ext in .sig .minisig; do
+            if [[ -f "${zip_source}${sig_ext}" && ! -L "${zip_source}${sig_ext}" ]]; then
+                cp -f -- "${zip_source}${sig_ext}" "${staged_copy}${sig_ext}"
+                chmod 0600 "${staged_copy}${sig_ext}"
             fi
-        fi
-        if ! is_semver_40 "$target_ver"; then
+        done
+        zip_source=$staged_copy
+        if [[ -n $target_ver ]] && ! is_semver_40 "$target_ver"; then
             write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "In-place system update requires OSCAR 4.0.0 or newer (received ${target_ver})." "$log_file"
             rm -rf -- "$work_tmp"
             fail "In-place system update requires OSCAR 4.0.0 or newer (received $target_ver)."
@@ -1525,7 +1614,7 @@ perform_upgrade() {
         dl_url="${github_base}/releases/download/v${target_ver}/oscar-${target_ver}.zip"
         downloaded_zip="$work_tmp/oscar-${target_ver}.zip"
         write_bridge_status "RUNNING" "DOWNLOADING" 38 "$target_ver" "$req_id" "$action_name" "Downloading oscar-${target_ver}.zip from GitHub Releases..." "$log_file"
-        if ! curl -fL --retry 2 --connect-timeout 15 -A "OSCAR-SystemUpdater/4.0" -o "$downloaded_zip" "$dl_url" >>"$log_file" 2>&1 </dev/null; then
+        if ! curl "${proto_args[@]}" -fL --retry 2 --connect-timeout 15 -A "OSCAR-SystemUpdater/4.0" -o "$downloaded_zip" "$dl_url" >>"$log_file" 2>&1 </dev/null; then
             resume_continual_backup_timer
             write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Failed downloading oscar-${target_ver}.zip from GitHub Releases." "$log_file"
             rm -rf -- "$work_tmp"
@@ -1534,7 +1623,7 @@ perform_upgrade() {
         zip_source=$downloaded_zip
     fi
 
-    write_bridge_status "RUNNING" "VERIFYING_SHA256" 52 "$target_ver" "$req_id" "$action_name" "Verifying SHA-256 cryptographic digest of oscar-${target_ver}.zip..." "$log_file"
+    write_bridge_status "RUNNING" "VERIFYING_SHA256" 52 "$target_ver" "$req_id" "$action_name" "Verifying SHA-256 cryptographic digest of release archive..." "$log_file"
     local actual_sha
     actual_sha=$(sha256sum "$zip_source" | awk '{print tolower($1)}')
     if ! is_valid_sha256_hex "$expected_sha" || [[ ${expected_sha,,} != "$actual_sha" ]]; then
@@ -1544,11 +1633,40 @@ perform_upgrade() {
         fail "SHA-256 verification failed on $zip_source (expected ${expected_sha:-<missing>}, computed $actual_sha)."
     fi
 
-    if ! verify_release_signature "$zip_source" "$work_tmp" "$dl_url" "$log_file"; then
+    if ! verify_release_signature "$zip_source" "$work_tmp" "$dl_url" "$log_file" "$allow_unsigned"; then
         resume_continual_backup_timer
-        write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Cryptographic release signature verification failed for oscar-${target_ver}.zip." "$log_file"
+        write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Cryptographic release signature verification failed for oscar-${target_ver:-bundle}.zip." "$log_file"
         rm -rf -- "$work_tmp"
         fail "Cryptographic release signature verification failed for $zip_source."
+    fi
+
+    # Inspect embedded .env.example version AFTER digest + signature verification and enforce version match & monotonicity.
+    local embedded_ver=""
+    if ! embedded_ver=$(inspect_zip_version_safe "$zip_source" 2>>"$log_file"); then
+        resume_continual_backup_timer
+        write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Rejected unsafe or malformed release zip archive." "$log_file"
+        rm -rf -- "$work_tmp"
+        fail "Rejected unsafe or malformed release archive: $zip_source"
+    fi
+    if [[ -z $target_ver ]]; then
+        target_ver=$embedded_ver
+    elif [[ -n $embedded_ver && $embedded_ver != "$target_ver" ]]; then
+        resume_continual_backup_timer
+        write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Release archive version mismatch (expected ${target_ver}, archive contains ${embedded_ver})." "$log_file"
+        rm -rf -- "$work_tmp"
+        fail "Release archive version mismatch: requested ${target_ver}, archive contains ${embedded_ver}."
+    fi
+    if ! is_semver_40 "$target_ver"; then
+        resume_continual_backup_timer
+        write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "In-place system update requires OSCAR 4.0.0 or newer (received ${target_ver})." "$log_file"
+        rm -rf -- "$work_tmp"
+        fail "In-place system update requires OSCAR 4.0.0 or newer (received $target_ver)."
+    fi
+    if [[ $allow_downgrade != true ]] && is_semver_40 "$cur_ver" && semver_gt "$cur_ver" "$target_ver"; then
+        resume_continual_backup_timer
+        write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "Refusing downgrade from installed OSCAR ${cur_ver} to ${target_ver}." "$log_file"
+        rm -rf -- "$work_tmp"
+        fail "Refusing downgrade from installed OSCAR ${cur_ver} to ${target_ver} (pass CLI --allow-downgrade to override)."
     fi
 
     write_bridge_status "RUNNING" "EXTRACTING" 64 "$target_ver" "$req_id" "$action_name" "Extracting verified release into clean sibling directory..." "$log_file"
@@ -1649,7 +1767,7 @@ perform_upgrade() {
 }
 
 do_apply_cli() {
-    local target_ver="" from_zip="" use_staged=false expected_sha="" backup_first=false channel="" wait_for_backup_seconds=1800
+    local target_ver="" from_zip="" use_staged=false expected_sha="" backup_first=false channel="" wait_for_backup_seconds=1800 allow_unsigned=false allow_downgrade=false
     while (($#)); do
         case "$1" in
             --version) shift; target_ver=${1:-} ;;
@@ -1659,6 +1777,8 @@ do_apply_cli() {
             --sha256) shift; expected_sha=${1:-} ;;
             --backup-first) backup_first=true ;;
             --wait-for-backup-seconds) shift; wait_for_backup_seconds=$(validate_wait_for_backup_seconds "${1:-}") ;;
+            --allow-unsigned) allow_unsigned=true ;;
+            --allow-downgrade) allow_downgrade=true ;;
             --yes|-y) ;;
             *) fail "Unknown apply option: $1" ;;
         esac
@@ -1708,7 +1828,7 @@ PY
         action_label="cli-staged-upgrade"
     fi
     local rc=0
-    perform_upgrade "$target_ver" "$from_zip" "$expected_sha" "$backup_first" "cli-$(date +%s)" "$action_label" "$channel" "$wait_for_backup_seconds" || rc=$?
+    perform_upgrade "$target_ver" "$from_zip" "$expected_sha" "$backup_first" "cli-$(date +%s)" "$action_label" "$channel" "$wait_for_backup_seconds" "$allow_unsigned" "$allow_downgrade" || rc=$?
     [[ -z $staged_copy_tmp ]] || rm -rf -- "$staged_copy_tmp"
     return "$rc"
 }
@@ -1850,6 +1970,9 @@ poll_bridge() {
     [[ -n $ctrl_dir ]] || return 0
     local lock_dir lock_file
     lock_dir=$(update_lock_dir)
+    if [[ ${EUID:-$(id -u)} -eq 0 && $lock_dir == /run/oscar/* ]]; then
+        install -d -m 0700 /run/oscar
+    fi
     install -d -m 0700 "$lock_dir"
     lock_file="$lock_dir/.active-update.lock"
 
@@ -1953,7 +2076,7 @@ usage() {
     cat <<'EOF'
 Usage:
   bash oscar.sh update check [--channel stable|dev] [--json]
-  sudo bash oscar.sh update apply [--channel stable|dev] [--version X.Y.Z] [--from-zip FILE | --staged] [--sha256 HEX] [--backup-first] [--wait-for-backup-seconds 0..3600]
+  sudo bash oscar.sh update apply [--channel stable|dev] [--version X.Y.Z] [--from-zip FILE | --staged] [--sha256 HEX] [--backup-first] [--wait-for-backup-seconds 0..3600] [--allow-unsigned] [--allow-downgrade]
   sudo bash oscar.sh update channel [stable|dev]
   bash oscar.sh update status [--json]
   sudo bash oscar.sh update enable-ui-bridge | disable-ui-bridge

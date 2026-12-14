@@ -449,151 +449,155 @@ function Invoke-BrokerWorkerQueueOnce {
         throw "OSCAR-Maintenance-Worker must execute under ownerSid $($rt.OwnerSid) (current SID: $execSid)."
     }
 
-    $pendingFiles = @(Get-ChildItem -LiteralPath $reqDir -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object CreationTimeUtc)
-    foreach ($pf in $pendingFiles) {
-        if (($pf.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
-        $reqDoc = Read-SafeJsonFile $pf.FullName
-        Remove-Item -LiteralPath $pf.FullName -Force -ErrorAction SilentlyContinue
-        if ($null -eq $reqDoc) { continue }
+    $processedCount = 0
+    while ($processedCount -lt 32) {
+        $pendingFiles = @(Get-ChildItem -LiteralPath $reqDir -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object CreationTimeUtc)
+        if ($pendingFiles.Count -eq 0) { break }
+        $batchHandled = 0
+        foreach ($pf in $pendingFiles) {
+            if (($pf.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+            $reqDoc = Read-SafeJsonFile $pf.FullName
+            Remove-Item -LiteralPath $pf.FullName -Force -ErrorAction SilentlyContinue
+            $batchHandled++
+            $processedCount++
+            if ($null -eq $reqDoc) { continue }
 
-        $reqId = ([string](Get-PropSafe $reqDoc 'requestId' '')).Trim()
-        if ($reqId -cnotmatch '^[0-9a-fA-F-]{36}$') { continue }
-        $actionName = ([string](Get-PropSafe $reqDoc 'action' '')).Trim()
-        $submittedByAcct = [string](Get-PropSafe $reqDoc 'submittedByAccount' '')
-        $submittedBySid = [string](Get-PropSafe $reqDoc 'submittedBySid' '')
-        $startedAtUtc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+            $reqId = ([string](Get-PropSafe $reqDoc 'requestId' '')).Trim()
+            if ($reqId -cnotmatch '^[0-9a-fA-F-]{36}$') { continue }
+            $actionName = ([string](Get-PropSafe $reqDoc 'action' '')).Trim()
+            $submittedByAcct = [string](Get-PropSafe $reqDoc 'submittedByAccount' '')
+            $submittedBySid = [string](Get-PropSafe $reqDoc 'submittedBySid' '')
+            $startedAtUtc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
 
-        $logFile = Join-Path $logDir "$reqId.log"
-        $progFile = Join-Path $logDir "$reqId.progress.json"
-        $resFile = Join-Path $resDir "$reqId.json"
-        $cancelFile = Join-Path $reqDir "$reqId.cancel"
-        $reqStageDir = Join-Path $stageRoot $reqId
+            $logFile = Join-Path $logDir "$reqId.log"
+            $progFile = Join-Path $logDir "$reqId.progress.json"
+            $resFile = Join-Path $resDir "$reqId.json"
+            $cancelFile = Join-Path $reqDir "$reqId.cancel"
+            $reqStageDir = Join-Path $stageRoot $reqId
 
-        $exitCode = 1
-        $statusStr = 'FAILED'
-        $summaryMsg = ''
-
-        try {
-            if ($AllowedBrokerActions -cnotcontains $actionName) {
-                throw "Rejected non-allowlisted maintenance action '$actionName'."
-            }
-            $paramsHash = @{}
-            $rawParams = Get-PropSafe $reqDoc 'params' $null
-            if ($null -ne $rawParams) {
-                foreach ($prop in $rawParams.PSObject.Properties) {
-                    $paramsHash[$prop.Name] = $prop.Value
-                }
-            }
-
-            $spec = Build-ActionCommandSpec -ActionName $actionName -Params $paramsHash -CancelFilePath $cancelFile -ProgressFilePath $progFile
-            [IO.File]::WriteAllText($logFile, "[$startedAtUtc] Multi-Admin S4U Worker executing '$actionName' requested by $submittedByAcct ($submittedBySid)`r`n", $Utf8NoBom)
-
-            if ($DryRun) {
-                [IO.File]::AppendAllText($logFile, "DRY_RUN command: $($spec.FilePath) $($spec.Arguments -join ' ')`r`n", $Utf8NoBom)
-                $exitCode = 0
-                $statusStr = 'COMPLETED'
-                $summaryMsg = 'Dry-run validated.'
-            } else {
-                $psi = New-Object System.Diagnostics.ProcessStartInfo
-                $psi.FileName = $spec.FilePath
-                $quotedArgs = @()
-                foreach ($a in @($spec.Arguments)) {
-                    $s = [string]$a
-                    if ($s -match '[\s"]') { $quotedArgs += ('"' + ($s -replace '"', '\"') + '"') } else { $quotedArgs += $s }
-                }
-                $psi.Arguments = ($quotedArgs -join ' ')
-                $psi.WorkingDirectory = $ScriptRoot
-                $psi.UseShellExecute = $false
-                $psi.CreateNoWindow = $true
-                $psi.RedirectStandardOutput = $true
-                $psi.RedirectStandardError = $true
-
-                $proc = New-Object System.Diagnostics.Process
-                $proc.StartInfo = $psi
-                $outWriter = New-Object System.IO.StreamWriter($logFile, $true, $Utf8NoBom)
-                $outWriter.AutoFlush = $true
-                try {
-                    [void]$proc.Start()
-                    $stdOutTask = $proc.StandardOutput.ReadLineAsync()
-                    $stdErrTask = $proc.StandardError.ReadLineAsync()
-                    while (-not $proc.HasExited -or (-not $stdOutTask.IsCompleted) -or (-not $stdErrTask.IsCompleted)) {
-                        if ($stdOutTask.IsCompleted) {
-                            $ol = $stdOutTask.Result
-                            if ($null -ne $ol) {
-                                $outWriter.WriteLine($ol)
-                                $stdOutTask = $proc.StandardOutput.ReadLineAsync()
-                            }
-                        }
-                        if ($stdErrTask.IsCompleted) {
-                            $el = $stdErrTask.Result
-                            if ($null -ne $el) {
-                                $outWriter.WriteLine($el)
-                                $stdErrTask = $proc.StandardError.ReadLineAsync()
-                            }
-                        }
-                        if ($spec.UsesUpdateCancel -and (Test-Path -LiteralPath $cancelFile -PathType Leaf)) {
-                            $ipcCancel = Join-Path $ScriptRoot 'host-ipc\update-control\cancel-wait.json'
-                            $ipcParent = Split-Path -Parent $ipcCancel
-                            if (Test-Path -LiteralPath $ipcParent -PathType Container) {
-                                Write-OscarAtomicUtf8File -DestinationPath $ipcCancel -Content ('{"requestId":"active","requestedBy":"maintenance-gui"}' + "`n")
-                            }
-                            Remove-Item -LiteralPath $cancelFile -Force -ErrorAction SilentlyContinue
-                        }
-                        if (-not $proc.HasExited) {
-                            Start-Sleep -Milliseconds 150
-                        } else {
-                            $remOut = $proc.StandardOutput.ReadToEnd()
-                            if ($remOut) { $outWriter.Write($remOut) }
-                            $remErr = $proc.StandardError.ReadToEnd()
-                            if ($remErr) { $outWriter.Write($remErr) }
-                            break
-                        }
-                    }
-                    $proc.WaitForExit()
-                    $exitCode = [int]$proc.ExitCode
-                } finally {
-                    $outWriter.Dispose()
-                    $proc.Dispose()
-                }
-                if ($exitCode -eq 0) {
-                    $statusStr = 'COMPLETED'
-                    $summaryMsg = "Action '$actionName' completed successfully."
-                } elseif ($exitCode -eq 130) {
-                    $statusStr = 'CANCELLED'
-                    $summaryMsg = "Action '$actionName' cancelled while waiting for active backup."
-                } else {
-                    $statusStr = 'FAILED'
-                    $summaryMsg = "Action '$actionName' failed with exit code $exitCode."
-                }
-            }
-        } catch {
             $exitCode = 1
             $statusStr = 'FAILED'
-            $summaryMsg = $_.Exception.Message
-            try { [IO.File]::AppendAllText($logFile, "ERROR: $summaryMsg`r`n", $Utf8NoBom) } catch {}
-        } finally {
-            if (Test-Path -LiteralPath $reqStageDir) {
-                Remove-Item -LiteralPath $reqStageDir -Recurse -Force -ErrorAction SilentlyContinue
-            }
-            Remove-Item -LiteralPath $cancelFile -Force -ErrorAction SilentlyContinue
-        }
+            $summaryMsg = ''
 
-        $completedAtUtc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
-        $resDoc = [ordered]@{
-            schemaVersion      = 1
-            requestId          = $reqId
-            action             = $actionName
-            status             = $statusStr
-            exitCode           = $exitCode
-            summary            = $summaryMsg
-            submittedByAccount = $submittedByAcct
-            submittedBySid     = $submittedBySid
-            executedBySid      = $execSid
-            startedAtUtc       = $startedAtUtc
-            completedAtUtc     = $completedAtUtc
+            try {
+                if ($AllowedBrokerActions -cnotcontains $actionName) {
+                    throw "Rejected non-allowlisted maintenance action '$actionName'."
+                }
+                $paramsHash = @{}
+                $rawParams = Get-PropSafe $reqDoc 'params' $null
+                if ($null -ne $rawParams) {
+                    foreach ($prop in $rawParams.PSObject.Properties) {
+                        $paramsHash[$prop.Name] = $prop.Value
+                    }
+                }
+
+                $spec = Build-ActionCommandSpec -ActionName $actionName -Params $paramsHash -CancelFilePath $cancelFile -ProgressFilePath $progFile
+                [IO.File]::WriteAllText($logFile, "[$startedAtUtc] Multi-Admin S4U Worker executing '$actionName' requested by $submittedByAcct ($submittedBySid)`r`n", $Utf8NoBom)
+
+                if ($DryRun) {
+                    [IO.File]::AppendAllText($logFile, "DRY_RUN command: $($spec.FilePath) $($spec.Arguments -join ' ')`r`n", $Utf8NoBom)
+                    $exitCode = 0
+                    $statusStr = 'COMPLETED'
+                    $summaryMsg = 'Dry-run validated.'
+                } else {
+                    $psi = New-Object System.Diagnostics.ProcessStartInfo
+                    $psi.FileName = $spec.FilePath
+                    $quotedArgs = @($spec.Arguments | ForEach-Object { Format-OscarWindowsArg ([string]$_) })
+                    $psi.Arguments = ($quotedArgs -join ' ')
+                    $psi.WorkingDirectory = $ScriptRoot
+                    $psi.UseShellExecute = $false
+                    $psi.CreateNoWindow = $true
+                    $psi.RedirectStandardOutput = $true
+                    $psi.RedirectStandardError = $true
+
+                    $proc = New-Object System.Diagnostics.Process
+                    $proc.StartInfo = $psi
+                    $outWriter = New-Object System.IO.StreamWriter($logFile, $true, $Utf8NoBom)
+                    $outWriter.AutoFlush = $true
+                    try {
+                        [void]$proc.Start()
+                        $stdOutTask = $proc.StandardOutput.ReadLineAsync()
+                        $stdErrTask = $proc.StandardError.ReadLineAsync()
+                        while (-not $proc.HasExited -or (-not $stdOutTask.IsCompleted) -or (-not $stdErrTask.IsCompleted)) {
+                            if ($stdOutTask.IsCompleted) {
+                                $ol = $stdOutTask.Result
+                                if ($null -ne $ol) {
+                                    $outWriter.WriteLine($ol)
+                                    $stdOutTask = $proc.StandardOutput.ReadLineAsync()
+                                }
+                            }
+                            if ($stdErrTask.IsCompleted) {
+                                $el = $stdErrTask.Result
+                                if ($null -ne $el) {
+                                    $outWriter.WriteLine($el)
+                                    $stdErrTask = $proc.StandardError.ReadLineAsync()
+                                }
+                            }
+                            if ($spec.UsesUpdateCancel -and (Test-Path -LiteralPath $cancelFile -PathType Leaf)) {
+                                $ipcCancel = Join-Path $ScriptRoot 'host-ipc\update-control\cancel-wait.json'
+                                $ipcParent = Split-Path -Parent $ipcCancel
+                                if (Test-Path -LiteralPath $ipcParent -PathType Container) {
+                                    Write-OscarAtomicUtf8File -DestinationPath $ipcCancel -Content ('{"requestId":"active","requestedBy":"maintenance-gui"}' + "`n")
+                                }
+                                Remove-Item -LiteralPath $cancelFile -Force -ErrorAction SilentlyContinue
+                            }
+                            if (-not $proc.HasExited) {
+                                Start-Sleep -Milliseconds 150
+                            } else {
+                                $remOut = $proc.StandardOutput.ReadToEnd()
+                                if ($remOut) { $outWriter.Write($remOut) }
+                                $remErr = $proc.StandardError.ReadToEnd()
+                                if ($remErr) { $outWriter.Write($remErr) }
+                                break
+                            }
+                        }
+                        $proc.WaitForExit()
+                        $exitCode = [int]$proc.ExitCode
+                    } finally {
+                        $outWriter.Dispose()
+                        $proc.Dispose()
+                    }
+                    if ($exitCode -eq 0) {
+                        $statusStr = 'COMPLETED'
+                        $summaryMsg = "Action '$actionName' completed successfully."
+                    } elseif ($exitCode -eq 130) {
+                        $statusStr = 'CANCELLED'
+                        $summaryMsg = "Action '$actionName' cancelled while waiting for active backup."
+                    } else {
+                        $statusStr = 'FAILED'
+                        $summaryMsg = "Action '$actionName' failed with exit code $exitCode."
+                    }
+                }
+            } catch {
+                $exitCode = 1
+                $statusStr = 'FAILED'
+                $summaryMsg = $_.Exception.Message
+                try { [IO.File]::AppendAllText($logFile, "ERROR: $summaryMsg`r`n", $Utf8NoBom) } catch {}
+            } finally {
+                if (Test-Path -LiteralPath $reqStageDir) {
+                    Remove-Item -LiteralPath $reqStageDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+                Remove-Item -LiteralPath $cancelFile -Force -ErrorAction SilentlyContinue
+            }
+
+            $completedAtUtc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
+            $resDoc = [ordered]@{
+                schemaVersion      = 1
+                requestId          = $reqId
+                action             = $actionName
+                status             = $statusStr
+                exitCode           = $exitCode
+                summary            = $summaryMsg
+                submittedByAccount = $submittedByAcct
+                submittedBySid     = $submittedBySid
+                executedBySid      = $execSid
+                startedAtUtc       = $startedAtUtc
+                completedAtUtc     = $completedAtUtc
+            }
+            Write-OscarAtomicUtf8File -DestinationPath $resFile -Content (($resDoc | ConvertTo-Json -Depth 5) + "`n")
+            Write-MaintenanceAuditRecord -QueueDir $queueDir -Record $resDoc
         }
-        Write-OscarAtomicUtf8File -DestinationPath $resFile -Content (($resDoc | ConvertTo-Json -Depth 5) + "`n")
-        Write-MaintenanceAuditRecord -QueueDir $queueDir -Record $resDoc
+        if ($batchHandled -eq 0) { break }
     }
 }
 
@@ -905,6 +909,7 @@ function Start-GuidedAction {
     }
 
     # Direct elevated execution in ownerSid session
+    $logStream = $null
     try {
         $tmpBase = Join-Path $env:TEMP ("oscar-maint-" + [Guid]::NewGuid().ToString('N'))
         $logFile = "$tmpBase.log"
@@ -913,20 +918,19 @@ function Start-GuidedAction {
         [IO.File]::WriteAllText($logFile, '', $Utf8NoBom)
 
         $spec = Build-ActionCommandSpec -ActionName $ActionName -Params $Params -CancelFilePath $cancelFile -ProgressFilePath $progFile
-        $quotedArgs = @()
-        foreach ($a in @($spec.Arguments)) {
-            $s = [string]$a
-            if ($s -match '[\s"]') { $quotedArgs += ('"' + ($s -replace '"', '\"') + '"') } else { $quotedArgs += $s }
-        }
-        $cmdLine = "& '$($spec.FilePath)' $($quotedArgs -join ' ') *>> '$logFile'"
-        $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmdLine))
+        $quotedArgs = @($spec.Arguments | ForEach-Object { Format-OscarWindowsArg ([string]$_) })
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $spec.FilePath
-        $psi.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc"
+        $psi.Arguments = ($quotedArgs -join ' ')
         $psi.WorkingDirectory = $ScriptRoot
         $psi.UseShellExecute = $false
         $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $logStream = New-Object System.IO.FileStream($logFile, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite, 256)
         $proc = [System.Diagnostics.Process]::Start($psi)
+        $stdOutCopyTask = $proc.StandardOutput.BaseStream.CopyToAsync($logStream, 256)
+        $stdErrReadTask = $proc.StandardError.ReadToEndAsync()
 
         $script:ActiveJob = [pscustomobject]@{
             Mode             = 'direct'
@@ -939,9 +943,14 @@ function Start-GuidedAction {
             UsesUpdateCancel = [bool]$spec.UsesUpdateCancel
             LastOffset       = 0L
             Process          = $proc
+            LogStream        = $logStream
+            StdOutCopyTask   = $stdOutCopyTask
+            StdErrReadTask   = $stdErrReadTask
             StartedAt        = [DateTime]::UtcNow
         }
+        $logStream = $null
     } catch {
+        if ($null -ne $logStream) { try { $logStream.Dispose() } catch {} }
         Append-GuiLog "ERROR: $($_.Exception.Message)`r`n"
         $progressBar.Style = [System.Windows.Forms.ProgressBarStyle]::Continuous
         Set-ButtonsEnabled $true
@@ -1004,6 +1013,32 @@ $pollTimer.Add_Tick({
             $finalStatus = "$(Get-PropSafe $resDoc 'status' 'DONE') (exit $(Get-PropSafe $resDoc 'exitCode' 0)): $(Get-PropSafe $resDoc 'summary' '')"
         }
     } elseif ($null -ne $job.Process -and $job.Process.HasExited) {
+        if ($null -ne $job.StdOutCopyTask) { try { [void]$job.StdOutCopyTask.Wait(2000) } catch {} }
+        if ($null -ne $job.LogStream) { try { $job.LogStream.Flush(); $job.LogStream.Dispose() } catch {} }
+        if ($null -ne $job.StdErrReadTask) {
+            try {
+                [void]$job.StdErrReadTask.Wait(2000)
+                if ($job.StdErrReadTask.IsCompleted -and -not [string]::IsNullOrEmpty($job.StdErrReadTask.Result)) {
+                    [IO.File]::AppendAllText($job.LogFile, $job.StdErrReadTask.Result, $Utf8NoBom)
+                }
+            } catch {}
+        }
+        if (Test-Path -LiteralPath $job.LogFile -PathType Leaf) {
+            try {
+                $fsFin = [IO.File]::Open($job.LogFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+                try {
+                    if ($fsFin.Length -gt $job.LastOffset) {
+                        [void]$fsFin.Seek($job.LastOffset, [IO.SeekOrigin]::Begin)
+                        $bufFin = New-Object byte[] ($fsFin.Length - $job.LastOffset)
+                        $readFin = $fsFin.Read($bufFin, 0, $bufFin.Length)
+                        if ($readFin -gt 0) {
+                            $job.LastOffset += $readFin
+                            Append-GuiLog ([Text.Encoding]::UTF8.GetString($bufFin, 0, $readFin))
+                        }
+                    }
+                } finally { $fsFin.Dispose() }
+            } catch {}
+        }
         $finished = $true
         $code = [int]$job.Process.ExitCode
         $finalStatus = if ($code -eq 0) { 'COMPLETED (exit 0)' } elseif ($code -eq 130) { 'CANCELLED (exit 130)' } else { "FAILED (exit $code)" }

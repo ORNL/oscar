@@ -143,7 +143,7 @@ if [ "${OSCAR_SANDBOX_MODE:-false}" = "true" ]; then
     if [ -f "${STATE_DIR}/.moduledata/sandbox-auth-seed.json" ]; then
         java -classpath '/opt/oscar/lib/*' \
             com.botts.impl.service.oscar.sandbox.SandboxAuthConfigSeeder \
-            apply "${STATE_DIR}/.moduledata/sandbox-auth-seed.json" "${CONFIG_FILE}" || true
+            apply "${STATE_DIR}/.moduledata/sandbox-auth-seed.json" "${CONFIG_FILE}"
         rm -f -- "${STATE_DIR}/.moduledata/sandbox-auth-seed.json"
     fi
     if [ "${OSCAR_ACADEMY_MODE:-false}" = "true" ] && [ -s /run/secrets/academy_tunnel_secret ]; then

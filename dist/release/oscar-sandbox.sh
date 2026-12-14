@@ -208,7 +208,7 @@ sandbox_lock_dir() {
     if [[ -n ${OSCAR_SANDBOX_LOCK_DIR:-} ]]; then
         printf '%s' "$OSCAR_SANDBOX_LOCK_DIR"
     elif [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-        printf '/run/lock/oscar-sandbox'
+        printf '/run/oscar/sandbox'
     else
         printf '%s/oscar-sandbox-lock-%s' "${TMPDIR:-/tmp}" "${EUID:-$(id -u)}"
     fi
@@ -591,7 +591,13 @@ prepare_sandbox_secrets_and_tls() {
             printed_sandbox_password="admin / ${gen_pw}"
         fi
     fi
-    chmod 0444 "$runtime_dir/secrets/oscar-admin-password.txt" "$runtime_dir/secrets/oscar-db-password.txt" "$runtime_dir/secrets/postgres-bootstrap-password.txt"
+    if [[ ${EUID:-$(id -u)} -eq 0 && $(uname -s) != Darwin ]]; then
+        chown 10001:10001 "$runtime_dir/secrets/oscar-admin-password.txt"
+        chmod 0400 "$runtime_dir/secrets/oscar-admin-password.txt"
+    else
+        chmod 0444 "$runtime_dir/secrets/oscar-admin-password.txt"
+    fi
+    chmod 0444 "$runtime_dir/secrets/oscar-db-password.txt" "$runtime_dir/secrets/postgres-bootstrap-password.txt"
 
     # H-9: NEVER copy production tls/server.key into the disposable runtime dir.
     # When operational tls/server.crt + tls/server.key exist, sandbox_compose()
@@ -640,7 +646,7 @@ seed_identities_one_way() {
         return 0
     fi
     docker run --rm -v "${prod_state_volume}:/prod:ro" -v oscar_sandbox_state:/sb --user root --entrypoint /bin/sh "oscar:${ver}" \
-        -c 'chown 10001:10001 /sb && chmod 0700 /sb && install -d -m 0700 -o 10001 -g 10001 /sb/.moduledata && if [ -f /prod/.moduledata/oscar-identity.json ]; then cp -f /prod/.moduledata/oscar-identity.json /sb/.moduledata/oscar-identity.json && chown 10001:10001 /sb/.moduledata/oscar-identity.json && chmod 0600 /sb/.moduledata/oscar-identity.json; fi && if [ -f /prod/config.json ]; then java -classpath "/opt/oscar/lib/*" com.botts.impl.service.oscar.sandbox.SandboxAuthConfigSeeder extract /prod/config.json /sb/.moduledata/sandbox-auth-seed.json >/dev/null 2>&1 || true; if [ -f /sb/.moduledata/sandbox-auth-seed.json ]; then chown 10001:10001 /sb/.moduledata/sandbox-auth-seed.json && chmod 0600 /sb/.moduledata/sandbox-auth-seed.json; fi; fi' >/dev/null
+        -c 'set -eu; chown 10001:10001 /sb && chmod 0700 /sb && install -d -m 0700 -o 10001 -g 10001 /sb/.moduledata && if [ -f /prod/.moduledata/oscar-identity.json ]; then cp -f /prod/.moduledata/oscar-identity.json /sb/.moduledata/oscar-identity.json && chown 10001:10001 /sb/.moduledata/oscar-identity.json && chmod 0600 /sb/.moduledata/oscar-identity.json; fi && if [ -f /prod/config.json ]; then java -classpath "/opt/oscar/lib/*" com.botts.impl.service.oscar.sandbox.SandboxAuthConfigSeeder extract /prod/config.json /sb/.moduledata/sandbox-auth-seed.json >/dev/null && chown 10001:10001 /sb/.moduledata/sandbox-auth-seed.json && chmod 0600 /sb/.moduledata/sandbox-auth-seed.json; fi' >/dev/null
 }
 
 do_stop() {
@@ -955,6 +961,9 @@ poll_bridge() {
     [[ -n $ctrl_dir || -n $sandbox_ctrl_dir ]] || return 0
     local lock_dir lock_file
     lock_dir=$(sandbox_lock_dir)
+    if [[ ${EUID:-$(id -u)} -eq 0 && $lock_dir == /run/oscar/* ]]; then
+        install -d -m 0700 /run/oscar
+    fi
     install -d -m 0700 "$lock_dir"
     lock_file="$lock_dir/.active-job.lock"
 

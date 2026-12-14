@@ -2592,6 +2592,12 @@ public static class OscarLongPathTestHelper {
             $malThrew = $false
             try { Assert-ReleaseSignature -ZipPath $msg2Path -WorkTmp $edWork } catch { $malThrew = $_.Exception.Message.Contains('native RFC 8032 verifier') }
             Assert-True $malThrew 'Assert-ReleaseSignature did not reject malleable S >= L signature.'
+
+            # 9. Signed updates default to required when OSCAR_REQUIRE_SIGNED_UPDATES is unset; CLI -AllowUnsigned opts out cleanly
+            Remove-Item Env:OSCAR_REQUIRE_SIGNED_UPDATES -ErrorAction SilentlyContinue
+            Assert-True (Test-SignedUpdatesRequired) 'Test-SignedUpdatesRequired must default to $true when OSCAR_REQUIRE_SIGNED_UPDATES is unset.'
+            $env:OSCAR_RELEASE_SIGNING_PUBKEY = ''
+            Assert-ReleaseSignature -ZipPath $msg2Path -WorkTmp $edWork -AllowUnsigned $true
         } finally {
             if ($null -eq $prevTestMode) { Remove-Item Env:OSCAR_UPDATE_TEST_MODE -ErrorAction SilentlyContinue } else { $env:OSCAR_UPDATE_TEST_MODE = $prevTestMode }
             if ($null -eq $prevSkipSsl) { Remove-Item Env:OSCAR_UPDATE_SKIP_HOST_OPENSSL -ErrorAction SilentlyContinue } else { $env:OSCAR_UPDATE_SKIP_HOST_OPENSSL = $prevSkipSsl }
@@ -4876,7 +4882,7 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
                 }
                 Assert-True $sawWait 'oscar-update.ps1 did not enter WAITING_FOR_BACKUP while busy marker was present.'
                 $exited = $updProc.WaitForExit(15000)
-                Assert-True ($exited -and $updProc.ExitCode -eq 0) "oscar-update.ps1 did not exit cleanly after cancel-wait.json (exited=$exited code=$($updProc.ExitCode))."
+                Assert-True ($exited -and $updProc.ExitCode -eq 130) "oscar-update.ps1 did not exit with cancellation code 130 after cancel-wait.json (exited=$exited code=$($updProc.ExitCode))."
                 $finalSt = ([IO.File]::ReadAllText((Join-Path $updIpc 'status.json'))) | ConvertFrom-Json
                 Assert-True ($finalSt.state -eq 'CANCELLED' -and $finalSt.cancellable -eq $false) "Expected final state CANCELLED/cancellable=false, got $($finalSt | ConvertTo-Json -Compress)."
             } finally {

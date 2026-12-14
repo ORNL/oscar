@@ -1361,24 +1361,24 @@ func (p *AcademyProxy) forwardToSession(w http.ResponseWriter, r *http.Request, 
 	rp := &httputil.ReverseProxy{
 		Transport:     p.transport,
 		FlushInterval: -1,
-		Director: func(out *http.Request) {
-			out.URL.Scheme = targetURL.Scheme
-			out.URL.Host = targetURL.Host
-			out.Host = publicHost
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(targetURL)
+			pr.Out.Host = publicHost
+			pr.SetXForwarded()
 
-			out.Header.Del("X-Oscar-Academy-Secret")
-			out.Header.Del(p.cfg.ProxySecretHeader)
-			out.Header.Set("X-Oscar-Tunnel-Secret", tunnelSecret)
-			out.Header.Set("X-Oscar-Academy-User", ident.Username)
-			out.Header.Set("X-Oscar-Academy-Groups", ident.Groups)
-			out.Header.Set("X-Forwarded-Host", publicHost)
+			pr.Out.Header.Del("X-Oscar-Academy-Secret")
+			pr.Out.Header.Del(p.cfg.ProxySecretHeader)
+			pr.Out.Header.Set("X-Oscar-Tunnel-Secret", tunnelSecret)
+			pr.Out.Header.Set("X-Oscar-Academy-User", ident.Username)
+			pr.Out.Header.Set("X-Oscar-Academy-Groups", ident.Groups)
+			pr.Out.Header.Set("X-Forwarded-Host", publicHost)
 			if behindHTTPS {
-				out.Header.Set("X-Forwarded-Proto", "https")
+				pr.Out.Header.Set("X-Forwarded-Proto", "https")
 			} else {
-				out.Header.Set("X-Forwarded-Proto", "http")
+				pr.Out.Header.Set("X-Forwarded-Proto", "http")
 			}
-			if _, ok := out.Header["User-Agent"]; !ok {
-				out.Header.Set("User-Agent", "")
+			if _, ok := pr.Out.Header["User-Agent"]; !ok {
+				pr.Out.Header.Set("User-Agent", "")
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
