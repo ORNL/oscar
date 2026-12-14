@@ -1,6 +1,25 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.3 — 2026-12-14
+
+**OSCAR 4.5.3** is a compact storage-concurrency, driver/HLS-reliability, Academy/Hub-operations, and Linux documentation maintenance release across `ORNL/osh-addons`, `ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`, `ORNL/oscar-federation-hub`, and `ORNL/oscar`: completes local 9p cache pre-staging outside DuckDB execution permits and caps in-memory reader metadata caches; hardens coalescer worker lifecycle and JDBC UTC timestamp handling; bounds Aspect RPM occupancy sample batches and guards inactive HLS lease teardown; reserves RAM for concurrent starting Academy sessions and cleans post-backup site/schema state during Federation Hub restores; and adds the unified Ubuntu Server Browser-Managed vs. CLI-Only Maintenance Matrix.
+
+### Fixed & Improved
+
+- **Storage Concurrency, Bounded Metadata Caches & Pre-Staging (`ORNL/osh-addons`):**
+  - Moved proactive local-cache pre-staging (`stageAuthorizedObjectsLocally`) before `DuckDbResourcePolicy.open(...)` across the four remaining `ParquetArchiveReader` batch paths (`populateMaxResultTimes`, `forEachMetadataSingleBatch`, `accumulateMatchingIdsCqlBatch`, `countSingleBatch`), keeping slow 9p I/O outside DuckDB's 2-session concurrency cap, and made `cleanupStagedBatchObjects` null-safe.
+  - Replaced unbounded `verifiedObjects` and `maxResultTimeBySha256` maps in `ParquetArchiveReader` with bounded Guava `Cache` instances (`maximumSize(65_536)`).
+  - Hardened `OscarTieredObsStore.OverlayWriteCoalescer.runWorkerLoop()` with a `try`/`finally` guard resetting `workerActive = false`, and deferred `Thread.currentThread().interrupt()` restoration in `ColdPointReadCoalescer.runWorkerLoop()` until after the shared batch completes (keeping `if (queue.isEmpty())` drain behavior intact).
+  - Replaced shared mutable `Calendar` (`PostgisStore.UTC_LOCAL`) calls in `PostgisCommandStoreImpl` with thread-safe `UtcJdbcTime.getInstant` / `UtcJdbcTime.setInstant`.
+- **Aspect Driver Bounds & HLS Lease Guard (`ORNL/osh-oakridge-modules`):**
+  - Bounded `occupancyGammaBatch` and `occupancyNeutronBatch` in `sensorhub-driver-aspect/MessageHandler` at `20,000` samples while preserving maximum gamma/neutron peaks, cleared stale batches on `occupancyCount` rollover, converted `calcMax` to linear enhanced-for traversal, and replaced `System.out.println` with `log.debug`.
+  - Guarded `HlsStreamHandler.releaseViewerLease` with `!activeStreams.containsKey(streamKey)` to avoid scheduling idle cleanup timers for already-inactive streams.
+- **Academy Capacity Accounting, Federation Hub Restore & Linux Maintenance Matrix (`ORNL/oscar`, `ORNL/oscar-federation-hub`):**
+  - Updated `dist/release/oscar-academy-agent.py` to reserve RAM for concurrent `starting` sessions during both `op_ensure` and `op_reset` preflight checks and enforced `check=True` on `docker network connect` when attaching the Academy proxy.
+  - Updated `oscar-hub.sh restore` to purge post-backup site definitions and per-site/academy route secrets before state archive extraction and reset the Authentik `public` schema cleanly before replaying `authentik.sql`.
+  - Added the unified Ubuntu Server **"Browser-Managed vs. CLI-Only Maintenance Matrix"** to `dist/release/DEPLOYMENT.md` and `docs/UBUNTU_FIELD_SETUP_GUIDE.md` (matching the existing Windows `wsl-native` maintenance matrix), and hardened `.github/workflows/release.yml` PDF documentation setup against transient third-party apt mirror errors on `ubuntu-latest`.
+
 ## 4.5.2 — 2026-12-13
 
 **OSCAR 4.5.2** is a conservative safety, runtime-isolation, and operational-reliability maintenance release across `ORNL/osh-core`, `ORNL/osh-addons`, `ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`, `ORNL/oscar-federation-hub`, and `ORNL/oscar`: enforces the neutron non-auto-adjudication safety invariant across EML, WebRelay, and adjudication control; hardens `/sensorhub/oscar/admin/*` module policy, secret handling, bucket permissions, and redaction; prevents DuckDB replay stream handle leaks and TAR restore edge cases; tightens detached Linux/Windows host agents and default signed-update enforcement; and resolves Windows maintenance/WSL restart reliability bugs.
