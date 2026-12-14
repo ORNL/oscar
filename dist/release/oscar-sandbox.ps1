@@ -951,14 +951,15 @@ if [ -f /prod/.moduledata/oscar-identity.json ]; then
     chmod 0600 /sb/.moduledata/oscar-identity.json
 fi
 if [ -f /prod/config.json ]; then
-    java -classpath '/opt/oscar/lib/*' com.botts.impl.service.oscar.sandbox.SandboxAuthConfigSeeder extract /prod/config.json /sb/.moduledata/sandbox-auth-seed.json >/dev/null 2>&1 || true
-    if [ -f /sb/.moduledata/sandbox-auth-seed.json ]; then
-        chown 10001:10001 /sb/.moduledata/sandbox-auth-seed.json
-        chmod 0600 /sb/.moduledata/sandbox-auth-seed.json
-    fi
+    java -classpath '/opt/oscar/lib/*' com.botts.impl.service.oscar.sandbox.SandboxAuthConfigSeeder extract /prod/config.json /sb/.moduledata/sandbox-auth-seed.json >/dev/null
+    chown 10001:10001 /sb/.moduledata/sandbox-auth-seed.json
+    chmod 0600 /sb/.moduledata/sandbox-auth-seed.json
 fi
 '@
-        [void](Invoke-DockerSafe -DockerArgs @('run', '--rm', '--memory=512m', '--pids-limit=256', '-i', '-v', 'oscar_oscar_state:/prod:ro', '-v', 'oscar_sandbox_state:/sb', '--user', 'root', '--entrypoint', '/bin/sh', "oscar:$ver") -StdinScript $seedStdin)
+        $seedRes = Invoke-DockerSafe -DockerArgs @('run', '--rm', '--memory=512m', '--pids-limit=256', '-i', '-v', 'oscar_oscar_state:/prod:ro', '-v', 'oscar_sandbox_state:/sb', '--user', 'root', '--entrypoint', '/bin/sh', "oscar:$ver") -StdinScript $seedStdin
+        if ($seedRes.ExitCode -ne 0) {
+            throw "Failed seeding sanitized sandbox authentication configuration from production state (exit $($seedRes.ExitCode))."
+        }
     }
 
     $utcNow = [DateTime]::UtcNow

@@ -18,7 +18,13 @@ skip_systemd=${OSCAR_UPS_SKIP_SYSTEMD:-0}
 allow_nonroot=${OSCAR_UPS_ALLOW_NONROOT:-0}
 ups_dir="$script_dir/ups"
 status_file="$ups_dir/status.json"
-lock_dir=${OSCAR_UPS_LOCK_DIR:-/run/lock/oscar-ups-shutdown.lock}
+if [[ -n ${OSCAR_UPS_LOCK_DIR:-} ]]; then
+    lock_dir=$OSCAR_UPS_LOCK_DIR
+elif [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+    lock_dir=/run/oscar/ups-shutdown.lock
+else
+    lock_dir="${TMPDIR:-/tmp}/oscar-ups-shutdown-${EUID:-$(id -u)}.lock"
+fi
 
 _ups_active_tmp=''
 _ups_owns_shutdown_lock=false
@@ -626,7 +632,11 @@ compose_service_running() {
 acquire_shutdown_lock() {
     local parent
     parent=$(dirname "$lock_dir")
-    mkdir -p "$parent" 2>/dev/null || true
+    if [[ ${EUID:-$(id -u)} -eq 0 && $parent == /run/oscar ]]; then
+        install -d -m 0700 "$parent" 2>/dev/null || true
+    else
+        mkdir -p "$parent" 2>/dev/null || true
+    fi
     if mkdir "$lock_dir" 2>/dev/null; then
         printf '%s\n' "$$" >"$lock_dir/pid" 2>/dev/null || true
         _ups_owns_shutdown_lock=true

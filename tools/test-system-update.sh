@@ -59,6 +59,11 @@ mkdir -p "$serve_dir"
 good_sha=$(sha256sum "$serve_dir/oscar-4.0.1.zip" | awk '{print $1}')
 printf '%s *oscar-4.0.1.zip\n' "$good_sha" >"$serve_dir/oscar-4.0.1.zip.sha256"
 
+# Generate an offline Ed25519 signing keypair for default signed-update verification
+openssl genpkey -algorithm ED25519 -out "$tmp_root/release-signing-priv.pem" >/dev/null 2>&1
+openssl pkey -in "$tmp_root/release-signing-priv.pem" -pubout -out "$tmp_root/release-signing-pubkey.pem" >/dev/null 2>&1
+openssl pkeyutl -sign -inkey "$tmp_root/release-signing-priv.pem" -rawin -in "$serve_dir/oscar-4.0.1.zip" -out "$serve_dir/oscar-4.0.1.zip.sig"
+
 # Also build a failing v4.0.2 zip to prove automatic rollback
 fail_stage="$tmp_root/pkg-fail/oscar-4.0.2"
 mkdir -p "$fail_stage"
@@ -70,6 +75,7 @@ mkdir -p "$serve_fail_dir"
 (cd "$tmp_root/pkg-fail" && zip -qr "$serve_fail_dir/oscar-4.0.2.zip" oscar-4.0.2)
 fail_sha=$(sha256sum "$serve_fail_dir/oscar-4.0.2.zip" | awk '{print $1}')
 printf '%s *oscar-4.0.2.zip\n' "$fail_sha" >"$serve_fail_dir/oscar-4.0.2.zip.sha256"
+openssl pkeyutl -sign -inkey "$tmp_root/release-signing-priv.pem" -rawin -in "$serve_fail_dir/oscar-4.0.2.zip" -out "$serve_fail_dir/oscar-4.0.2.zip.sig"
 
 # Also build a Dev pre-release v4.1.0-dev.1 zip to prove opt-in dev channel discovery & isolation from Latest
 dev_stage="$tmp_root/pkg-dev/oscar-4.1.0-dev.1"
@@ -81,6 +87,7 @@ mkdir -p "$serve_dev_dir"
 (cd "$tmp_root/pkg-dev" && zip -qr "$serve_dev_dir/oscar-4.1.0-dev.1.zip" oscar-4.1.0-dev.1)
 dev_sha=$(sha256sum "$serve_dev_dir/oscar-4.1.0-dev.1.zip" | awk '{print $1}')
 printf '%s *oscar-4.1.0-dev.1.zip\n' "$dev_sha" >"$serve_dev_dir/oscar-4.1.0-dev.1.zip.sha256"
+openssl pkeyutl -sign -inkey "$tmp_root/release-signing-priv.pem" -rawin -in "$serve_dev_dir/oscar-4.1.0-dev.1.zip" -out "$serve_dev_dir/oscar-4.1.0-dev.1.zip.sig"
 
 port_file="$tmp_root/port.txt"
 python3 - "$tmp_root/http" "$port_file" <<'PY' &
@@ -196,6 +203,22 @@ bash "$active_dir/oscar-update.sh" poll-bridge
 grep -Fq '"state": "FAILED"' "$ctrl_dir/status.json"
 [[ ! -d "$tmp_root/deploy/oscar-4.0.1" ]]
 
+# 3b. Verify browser-triggered bridge fails closed by default without a pinned signing key, then pin the Ed25519 pubkey
+cat >"$ctrl_dir/request.json" <<EOF
+{"requestId":"req-unsigned-default","action":"upgrade-github","targetVersion":"4.0.1","expectedSha256":"${good_sha}","createBackupFirst":false}
+EOF
+bash "$active_dir/oscar-update.sh" poll-bridge
+grep -Fq '"state": "FAILED"' "$ctrl_dir/status.json"
+grep -Fq 'Cryptographic release signature verification failed' "$ctrl_dir/status.json"
+[[ ! -d "$tmp_root/deploy/oscar-4.0.1" ]]
+# Explicit CLI --allow-unsigned opt-out succeeds without a pinned pubkey
+bash "$active_dir/oscar-update.sh" apply --version 4.0.1 --allow-unsigned >/dev/null
+[[ -d "$tmp_root/deploy/oscar-4.0.1" ]]
+rm -rf "$tmp_root/deploy/oscar-4.0.1"
+# Pin Ed25519 pubkey for signed bridge & CLI flows below
+cp -f "$tmp_root/release-signing-pubkey.pem" "$active_dir/secrets/release-signing-pubkey.pem"
+chmod 0644 "$active_dir/secrets/release-signing-pubkey.pem"
+
 # 4. Verify GUI poll-bridge upgrade-github extracts to clean sibling dir, preserves secrets/tls/receipts, and marks COMPLETED
 cat >"$ctrl_dir/request.json" <<EOF
 {"requestId":"req-good-401","action":"upgrade-github","targetVersion":"4.0.1","expectedSha256":"${good_sha}","createBackupFirst":false}
@@ -206,6 +229,14 @@ grep -Fq '"currentVersion": "4.0.1"' "$ctrl_dir/status.json"
 [[ -f "$tmp_root/deploy/oscar-4.0.1/secrets/oscar-db-password.txt" ]]
 [[ -f "$tmp_root/deploy/oscar-4.0.1/tls/server.crt" ]]
 [[ -f "$tmp_root/deploy/oscar-4.0.1/.oscar-init-state" ]]
+
+# 4b. Verify monotonic downgrade protection from 4.0.1 -> 4.0.0 on the upgraded deployment
+cat >"$ctrl_dir/request.json" <<EOF
+{"requestId":"req-downgrade-400","action":"upgrade-github","targetVersion":"4.0.0","expectedSha256":"${good_sha}","createBackupFirst":false}
+EOF
+bash "$tmp_root/deploy/oscar-4.0.1/oscar-update.sh" poll-bridge
+grep -Fq '"state": "FAILED"' "$ctrl_dir/status.json"
+grep -Fq 'Refusing downgrade' "$ctrl_dir/status.json"
 
 # 5. Verify automatic fail-safe rollback when target upgrade fails
 cat >"$ctrl_dir/request.json" <<EOF

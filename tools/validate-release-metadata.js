@@ -48,6 +48,18 @@ function requireOnlyOscarVersion(relativePath) {
     }
 }
 
+function requireOnlyCurrentReleaseAssetFilenames(relativePath) {
+    const content = read(relativePath);
+    const assetMatches = [
+        ...content.matchAll(/\b(?:oscar|OSCAR)-(4\.\d+\.\d+(?:-(?:rc|dev|alpha|beta|pre)[0-9A-Za-z.-]*)?)(?:-[A-Za-z0-9._-]+)*\.(?:zip|pdf|txt)\b/g),
+        ...content.matchAll(/(?:\/srv\/oscar\/|\bcd\s+)oscar-(4\.\d+\.\d+(?:-(?:rc|dev|alpha|beta|pre)[0-9A-Za-z.-]*)?)(?:-[A-Za-z0-9._-]+)*\b/g),
+    ];
+    const staleAssets = [...new Set(assetMatches.map((match) => match[1]).filter((value) => value !== version))];
+    if (staleAssets.length > 0) {
+        throw new Error(`${relativePath}: stale 4.x release asset filename version(s): ${staleAssets.join(', ')} (expected ${version}).`);
+    }
+}
+
 function requirePattern(relativePath, pattern, description) {
     if (!pattern.test(read(relativePath))) {
         throw new Error(`${relativePath}: missing ${description}.`);
@@ -428,6 +440,9 @@ for (const relativePath of [
     'include/osh-oakridge-modules/services/sensorhub-service-oscar/src/main/resources/README.md',
 ]) {
     requireOnlyOscarVersion(relativePath);
+    if (!relativePath.startsWith('include/')) {
+        requireOnlyCurrentReleaseAssetFilenames(relativePath);
+    }
 }
 
 console.log(`Release metadata matches OSCAR ${version}.`);

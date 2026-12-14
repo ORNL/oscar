@@ -540,13 +540,14 @@ cmd_prepare_drive() {
     require_root
     [[ -f "$script_dir/.env" ]] || fail 'Initialize OSCAR first (`sudo bash oscar.sh init`) before preparing a backup drive.'
     local device='' adopt_uuid='' mount_path='/srv/oscar-usb-backup' path_only='' fs_type='ntfs'
-    local mode='continual' interval=15 confirm='' skip_initial_sync=false no_format=false
+    local mode='continual' interval=15 confirm='' skip_initial_sync=false no_format=false require_usb=false
 
     while (($#)); do
         case $1 in
             --device) device=${2:?missing --device}; shift 2 ;;
             --adopt-uuid) adopt_uuid=${2:?missing --adopt-uuid}; shift 2 ;;
             --no-format) no_format=true; shift ;;
+            --require-usb) require_usb=true; shift ;;
             --mount) mount_path=${2:?missing --mount}; shift 2 ;;
             --path) path_only=${2:?missing --path}; shift 2 ;;
             --filesystem) fs_type=${2:?missing --filesystem}; shift 2 ;;
@@ -609,12 +610,27 @@ cmd_prepare_drive() {
             fi
         done
 
+        if [[ $require_usb == true ]]; then
+            local base_disk=$device
+            [[ -n $parent_disk ]] && base_disk="/dev/$parent_disk"
+            local dev_tran dev_rm
+            dev_tran=$(lsblk -ndo TRAN "$base_disk" 2>/dev/null | tr -d '[:space:]' || true)
+            dev_rm=$(lsblk -ndo RM "$base_disk" 2>/dev/null | tr -d '[:space:]' || true)
+            if [[ ${dev_tran,,} != usb && $dev_rm != 1 ]]; then
+                fail "Refusing non-USB / non-removable disk over the host bridge: $device (TRAN=${dev_tran:-unknown}, RM=${dev_rm:-unknown}). Use the host CLI to configure an internal secondary disk."
+            fi
+        fi
+
         local part_dev=$device
         if [[ $no_format == false ]]; then
             [[ $confirm == FORMAT ]] || fail "Formatting $device erases all data on that USB drive. Re-run with --confirm FORMAT (or pass --no-format to adopt an already-formatted partition)."
             heading "Formatting USB NVMe SSD $device as $fs_type (label: OSCAR_BACKUP)"
             disable_usb_autosuspend
-            umount "${device}"* 2>/dev/null || true
+            local blk_child
+            while IFS= read -r blk_child; do
+                [[ -n $blk_child ]] || continue
+                umount "$blk_child" 2>/dev/null || true
+            done < <(lsblk -nrpo NAME "$device" 2>/dev/null || printf '%s\n' "$device")
             wipefs -a "$device" >/dev/null 2>&1 || true
             if command -v parted >/dev/null 2>&1; then
                 local parted_fs=ext4
@@ -633,7 +649,7 @@ cmd_prepare_drive() {
             umount "$part_dev" 2>/dev/null || true
 
             if [[ $fs_type == ntfs ]]; then
-                command -v mkfs.ntfs >/dev/null 2>&1 || apt-get install -y --no-install-recommends ntfs-3g >/dev/null
+                command -v mkfs.ntfs >/dev/null 2>&1 || fail 'mkfs.ntfs is not installed. Install ntfs-3g on the host CLI (sudo apt-get install -y ntfs-3g) or format the USB drive as ext4 (--filesystem ext4).'
                 mkfs.ntfs -f -F -L OSCAR_BACKUP "$part_dev" >/dev/null
             else
                 mkfs.ext4 -F -L OSCAR_BACKUP "$part_dev" >/dev/null
@@ -1992,7 +2008,7 @@ key_export_marker_file() {
     if [[ -n ${OSCAR_USB_KEY_EXPORT_MARKER:-} ]]; then
         printf '%s' "$OSCAR_USB_KEY_EXPORT_MARKER"
     elif [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-        printf '/run/oscar-usb-key-export.allow'
+        printf '/run/oscar/usb-key-export.allow'
     else
         printf '%s/oscar-usb-key-export-%s.allow' "${TMPDIR:-/tmp}" "${EUID:-$(id -u)}"
     fi
@@ -2329,7 +2345,7 @@ cmd_agent_tick() {
                         args+=(--adopt-uuid "$adopt_uuid")
                     else
                         [[ $dev =~ ^/dev/(sd[a-z][0-9]*|nvme[0-9]+n[0-9]+(p[0-9]+)?)$ ]] || fail "Invalid USB block device: $dev"
-                        args+=(--device "$dev")
+                        args+=(--device "$dev" --require-usb)
                         if [[ $no_fmt == true ]]; then
                             args+=(--no-format)
                         else

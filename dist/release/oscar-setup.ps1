@@ -1187,11 +1187,19 @@ function Set-DeploymentDirectoryAccess([string]$DockerUsersPermission) {
     if (Test-Path -LiteralPath $ipcDir -PathType Container) {
         $ipcGrants = @($ipcDir, '/inheritance:r', '/grant:r', "${identity}:(OI)(CI)F", 'SYSTEM:(OI)(CI)F', 'Administrators:(OI)(CI)F')
         if ($hasDockerUsers) {
-            # Container bind-mounts ./host-ipc/* read-write for zero-idle-poll host IPC.
-            $ipcGrants += 'docker-users:(OI)(CI)M'
+            # Parent directory is RX-only for docker-users so the container cannot rename or swap control subdirectories.
+            $ipcGrants += 'docker-users:RX'
         }
         $ipcGrants += '/Q'
         Invoke-External 'icacls.exe' $ipcGrants
+        if ($hasDockerUsers) {
+            foreach ($ipcSub in @('usb-backup-control', 'sandbox-control', 'host-admin-control', 'update-control')) {
+                $subPath = Join-Path $ipcDir $ipcSub
+                if (Test-Path -LiteralPath $subPath -PathType Container) {
+                    Invoke-External 'icacls.exe' @($subPath, '/inheritance:r', '/grant:r', "${identity}:(OI)(CI)F", 'SYSTEM:(OI)(CI)F', 'Administrators:(OI)(CI)F', 'docker-users:(OI)(CI)M', '/Q')
+                }
+            }
+        }
     }
 }
 
@@ -2039,7 +2047,7 @@ function Export-SiteReference {
     $tlsCertItem = Get-Item -LiteralPath $tlsCert -Force -ErrorAction SilentlyContinue
     if ($tlsCertItem -and -not $tlsCertItem.PSIsContainer -and ($tlsCertItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
         [void]$dockerArgs.Add('--volume')
-        [void]$dockerArgs.Add("${tlsDir}:/tls:ro")
+        [void]$dockerArgs.Add("${tlsCert}:/tls/server.crt:ro")
         [void]$cliArgs.Add('--tls-cert')
         [void]$cliArgs.Add('/tls/server.crt')
     }
@@ -3021,7 +3029,7 @@ function Wait-OscarActiveBackupsBeforeUpgrade {
             }
             if (-not $busyWhy) {
                 try {
-                    $usbCids = @(Invoke-DockerCapture @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar-usb-backup', '--filter', 'status=running') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                    $usbCids = @(Get-DockerOutput @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar-usb-backup', '--filter', 'status=running') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
                     if ($usbCids.Count -gt 0) { $busyWhy = 'usb-backup-container' }
                 } catch {}
             }

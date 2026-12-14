@@ -2592,6 +2592,12 @@ public static class OscarLongPathTestHelper {
             $malThrew = $false
             try { Assert-ReleaseSignature -ZipPath $msg2Path -WorkTmp $edWork } catch { $malThrew = $_.Exception.Message.Contains('native RFC 8032 verifier') }
             Assert-True $malThrew 'Assert-ReleaseSignature did not reject malleable S >= L signature.'
+
+            # 9. Signed updates default to required when OSCAR_REQUIRE_SIGNED_UPDATES is unset; CLI -AllowUnsigned opts out cleanly
+            Remove-Item Env:OSCAR_REQUIRE_SIGNED_UPDATES -ErrorAction SilentlyContinue
+            Assert-True (Test-SignedUpdatesRequired) 'Test-SignedUpdatesRequired must default to $true when OSCAR_REQUIRE_SIGNED_UPDATES is unset.'
+            $env:OSCAR_RELEASE_SIGNING_PUBKEY = ''
+            Assert-ReleaseSignature -ZipPath $msg2Path -WorkTmp $edWork -AllowUnsigned $true
         } finally {
             if ($null -eq $prevTestMode) { Remove-Item Env:OSCAR_UPDATE_TEST_MODE -ErrorAction SilentlyContinue } else { $env:OSCAR_UPDATE_TEST_MODE = $prevTestMode }
             if ($null -eq $prevSkipSsl) { Remove-Item Env:OSCAR_UPDATE_SKIP_HOST_OPENSSL -ErrorAction SilentlyContinue } else { $env:OSCAR_UPDATE_SKIP_HOST_OPENSSL = $prevSkipSsl }

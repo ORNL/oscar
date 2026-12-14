@@ -4607,25 +4607,40 @@ function Install-PreparedDeploymentCredentials([string]$Source, [string]$Destina
         if ((Test-Path -LiteralPath $restoredRa -PathType Container) -and (Test-Path -LiteralPath (Join-Path $restoredRa 'tunnel.env') -PathType Leaf)) {
             $targetRa = Join-Path (Split-Path -Parent $ArchiveDirectory) 'remote-access'
             $targetStateDir = Join-Path $targetRa 'state'
+            Assert-NoReparseComponents $targetRa -AllowMissingLeaf
             New-Item -ItemType Directory -Force -Path $targetRa | Out-Null
+            Assert-NoReparseComponents $targetRa
+            if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { Protect-PrivateDirectory $targetRa }
+            Assert-NoReparseComponents $targetStateDir -AllowMissingLeaf
             New-Item -ItemType Directory -Force -Path $targetStateDir | Out-Null
+            Assert-NoReparseComponents $targetStateDir
+            if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { Protect-PrivateDirectory $targetStateDir }
             $restoredKey = Join-Path $restoredRa 'tunnel-auth-key.txt'
             $targetKey = Join-Path $targetRa 'tunnel-auth-key.txt'
             if (Test-Path -LiteralPath $restoredKey -PathType Leaf) {
+                Assert-NoReparseComponents $targetKey -AllowMissingLeaf
                 Copy-Item -LiteralPath $restoredKey -Destination $targetKey -Force
             }
             $restoredState = Join-Path $restoredRa 'tailscaled.state'
             if (Test-Path -LiteralPath $restoredState -PathType Leaf) {
                 $targetNodeDir = Join-Path $targetStateDir 'node'
+                Assert-NoReparseComponents $targetNodeDir -AllowMissingLeaf
                 New-Item -ItemType Directory -Force -Path $targetNodeDir | Out-Null
-                Copy-Item -LiteralPath $restoredState -Destination (Join-Path $targetNodeDir 'tailscaled.state') -Force
+                Assert-NoReparseComponents $targetNodeDir
+                $targetTsFile = Join-Path $targetNodeDir 'tailscaled.state'
+                Assert-NoReparseComponents $targetTsFile -AllowMissingLeaf
+                Copy-Item -LiteralPath $restoredState -Destination $targetTsFile -Force
             }
+            $targetTunnelEnv = Join-Path $targetRa 'tunnel.env'
+            Assert-NoReparseComponents $targetTunnelEnv -AllowMissingLeaf
             $raLines = [IO.File]::ReadAllLines((Join-Path $restoredRa 'tunnel.env')) | ForEach-Object {
                 if ($_ -match '^TUNNEL_AUTH_KEY_FILE=') { "TUNNEL_AUTH_KEY_FILE=$($targetKey -replace '\\', '/')" }
                 elseif ($_ -match '^TUNNEL_STATE_DIR=') { "TUNNEL_STATE_DIR=$($targetStateDir -replace '\\', '/')" }
                 else { $_ }
             }
-            [IO.File]::WriteAllLines((Join-Path $targetRa 'tunnel.env'), $raLines, $Utf8NoBom)
+            $tmpTunnelEnv = Join-Path $targetRa (".tunnel.env.tmp." + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+            [IO.File]::WriteAllLines($tmpTunnelEnv, $raLines, $Utf8NoBom)
+            Move-Item -LiteralPath $tmpTunnelEnv -Destination $targetTunnelEnv -Force
         }
         $complete = $true
     } finally {

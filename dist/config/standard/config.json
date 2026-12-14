@@ -70,7 +70,14 @@
         "deny": [
           "webadmin[*]",
           "csapi[*]/delete",
+          "csapi[*]/create/controls",
+          "csapi[*]/update/controls",
+          "csapi[*]/create/commands/laneRelayControl",
+          "bucketservice[*]/put/sitemap",
+          "bucketservice[*]/create/sitemap",
           "bucketservice[*]/delete/sitemap",
+          "bucketservice[*]/get/spreadsheets",
+          "bucketservice[*]/list/spreadsheets",
           "bucketservice[*]/put/spreadsheets",
           "bucketservice[*]/create/spreadsheets",
           "bucketservice[*]/delete/spreadsheets"
@@ -94,6 +101,8 @@
           "csapi[*]/create",
           "csapi[*]/update",
           "csapi[*]/delete",
+          "bucketservice[*]/get/spreadsheets",
+          "bucketservice[*]/list/spreadsheets",
           "bucketservice[*]/put",
           "bucketservice[*]/create",
           "bucketservice[*]/delete"
@@ -177,7 +186,7 @@
       "ocrCropRetentionDays": 365
     },
     "nodeId": "default",
-    "deploymentName": "OSCAR 4.5.1",
+    "deploymentName": "OSCAR 4.5.2",
     "databaseID": "a445cf15-c2ab-4d92-beab-3241667a8976",
     "statsFrequencyMinutes": 60,
     "delegateObservationLifecycleToDatabase": true,

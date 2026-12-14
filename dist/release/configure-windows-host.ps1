@@ -1956,10 +1956,10 @@ function Invoke-WindowsHostApply([string[]]$ResolvedSshKeys) {
         }
         [void](Ensure-WslGuestMemoryTimer $rtInfo.WslDistro)
         if (Get-Command Install-OscarMaintenanceWorkerTask -ErrorAction SilentlyContinue) {
-            try { [void](Install-OscarMaintenanceWorkerTask -ReleaseDir $ScriptRoot) } catch {}
+            try { [void](Install-OscarMaintenanceWorkerTask -ReleaseDir $HostPrepScriptRoot) } catch {}
         }
         if (Get-Command Install-OscarMaintenanceShortcut -ErrorAction SilentlyContinue) {
-            try { [void](Install-OscarMaintenanceShortcut -ReleaseDir $ScriptRoot) } catch {}
+            try { [void](Install-OscarMaintenanceShortcut -ReleaseDir $HostPrepScriptRoot) } catch {}
         }
     } else {
         $dockerService = Get-Service -Name 'com.docker.service' -ErrorAction SilentlyContinue
