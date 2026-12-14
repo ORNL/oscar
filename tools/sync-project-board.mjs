@@ -462,6 +462,7 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 170, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 163, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-federation-hub', kind: 'pr', number: 22, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 293, targetColumn: 'Done' },
 
     // In Progress (v4.6.0 Feature Track — Mobile Phone Detector / OSCAR-MIKE & Upstream Integrations)
     { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 167, targetColumn: 'In Progress' },
