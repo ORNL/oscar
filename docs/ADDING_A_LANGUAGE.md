@@ -26,8 +26,8 @@ All enabled locales are declared in a single source of truth: `web/oscar-viewer/
 
 | Tier | Flags | What Ships | Current Languages |
 | :--- | :--- | :--- | :--- |
-| **`tier: "full"`** | `hasManual: true`, `hasVideoCaptions: true`, `hasPdfManual: true` | 100% in-software UI, SensorHub Admin forms & in-UI manuals, 40 WebVTT video captions, **plus** release-built printable `xelatex` PDF manuals. | `en`, `es`, `fr`, `el` (`4`) |
-| **`tier: "ui"`** | `hasManual: true`, `hasVideoCaptions: true`, `hasPdfManual: false` | **100% in-software translation** (Viewer, SensorHub Admin, `/login`, Academy, NMT DTCs, in-UI Markdown manuals, and 40 WebVTT captions) with **zero `xelatex` CJK/RTL/Indic PDF font bloat** in CI. Missing optional manuals or captions automatically fall back to English (`en`). | `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` (`7`) |
+| **`tier: "full"`** | `hasManual: true`, `hasVideoCaptions: true`, `hasPdfManual: true` | 100% in-software UI, Admin Console (`/admin/`) forms & in-UI manuals, 40 WebVTT video captions, **plus** release-built printable `xelatex` PDF manuals. | `en`, `es`, `fr`, `el` (`4`) |
+| **`tier: "ui"`** | `hasManual: true`, `hasVideoCaptions: true`, `hasPdfManual: false` | **100% in-software translation** (Viewer, Admin Console (`/admin/`), `/login`, Academy, NMT DTCs, in-UI Markdown manuals, and 40 WebVTT captions) with **zero `xelatex` CJK/RTL/Indic PDF font bloat** in CI. Missing optional manuals or captions automatically fall back to English (`en`). | `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` (`7`) |
 
 > **Operational Review Note:** Community- and AI-assisted `"tier": "ui"` packs are verified for 100% key parity, `{placeholder}` integrity, and LTR/RTL layout safety and are ready to deploy out of the box. Partner sites should conduct a native radiation-safety and operational terminology review (gamma/neutron alarm language, adjudication categories, and safety warnings) with local radiation protection officers before formal field sign-off.
 
@@ -83,10 +83,10 @@ Translate display strings only (preserve JSON keys, `{0}` / `{placeholder}` toke
 | :--- | :--- | :--- |
 | **OSCAR Viewer UI & Rules** | `ORNL/oscar-viewer`: `src/locales/<lang>/{ui,diagnostics,rules,help,training,admin}.json` | `6` lazy JSON packs (`4,121` leaves) + `registry.json` |
 | **Java Admin & Module Forms** | `ORNL/osh-core`, `ORNL/osh-addons`, `ORNL/osh-oakridge-modules`: `ConfigMessages_<lang>.properties` (`30` files), `AdminMessages_<lang>.properties`, and `BasicSessionAuthenticator` `/login` strings | `30` `ConfigMessages_*.properties` bundles + Admin UI + `/login` |
-| **In-UI SensorHub Admin Manuals** | `ORNL/osh-core`, `ORNL/osh-addons`, `ORNL/osh-oakridge-modules`: package-local `README_<lang>.md` (`24` files, including the main operator manual under `sensorhub-service-oscar/.../i18n/README_<lang>.md`) | `24` in-UI Markdown help files (keep `# ... OSCAR <version>` H1 and Section `4.3` numeric defaults table intact) |
+| **In-UI Admin Console (`/admin/`) Manuals** | `ORNL/osh-core`, `ORNL/osh-addons`, `ORNL/osh-oakridge-modules`: package-local `README_<lang>.md` (`24` files, including the main operator manual under `sensorhub-service-oscar/.../i18n/README_<lang>.md`) | `24` in-UI Markdown help files (keep `# ... OSCAR <version>` H1 and Section `4.3` numeric defaults table intact) |
 | **Multi-Tenant Academy Proxy** | `ORNL/oscar`: `dist/release/docker/academy-proxy/ui.go` (`academyLocales` + `academyLocaleNav`) and `main_test.go` | Sign-in, boot splash, ended, capacity, session error, and `503` maintenance pages (`Dir: "ltr"` or `"rtl"`) |
 | **NMT Maintenance DTC Catalog** | `ORNL/oscar`: `tools/nmt-handoff-sdk/schemas/dtc-catalog-i18n.v1.json` | All `20` `DIAG-*` titles & summaries + `severities`, `indicatorStates`, `serviceCategories`, `resolutionActions` |
-| **How-To Video Captions** | `ORNL/oscar-video-guides`: `captions/<lang>/01-*.vtt` … `40-*.vtt` | `40` WebVTT caption tracks (SRT optional) |
+| **How-To Video Captions** | `ORNL/oscar-video-guides`: `captions/<lang>/01-*.vtt` … `44-*.vtt` | `44` WebVTT caption tracks (SRT optional) |
 
 ---
 
@@ -125,5 +125,5 @@ node tools/nmt-handoff-sdk/typescript/test_oscar_handoff_sdk.mjs
 python3 -m unittest discover -s tools/nmt-handoff-sdk/python -v
 
 # 5. Java Admin, ConfigMessages & /login i18n unit tests
-./gradlew --no-parallel :sensorhub-webui-oscar:test :sensorhub-security-basic-session:test
+./gradlew --no-parallel :sensorhub-security-basic-session:test
 ```

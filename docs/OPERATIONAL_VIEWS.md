@@ -16,9 +16,9 @@ north-gate;secondary
 
 CSV files exported by earlier releases remain importable. Their lanes have no view assignment until an administrator adds one.
 
-When importing a lane CSV in **SensorHub Admin → Services → OSCAR Service Module**, a successful
+When importing a lane CSV in **Admin Console (`/admin/` → Lanes & CSV → Import CSV)**, a successful
 upload loads the lanes immediately and records the persistent bucket object key in the edited
-service configuration. Click **Apply Changes**, then the global **Save** action, confirm **Yes**
+service configuration. Click **Confirm & Import** (which saves atomically to `config.json`)
 in the dialog, and wait for **SensorHub Configuration Saved**. Merely opening the confirmation
 dialog does not persist the configuration. Perform one
 supported OSCAR restart and verify that the live Lane, RPM, and camera modules return; finding the

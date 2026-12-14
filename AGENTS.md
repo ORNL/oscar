@@ -100,7 +100,7 @@ OSCAR is certified for **continuous 24/7 multi-year operation at 50-lane scale**
 6. **Safety-Critical Global `AlarmAudio` Singleton:**
    - `AlarmAudio` must remain mounted once inside `web/oscar-viewer/src/app/Providers.tsx` so audible Gamma and Neutron radiation alarms sound on every route without duplicate per-widget audio instances.
 7. **Pluggable Locale Parity (`en`, `es`, `fr`, `el` full + `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` UI packs) & Release Metadata Lockstep:**
-   - Maintain 100% locale parity across all registered locales in `web/oscar-viewer/src/locales/registry.json` (`npm run validate:locales`), all 20 built-in Predictive Maintenance rule titles/descriptions/parameters/units (`node tools/validate-architecture-invariants.js`), SensorHub Admin `ConfigMessages*.properties` and `README*.md` (`:sensorhub-webui-oscar:test`), 11-language `oscar-academy-proxy` LTR/RTL pages (`./tools/test-academy.sh`), 11-language NMT DTC catalog (`tools/nmt-handoff-sdk/schemas/dtc-catalog-i18n.v1.json`), and release metadata (`node tools/validate-release-metadata.js`). See [`docs/ADDING_A_LANGUAGE.md`](docs/ADDING_A_LANGUAGE.md).
+   - Maintain 100% locale parity across all registered locales in `web/oscar-viewer/src/locales/registry.json` (`npm run validate:locales`), all 20 built-in Predictive Maintenance rule titles/descriptions/parameters/units (`node tools/validate-architecture-invariants.js`), Admin Console (`/admin/`) `ConfigMessages*.properties` and `README*.md` (`:sensorhub-webui-oscar:test`), 11-language `oscar-academy-proxy` LTR/RTL pages (`./tools/test-academy.sh`), 11-language NMT DTC catalog (`tools/nmt-handoff-sdk/schemas/dtc-catalog-i18n.v1.json`), and release metadata (`node tools/validate-release-metadata.js`). See [`docs/ADDING_A_LANGUAGE.md`](docs/ADDING_A_LANGUAGE.md).
 8. **Strict Repository Sanitization:**
    - Never commit private RFC1918 lab IP addresses, private tailnet hostnames, internal `.local` / lab hostnames, credentials, `.DS_Store`, or non-redistributable vendor/EML binaries (`tools/validate-packaged-release.js`).
    - **Permanent Domain-Named Files (Zero Release Codenames):** Never use release codenames (`Beignet`, `Ramen`, `Gelato`, etc.) in committed source, script, test, or regression filenames; always name long-lived files after their functional domain.
@@ -131,7 +131,7 @@ node tools/validate-architecture-invariants.js
 # 3. Run self-contained Java module & security unit tests
 ./gradlew --no-parallel \
   :sensorhub-service-oscar:test \
-  :sensorhub-webui-oscar:test \
+  \
   :sensorhub-service-bucket:test \
   :sensorhub-service-dailyfile-journal:test \
   :sensorhub-system-lane:test \

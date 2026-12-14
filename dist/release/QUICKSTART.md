@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > **Active Development Notice:** OSCAR is an open-source research and development project from Oak Ridge National Laboratory (ORNL) that is **still under active development**. Features, APIs, workflows, and configuration defaults may evolve between releases, and sites should evaluate releases in a non-operational test environment and validate them against local operational requirements before field use. Please report bugs or share feedback via [GitHub Issues](https://github.com/ORNL/oscar/issues).
 
-OSCAR 4.5.4 supports deployment and storage operation on Windows 11 x86-64 (Docker Desktop or headless `OSCAR-Linux` WSL 2), Ubuntu Server 24.04 LTS or 26.04 LTS x86-64/ARM64 (Docker Engine/Compose), and macOS Apple Silicon or Intel via the dedicated headless `OSCAR-Linux` Apple `vz` / Lima `ext4` VM (`bash oscar.sh macos provision && bash oscar.sh init`; see [`MACOS_DEPLOYMENT_GUIDE.md`](../../docs/MACOS_DEPLOYMENT_GUIDE.md)). Raw Docker Desktop for Mac host bind mounts remain blocked fail-closed. Before sizing a host or configuring camera H.264 resolution, frame
+OSCAR 4.5.5 supports deployment and storage operation on Windows 11 x86-64 (Docker Desktop or headless `OSCAR-Linux` WSL 2), Ubuntu Server 24.04 LTS or 26.04 LTS x86-64/ARM64 (Docker Engine/Compose), and macOS Apple Silicon or Intel via the dedicated headless `OSCAR-Linux` Apple `vz` / Lima `ext4` VM (`bash oscar.sh macos provision && bash oscar.sh init`; see [`MACOS_DEPLOYMENT_GUIDE.md`](../../docs/MACOS_DEPLOYMENT_GUIDE.md)). Raw Docker Desktop for Mac host bind mounts remain blocked fail-closed. Before sizing a host or configuring camera H.264 resolution, frame
 rate, and keyframe intervals for `1–50` RPMs and `2–100` cameras (or optional per-lane OCR and
 federation hub VMs), review *Recommended hardware and capacity sizing* in
 [`DEPLOYMENT.md`](DEPLOYMENT.md#recommended-hardware-and-capacity-sizing).
@@ -12,7 +12,7 @@ federation hub VMs), review *Recommended hardware and capacity sizing* in
 
 | Priority | Deployment Method | When to Use |
 | --- | --- | --- |
-| **1. Preferred Production** | **Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB** (`oscar-4.5.4-autoinstall-usb-creator.zip` / `create-autoinstall-usb`) | **`server` (default):** Dedicated production portals (`1–50` lanes) accessed from separate client browser workstations/tablets over HTTPS — headless, lowest overhead, Docker CE, UFW, 100% LVM, optional LUKS2/SSH hardening, UPS readiness, and local Technician Handover One-Sheet PDF. **`desktop` (standalone single-PC sites):** Lightweight `ubuntu-desktop-minimal` workstation with non-`sudo`/non-`docker` `oscarop`, 1-click **OSCAR Console** launcher, GNOME AC no-sleep, and automatic local Firefox Snap TLS trust (`/etc/firefox/policies/policies.json`). |
+| **1. Preferred Production** | **Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB** (`oscar-4.5.5-autoinstall-usb-creator.zip` / `create-autoinstall-usb`) | **`server` (default):** Dedicated production portals (`1–50` lanes) accessed from separate client browser workstations/tablets over HTTPS — headless, lowest overhead, Docker CE, UFW, 100% LVM, optional LUKS2/SSH hardening, UPS readiness, and local Technician Handover One-Sheet PDF. **`desktop` (standalone single-PC sites):** Lightweight `ubuntu-desktop-minimal` workstation with non-`sudo`/non-`docker` `oscarop`, 1-click **OSCAR Console** launcher, GNOME AC no-sleep, and automatic local Firefox Snap TLS trust (`/etc/firefox/policies/policies.json`). |
 | **2. Supported Alternative** | **Existing Ubuntu Server or Ubuntu Desktop 24.04 / 26.04 LTS Host** (`oscar.sh`) | Deploying onto an already-provisioned Ubuntu Server or Desktop host (`prepare-host` + `init`). |
 | **3. Supported Alternative** | **Windows 11 x86-64 + Docker Desktop / WSL 2** (`oscar.bat`) | Windows-standardized sites, single all-in-one Windows workstations, or evaluation laptops (`1–8` lanes with OCR; bare-metal Ubuntu strongly recommended for `9–50` lanes). |
 
@@ -26,7 +26,7 @@ federation hub VMs), review *Recommended hardware and capacity sizing* in
 
 Build a single air-gap-ready appliance installer stick from any Windows 11 or Ubuntu workstation:
 
-1. Download **`oscar-4.5.4-autoinstall-usb-creator.zip`**, **`oscar-4.5.4-ubuntu-x86_64-offline-full.zip`** (keep zipped), and your matching Ubuntu LTS ISO: **`ubuntu-24.04.x-live-server-amd64.iso`** (or `26.04` LTS) for the default headless **`server`** profile, or **`ubuntu-24.04.x-desktop-amd64.iso`** (or `26.04` Desktop LTS) for the standalone all-in-one **`desktop`** workstation profile.
+1. Download **`oscar-4.5.5-autoinstall-usb-creator.zip`**, **`oscar-4.5.5-ubuntu-x86_64-offline-full.zip`** (keep zipped), and your matching Ubuntu LTS ISO: **`ubuntu-24.04.x-live-server-amd64.iso`** (or `26.04` LTS) for the default headless **`server`** profile, or **`ubuntu-24.04.x-desktop-amd64.iso`** (or `26.04` Desktop LTS) for the standalone all-in-one **`desktop`** workstation profile.
 2. Insert a `16+ GiB` USB drive and launch the creator GUI/TUI/CLI:
    - **Windows 11:** Double-click `create-autoinstall-usb.bat` (or run `.\oscar.bat create-autoinstall-usb`).
    - **Ubuntu:** Run `sudo bash create-autoinstall-usb.sh --gui` (or `sudo bash oscar.sh create-autoinstall-usb`).
@@ -39,7 +39,7 @@ See [`UBUNTU_FIELD_SETUP_GUIDE.md`](../../docs/UBUNTU_FIELD_SETUP_GUIDE.md) for 
 
 For full hotel-room Wi-Fi/DHCP staging, static-IP cutover, and unknown camera/RPM discovery walkthroughs, read [`UBUNTU_FIELD_SETUP_GUIDE.md`](../../docs/UBUNTU_FIELD_SETUP_GUIDE.md).
 
-1. Choose `oscar-4.5.4-ubuntu-x86_64-offline-full.zip` for air-gapped sites (or slow Wi-Fi), or `oscar-4.5.4.zip` over fast internet.
+1. Choose `oscar-4.5.5-ubuntu-x86_64-offline-full.zip` for air-gapped sites (or slow Wi-Fi), or `oscar-4.5.5.zip` over fast internet.
 2. Prepare the host (installs Docker Engine + Compose v2 from bundled `.deb`s or APT, expands Ubuntu's default `100 GiB` LVM root volume, configures UFW, masks sleep/suspend, disables unattended reboots, and tunes socket buffers):
 
 ```sh
@@ -67,7 +67,7 @@ On a graphical Ubuntu installation, double-click `oscar.sh` to open the interact
 
 ## 3. Windows 11 x86-64 + WSL 2 (`oscar.bat`)
 
-1. Choose `oscar-4.5.4-windows-x86_64-offline-full.zip` when Docker Desktop or WSL may need installation, `oscar-4.5.4-windows-x86_64-offline-images.zip` when Docker Desktop + WSL 2 are already running, or `oscar-4.5.4.zip` for connected installs.
+1. Choose `oscar-4.5.5-windows-x86_64-offline-full.zip` when Docker Desktop or WSL may need installation, `oscar-4.5.5-windows-x86_64-offline-images.zip` when Docker Desktop + WSL 2 are already running, or `oscar-4.5.5.zip` for connected installs.
 2. Extract the ZIP to a local NTFS directory.
 3. Assign a static IPv4 address (or router DHCP reservation) so DHCP lease renewals cannot invalidate `tls/server.crt` IP SANs, then apply unattended 24/7 host settings from an Administrator Windows PowerShell 5.1 window:
 
@@ -95,7 +95,7 @@ During `init`, enter the deployment hostname, local IANA timezone (e.g., `Americ
 - After first-boot PBKDF2 hashing completes, `init` scrubs the plaintext bootstrap password from `secrets/oscar-admin-password.txt` (replacing it with `# CONSUMED_AT_INIT` unless `OSCAR_KEEP_BOOTSTRAP_SECRET=true`).
 - Setup creates deployment-specific database credentials, defaults `OSCAR_BACKUP_MODE=disabled`, configures PostgreSQL with `archive_mode=off` (no external WAL bind), persists absolute storage paths outside the release tree (`../oscar-storage`, protected by `.oscar-storage-root` markers), configures TLS, and starts OSCAR automatically. Do not run a separate launch script afterward.
 - Open the printed HTTPS URL — normally `https://oscar.local/` (OSCAR Viewer) or `https://oscar.local/admin/` (Unified Admin Console; legacy `/sensorhub/admin` redirects `302 -> /admin/`).
-  - **Users, Passkeys & Federation (`/users`):** Persistent sessions stay signed in until explicit **Log Out** or revocation. Add `Administrator`/`Operator`/`Viewer` accounts, bulk-enroll CSV rosters with 1-tap QR invites, enroll local offline WebAuthn Passkeys, or mint revocable `oscar_fed_*` Federation Service Tokens (`/servers?auth=bearer`).
+  - **Users, Passkeys & Federation (`/users`):** Persistent sessions stay signed in until explicit **Log Out** or revocation. Add `Administrator`/`Operator`/`Viewer`/`mobile-ingest` (`OSCAR-MIKE Phone Upload`) accounts, bulk-enroll CSV rosters with 1-tap QR invites, enroll local offline WebAuthn Passkeys, or mint revocable `oscar_fed_*` Federation Service Tokens (`/servers?auth=bearer`).
   - **Passkey prerequisites & recovery:** Password login works over domain names or raw LAN IPs; Passkeys require a domain name (mapped via local DNS or `hosts`) and a trusted HTTPS certificate without browser warnings (see [DEPLOYMENT.md](DEPLOYMENT.md#lan-and-tailscale-client-trust) and [IDENTITY_AND_FEDERATION_GUIDE.md](../../docs/IDENTITY_AND_FEDERATION_GUIDE.md)). If a Passkey-only site moves to a new domain without a fallback password, run `sudo bash oscar.sh reset-admin-password` or `.\oscar.bat reset-admin-password` with zero downtime.
   - **Optional multi-site Zero-Trust remote access & SSO:** Deploy [`ORNL/oscar-federation-hub`](https://github.com/ORNL/oscar-federation-hub) on a central Linux VM and connect sites via `oscar-remote-access.sh` / `oscar-remote-access.ps1` while keeping local offline Passkeys active (see [DEPLOYMENT.md](DEPLOYMENT.md#turnkey-self-hosted-federated-remote-access--sso-ornloscar-federation-hub)).
 
@@ -117,9 +117,10 @@ Every page and global tool in OSCAR Viewer pairs its text title with a consisten
 | **USB Backups** | `/usb-backups` | **USB-trident icon** | Zero-downtime continual/occasional USB NVMe incremental backups and safe eject |
 | **Runtime Extensions** | `/extensions` | **Puzzle-piece icon** | Hot-swappable OCR rules/models, `.pmtiles` maps, isotope libraries, CAs, policy packs, Enhanced Machine Learning (EML), Cargo UFF, and Visual 20-Rule Threshold Editor (`?tab=diagnostics`) |
 | **Servers & Nodes** | `/servers` | **Cloud icon** | Local and federated remote OSCAR nodes (`oscar_fed_...` bearer or same-origin session) |
+| **Admin Console** | `/admin` | **Shield-and-gear icon** | Unified 11-language administrator console: Lanes & CSV, OSCAR Service, Mobile Detectors (`RS-350`, `Kromek D5`, `OSCAR-MIKE Phone`), Site Diagram, All Modules, 4-Level Zero-Secret Site Reference, Caution Notices / Danger Zone, and append-only Settings Audit Log |
 | **Guided Walkthrough** | Top bar | **Graduation-cap icon** | Anytime read-only live refresher (`:443`) and 1-click `:8444` Practice Sandbox launcher |
-| **Help (`?`)** | Top bar | **Circled question-mark icon** | 4-language operator quick guide, What's New, glossary, 40 captioned videos, icon spotlights & Support Bundle export |
-| **Settings** | Top bar | **Gear icon** | Language selector (`en`, `es`, `fr`, `el`), Light/Dark theme, and alarm audio preferences |
+| **Help (`?`)** | Top bar | **Circled question-mark icon** | 11-language operator quick guide, What's New, glossary, 44 captioned videos, icon spotlights & Support Bundle export |
+| **Settings** | Top bar | **Gear icon** | Language selector (`en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`), Light/Dark theme, and alarm audio preferences |
 
 ## Routine administration
 
@@ -179,7 +180,7 @@ sudo bash oscar.sh archive verify
 
 ### Upgrades & workstation trust
 
-- **Continual `4.0.0+` in-place upgrades:** Pre-4.0 pilot sites (`3.5`–`3.12`) perform a one-time clean `oscar init` onto OSCAR 4.5.4 (preserving any required pilot export separately). Every `4.0.0+` deployment upgrades cleanly in place via **Users & Access -> System Update** (`/users?tab=update`), `oscar update apply`, or clean-directory `oscar upgrade` — never direct `docker compose up`. Setup enforces the `>= 4.0.0` floor, validates volumes (`oscar_oscar_state`, `oscar_postgres_data`) and `.oscar-storage-root` markers, performs any future PostgreSQL major upgrade side-by-side with zero-copy rollback, and waits for full recursive module startup readiness. Delete a prior release folder only after verifying container health and mount sources, and never delete persistent external archive or backup roots.
+- **Continual `4.0.0+` in-place upgrades:** Pre-4.0 pilot sites (`3.5`–`3.12`) perform a one-time clean `oscar init` onto OSCAR 4.5.5 (preserving any required pilot export separately). Every `4.0.0+` deployment upgrades cleanly in place via **Users & Access -> System Update** (`/users?tab=update`), `oscar update apply`, or clean-directory `oscar upgrade` — never direct `docker compose up`. Setup enforces the `>= 4.0.0` floor, validates volumes (`oscar_oscar_state`, `oscar_postgres_data`) and `.oscar-storage-root` markers, performs any future PostgreSQL major upgrade side-by-side with zero-copy rollback, and waits for full recursive module startup readiness. Delete a prior release folder only after verifying container health and mount sources, and never delete persistent external archive or backup roots.
 - **Workstation HTTPS trust:** Setup maps `oscar.local` on the OSCAR host and prints all SAN-covered URLs (port `80` redirects to HTTPS). Other workstations must resolve a printed hostname via DNS/`hosts` (or use a printed IP URL) and trust public `tls/server.crt` — **never** copy `tls/server.key`. See [`DEPLOYMENT.md`](DEPLOYMENT.md) for certificate trust, firewalls, security checks, and full upgrade steps.
 
 The release `documentation/` folder includes all deployment, operational, storage, and backup guides plus all four localized operator manuals (`en`, `es`, `fr`, `el`). Official GitHub releases also publish version-labeled operator manual PDFs.
