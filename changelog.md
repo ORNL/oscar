@@ -1,6 +1,27 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.8 — 2026-12-15
+
+**OSCAR 4.5.8** is a backend hardening and operational hygiene release across `ORNL/osh-core`, `ORNL/osh-addons`, `ORNL/osh-oakridge-modules`, and `ORNL/oscar`: aligns ConSys, Bucket, and File Server request logging with `OWSServlet` (`org.vast.ows.trustProxyHeaders` proxy gating, CR/LF/control-character sanitization, and sensitive query-parameter redaction); enforces a length bound on UCUM unit expressions; invokes `EmlRuntimeRegistry` status listeners outside `installLock`; redacts unexpected HTTP 500 error details in `TrainingSandboxServlet`; guards Rapiscan `SetupNeutronConfig`/`SetupNeutronOutput` parsing against malformed or non-finite frames; adds a per-user sliding-window rate limit to diagnostic support bundle downloads; rejects Unicode BiDi format characters in host-admin hold reasons; clears stale `AspectStateManager` parsed state on malformed frames; and adds Gradle ecosystem coverage to `.github/dependabot.yml`.
+
+### Fixed & Improved
+
+- **ConSys Servlet Logging & UCUM Expression Bounds (`ORNL/osh-core#25`):**
+  - Updated `RestApiServlet` (`logRequestInfo`, `logClientDisconnect`, and async timeout logging) to honor `X-Forwarded-For` only when `org.vast.ows.trustProxyHeaders=true`, sanitize control characters before logging, and redact sensitive query parameters (`password`, `token`, `api_key`, `secret`, `sig`, etc.).
+  - Enforced a 512-character maximum length and null guard in `UnitParserUCUM.decodeUnit()` with bounded invalid-expression error summaries.
+- **File Server Request Logging (`ORNL/osh-addons#50`):**
+  - Updated `FileHandler.logRequestInfo()` with matching `org.vast.ows.trustProxyHeaders` gating, control-character sanitization, and sensitive query-parameter redaction.
+- **Bucket Logging, EML Registry Locking, Rapiscan SN Parsing & Diagnostics Hygiene (`ORNL/osh-oakridge-modules#177`):**
+  - Hardened `BucketServlet.logRequestInfo()` with `org.vast.ows.trustProxyHeaders` gating, control-character stripping, and query-parameter redaction.
+  - Moved `EmlRuntimeRegistry.notifyListeners()` outside `synchronized (installLock)` across `installFromArchive()`, `installInMemoryAlgorithm()`, and `unload()`.
+  - Replaced raw exception text on unexpected HTTP 500 responses in `TrainingSandboxServlet` with generic client-safe messages while logging full stack traces server-side, and sanitized logged client IPs.
+  - Added null, `NumberFormatException`, and `Double.isFinite`/`Float.isFinite` guards to `SetupNeutronConfig` and `SetupNeutronOutput`.
+  - Added a bounded per-user sliding-window rate limit (12 requests/minute, HTTP 429 with `Retry-After: 60`) in `SupportBundleHandler`.
+  - Rejected Unicode Format (`Cf`/BiDi override) characters in `HostAdminBridge` archive-hold reasons and cleared `AspectStateManager.dailyParsed` at entry to `parseDailyFile()`.
+- **Automated Gradle Dependency Monitoring (`ORNL/oscar#299`):**
+  - Added the `gradle` package ecosystem (`weekly`) to `.github/dependabot.yml`.
+
 ## 4.5.7 — 2026-12-15
 
 **OSCAR 4.5.7** redesigns the global top alarm banner across all OSCAR Viewer routes into a post-occupancy, non-downgraded multi-pill Event Details bar with a persisted Settings toggle, refreshes all 11 localized Operator Manuals and Viewer Help / What's New copy, and hardens macOS Lima VM disk management by binding `/var/lib/containerd` onto the dedicated `oscar-data` `ext4` disk and pruning stale BuildKit cache during `compact` and high-usage upgrades.
