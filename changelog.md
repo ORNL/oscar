@@ -1,6 +1,22 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.7 — 2026-12-15
+
+**OSCAR 4.5.7** redesigns the global top alarm banner across all OSCAR Viewer routes into a post-occupancy, non-downgraded multi-pill Event Details bar with a persisted Settings toggle, refreshes all 11 localized Operator Manuals and Viewer Help / What's New copy, and hardens macOS Lima VM disk management by binding `/var/lib/containerd` onto the dedicated `oscar-data` `ext4` disk and pruning stale BuildKit cache during `compact` and high-usage upgrades.
+
+### Added & Improved
+
+- **Post-Occupancy Multi-Pill Global Alarm Banner & Settings Toggle (`ORNL/oscar-viewer`):**
+  - Updated `GlobalActiveAlarmBanner` and `useGlobalAlarmStreamMonitor` so the top banner and fixed-lane alarm audio fire only after a completed occupancy event arrives with a Gamma or Neutron alarm that was not downgraded by EML (`Code 9999`) or extended occupancy (`Code 9998`), while keeping live Dashboard lane highlights and OSCAR-MIKE live phone audio active.
+  - Replaced the single-lane mid-transit `Watch Live` jump with temporary individual clickable `<Lane> · <Type>` pills for simultaneous alarms, sorted Neutron-first, routing directly to `/event-details` (removing only the opened pill), pausing the 30-second expiry timer on hover or focus, capping visible pills at 5 with `+N more in Event Log` overflow, and supporting per-pill (`×`) or **Dismiss all**.
+  - Added a persisted **Alarm banner** switch (default ON) in Navbar Settings right alongside Desktop Notifications and Alarm Volume, with full 11-language translation parity across `ui.json` and refreshed Operator Quick Guide & What's New entries across all 11 `help.json` packs.
+- **macOS Lima `/var/lib/containerd` Storage & BuildKit Cache Safeguard (`dist/release/oscar-macos-vm.sh`, `tools/test-macos-vm.sh`, `docs/MACOS_DEPLOYMENT_GUIDE.md`):**
+  - Extended `/usr/local/libexec/oscar-docker-storage-mount.sh`, `oscar-vm-boot.service`, and Lima readiness probes to bind-mount both `/srv/oscar/docker -> /var/lib/docker` and `/srv/oscar/containerd -> /var/lib/containerd` onto the dedicated `oscar-data` `ext4` disk with a fail-closed `containerd.service.d/require-oscar-data.conf` drop-in so BuildKit/containerd caches never exhaust the 30 GiB VM root disk.
+  - Added root disk + `containerd` placement diagnostics to `oscar.sh macos check`, automatic `docker builder prune -af` before `fstrim` in `oscar.sh macos compact`, and automatic high-water (`>= 75%` rootfs) BuildKit cache pruning before `oscar.sh upgrade` on existing Lima VMs.
+- **11-Language Operator Manual Sync (`ORNL/osh-oakridge-modules`):**
+  - Updated the Global Active Alarm Banner documentation and version metadata across all 11 localized Operator Manuals (`en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`).
+
 ## 4.5.6 — 2026-12-15
 
 **OSCAR 4.5.6** is a maintenance and operational polish release across `ORNL/osh-core`, `ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`, `ORNL/oscar-federation-hub`, `ORNL/oscar-video-guides`, and `ORNL/oscar`: closes remaining ConSys datastore stream handles deterministically; aligns Settings Audit Log category filters and propagates recursive locking across server-locked configuration containers; enforces pre-apply validation on module creation and read-only inheritance in schema reflection; bounds TAR extension metadata entries and malformed PAX records; removes retired lanes from live custom-dashboard controls while preserving retired-lane views in historical reports and vehicle search; adds a dedicated `/lane-view` layout for OSCAR-MIKE phone detectors with deterministic N42 attachment and restart-safe daily occupancy counters; and aligns Federation Hub mobile-ingest CLI examples across all manuals, guides, and captions.

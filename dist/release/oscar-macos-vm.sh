@@ -227,15 +227,20 @@ provision:
     install -d -o root -g root -m 0755 /srv/oscar/oscar-storage /var/lib/oscar-host
     printf 'macos-vz-lima\n' >/var/lib/oscar-host/runtime-mode
 
-    # Store Docker images, build cache, and container layers on the dedicated
-    # APFS-sparse ext4 disk (/srv/oscar/docker -> /var/lib/docker) so 10-year
-    # portals never exhaust the VM root disk. Because Lima mounts additionalDisks
-    # (/srv/oscar) inside cloud-final.service (after local-fs.target and
-    # multi-user.target), NEVER place /var/lib/docker in /etc/fstab (which would
-    # bind-mount an empty root-disk directory before /srv/oscar mounts). Instead,
-    # run docker.service strictly behind oscar-vm-boot.service (After=cloud-final.service,
-    # WantedBy=cloud-init.target) and guard every docker start via ExecStartPre.
-    install -d -o root -g root -m 0755 /etc/tmpfiles.d /usr/local/libexec /etc/systemd/system/docker.service.d
+    # Store Docker images, containerd snapshots, BuildKit cache, and container
+    # layers on the dedicated APFS-sparse ext4 disk (/srv/oscar/docker ->
+    # /var/lib/docker and /srv/oscar/containerd -> /var/lib/containerd) so
+    # 10-year portals and repeated image upgrades never exhaust the VM root disk.
+    # Because Lima mounts additionalDisks (/srv/oscar) inside cloud-final.service
+    # (after local-fs.target and multi-user.target), NEVER place /var/lib/docker
+    # or /var/lib/containerd in /etc/fstab (which would bind-mount an empty
+    # root-disk directory before /srv/oscar mounts). Instead, run containerd and
+    # docker strictly behind oscar-vm-boot.service (After=cloud-final.service,
+    # WantedBy=cloud-init.target) and guard every start via ExecStartPre.
+    install -d -o root -g root -m 0755 \
+      /etc/tmpfiles.d /usr/local/libexec \
+      /etc/systemd/system/docker.service.d \
+      /etc/systemd/system/containerd.service.d
     cat >/usr/local/libexec/oscar-docker-storage-mount.sh <<'EOMOUNTSCRIPT'
     #!/bin/sh
     set -eu
@@ -246,18 +251,22 @@ provision:
       echo "ERROR: /srv/oscar must be mounted on the dedicated ext4 oscar-data disk before Docker starts (fs=\${oscar_fs:-unmounted}, dev=\$oscar_dev, root=\$root_dev)" >&2
       exit 1
     fi
-    install -d -o root -g root -m 0711 /srv/oscar/docker /var/lib/docker
-    docker_dev=\$(stat -c %d /var/lib/docker)
-    if [ "\$docker_dev" != "\$oscar_dev" ]; then
-      if findmnt -n /var/lib/docker >/dev/null 2>&1; then
-        umount /var/lib/docker
+    for sub in docker containerd; do
+      src="/srv/oscar/\$sub"
+      dst="/var/lib/\$sub"
+      install -d -o root -g root -m 0711 "\$src" "\$dst"
+      dst_dev=\$(stat -c %d "\$dst")
+      if [ "\$dst_dev" != "\$oscar_dev" ]; then
+        if findmnt -n "\$dst" >/dev/null 2>&1; then
+          umount "\$dst"
+        fi
+        mount --bind "\$src" "\$dst"
       fi
-      mount --bind /srv/oscar/docker /var/lib/docker
-    fi
-    if [ "\$(stat -c %d /var/lib/docker)" != "\$oscar_dev" ]; then
-      echo "ERROR: /var/lib/docker is not bound to the dedicated oscar-data disk." >&2
-      exit 1
-    fi
+      if [ "\$(stat -c %d "\$dst")" != "\$oscar_dev" ]; then
+        echo "ERROR: \$dst is not bound to the dedicated oscar-data disk." >&2
+        exit 1
+      fi
+    done
     EOMOUNTSCRIPT
     chmod 0755 /usr/local/libexec/oscar-docker-storage-mount.sh
     /usr/local/libexec/oscar-docker-storage-mount.sh
@@ -266,6 +275,11 @@ provision:
     [Service]
     ExecStartPre=/usr/local/libexec/oscar-docker-storage-mount.sh
     EODOCKERUNIT
+
+    cat >/etc/systemd/system/containerd.service.d/require-oscar-data.conf <<'EOCONTAINERDUNIT'
+    [Service]
+    ExecStartPre=/usr/local/libexec/oscar-docker-storage-mount.sh
+    EOCONTAINERDUNIT
 
     # Pre-create the private deployment storage lock directory across cold VM
     # boots (/run/lock is tmpfs) and seed the active deployment's .lock file
@@ -309,7 +323,7 @@ provision:
     RemainAfterExit=yes
     ExecStart=/usr/local/libexec/oscar-docker-storage-mount.sh
     ExecStart=/usr/local/libexec/oscar-storage-lock-init.sh
-    ExecStart=/bin/systemctl start docker.socket docker.service
+    ExecStart=/bin/systemctl start containerd.service docker.socket docker.service
 
     [Install]
     WantedBy=cloud-init.target
@@ -364,10 +378,10 @@ provision:
     }
     EODAEMON
     systemctl daemon-reload
-    systemctl disable docker.service docker.socket || true
+    systemctl disable containerd.service docker.service docker.socket || true
     /usr/local/libexec/oscar-docker-storage-mount.sh
     /usr/local/libexec/oscar-storage-lock-init.sh
-    systemctl restart docker.socket docker.service
+    systemctl restart containerd.service docker.socket docker.service
     systemctl enable --now unattended-upgrades || true
     date -u +%Y-%m-%dT%H:%M:%SZ >/var/lib/oscar-host/last-patched-at
 
@@ -379,6 +393,7 @@ probes:
     [ "\$(findmnt -n -o FSTYPE /srv/oscar 2>/dev/null || true)" = "ext4" ]
     [ "\$(stat -c %d /srv/oscar)" != "\$(stat -c %d /)" ]
     [ "\$(stat -c %d /var/lib/docker)" = "\$(stat -c %d /srv/oscar)" ]
+    [ "\$(stat -c %d /var/lib/containerd)" = "\$(stat -c %d /srv/oscar)" ]
     [ -d /run/lock/oscar-storage ] && [ ! -L /run/lock/oscar-storage ]
   hint: Inspect /var/log/cloud-init-output.log inside the OSCAR Linux VM.
 
@@ -502,7 +517,19 @@ cmd_check() {
         local active_rel
         active_rel=$(vm_active_release_dir)
         printf 'Active release inside VM: %s\n' "${active_rel:-none}"
-        vm_exec_root sh -c 'printf "Guest kernel: %s (%s)\n" "$(uname -r)" "$(uname -m)"; printf "Storage FS: %s\n" "$(findmnt -n -o FSTYPE,SIZE,USED,AVAIL /srv/oscar 2>/dev/null || echo unmounted)"; docker --version 2>/dev/null || true'
+        vm_exec_root sh -c '
+            printf "Guest kernel: %s (%s)\n" "$(uname -r)" "$(uname -m)"
+            printf "Root FS: %s\n" "$(findmnt -n -o FSTYPE,SIZE,USED,AVAIL,USE% / 2>/dev/null || echo unknown)"
+            printf "Storage FS: %s\n" "$(findmnt -n -o FSTYPE,SIZE,USED,AVAIL,USE% /srv/oscar 2>/dev/null || echo unmounted)"
+            if [ -d /var/lib/containerd ] && [ -d /srv/oscar ]; then
+                if [ "$(stat -c %d /var/lib/containerd)" = "$(stat -c %d /srv/oscar)" ]; then
+                    printf "containerd storage: oscar-data (/srv/oscar/containerd)\n"
+                else
+                    printf "containerd storage: VM root disk (run '\''bash oscar.sh macos compact --confirm COMPACT'\'' to reclaim BuildKit cache)\n"
+                fi
+            fi
+            docker --version 2>/dev/null || true
+        '
     fi
     printf 'Power / UPS (pmset -g batt):\n'
     if [ -n "$pmset_mock_file" ] && [ -r "$pmset_mock_file" ]; then
@@ -862,6 +889,7 @@ cmd_compact() {
             bash "$rel_dir/oscar.sh" stop || true
         ' _ "$active_rel"
     fi
+    vm_exec_root sh -c 'docker builder prune -af >/dev/null 2>&1 || true'
     vm_exec_root fstrim -v /srv/oscar || true
     vm_exec_root fstrim -v / || true
     if [ -n "$active_rel" ]; then
@@ -1116,6 +1144,16 @@ cmd_delegate() {
                     chmod 0600 "$dst/.env"
                 ' _ "$active_rel" "$target_dir"
             fi
+            vm_exec_root sh -c '
+                root_pct=$(df -P / 2>/dev/null | awk "NR==2 { gsub(/%/, \"\", \$5); print \$5 }")
+                case "${root_pct:-0}" in
+                    *[!0-9]*|"") root_pct=0 ;;
+                esac
+                if [ "$root_pct" -ge 75 ] && [ -d /var/lib/containerd ] && [ "$(stat -c %d /var/lib/containerd)" = "$(stat -c %d /)" ]; then
+                    echo "WARNING: VM root disk is ${root_pct}% full with /var/lib/containerd on rootfs; pruning stale Docker BuildKit cache before upgrade." >&2
+                    docker builder prune -af >/dev/null 2>&1 || true
+                fi
+            ' || true
             vm_exec_root bash "$target_dir/oscar.sh" upgrade ${@+"$@"}
             vm_exec_root sh -eu -c 'printf "%s\n" "$1" >/srv/oscar/.active-release && chmod 0644 /srv/oscar/.active-release' _ "$target_dir"
             cmd_ups_sync || true
