@@ -1,8 +1,8 @@
 # EML (Enhanced Machine Learning) Runtime Plugin & Automated Adjudication Guide
 
-OSCAR 4.5.4 supports optional runtime integration with the external **Enhanced Machine Learning (EML)** VM-250 analyzer (such as `EML-VM250-v1.0.2`) for Rapiscan radiation portal monitor (RPM) lanes.
+OSCAR 4.5.5 supports optional runtime integration with the external **Enhanced Machine Learning (EML)** VM-250 analyzer (such as `EML-VM250-v1.0.2`) for Rapiscan radiation portal monitor (RPM) lanes.
 
-Because EML is separately licensed and maintained outside the open-source OSCAR repositories, **OSCAR never bundles, commits, or distributes EML JARs, models, or XML configuration files** in source repositories, Docker images, or GitHub Release assets. Instead, site administrators obtain an authorized EML distribution separately, upload the EML plugin archive once in SensorHub Admin (**Services -> OSCAR Service**), and enable EML per Rapiscan lane.
+Because EML is separately licensed and maintained outside the open-source OSCAR repositories, **OSCAR never bundles, commits, or distributes EML JARs, models, or XML configuration files** in source repositories, Docker images, or GitHub Release assets. Instead, site administrators obtain an authorized EML distribution separately, upload the EML plugin archive once in Admin Console (`/admin/`) (**Services -> OSCAR Service**), and enable EML per Rapiscan lane.
 
 > **Companion Video Guide:** Watch [Module 07 — Upload External EML VM-250 Plugin & Enable Per-Lane EML (`07-admin-eml-plugin-setup.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/07-admin-eml-plugin-setup.mp4) ([WebVTT captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/07-admin-eml-plugin-setup.vtt)) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md#07-admin-eml-plugin-setup).
 
@@ -58,14 +58,14 @@ cp -R /tmp/eml-pack/EML-VM250-v1.0.2/config /tmp/eml-pack/EML-VM250-v1.0.2/jars 
 1. Sign in as an administrator and open **Runtime Extensions** (`https://<oscar-host>/extensions?tab=eml`) to upload the EML `.jar`, then verify live EML status in the unified **Admin Console** (`https://<oscar-host>/admin/?tab=service`).
 2. Under **Services**, select **OSCAR Service** (or **OSCAR Service Module**).
 3. Locate **EML Plugin Path** (`emlPluginPath`) in the service form and upload `eml-vm250-1.0.2.jar` (or `EML-VM250-v1.0.2.tar.gz`).
-4. Click **Apply Changes**, then click the top-bar **Save Configuration** button and confirm **Yes** so `emlPluginPath` is persisted to `/var/lib/oscar/config.json`.
+4. Click **Save & Apply** so `emlPluginPath` is persisted to `/var/lib/oscar/config.json`.
    - No container restart is required: `OSCARServiceModule` immediately activates the uploaded archive in `EmlRuntimeRegistry`, logs the active EML version, collimated model name, and SHA-256 prefix, and notifies all running Rapiscan lanes.
 
 ### Step 2 — Enable EML on Rapiscan VM-250 Lanes
 
-You can enable EML per lane either through the **SensorHub Admin UI** or via **Lane Spreadsheet CSV** import:
+You can enable EML per lane either through the **Admin Console (`/admin/`)** or via **Lane Spreadsheet CSV** import:
 
-- **In SensorHub Admin UI:**
+- **In Admin Console (`/admin/`) UI:**
   1. Expand **Sensors**, expand the target **Lane System**, and select its **Rapiscan RPM** driver.
   2. Under **EML Config**, check **Enable EML** (`emlEnabled`), set **Lane Collimated** (`isCollimated`: `true` for collimated detectors, `false` for uncollimated), and enter **Lane Width** (`laneWidth`, in meters, e.g. `5.49` or `3.66`).
   3. Click **Apply Changes**, then click **Save Configuration** -> **Yes**.
@@ -150,7 +150,7 @@ Each automated `Code 9999` adjudication writes a human-readable summary line fol
 
 ## 6. Developer API for Custom Alarm Assessment Algorithms (`EmlAlarmAssessmentAlgorithm`)
 
-In addition to supporting external LLNL ERNIE VM-250 bundles (`config/vm250Analysis.xml` + `gov.llnl.ernie.*`), OSCAR 4.5.4 provides a clean, first-class plugin API so developers can create custom alarm assessment algorithms and upload them through the exact same **Services -> OSCAR Service -> EML Plugin Path** capability (`.jar`, `.zip`, `.tar.gz`, `.tgz`, or `.tar`).
+In addition to supporting external LLNL ERNIE VM-250 bundles (`config/vm250Analysis.xml` + `gov.llnl.ernie.*`), OSCAR 4.5.5 provides a clean, first-class plugin API so developers can create custom alarm assessment algorithms and upload them through the exact same **Services -> OSCAR Service -> EML Plugin Path** capability (`.jar`, `.zip`, `.tar.gz`, `.tgz`, or `.tar`).
 
 Custom alarm assessment plugins run inside an isolated `URLClassLoader`, receive the per-lane calibration parameters and ordered Rapiscan daily-file occupancy lines on every `GX` (Gamma Exit) event, publish their output on the `emlAnalysis` and `emlContextual` datastreams (`PARQUET_PRIMARY`), and automatically trigger `t = 0` Dashboard suppression and **`Code 9999: EML Non-Threat`** adjudication whenever they return `result = "RELEASE"` with `fallback = false`.
 
@@ -259,7 +259,7 @@ printf 'Manifest-Version: 1.0\nOscar-Alarm-Assessment-Class: com.example.assessm
 jar cfm custom-spectral-assessor-1.0.0.jar build/MANIFEST.MF -C build/classes .
 ```
 
-Upload `custom-spectral-assessor-1.0.0.jar` in **SensorHub Admin -> Services -> OSCAR Service -> EML Plugin Path**, click **Apply Changes**, and click **Save Configuration**.
+Upload `custom-spectral-assessor-1.0.0.jar` in **Admin Console (`/admin/`) -> Services -> OSCAR Service -> EML Plugin Path**, click **Apply Changes**, and click **Save Configuration**.
 
 ### 6.3 Option B: Typed OSCAR SPI (`org.sensorhub.impl.utils.rad.eml.EmlAlarmAssessmentAlgorithm`)
 

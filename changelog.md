@@ -1,6 +1,25 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.5 — 2026-12-14
+
+**OSCAR 4.5.5** introduces GitHub-style **Caution Notices**, red-bordered **Danger Zone** guardrails, and **Server-Locked Infrastructure Field** indicators across `/admin`, `/users`, and Host Admin; adds a zero-overhead, bounded append-only JSONL **Settings Audit Log** (with redacted field diffs, `/admin?tab=auditLog` viewer, JSON/CSV export, and Support Bundle inclusion); adds automatic **Retired-Lane Live Map Hiding** (removing deleted lanes from `/map`, Dashboard, and Status of Health immediately while preserving 100% of historical Event Log, alarm, N42, and report records); and completes a comprehensive 11-language documentation, localization, operator manual, training coach, screenshot, and 44-video-guide refresh across all repositories.
+
+### Added & Improved
+
+- **Bounded Append-Only Settings Audit Log & Active-Lanes Endpoint (`ORNL/osh-oakridge-modules`):**
+  - Added `OscarSettingsAuditLog` writing redacted, symlink-safe (`NOFOLLOW_LINKS`, `0600`) append-only JSONL records to `${oscar.state.dir}/.moduledata/oscar-settings-audit.jsonl` (`2 MiB` active + `4` rotated = `<= 10 MiB` hard disk cap, `8 KiB`/line cap, fail-closed redaction including URI credentials, formula-neutralized CSV export).
+  - Wired audit logging across `OscarAdminServlet` (with before/after redacted diffs + read-only `GET /audit-log` JSON/CSV and `405` on mutating requests), `BasicSessionAuthenticator`, `BreakGlassAdminResetTool`, `RuntimeExtensionsServlet`, `LaneWebRelayServlet`, `HostAdminServlet`, `SystemUpdateServlet`, `TrainingSandboxServlet`, and `SupportBundleHandler` (`backend/admin-settings-audit.jsonl`).
+  - Exposed server-computed `cautionTier` (`infrastructure` / `service` / `none`) and `lockedFields` from `AdminModuleService`, and added `< 0.2 ms` in-memory `GET /sensorhub/oscar/diagnostics/active-lanes` in `SystemDiagnosticsServlet`.
+- **Admin Caution Notices, Danger Zone, Audit Log UI & Retired-Lane Map Hiding (`ORNL/oscar-viewer`):**
+  - Added reusable `<AdminCautionBanner>` and `<AdminDangerZone>` guardrails across `/admin` (OSCAR Service, All Modules, Lanes, Mobile Detectors, CSV Import), `/users` (typed-username confirmation for deleting Admin accounts), and `/health?tab=infrastructure` Host Admin, plus server-locked field badges in `SchemaDrivenConfigForm`.
+  - Added the read-only **Audit Log** 7th tab (`AdminAuditLogPanel.tsx`) in `/admin?tab=auditLog` with zero background polling, category/text filtering, disk-budget badge, expandable redacted diffs, and JSON/CSV download.
+  - Added `LaneMapEntry.isRetired` populated from `/oscar/diagnostics/active-lanes` (graceful fallback on pre-4.5.5 peers) and wired `DataSourceContext.refreshDiscovery()` on `/admin` mutations so retired lanes disappear immediately from `/map`, Dashboard, Status of Health, and live alarm streams while retaining 100% of historical Event Log, Event Details, N42, Vehicle Search, and Reports records.
+  - Completed full 11-language translation of all `125` remaining `adminConsole.*` keys across `ar`, `bn`, `hi`, `pt`, `ru`, `ur`, and `zh` (`4,726` validated strings), updated `help.json`, `training.json`, `WhatsNewCatalog.ts` (`4.5.5`), and `VideoGuidesCatalog.ts` (`44` guides).
+- **11-Language Operator Manuals, Guides, Screenshots & 44 Workflow Video Guides (`ORNL/osh-oakridge-modules`, `ORNL/oscar-federation-hub`, `ORNL/oscar-video-guides`, `ORNL/oscar`):**
+  - Synchronized all 11 Operator Manuals (`README.md` + `README_{es,fr,el,zh,hi,ar,bn,pt,ru,ur}.md`), active repository guides, `QUICKSTART.md`, `DEPLOYMENT.md`, `TRAINING_SANDBOX_GUIDE.md`, and `ORNL/oscar-federation-hub` console/docs with the unified `/admin/` workflow, `OSCAR-MIKE Phone` + `mobile-ingest`, Caution Notices & Danger Zone, Settings Audit Log, and Retired-Lane Map Hiding.
+  - Refreshed Operator Manual screenshots (including `#36` Users & Passkeys, `#14`, `#21`, `#33`, `#34`, `#46`, `#54`, `#71`) and added `#72` (OSCAR-MIKE Phone Admin & Map), `#73` (Danger Zone & Locked Fields), and `#74` (Settings Audit Log), plus refreshed and expanded `ORNL/oscar-video-guides` to `44` NVENC `1080p` workflow videos (`968` 11-language WebVTT/SRT subtitle tracks).
+
 ## 4.5.4 — 2026-12-14
 
 **OSCAR 4.5.4** integrates the **OSCAR-MIKE Android Phone Detector** as a first-class Mobile Detector System type across `ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`, `ORNL/oscar-federation-hub`, and `ORNL/oscar`, complete with per-bucket permission scoping, localized no-web-access sign-out handling, hardened `mobile-ingest` account lifecycle and upload bounds, automatic role/bucket seeding on upgraded nodes, opt-in Layer-7 Federation Hub ingest routing, and the stdlib `phone_mock.py` simulator.

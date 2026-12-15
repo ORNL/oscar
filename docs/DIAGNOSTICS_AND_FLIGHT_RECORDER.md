@@ -1,6 +1,6 @@
 # OSCAR Diagnostic Flight Recorder & Redacted Support Bundle Guide
 
-OSCAR 4.5.4 includes a built-in, zero-configuration **Diagnostic Flight Recorder** and **Redacted Support Bundle (`.zip`)** system spanning both the browser console (`SupportDiagnostics.ts`) and the OpenSensorHub/Docker backend (`SupportBundleHandler.java` + `oscar.sh` / `oscar.bat support-bundle`). Operators and site administrators can export a complete, secret-scrubbed troubleshooting archive in one click from the web UI—or from the host command line even when containers are stopped, degraded, or unable to boot.
+OSCAR 4.5.5 includes a built-in, zero-configuration **Diagnostic Flight Recorder** and **Redacted Support Bundle (`.zip`)** system spanning both the browser console (`SupportDiagnostics.ts`) and the OpenSensorHub/Docker backend (`SupportBundleHandler.java` + `oscar.sh` / `oscar.bat support-bundle`). Operators and site administrators can export a complete, secret-scrubbed troubleshooting archive in one click from the web UI—or from the host command line even when containers are stopped, degraded, or unable to boot.
 
 For a captioned 1080p walkthrough, watch [Module 18 (`18-operator-help-and-support-bundle.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/18-operator-help-and-support-bundle.mp4) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md) or directly inside the OSCAR Viewer via **Help (`?`) -> Manual & Video Guides**.
 
@@ -76,7 +76,7 @@ Unzipping an exported bundle (`unzip -l oscar-support-<UTC>.zip`) reveals determ
 
 | Entry Path | Source | Contents |
 | --- | --- | --- |
-| `summary.json` | Combined / CLI | Schema version (`1`), `bundleType`, `bundleSource` (`combined`, `client-only`, or `host-cli`), `oscarVersion` (`4.0.4`), UTC timestamp, event/error counts, and module health totals |
+| `summary.json` | Combined / CLI | Schema version (`1`), `bundleType`, `bundleSource` (`combined`, `client-only`, or `host-cli`), `oscarVersion` (`4.5.5`), UTC timestamp, event/error counts, and module health totals |
 | `redaction-report.json` | Combined / CLI | Audit trail of `automatic-edge-redaction` counts (`clientRedactions`, `backendRedactions`, `totalRedactions`) and the explicit `neverCollected` exclusion list |
 | `client/client-diagnostics.json` | Viewer UI | Sanitized current route, low-entropy browser environment, node list (without credentials), `eventCounts`, and the `events[]` flight-recorder ring buffer |
 | `backend/modules.json` | Server API | Every OpenSensorHub module and nested lane/RPM/camera state (`STARTED`, `INITIALIZED`, fault/error strings, and bounded stack frames) |
@@ -84,6 +84,7 @@ Unzipping an exported bundle (`unzip -l oscar-support-<UTC>.zip`) reveals determ
 | `backend/storage-summary.json` | Server API | `PARQUET_PRIMARY` archive path headroom, readiness marker status, retention configuration, gateway TLS metadata, and `storage.ups` telemetry |
 | `backend/ups-status.json` | Server API | Redacted host UPS telemetry snapshot from `/run/oscar-ups/status.json` (`UNCONFIGURED` when disabled; see [UPS_MONITORING_GUIDE.md](UPS_MONITORING_GUIDE.md)) |
 | `backend/config.redacted.json` | Server API / Volume | Persisted SensorHub `config.json` with all password, secret, token, and URI userinfo fields replaced by `[REDACTED]` |
+| `backend/admin-settings-audit.jsonl` | Server API | Recent entries from OSCAR's bounded append-only Settings Audit Log (re-redacted through `SupportBundleRedactor`; never contains passwords, secrets, or tokens) |
 | `backend/oscar.log` & `backend/module-logs/*.log` | Server API / Volume | Bounded rolling log tail (`2,500` lines default, up to `10,000` lines, `<= 8 MiB` read cap) with inline credential/cookie/email masking |
 | `host/system-info.txt` & `host/env.redacted.txt` | Host CLI | OS kernel, CPU/RAM/disk capacity, WSL 2 configuration (Windows), and sanitized `.env` |
 | `ups/status.json` | Host CLI | Redacted host UPS telemetry snapshot captured directly from `./ups/status.json` when present (available even when containers are stopped) |

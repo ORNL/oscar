@@ -106,7 +106,7 @@ include/osh-oakridge-modules/sensors/sensorhub-driver-acme/
      generateXmlID("Acme", config.serialNumber);
      ```
    - Wrap network/serial lifecycle in OpenSensorHub's [`RobustConnection`](https://github.com/ORNL/osh-core/blob/OSCAR/sensorhub-core/src/main/java/org/sensorhub/impl/module/RobustConnection.java) so unplugged cables, power-cycled portals, or switch reboots reconnect automatically in the background without crashing `LaneSystem` startup.
-   - Ensure `doStop()` closes sockets cleanly, interrupts reader threads, and stops background executors so hot-reconfiguring a lane in SensorHub Admin never leaks threads or TCP sockets.
+   - Ensure `doStop()` closes sockets cleanly, interrupts reader threads, and stops background executors so hot-reconfiguring a lane in Admin Console (`/admin/`) never leaks threads or TCP sockets.
 
 ---
 
@@ -168,7 +168,7 @@ To make the new RPM selectable inside a **Lane Sensor System** (giving it synchr
 
 ### Step 5 — Add Bulk CSV Lane Spreadsheet Import (`sensorhub-service-oscar`)
 
-Sites with `10–50` lanes provision and update lanes via CSV import (**SensorHub Admin -> Services -> OSCAR Service**). Update [`SpreadsheetParser.java`](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/java/com/botts/impl/service/oscar/spreadsheet/SpreadsheetParser.java) (and `SchemaV1.java` if optional vendor columns are needed):
+Sites with `10–50` lanes provision and update lanes via CSV import (**Admin Console (`/admin/` → Lanes & CSV → Import CSV)**). Update [`SpreadsheetParser.java`](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/java/com/botts/impl/service/oscar/spreadsheet/SpreadsheetParser.java) (and `SchemaV1.java` if optional vendor columns are needed):
 
 ```java
 } else if (rpmType.equalsIgnoreCase("Acme")) {

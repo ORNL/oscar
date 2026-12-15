@@ -44,7 +44,7 @@ Use this skill before proposing, implementing, or reviewing changes in [`ORNL/os
 ## Step 4 — Run Mandatory Local Checks & Full Release Regression Gate
 ```bash
 node tools/validate-release-metadata.js
-./gradlew --no-parallel :sensorhub-service-oscar:test :sensorhub-webui-oscar:test :sensorhub-system-lane:test :sensorhub-security-basic-session:test :sensorhub-driver-rs350:test
+./gradlew --no-parallel :sensorhub-service-oscar:test :sensorhub-system-lane:test :sensorhub-security-basic-session:test :sensorhub-driver-rs350:test
 (cd web/oscar-viewer && npm run validate:locales && npm run lint && npm run build && npm run test:component)
 ```
 
