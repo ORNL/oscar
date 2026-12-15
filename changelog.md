@@ -3,22 +3,24 @@ All notable changes to this project will be documented in this file.
 
 ## 4.5.8 — 2026-12-15
 
-**OSCAR 4.5.8** is a backend hardening and operational hygiene release across `ORNL/osh-core`, `ORNL/osh-addons`, `ORNL/osh-oakridge-modules`, and `ORNL/oscar`: aligns ConSys, Bucket, and File Server request logging with `OWSServlet` (`org.vast.ows.trustProxyHeaders` proxy gating, CR/LF/control-character sanitization, and sensitive query-parameter redaction); enforces a length bound on UCUM unit expressions; invokes `EmlRuntimeRegistry` status listeners outside `installLock`; redacts unexpected HTTP 500 error details in `TrainingSandboxServlet`; guards Rapiscan `SetupNeutronConfig`/`SetupNeutronOutput` parsing against malformed or non-finite frames; adds a per-user sliding-window rate limit to diagnostic support bundle downloads; rejects Unicode BiDi format characters in host-admin hold reasons; clears stale `AspectStateManager` parsed state on malformed frames; and adds Gradle ecosystem coverage to `.github/dependabot.yml`.
+**OSCAR 4.5.8** is a backend hardening, operational hygiene, and dependency-maintenance release across `ORNL/osh-core`, `ORNL/osh-addons`, `ORNL/osh-oakridge-modules`, and `ORNL/oscar`: aligns ConSys, Bucket, and File Server request logging with `OWSServlet` (`org.vast.ows.trustProxyHeaders` proxy gating, CR/LF/control-character sanitization, and sensitive query-parameter redaction); enforces a length bound on UCUM unit expressions; invokes `EmlRuntimeRegistry` status listeners outside `installLock`; redacts unexpected HTTP 500 error details in `TrainingSandboxServlet`; guards Rapiscan `SetupNeutronConfig`/`SetupNeutronOutput` parsing against malformed or non-finite frames; adds a per-user sliding-window rate limit to diagnostic support bundle downloads; rejects Unicode BiDi format characters in host-admin hold reasons; clears stale `AspectStateManager` parsed state on malformed frames; upgrades `org.bytedeco:ffmpeg-platform` to `8.1.2-1.5.14` (updating `VideoTranscoder` and `FFMpegDecoder` for FFmpeg 8 API compatibility), `com.ghgande:j2mod` to `3.4.0`, and `sensorhub-process-ocr` JUnit dependencies to `6.1.3`; and adds Gradle ecosystem coverage to `.github/dependabot.yml`.
 
 ### Fixed & Improved
 
 - **ConSys Servlet Logging & UCUM Expression Bounds (`ORNL/osh-core#25`):**
   - Updated `RestApiServlet` (`logRequestInfo`, `logClientDisconnect`, and async timeout logging) to honor `X-Forwarded-For` only when `org.vast.ows.trustProxyHeaders=true`, sanitize control characters before logging, and redact sensitive query parameters (`password`, `token`, `api_key`, `secret`, `sig`, etc.).
   - Enforced a 512-character maximum length and null guard in `UnitParserUCUM.decodeUnit()` with bounded invalid-expression error summaries.
-- **File Server Request Logging (`ORNL/osh-addons#50`):**
+- **File Server Request Logging & FFmpeg 8 Upgrade (`ORNL/osh-addons#50`):**
   - Updated `FileHandler.logRequestInfo()` with matching `org.vast.ows.trustProxyHeaders` gating, control-character sanitization, and sensitive query-parameter redaction.
-- **Bucket Logging, EML Registry Locking, Rapiscan SN Parsing & Diagnostics Hygiene (`ORNL/osh-oakridge-modules#177`):**
+  - Upgraded `org.bytedeco:ffmpeg-platform` from `7.1.1-1.5.12` to `8.1.2-1.5.14` in `sensorhub-driver-ffmpeg` and `sensorhub-process-ffmpeg`, and removed deprecated FFmpeg `av_init_packet()` and `avcodec_close()` calls in `VideoTranscoder` and `FFMpegDecoder` (`av_packet_alloc()` initializes packets and `avcodec_free_context()` closes and frees contexts directly).
+- **Bucket Logging, EML Registry Locking, Rapiscan SN Parsing, Diagnostics Hygiene & Dependency Upgrades (`ORNL/osh-oakridge-modules#177`):**
   - Hardened `BucketServlet.logRequestInfo()` with `org.vast.ows.trustProxyHeaders` gating, control-character stripping, and query-parameter redaction.
   - Moved `EmlRuntimeRegistry.notifyListeners()` outside `synchronized (installLock)` across `installFromArchive()`, `installInMemoryAlgorithm()`, and `unload()`.
   - Replaced raw exception text on unexpected HTTP 500 responses in `TrainingSandboxServlet` with generic client-safe messages while logging full stack traces server-side, and sanitized logged client IPs.
   - Added null, `NumberFormatException`, and `Double.isFinite`/`Float.isFinite` guards to `SetupNeutronConfig` and `SetupNeutronOutput`.
   - Added a bounded per-user sliding-window rate limit (12 requests/minute, HTTP 429 with `Retry-After: 60`) in `SupportBundleHandler`.
   - Rejected Unicode Format (`Cf`/BiDi override) characters in `HostAdminBridge` archive-hold reasons and cleared `AspectStateManager.dailyParsed` at entry to `parseDailyFile()`.
+  - Upgraded `org.bytedeco:ffmpeg-platform` to `8.1.2-1.5.14` (`sensorhub-service-oscar`, `sensorhub-process-ocr`), `com.ghgande:j2mod` to `3.4.0` (`sensorhub-driver-aspect`), and JUnit Jupiter/Platform test dependencies to `6.1.3` (`sensorhub-process-ocr`).
 - **Automated Gradle Dependency Monitoring (`ORNL/oscar#299`):**
   - Added the `gradle` package ecosystem (`weekly`) to `.github/dependabot.yml`.
 
