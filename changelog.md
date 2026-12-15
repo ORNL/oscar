@@ -1,6 +1,29 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.6 — 2026-12-15
+
+**OSCAR 4.5.6** is a maintenance and operational polish release across `ORNL/osh-core`, `ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`, `ORNL/oscar-federation-hub`, `ORNL/oscar-video-guides`, and `ORNL/oscar`: closes remaining ConSys datastore stream handles deterministically; aligns Settings Audit Log category filters and propagates recursive locking across server-locked configuration containers; enforces pre-apply validation on module creation and read-only inheritance in schema reflection; bounds TAR extension metadata entries and malformed PAX records; removes retired lanes from live custom-dashboard controls while preserving retired-lane views in historical reports and vehicle search; adds a dedicated `/lane-view` layout for OSCAR-MIKE phone detectors with deterministic N42 attachment and restart-safe daily occupancy counters; and aligns Federation Hub mobile-ingest CLI examples across all manuals, guides, and captions.
+
+### Fixed & Improved
+
+- **ConSys Datastore Stream Lifecycle (`ORNL/osh-core#24`):**
+  - Wrapped remaining datastore `selectEntries` / `select` calls in `FeatureUtils`, `CommandBindingJson`, and `ConSysApiClientModule` in `try-with-resources`, attached `.onClose(resultStream::close)` in `FeatureUtils.keepOnlyClosestToNow`, and added `.withLimit(1)` to `ConSysApiClientModule.startStream` latest-observation lookups.
+- **Admin Validation, Schema Reflection, Archive Bounds & Phone Detector Lifecycle (`ORNL/osh-oakridge-modules`):**
+  - Added canonical category alias normalization (`users`→`user`, `extensions`→`extension`, `system_update`→`update`, `federation`→`token`) to `OscarSettingsAuditLog.query(...)`.
+  - Enforced a 1 MiB limit (`MAX_TAR_METADATA_BYTES`) on TAR `'L'`, `'x'`, and `'g'` metadata blocks in `EmlArchiveExtractor` (`listTarEntryNames` and `extractTar`) and guarded `parsePaxPath` against short malformed PAX record lengths.
+  - Checked both owner and declaring configuration classes in `AdminConfigSchemaReflector` so inherited locked infrastructure fields (such as `BucketServiceConfig.endPoint` and `security`) are emitted read-only, and invoked `validateModuleConfigBeforeApply` during `AdminModuleService.createModule(...)`.
+  - Returned an explicit boolean from `WebIdAnalyzer.publishLocalN42Report` and extracted `analyzeWithoutLocalPublish` so `MobileIngestHandler` records N42 attachment deterministically without `getLatestRecord()` races; made `PhonePushSensor.allowsUser` case-insensitive and seeded today's UTC daily occupancy counter across restarts without querying cold Parquet archives.
+  - Added a 25,000-tick `RapiscanInputBoundsTest` regression verifying the bounded 5-tick foreground sliding window in `gammaScanRunningSumBatch`.
+- **Admin UI, Retired-Lane Scoping, Historical Reports & OSCAR-MIKE Phone Lane View (`ORNL/oscar-viewer`):**
+  - Aligned `AdminAuditLogPanel` category dropdown values with canonical backend categories (`user`, `token`, `security`, `extension`, `sop`, `update`, etc.).
+  - Propagated `parentDisabled` recursively through `object` and `array` fields in `SchemaDrivenConfigForm` with `(Server-locked)` legends and disabled Add/Remove controls for locked infrastructure containers.
+  - Filtered retired lanes (`isRetired: true`) out of live custom-dashboard controls (`useResolvedLane`, `LaneSourceField`, `PageToolbar`, and default `LaneSelectionField`) while preserving retired lanes in historical widgets (`EventTableConfigForm`, `AlarmStatsConfigForm`).
+  - Added `includeRetired` with separate promise caching to `Node.fetchOperationalViewCatalog`, enabled it in the Report Generator (`/report`) and Vehicle Search scoped-view fallback, and fixed `VehicleSearch` to resolve `laneUids` from `catalog.views.get(activeViewKey)`.
+  - Added `isPhoneDetectorLane`, phone telemetry subscriptions in `MobileDetectorSummaryCard`, and `PhoneDetectorLaneView` on `/lane-view` without fixed-portal camera placeholders, fault tables, or portal long-term health panels.
+- **Documentation & Caption CLI Alignment (`ORNL/oscar`, `ORNL/osh-oakridge-modules`, `ORNL/oscar-federation-hub#25`, `ORNL/oscar-video-guides#31`):**
+  - Standardized Federation Hub mobile-ingest CLI examples (`--mobile-ingest` and `mobile-ingest on <site-slug>`) across `DEPLOYMENT.md`, `VIDEO_GUIDES.md`, `OSCAR_NODE_SETUP.md`, all 11 localized Operator Manuals, and Guides `#35` and `#43` (`README.md`, `index.html`, 44 caption files, and embedded `mov_text` subtitle tracks).
+
 ## 4.5.5 — 2026-12-14
 
 **OSCAR 4.5.5** introduces GitHub-style **Caution Notices**, red-bordered **Danger Zone** guardrails, and **Server-Locked Infrastructure Field** indicators across `/admin`, `/users`, and Host Admin; adds a zero-overhead, bounded append-only JSONL **Settings Audit Log** (with redacted field diffs, `/admin?tab=auditLog` viewer, JSON/CSV export, and Support Bundle inclusion); adds automatic **Retired-Lane Live Map Hiding** (removing deleted lanes from `/map`, Dashboard, and Status of Health immediately while preserving 100% of historical Event Log, alarm, N42, and report records); and completes a comprehensive 11-language documentation, localization, operator manual, training coach, screenshot, and 44-video-guide refresh across all repositories.
