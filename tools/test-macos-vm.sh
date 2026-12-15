@@ -142,7 +142,10 @@ assert_file_contains 'mounts: []' "$yaml" 'Zero host APFS virtiofs mounts'
 assert_file_contains 'fsType: "ext4"' "$yaml" 'Native Linux ext4 disk'
 assert_file_contains 'mountPoint: "/srv/oscar"' "$yaml" 'Dedicated /srv/oscar mount'
 assert_file_contains '/usr/local/libexec/oscar-docker-storage-mount.sh' "$yaml" 'Fail-closed oscar-data Docker storage bind mount helper'
+assert_file_contains 'for sub in docker containerd; do' "$yaml" 'Both /var/lib/docker and /var/lib/containerd bound to oscar-data'
+assert_file_contains 'containerd.service.d/require-oscar-data.conf' "$yaml" 'containerd ExecStartPre oscar-data guard drop-in'
 assert_file_contains 'ExecStartPre=/usr/local/libexec/oscar-docker-storage-mount.sh' "$yaml" 'Docker ExecStartPre oscar-data guard drop-in'
+assert_file_contains 'stat -c %d /var/lib/containerd' "$yaml" 'Lima probe asserts /var/lib/containerd on oscar-data'
 assert_file_contains '/etc/tmpfiles.d/oscar-storage.conf' "$yaml" 'systemd-tmpfiles storage lock directory rule'
 assert_file_contains 'oscar-vm-boot.service' "$yaml" 'Post-cloud-final oscar-vm-boot service'
 assert_file_contains 'WantedBy=cloud-init.target' "$yaml" 'Ordered after Lima cloud-final disk mount'
@@ -219,6 +222,7 @@ printf '/srv/oscar/oscar-4.4.7\n' >"$MOCK_LIMA_STATE_DIR/active-release"
 run_vm delegate status >/dev/null
 assert_file_contains '/srv/oscar/oscar-4.4.7/oscar.sh status' "$MOCK_LIMA_LOG" 'Delegated status uses active release'
 run_vm compact --confirm COMPACT >/dev/null
+assert_file_contains 'docker builder prune -af' "$MOCK_LIMA_LOG" 'Compact prunes stale Docker BuildKit cache before fstrim'
 assert_file_contains 'fstrim -v /srv/oscar' "$MOCK_LIMA_LOG" 'Compact runs fstrim on ext4 storage'
 run_vm destroy --confirm DESTROY >/dev/null
 [ -f "$MOCK_LIMA_STATE_DIR/disk-present" ] || fail 'destroy without --delete-storage must preserve ext4 disk'
