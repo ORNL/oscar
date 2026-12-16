@@ -1,6 +1,23 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.10 — 2026-12-16
+
+**OSCAR 4.5.10** refreshes operator and installation media, aligns all 11 localized in-app Quick Guides and documentation image/version tags, hardens release-metadata validation against inline drift, and folds in the `tailscale/tailscale v1.106.5` tunnel binary and `gradle-wrapper 9.9.4` updates.
+
+### Updated & Improved
+
+- **Dependencies & Build Tooling (`ORNL/oscar#300`, `ORNL/oscar#301`):**
+  - Updated `docker.io/tailscale/tailscale` in `dist/release/docker/tunnel/Dockerfile` from `v1.106.4` to `v1.106.5`.
+  - Updated `gradle-wrapper` from `9.9.3` to `9.9.4` (`gradle-wrapper.properties`, `gradle-wrapper.jar`, `gradlew`, `gradlew.bat`).
+- **Refreshed Operator Screenshots & Workflow Video Guides (`ORNL/osh-oakridge-modules`, `ORNL/oscar-video-guides`):**
+  - Refreshed Operator Manual Screenshot `#55` (`55-bare-metal-autoinstall-usb-creator.png`) and NVENC Video Guide `#31` (`31-bare-metal-autoinstall-usb-creator.mp4` + 11-language captions) to showcase both `server` (headless) and `desktop` (standalone Ubuntu Desktop workstation with local `oscarop` browser user and automatic Firefox TLS trust) Autoinstall USB profiles alongside `4.5.10` archives.
+  - Refreshed Operator Manual Screenshot `#18` (`18-viewer-dashboard.png`) and NVENC Video Guide `#09` (`09-dashboard-monitoring-and-quick-adjudication.mp4` + 11-language captions) on Material UI `v9` showing the unified `/admin` navigation icon, post-occupancy multi-pill Global Alarm Banner, and Navbar Settings `Alarm banner` switch.
+  - Updated `ORNL/oscar-video-guides/README.md` and `index.html` to `OSCAR 4.5.10 (Gelato)` (`530` regression unit tests / `37` scenarios).
+- **11-Language In-App Help Sync, Setup Docs & Automated Drift Guards (`ORNL/oscar-viewer`, `ORNL/oscar`):**
+  - Updated `CURRENT_WHATS_NEW_RELEASE_ID` to `4.5.10` in `WhatsNewCatalog.ts` and synchronized all 11 `help.json` locale packs (`dialogTitle`, `whatsNew`, and Video Guide `#31` Server + Desktop profile summaries).
+  - Updated inline container image tags (`oscar:4.5.10`, `oscar-postgis:4.5.10`, `OSCAR_VERSION=4.5.10`) across `DEPLOYMENT.md`, `UBUNTU_FIELD_SETUP_GUIDE.md`, `TRAINING_SANDBOX_GUIDE.md`, `BACKUP_RESTORE.md`, and `VIDEO_GUIDES.md`, updated `docs/ARCHITECTURAL_ROADMAP.md`, `AGENTS.md`, and `tools/sync-project-board.mjs`, and extended `tools/update-version.js` and `tools/validate-release-metadata.js` to enforce inline image tags, pinned gateway `nginx-unprivileged` tags, and 11-language `help.json` dialog titles automatically.
+
 ## 4.5.9 — 2026-12-16
 
 **OSCAR 4.5.9** modernizes the OSCAR Viewer frontend UI framework from Material UI `v5` and MUI X `v7` to Material UI `v9.6.0` and MUI X `v9.0.1` across `ORNL/oscar-viewer`, preserving all Neutron adjudication safety invariants, 50-lane responsiveness, Dark Mode parity, and 11-language LTR/RTL layouts while eliminating legacy `v5`/`v7` peer workarounds.

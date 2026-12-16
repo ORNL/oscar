@@ -52,11 +52,29 @@ function requireOnlyCurrentReleaseAssetFilenames(relativePath) {
     const content = read(relativePath);
     const assetMatches = [
         ...content.matchAll(/\b(?:oscar|OSCAR)-(4\.\d+\.\d+(?:-(?:rc|dev|alpha|beta|pre)[0-9A-Za-z.-]*)?)(?:-[A-Za-z0-9._-]+)*\.(?:zip|pdf|txt)\b/g),
-        ...content.matchAll(/(?:\/srv\/oscar\/|\bcd\s+)oscar-(4\.\d+\.\d+(?:-(?:rc|dev|alpha|beta|pre)[0-9A-Za-z.-]*)?)(?:-[A-Za-z0-9._-]+)*\b/g),
+        ...content.matchAll(/(?:\/srv\/oscar\/|\bcd\s+|`)oscar-(4\.\d+\.\d+(?:-(?:rc|dev|alpha|beta|pre)[0-9A-Za-z.-]*)?)(?:\/|(?:-[A-Za-z0-9._-]+)*\b)/g),
     ];
     const staleAssets = [...new Set(assetMatches.map((match) => match[1]).filter((value) => value !== version))];
     if (staleAssets.length > 0) {
         throw new Error(`${relativePath}: stale 4.x release asset filename version(s): ${staleAssets.join(', ')} (expected ${version}).`);
+    }
+}
+
+function requireCurrentContainerImageTags(relativePath, expectedNginxTag) {
+    const content = read(relativePath);
+    const oscarImageMatches = [
+        ...content.matchAll(/\b(?:oscar(?:-postgis)?:|OSCAR_VERSION=)(4\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/g),
+    ];
+    const staleOscarTags = [...new Set(oscarImageMatches.map((m) => m[1]).filter((v) => v !== version))];
+    if (staleOscarTags.length > 0) {
+        throw new Error(`${relativePath}: stale 4.x OSCAR container image tag(s): ${staleOscarTags.join(', ')} (expected ${version}).`);
+    }
+    if (expectedNginxTag) {
+        const nginxMatches = [...content.matchAll(/\bnginx-unprivileged:([0-9]+\.[0-9]+\.[0-9]+-alpine)\b/g)];
+        const staleNginx = [...new Set(nginxMatches.map((m) => m[1]).filter((v) => v !== expectedNginxTag))];
+        if (staleNginx.length > 0) {
+            throw new Error(`${relativePath}: stale nginx-unprivileged tag(s): ${staleNginx.join(', ')} (expected ${expectedNginxTag}).`);
+        }
     }
 }
 
@@ -442,6 +460,39 @@ for (const relativePath of [
     requireOnlyOscarVersion(relativePath);
     if (!relativePath.startsWith('include/')) {
         requireOnlyCurrentReleaseAssetFilenames(relativePath);
+    }
+}
+
+const pinnedNginxTag = read('dist/release/compose.yaml').match(/nginx\/nginx-unprivileged:([0-9]+\.[0-9]+\.[0-9]+-alpine)/)?.[1] ?? null;
+for (const relativePath of [
+    'dist/release/DEPLOYMENT.md',
+    'docs/UBUNTU_FIELD_SETUP_GUIDE.md',
+    'docs/TRAINING_SANDBOX_GUIDE.md',
+    'docs/BACKUP_RESTORE.md',
+]) {
+    requireCurrentContainerImageTags(relativePath, pinnedNginxTag);
+}
+
+const viewerLocalesRoot = path.join(repositoryRoot, 'web/oscar-viewer/src/locales');
+if (fs.existsSync(viewerLocalesRoot)) {
+    for (const entry of fs.readdirSync(viewerLocalesRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const helpPath = path.join(viewerLocalesRoot, entry.name, 'help.json');
+        if (!fs.existsSync(helpPath)) continue;
+        const helpData = JSON.parse(fs.readFileSync(helpPath, 'utf8'));
+        const dialogTitle = helpData?.helpDialog?.content?.dialogTitle ?? '';
+        const titleVer = dialogTitle.match(/\bOSCAR (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/)?.[1];
+        if (titleVer !== version) {
+            throw new Error(`web/oscar-viewer/src/locales/${entry.name}/help.json: expected dialogTitle OSCAR ${version}, found ${titleVer ?? 'nothing'}.`);
+        }
+    }
+}
+
+const videoGuidesReadme = path.join(repositoryRoot, 'docs/video-guides/README.md');
+if (fs.existsSync(videoGuidesReadme)) {
+    const vgVer = read('docs/video-guides/README.md').match(/workflow in \*\*OSCAR (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?) /)?.[1];
+    if (!vgVer || !vgVer.startsWith('4.')) {
+        throw new Error(`docs/video-guides/README.md: expected 4.x OSCAR release header, found ${vgVer ?? 'nothing'}.`);
     }
 }
 

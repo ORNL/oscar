@@ -145,7 +145,8 @@ if (includeDocs && previousVersion !== version) {
     const oscarLabelRe = new RegExp(`\\bOSCAR ${escapedPrev}(?![0-9A-Za-z]|-[0-9A-Za-z]|\\.[0-9])`, 'g');
     const deploymentProfileRe = new RegExp(`\\bThe ${escapedPrev} storage profile fails closed on macOS`, 'g');
     const releaseAssetRe = new RegExp(`\\b(oscar|OSCAR)-${escapedPrev}(?=(?:-[A-Za-z0-9._-]+)*\\.(?:zip|pdf|txt)\\b)`, 'g');
-    const releaseDirRe = new RegExp(`((?:\\/srv\\/oscar\\/|\\bcd\\s+)oscar-)${escapedPrev}(?=(?:-[A-Za-z0-9._-]+)*(?![0-9A-Za-z.-]))`, 'g');
+    const releaseDirRe = new RegExp(`((?:\\/srv\\/oscar\\/|\\bcd\\s+|\\\`)oscar-)${escapedPrev}(?=(?:\\/|-[A-Za-z0-9._-]+)*(?![0-9A-Za-z.-]))`, 'g');
+    const imageTagRe = new RegExp(`\\b(oscar(?:-postgis)?:|OSCAR_VERSION=)${escapedPrev}(?![0-9A-Za-z.-])`, 'g');
 
     for (const docFile of VALIDATED_ROOT_DOCS) {
         const absolutePath = path.join(repositoryRoot, docFile);
@@ -156,7 +157,8 @@ if (includeDocs && previousVersion !== version) {
         let updated = original
             .replace(oscarLabelRe, `OSCAR ${version}`)
             .replace(releaseAssetRe, `$1-${version}`)
-            .replace(releaseDirRe, `$1${version}`);
+            .replace(releaseDirRe, `$1${version}`)
+            .replace(imageTagRe, `$1${version}`);
         if (docFile === 'dist/release/DEPLOYMENT.md') {
             updated = updated.replace(
                 deploymentProfileRe,
