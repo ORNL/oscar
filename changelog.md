@@ -1,6 +1,26 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.12 — 2026-12-16
+
+**OSCAR 4.5.12** adds an accessible exclusive `Video | Pictures` event media toggle on Event Details (`ORNL/oscar-viewer#175`), exposes live background storage-maintenance health telemetry across `/health`, `/sensorhub/oscar/diagnostics/storage-maintenance`, and Support Bundles (`ORNL/osh-addons#52`, `ORNL/osh-oakridge-modules#181`, `ORNL/oscar-viewer#175`), bounds Parquet V2 compaction catch-up with disk headroom guards (`ORNL/osh-addons#52`), hardens offline Ubuntu bundle APT builds with mirror failover (`ORNL/oscar`), and adds 2-context cross-workstation Wallboard synchronization checks (`ORNL/oscar-regression#134`).
+
+### Added & Improved
+
+- **Event Media `Video | Pictures` Toggle (`ORNL/oscar-viewer#175`):**
+  - When both a rollback `.mp4` video clip and retained 5-frame JPEG snapshots exist on Event Details, `RetainedEventMedia` renders a compact exclusive `Video | Pictures` toggle defaulting to **Video** and defers JPEG frame fetches until the operator switches to **Pictures** (saving vertical viewport space and eliminating unneeded image downloads during active review).
+  - Once the rollback video clip expires, the toggle hides automatically and Event Details shows **Pictures** directly.
+- **Background Storage Maintenance Health Telemetry & Alerts (`ORNL/osh-addons#52`, `ORNL/osh-oakridge-modules#181`, `ORNL/oscar-viewer#175`):**
+  - Added lock-free in-memory `CompactionHealthSnapshot` in `ArchiveCompactionManager` and `StorageMaintenanceHealthInspector` tracking consecutive failures, last failure timestamp/message, pending uncompacted generation backlog, self-healed duplicate maintenance shards, and disk-headroom deferrals across Parquet compaction, `VideoRetention`, and `StoragePressureRetention`.
+  - Exposed read-only `GET /sensorhub/oscar/diagnostics/storage-maintenance`, nested `storageMaintenance` inside `/sensorhub/oscar/diagnostics/subsystems`, `backend/storage-maintenance.json` inside Support Bundles, and a live `StorageMaintenanceHealthCard` + top-level warning banner on `/health` across all 11 supported languages.
+- **Bounded Parquet Compaction Catch-Up & Disk Headroom Guards (`ORNL/osh-addons#52`):**
+  - Capped per-cycle compaction work (`512` source files / `512 MiB` default per cycle) and added archive + scratch filesystem headroom verification (`max(256 MiB, 2× input bytes)` capped at `2 GiB`) before `compactUtcDay()`, `consolidateOrDefragMonthly()`, and `executeCompactionJob()` so backlog catch-up after an outage cannot spike disk I/O or fill a near-full volume.
+- **Offline Ubuntu Bundle APT Retry & Mirror Failover (`ORNL/oscar`):**
+  - Hardened `tools/offline/build-ubuntu-offline-bundle.sh` and `.github/workflows/release.yml` with `Acquire::Retries=3`, `Acquire::http::Pipeline-Depth=0`, `Acquire::http::No-Cache=true`, `Acquire::By-Hash=yes`, and automatic Ubuntu mirror failover across `archive.ubuntu.com`, `us.archive.ubuntu.com`, `azure.archive.ubuntu.com`, and `mirrors.edge.kernel.org`.
+- **Cross-Workstation Wallboard Sync & Media Toggle Regression Coverage (`ORNL/oscar-regression#134`):**
+  - Added isolated 2-context cross-workstation live Wallboard removal verification in `rpm-and-adjudication.ts` and `eml-and-ocr.ts`, plus `retained-media-view-toggle` verification in `storage.ts`.
+  - Updated `oscar-viewer` `vite` devDependency to `^8.4.4` (`0` npm audit advisories) and synchronized all 11 localized Operator Manuals, in-app Quick Guides, `WhatsNewCatalog`, and release metadata to `4.5.12` with zero PostgreSQL DDL breaking changes (`4.0.0+` / `4.5.11` -> `4.5.12` seamless in-place upgrade).
+
 ## 4.5.11 — 2026-12-16
 
 **OSCAR 4.5.11** fixes three multi-platform 10-year operational stability bugs across Ubuntu Server, Windows 11, and macOS: prevents PostgreSQL `max_locks_per_transaction` shared-memory exhaustion during Parquet V2 compaction swaps (`ORNL/osh-addons#51`), adds real-time cross-workstation and EML auto-adjudication synchronization for never-reloaded Dashboards, Wallboards, and the Global Active Alarm Banner (`ORNL/osh-oakridge-modules#180`, `ORNL/oscar-viewer#173`), and hardens retained-media hold deserialization, duplicate maintenance shard self-healing, and storage-pressure cleanup isolation.

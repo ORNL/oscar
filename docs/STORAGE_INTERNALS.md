@@ -159,6 +159,10 @@ Line numbers below correspond to the `ORNL/osh-addons` `OSCAR` branch pinned in 
 
 Before editing any class in `sensorhub-datastore-postgis`, verify every invariant below:
 
+0. **Bounded Compaction Catch-Up, Disk Headroom Guard & In-Memory Health Telemetry (`ArchiveCompactionManager`):**
+   - `compactUtcDay()` and `consolidateOrDefragMonthly()` cap per-cycle work (`512` source files / `512 MiB` default) and verify free disk headroom (`max(256 MiB, 2× input bytes)` capped at `2 GiB`) on both the archive root and DuckDB scratch directory before starting work, deferring safely when free space is tight.
+   - Consecutive failures, last error timestamps, disk-headroom skips, and pending uncompacted generation counts are exposed lock-free via `CompactionHealthSnapshot` -> `GET /sensorhub/oscar/diagnostics/storage-maintenance`, `/health`, and Support Bundles without adding SQL indexes or querying DuckDB.
+
 1. **PostgreSQL Advisory Lock & Hold Lock Hierarchy (Deadlock Prevention):**
    - **Activation / Compaction Swap (`lockForActivation`):** Acquires exclusive `pg_advisory_xact_lock(hashtextextended(storeMutationLockKey, 0))`. Because this store-level exclusive lock already strictly excludes all concurrent `lockForMutation` calls, `activateCompactionSwap` must **never** acquire redundant per-observation advisory locks on compacted locator IDs.
    - **Direct / Batched Mutation (`lockForMutation`):** For batches with `<= 1,024` distinct observation IDs (`OBSERVATION_LOCK_ESCALATION_THRESHOLD = 1024`), acquires **shared** `pg_advisory_xact_lock_shared(hashtextextended(storeMutationLockKey, 0))` **first**, then acquires per-observation `pg_advisory_xact_lock` in **strictly ascending sorted ID order** via `unnest(?::bigint[]) WITH ORDINALITY ... ORDER BY ordinal` in one round trip. For batches with `> 1,024` distinct observation IDs, escalates directly to a single exclusive `lockForActivation(connection)` **before** taking any shared lock so large batches cannot deadlock or exhaust PostgreSQL's `max_locks_per_transaction` shared-memory lock table (`ERROR: out of shared memory`).

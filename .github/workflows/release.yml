@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.5.11'
+  RELEASE_VERSION: '4.5.12'
   RELEASE_CODENAME: 'Gelato'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
@@ -355,6 +355,9 @@ jobs:
             -o Acquire::Retries=3
             -o Acquire::http::Timeout=20
             -o Acquire::https::Timeout=20
+            -o Acquire::http::Pipeline-Depth=0
+            -o Acquire::http::No-Cache=true
+            -o Acquire::By-Hash=yes
           )
 
           # GitHub's Azure Ubuntu mirror (azure.archive.ubuntu.com, configured via
@@ -379,12 +382,14 @@ jobs:
                 "$src"
             done
 
+            sudo rm -rf /var/lib/apt/lists/*
             if timeout --kill-after=10 180 sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" update && \
                timeout --kill-after=10 240 sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install --yes --no-install-recommends --download-only "${packages[@]}"; then
               downloaded=true
               break
             fi
             echo "::warning::APT download timed out or failed on ${mirror}; failing over to next mirror."
+            sleep 15
           done
 
           if [ "$downloaded" != "true" ]; then
