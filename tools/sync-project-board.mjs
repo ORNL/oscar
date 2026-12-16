@@ -505,6 +505,15 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar', kind: 'pr', number: 302, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 300, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 301, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 172, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 179, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-video-guides', kind: 'pr', number: 32, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 303, targetColumn: 'Done' },
+    // Incorporated (v4.5.11 — Parquet Compaction Lock Escalation, Live Multi-Operator Wallboard Sync & Media Retention Resilience)
+    { repo: 'ORNL/osh-addons', kind: 'pr', number: 51, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 180, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 173, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 132, targetColumn: 'Done' },
 ];
 
 function ghGraphql(query, variables = {}) {

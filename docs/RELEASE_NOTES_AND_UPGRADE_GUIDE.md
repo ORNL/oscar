@@ -1,19 +1,24 @@
-# OSCAR 4.5.10 (Gelato) Release Overview, Architectural Rationale, and User Guide
+# OSCAR 4.5.11 (Gelato) Release Overview, Architectural Rationale, and User Guide
 
 > [!IMPORTANT]
 > **Active Development Notice:** OSCAR is an open-source research and development project from Oak Ridge National Laboratory (ORNL) that is **still under active development**. Features, APIs, workflows, and configuration defaults may evolve between releases, and sites should evaluate releases in a non-operational test environment and validate them against local operational requirements before field use. Please report bugs or share feedback via [GitHub Issues](https://github.com/ORNL/oscar/issues).
 
-**OSCAR 4.5.10 (Gelato)** builds on the permanent **`4.0.0+` (`Latest`) continual-upgrade baseline**, engineered for continuous 24/7 radiation portal monitoring (RPM) and mobile radiation detection across 10-year retention windows (up to `50` fixed RPM/camera lanes plus mobile `RS-350` / `Kromek D5` / `OSCAR-MIKE` phone detectors per server) on **Ubuntu Server 24.04 & 26.04 LTS**, **Windows 11 x86-64**, and **macOS (Apple Silicon & Intel via headless `OSCAR-Linux` `vz` VM)**.
+**OSCAR 4.5.11 (Gelato)** builds on the permanent **`4.0.0+` (`Latest`) continual-upgrade baseline**, engineered for continuous 24/7 radiation portal monitoring (RPM) and mobile radiation detection across 10-year retention windows (up to `50` fixed RPM/camera lanes plus mobile `RS-350` / `Kromek D5` / `OSCAR-MIKE` phone detectors per server) on **Ubuntu Server 24.04 & 26.04 LTS**, **Windows 11 x86-64**, and **macOS (Apple Silicon & Intel via headless `OSCAR-Linux` `vz` VM)**.
 
 This guide gives site administrators, supervisors, and architects:
-- What is new in **OSCAR 4.5.10 (Gelato)** and across the `4.x` platform since `3.8` / `3.9`
+- What is new in **OSCAR 4.5.11 (Gelato)** and across the `4.x` platform since `3.8` / `3.9`
 - Step-by-step **new installation** (`Path A`) and **continual `4.0.0+` in-place upgrade** (`Path B`) workflows, plus Ed25519 release signing and key rotation
 - Concise subsystem rationale with direct links to each authoritative topic guide
 - Updated **1-year through 10-year hardware, storage, and certified latency projections** (`5`-lane vs. `50`-lane)
 
+> **What's New in 4.5.11 (Gelato) *(2026-12-16 — Parquet V2 Compaction Lock Escalation, Live Multi-Operator Wallboard Sync & Retained-Media Resilience)*:**
+> - **Parquet V2 Compaction Lock Escalation (`ORNL/osh-addons#51`):** Removes redundant per-observation advisory locks inside `ArchiveCatalog.activateCompactionSwap()` once the exclusive store lock is held and escalates `lockForMutation()` batches exceeding `1,024` IDs to a single exclusive store lock, preventing PostgreSQL `ERROR: out of shared memory` (`max_locks_per_transaction`) rollbacks on 10-year 50-lane deployments.
+> - **Live Multi-Operator Wallboard & Banner Sync (`ORNL/osh-oakridge-modules#180`, `ORNL/oscar-viewer#173`):** Adds a zero-database in-memory `AdjudicationEventRevisionLog` (`GET /sensorhub/oscar/diagnostics/adjudication-events?since=<rev>`) paired with visibility-aware `useAdjudicationSync` and same-origin `BroadcastChannel` broadcasts so Dashboards, never-reloaded Wallboards, and the Global Active Alarm Banner automatically remove alarms adjudicated by other workstations, other tabs, or automated EML / extended-occupancy rules within seconds without reloading.
+> - **Retained-Media Hold & Storage-Pressure Cleanup Resilience (`ORNL/osh-oakridge-modules#180`, `ORNL/oscar-viewer#173`):** Normalizes legacy `hold.active == true && hold.placedAt == null` manifests to `createdAt` across backend and Viewer, self-heals duplicate maintenance shard files in `MediaSetStore`, preserves incomplete terminal deletions across pressure deferrals, and isolates per-media-set I/O errors in `StoragePressureRetention` so a single unreadable directory cannot head-of-line block cleanup. Zero PostgreSQL DDL breaking changes (`4.0.0+` / `4.5.10` -> `4.5.11` seamless in-place upgrade).
+
 > **What's New in 4.5.10 (Gelato) *(2026-12-16 — Server & Desktop Autoinstall USB Media Refresh, Dashboard Alarm Banner Screenshot/Video, 11-Language Help & Doc Drift Guards, Tailscale `v1.106.5` & Gradle `9.9.4`)*:**
 > - **Refreshed Autoinstall USB & Dashboard Media (`ORNL/osh-oakridge-modules`, `ORNL/oscar-video-guides`):** Refreshes Operator Manual Screenshot `#55` and NVENC Video Guide `#31` (all 11 caption languages) to demonstrate both `server` (headless) and `desktop` (standalone Ubuntu Desktop + `oscarop` + auto-trusted Firefox TLS) Autoinstall USB profiles, and refreshes Screenshot `#18` and Video Guide `#09` on Material UI `v9` showing the unified `/admin` icon, post-occupancy multi-pill Global Alarm Banner, and Settings `Alarm banner` switch.
-> - **11-Language In-App Help, Setup Doc Alignment & Preventative Validators (`ORNL/oscar-viewer`, `ORNL/oscar`):** Synchronizes all 11 `help.json` Operator Quick Guide titles, `WhatsNewCatalog`, and Video `#31` summaries to `4.5.10`; fixes stale inline image/version tags (`oscar:4.5.10`, `oscar-postgis:4.5.10`, `OSCAR_VERSION=4.5.10`) across `DEPLOYMENT.md`, `UBUNTU_FIELD_SETUP_GUIDE.md`, `TRAINING_SANDBOX_GUIDE.md`, `BACKUP_RESTORE.md`, and `VIDEO_GUIDES.md`; and hardens `tools/update-version.js` and `tools/validate-release-metadata.js` to prevent inline tag or `help.json` drift on future releases.
+> - **11-Language In-App Help, Setup Doc Alignment & Preventative Validators (`ORNL/oscar-viewer`, `ORNL/oscar`):** Synchronizes all 11 `help.json` Operator Quick Guide titles, `WhatsNewCatalog`, and Video `#31` summaries to `4.5.10`; fixes stale inline image/version tags (`oscar:4.5.11`, `oscar-postgis:4.5.11`, `OSCAR_VERSION=4.5.11`) across `DEPLOYMENT.md`, `UBUNTU_FIELD_SETUP_GUIDE.md`, `TRAINING_SANDBOX_GUIDE.md`, `BACKUP_RESTORE.md`, and `VIDEO_GUIDES.md`; and hardens `tools/update-version.js` and `tools/validate-release-metadata.js` to prevent inline tag or `help.json` drift on future releases.
 > - **Tunnel & Build Maintenance (`ORNL/oscar#300`, `ORNL/oscar#301`):** Updates `tailscale/tailscale` in `docker/tunnel/Dockerfile` to `v1.106.5` and `gradle-wrapper` to `9.9.4`. Zero PostgreSQL DDL or backend runtime breaking changes (`4.0.0+` / `4.5.9` -> `4.5.10` seamless in-place upgrade).
 
 > **What's New in 4.5.9 (Gelato) *(2026-12-16 — Material UI `v9` & MUI X `v9` Frontend Platform Modernization, Lazy-Loaded 10-Language MUI X Locales & 11-Language Manual Sync)*:**
@@ -233,18 +238,18 @@ This guide gives site administrators, supervisors, and architects:
 
 ### Path A — New Deployments & Pre-4.0 Pilot Clean Installs
 
-Pre-4.0 pilot deployments (`3.5`–`3.12`) perform a one-time clean `oscar init` installation onto **OSCAR 4.5.10** so PostgreSQL 19.0 + PostGIS 3.7.0 initializes with native versioned `PGDATA=/var/lib/postgresql/19/docker`, `--data-checksums`, zero anonymous volumes, and the `PARQUET_PRIMARY` profile. Every subsequent `4.x` and `5.x` release — including future PostgreSQL major versions — upgrades cleanly in place.
+Pre-4.0 pilot deployments (`3.5`–`3.12`) perform a one-time clean `oscar init` installation onto **OSCAR 4.5.11** so PostgreSQL 19.0 + PostGIS 3.7.0 initializes with native versioned `PGDATA=/var/lib/postgresql/19/docker`, `--data-checksums`, zero anonymous volumes, and the `PARQUET_PRIMARY` profile. Every subsequent `4.x` and `5.x` release — including future PostgreSQL major versions — upgrades cleanly in place.
 
 1. **Choose your deployment method & release package** from [GitHub Releases](https://github.com/ORNL/oscar/releases):
-   - **Preferred Production — Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB:** Download `oscar-4.5.10-autoinstall-usb-creator.zip` + `oscar-4.5.10-ubuntu-x86_64-offline-full.zip` (+ Ubuntu Server LTS ISO for default headless **`server`** portals, or Ubuntu Desktop LTS ISO with `-InstallProfile desktop` / `--profile desktop` for single-PC standalone workstations with non-`sudo`/non-`docker` `oscarop`, 1-click **OSCAR Console** launcher, GNOME AC no-sleep, and automatic Firefox TLS trust; see [Ubuntu Bare-Metal & Field Setup Guide](UBUNTU_FIELD_SETUP_GUIDE.md)).
-   - **Supported Alternative — Existing Ubuntu Server or Desktop 24.04 / 26.04 LTS Host (`oscar.sh`):** Download `oscar-4.5.10.zip` (`~476 MiB`, connected) or `oscar-4.5.10-ubuntu-x86_64-offline-full.zip` (air-gapped).
-   - **Supported Alternative — Windows 11 x86-64 + WSL 2 (`oscar.bat`):** Download `oscar-4.5.10.zip` (connected), `oscar-4.5.10-windows-x86_64-offline-full.zip` (no Docker installed), or `oscar-4.5.10-windows-x86_64-offline-images.zip` (Docker Desktop & WSL 2 already running).
+   - **Preferred Production — Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB:** Download `oscar-4.5.11-autoinstall-usb-creator.zip` + `oscar-4.5.11-ubuntu-x86_64-offline-full.zip` (+ Ubuntu Server LTS ISO for default headless **`server`** portals, or Ubuntu Desktop LTS ISO with `-InstallProfile desktop` / `--profile desktop` for single-PC standalone workstations with non-`sudo`/non-`docker` `oscarop`, 1-click **OSCAR Console** launcher, GNOME AC no-sleep, and automatic Firefox TLS trust; see [Ubuntu Bare-Metal & Field Setup Guide](UBUNTU_FIELD_SETUP_GUIDE.md)).
+   - **Supported Alternative — Existing Ubuntu Server or Desktop 24.04 / 26.04 LTS Host (`oscar.sh`):** Download `oscar-4.5.11.zip` (`~476 MiB`, connected) or `oscar-4.5.11-ubuntu-x86_64-offline-full.zip` (air-gapped).
+   - **Supported Alternative — Windows 11 x86-64 + WSL 2 (`oscar.bat`):** Download `oscar-4.5.11.zip` (connected), `oscar-4.5.11-windows-x86_64-offline-full.zip` (no Docker installed), or `oscar-4.5.11-windows-x86_64-offline-images.zip` (Docker Desktop & WSL 2 already running).
 2. **Prepare the host and initialize OSCAR:** Follow [Quick Start](../dist/release/QUICKSTART.md) (`prepare-host` + `init`), then review [Administrator Guide](../dist/release/DEPLOYMENT.md) for static IPv4 assignment, TLS trust, Tailscale SANs, and external USB NVMe (`continual`/`occasional`) or opt-in `single`-snapshot backups.
 3. **Configure lanes, mobile detectors, users, and training:**
    - Follow the localized Operator & Administrator Manuals ([English](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README.md) · [Español](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_es.md) · [Français](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_fr.md) · [Ελληνικά](https://github.com/ORNL/osh-oakridge-modules/blob/main/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n/README_el.md), published as release PDFs, plus in-software Markdown manuals for `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, and `ur`).
    - Watch the **40** single-task (`< 2 min`) captioned screen recordings (`880` subtitle tracks across `11` languages: `en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`) in [How-To Video Guides](VIDEO_GUIDES.md) or offline inside `/video-guides/`.
    - Use **Guided Walkthrough** (`:443` read-only refresher across 23 localized labs) or 1-click **Practice Sandbox (`:8444`)** before live cutover; see [Training Sandbox Guide](TRAINING_SANDBOX_GUIDE.md).
-   - When replacing a pre-4.0 pilot site, preserve any required historical export separately, initialize OSCAR 4.5.10 cleanly, re-import your lane CSV (with optional `OperationalViews`; see [Operational Views](OPERATIONAL_VIEWS.md)), click **Apply** and **Save**, and verify clean reload across `oscar restart`.
+   - When replacing a pre-4.0 pilot site, preserve any required historical export separately, initialize OSCAR 4.5.11 cleanly, re-import your lane CSV (with optional `OperationalViews`; see [Operational Views](OPERATIONAL_VIEWS.md)), click **Apply** and **Save**, and verify clean reload across `oscar restart`.
 
 ### Path B — Continual In-Place Upgrades (`4.0.0 -> 4.x -> 5.x`)
 
@@ -323,7 +328,7 @@ Every connected and offline release archive (`.zip.sig`) and checksum manifest (
 
 ---
 
-## 2.6 End-to-End Data Lifecycle Summary (`OSCAR 4.5.10`)
+## 2.6 End-to-End Data Lifecycle Summary (`OSCAR 4.5.11`)
 
 | Data Category | Hot Tier Landing | Transition / Aging | Long-Term Retention & Cleanup | Operator / Query Access |
 | :--- | :--- | :--- | :--- | :--- |
@@ -340,7 +345,7 @@ Every connected and offline release archive (`.zip.sig`) and checksum manifest (
 
 ## 3. Multi-Year System Resources & Performance Projections (5-Lane & 50-Lane Reference Deployments)
 
-The projections below are anchored directly to empirical measurements from **OSCAR 4.5.10 (Gelato)** and the `4.0.4`–`4.3.9` 10-year 50-lane torture baseline across live 50-lane Ubuntu 24.04 LTS, 10-year 50-lane OpenZFS/Btrfs torture staging, 34-day `236.1M`-row bare-metal staging, and 6-lane Windows 11 WSL 2 systems.
+The projections below are anchored directly to empirical measurements from **OSCAR 4.5.11 (Gelato)** and the `4.0.4`–`4.3.9` 10-year 50-lane torture baseline across live 50-lane Ubuntu 24.04 LTS, 10-year 50-lane OpenZFS/Btrfs torture staging, 34-day `236.1M`-row bare-metal staging, and 6-lane Windows 11 WSL 2 systems.
 
 ### 3.1 Reference Hardware, OCR Camera Profile & Workload Assumptions
 
@@ -353,7 +358,7 @@ The projections below are anchored directly to empirical measurements from **OSC
   - **Mobile detectors (`RS-350` / `Kromek D5`):** Add `~1.5–4.4 GiB/yr` (`8 h/d` patrol) or `~4.4–13 GiB/yr` (`24/7`) in write-once `RAW_TELEMETRY`, `< 20 MiB` JVM heap.
   - **Hybrid OCR:** `< 0.02–0.12 GiB/yr` Parquet (`alarmsOnly=true`) + `~0.05–0.5 GiB` steady OCR crops (`365 d` retention).
 
-### 3.2 Subsystem Comparison (`Legacy v3.8 / v3.9` vs. `OSCAR 4.5.10 (Gelato)`)
+### 3.2 Subsystem Comparison (`Legacy v3.8 / v3.9` vs. `OSCAR 4.5.11 (Gelato)`)
 
 | Dimension | Legacy `v3.8` / `v3.9` | Current `v4.4.0 (Gelato)` | Operational Impact |
 | :--- | :--- | :--- | :--- |

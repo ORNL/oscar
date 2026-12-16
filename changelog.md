@@ -1,6 +1,27 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.11 — 2026-12-16
+
+**OSCAR 4.5.11** fixes three multi-platform 10-year operational stability bugs across Ubuntu Server, Windows 11, and macOS: prevents PostgreSQL `max_locks_per_transaction` shared-memory exhaustion during Parquet V2 compaction swaps (`ORNL/osh-addons#51`), adds real-time cross-workstation and EML auto-adjudication synchronization for never-reloaded Dashboards, Wallboards, and the Global Active Alarm Banner (`ORNL/osh-oakridge-modules#180`, `ORNL/oscar-viewer#173`), and hardens retained-media hold deserialization, duplicate maintenance shard self-healing, and storage-pressure cleanup isolation.
+
+### Fixed & Improved
+
+- **Parquet V2 Compaction Lock Escalation (`ORNL/osh-addons#51`):**
+  - Removed redundant per-observation advisory locks inside `ArchiveCatalog.activateCompactionSwap()` after exclusive store-level `lockForActivation(connection)` is already held, preventing `PSQLException: ERROR: out of shared memory` on 10-year sites compacting `> 6,400` event locators.
+  - Added deadlock-free `OBSERVATION_LOCK_ESCALATION_THRESHOLD = 1024` in `ArchiveCatalog.lockForMutation(Connection, Collection<Long>)` so large mutation batches escalate directly to a single exclusive store lock before acquiring shared locks, backed by live PostgreSQL 19 integration testing (`12,000` IDs -> `1` advisory lock).
+- **Retained-Media Hold & Storage-Pressure Cleanup Resilience (`ORNL/osh-oakridge-modules#180`, `ORNL/oscar-viewer#173`):**
+  - Normalized legacy retained-media manifests with `hold.active == true` and `hold.placedAt == null` to `createdAt` in both `MediaManifest` and `RetainedMedia.ts`, eliminating recurring `NullPointerException: hold.placedAt` background loops.
+  - Updated `MediaSetStore` to self-heal duplicate maintenance shard files (`source_lifecycle`) instead of crashing with `Duplicate retained-media maintenance identity`, and preserved incomplete terminal deletions in `deferPressureEntry` while their manifest still exists on disk.
+  - Isolated per-media-set I/O errors in `StoragePressureRetention` early-prune and pressure/critical loops so a single unreadable or permission-mismatched media directory is deferred instead of head-of-line blocking cleanup of subsequent media sets, while still propagating `IOException` if a cycle makes zero progress.
+- **Zero-DB Real-Time Multi-Operator Wallboard & Alarm Banner Sync (`ORNL/osh-oakridge-modules#180`, `ORNL/oscar-viewer#173`):**
+  - Added a hub-level `AdjudicationControl` audit listener registry, bounded 256-entry `AdjudicationEventRevisionLog`, and `GET /sensorhub/oscar/diagnostics/adjudication-events?since=<rev>` (zero database queries, RBAC-gated to authenticated OSCAR users).
+  - Added visibility-aware `useAdjudicationSync` (4-second delta polling with silent 404/405/501 fallback for older peers) plus same-origin `BroadcastChannel` broadcasts across `EventTable`, `EventPreview`, `AdjudicationDetail`, `useEventTableBulkActions`, and `GlobalActiveAlarmBanner` so alarms cleared by another workstation, another tab, or EML / extended-occupancy rules vanish automatically without reloading.
+  - Updated `EventTable` real-time identity resolution to immediately remove EML-resolved rows from `alarmtable` and dismiss matching Global Active Alarm Banner pills.
+- **Endurance Harness & Documentation Sync (`ORNL/oscar-regression#132`, `ORNL/osh-oakridge-modules#180`, `ORNL/oscar`):**
+  - Updated `ui-endurance.ts` to reconcile active lanes against `/sensorhub/oscar/diagnostics/active-lanes` on partial-active historical sites (such as Windows with 6 active + 44 retired lanes), added a cross-client live Wallboard removal oracle, bounded observation-ID lookup retries, and aligned `/vehicle-search` candidate lookups with the Event Log 30-day UI window.
+  - Synchronized all 11 localized Operator Manuals, in-app Quick Guides, `WhatsNewCatalog`, `docs/STORAGE_INTERNALS.md`, and release metadata to `4.5.11` with zero PostgreSQL DDL breaking changes (`4.0.0+` / `4.5.10` -> `4.5.11` seamless in-place upgrade).
+
 ## 4.5.10 — 2026-12-16
 
 **OSCAR 4.5.10** refreshes operator and installation media, aligns all 11 localized in-app Quick Guides and documentation image/version tags, hardens release-metadata validation against inline drift, and folds in the `tailscale/tailscale v1.106.5` tunnel binary and `gradle-wrapper 9.9.4` updates.
