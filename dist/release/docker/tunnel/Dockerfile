@@ -1,4 +1,4 @@
-FROM docker.io/tailscale/tailscale:v1.106.4 AS tailscale-bin
+FROM docker.io/tailscale/tailscale:v1.106.5 AS tailscale-bin
 
 FROM nginx/nginx-unprivileged:1.31.11-alpine
 
