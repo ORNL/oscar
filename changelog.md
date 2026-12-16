@@ -1,6 +1,21 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.9 — 2026-12-16
+
+**OSCAR 4.5.9** modernizes the OSCAR Viewer frontend UI framework from Material UI `v5` and MUI X `v7` to Material UI `v9.6.0` and MUI X `v9.0.1` across `ORNL/oscar-viewer`, preserving all Neutron adjudication safety invariants, 50-lane responsiveness, Dark Mode parity, and 11-language LTR/RTL layouts while eliminating legacy `v5`/`v7` peer workarounds.
+
+### Added & Improved
+
+- **Material UI `v9` & MUI X `v9` Frontend Platform Upgrade (`ORNL/oscar-viewer#171`, superseding `#150`, `#152`, `#153`):**
+  - Upgraded `@mui/material`, `@mui/icons-material`, `@mui/system`, `@mui/lab`, `@mui/x-data-grid`, and `@mui/x-date-pickers` to `v9.6.0` / `v9.0.1` alongside `@mui/x-internals` `v9.0.1`. Reduced the Next.js webpack client chunk graph from `223` to `198` chunks with direct subpath icon imports across all 31 icon barrel files and hoisted static `sx` constants on 50-lane tables.
+  - Migrated all `DataGrid` selection models to MUI X `v9`'s `{ type: 'include' | 'exclude', ids: Set<GridRowId> }` API with `disableRowSelectionExcludeModel` and a defensive `resolveVisibleSelectionKeys()` helper. Preserved the Neutron bulk-adjudication safety contract (`bulk-neutron-confirm-checkbox` required before bulk submission, server-side auto-adjudication never touching Neutron).
+  - Updated `CustomToolbar` to MUI X `v9`'s WAI-ARIA roving-tabindex `<Toolbar>` / `<ToolbarButton>` primitives with explicit `showToolbar` on every toolbar-enabled `DataGrid`, enforced by `scripts/validate-ui-invariants.js`.
+  - Migrated date/time pickers to MUI X `v9`'s accessible DOM input structure, consolidated `Grid2` onto unified `Grid`, updated `ListItem` buttons to `ListItemButton`, replaced deprecated `@mui/lab` `Timeline` in `ChartTimeHighlight` with `<Stack>`, enabled global `MuiStack` `useFlexGap: true`, merged `slotProps` cleanly for native `<dialog>` top-layer selects in `AdminDialogSelect` and `SchemaDrivenConfigForm`, and lazy-loaded MUI X `v9` DataGrid and DatePicker locales for 10 of 11 OSCAR languages (`en` eager; `es`/`fr`/`el`/`zh`/`hi`/`ar`/`bn`/`pt`/`ru` dynamic chunks; `ur` falling back to `enUS`).
+  - Added explicit `data-testid="next-camera-btn"` and `aria-label` attributes on camera-cycling buttons, expanded Cypress component coverage (`MuiV9MigrationGuardrails.cy.tsx`, `74/74` specs, `629/629` tests), and paired backwards-compatible selector support in `ORNL/oscar-regression#130`.
+- **11-Language Operator Manual Release Sync (`ORNL/osh-oakridge-modules#178`):**
+  - Synchronized version metadata across all 11 localized Operator Manuals and module READMEs to `4.5.9` with zero PostgreSQL DDL or backend runtime breaking changes (`4.0.0+` / `4.5.8` -> `4.5.9` seamless in-place upgrade).
+
 ## 4.5.8 — 2026-12-15
 
 **OSCAR 4.5.8** is a backend hardening, operational hygiene, and dependency-maintenance release across `ORNL/osh-core`, `ORNL/osh-addons`, `ORNL/osh-oakridge-modules`, and `ORNL/oscar`: aligns ConSys, Bucket, and File Server request logging with `OWSServlet` (`org.vast.ows.trustProxyHeaders` proxy gating, CR/LF/control-character sanitization, and sensitive query-parameter redaction); enforces a length bound on UCUM unit expressions; invokes `EmlRuntimeRegistry` status listeners outside `installLock`; redacts unexpected HTTP 500 error details in `TrainingSandboxServlet`; guards Rapiscan `SetupNeutronConfig`/`SetupNeutronOutput` parsing against malformed or non-finite frames; adds a per-user sliding-window rate limit to diagnostic support bundle downloads; rejects Unicode BiDi format characters in host-admin hold reasons; clears stale `AspectStateManager` parsed state on malformed frames; upgrades `org.bytedeco:ffmpeg-platform` to `8.1.2-1.5.14` (updating `VideoTranscoder` and `FFMpegDecoder` for FFmpeg 8 API compatibility), `com.ghgande:j2mod` to `3.4.0`, and `sensorhub-process-ocr` JUnit dependencies to `6.1.3`; and adds Gradle ecosystem coverage to `.github/dependabot.yml`.
