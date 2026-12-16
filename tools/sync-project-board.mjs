@@ -515,6 +515,18 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 173, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-regression', kind: 'pr', number: 132, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 304, targetColumn: 'Done' },
+    // Incorporated (v4.5.12 — Storage Maintenance Health, Event Media View Toggle, Compaction Headroom & APT Mirror Failover)
+    { repo: 'ORNL/oscar', kind: 'issue', number: 305, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 306, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'issue', number: 307, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'issue', number: 174, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'issue', number: 133, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-addons', kind: 'pr', number: 52, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 181, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 175, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 134, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 135, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 308, targetColumn: 'Done' },
 ];
 
 function ghGraphql(query, variables = {}) {
