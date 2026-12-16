@@ -1079,7 +1079,6 @@ function Build-CustomUserData(
         if ($UserVal -ne 'oscaradmin') {
             $modLine = $modLine.Replace('oscaradmin ALL=(ALL) NOPASSWD:ALL', "$UserVal ALL=(ALL) NOPASSWD:ALL")
             $modLine = $modLine.Replace('90-oscaradmin', "90-$UserVal")
-            $modLine = $modLine.Replace('chown -R oscaradmin:oscaradmin /srv/oscar', "chown -R ${UserVal}:${UserVal} /srv/oscar")
         }
         $outLines.Add($modLine)
     }

@@ -120,6 +120,9 @@ for cmd in nested:
     if "python3 - " in inner and "PYZ" in inner:
         extract_script = inner
 assert extract_script is not None, "offline-bundle extractor late-command not found"
+assert not re.search(r"\bchown\b", extract_script), (
+    "offline staging must work before cloud-init creates the login account"
+)
 
 # Run the heredoc through bash with cat in place of python3, so the check sees the text
 # python3 really receives, including any heredoc expansion.

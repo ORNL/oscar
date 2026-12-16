@@ -436,9 +436,6 @@ elif username != "oscaradmin":
     text = text.replace("oscaradmin ALL=(ALL) NOPASSWD:ALL", f"{username} ALL=(ALL) NOPASSWD:ALL")
     text = text.replace("90-oscaradmin", f"90-{username}")
 
-if username != "oscaradmin":
-    text = text.replace("chown -R oscaradmin:oscaradmin /srv/oscar", f"chown -R {username}:{username} /srv/oscar")
-
 if install_profile == "desktop":
     if not operator_user or operator_user in ("root", username) or not re.match(r"^[a-z_][a-z0-9_-]{0,30}$", operator_user):
         raise SystemExit(f"Invalid desktop operator username: {operator_user!r}")

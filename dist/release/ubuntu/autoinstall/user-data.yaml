@@ -252,7 +252,8 @@ autoinstall:
       PYZ
         done
         umount /mnt/oscar-media
-        curtin in-target --target=/target -- chown -R oscaradmin:oscaradmin /srv/oscar
+        # Keep the bundle root-owned. Both wizard entry points run as root,
+        # and Subiquity may defer creating the login account until first boot.
       fi
       '
     # Install /usr/local/bin/oscar-wizard and auto-launch on first uninitialized interactive login
