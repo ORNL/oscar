@@ -22,11 +22,11 @@ federation hub VMs), review *Recommended hardware and capacity sizing* in
 >
 > **Side-by-Side Central Alarm Station (CAS) Rapiscan RPM Installations (`oscar-rpm-proxy`):** When installing OSCAR alongside an existing CAS across `1–50+` single-client Rapiscan `:1600` RPMs, run `sudo bash oscar.sh rpm-proxy configure --from-csv <lanes.csv> --start` (Ubuntu recommended for `10–50` lanes or Virtual-IP `:1600`; `.\oscar.bat rpm-proxy` supported for small Port-Mapped sites). See [`RPM_EDGE_PROXY_GUIDE.md`](../../docs/RPM_EDGE_PROXY_GUIDE.md).
 
-## 1. Preferred Production: Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB
+## 1. Preferred Production: Ubuntu 26.04 / 24.04 LTS Bare-Metal Autoinstall USB
 
 Build a single air-gap-ready appliance installer stick from any Windows 11 or Ubuntu workstation:
 
-1. Download **`oscar-4.5.12-autoinstall-usb-creator.zip`**, **`oscar-4.5.12-ubuntu-x86_64-offline-full.zip`** (keep zipped), and your matching Ubuntu LTS ISO: **`ubuntu-24.04.x-live-server-amd64.iso`** (or `26.04` LTS) for the default headless **`server`** profile, or **`ubuntu-24.04.x-desktop-amd64.iso`** (or `26.04` Desktop LTS) for the standalone all-in-one **`desktop`** workstation profile.
+1. Download **`oscar-4.5.12-autoinstall-usb-creator.zip`**, **`oscar-4.5.12-ubuntu-x86_64-offline-full.zip`** (keep zipped), and your matching Ubuntu LTS ISO: **`ubuntu-26.04.x-live-server-amd64.iso`** (recommended; `24.04.x` LTS also supported) for the default headless **`server`** profile, or **`ubuntu-26.04.x-desktop-amd64.iso`** (recommended; `24.04.x` Desktop LTS also supported) for the standalone all-in-one **`desktop`** workstation profile.
 2. Insert a `16+ GiB` USB drive and launch the creator GUI/TUI/CLI:
    - **Windows 11:** Double-click `create-autoinstall-usb.bat` (or run `.\oscar.bat create-autoinstall-usb`).
    - **Ubuntu:** Run `sudo bash create-autoinstall-usb.sh --gui` (or `sudo bash oscar.sh create-autoinstall-usb`).

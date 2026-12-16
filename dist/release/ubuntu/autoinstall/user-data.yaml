@@ -1,21 +1,27 @@
 #cloud-config
-# OSCAR Declarative Bare-Metal Ubuntu Server 24.04 LTS Offline Autoinstall Profile
+# OSCAR Declarative Bare-Metal Ubuntu 26.04 / 24.04 LTS Offline Autoinstall Profile
 #
 # HOW TO USE (Zero-Touch / Air-Gapped Bare-Metal USB Install):
-#   1. Format a small second USB stick (or appended FAT32 partition) with volume label: CIDATA
-#   2. Copy THIS file onto that partition renamed to: user-data   (no .yaml extension!)
-#   3. Copy ubuntu/autoinstall/meta-data alongside it named: meta-data
-#   4. Boot the server from a stock Ubuntu Server 24.04 LTS USB stick/SSD with CIDATA attached.
+#   Prefer running create-autoinstall-usb.bat (Windows) or create-autoinstall-usb.sh (Ubuntu),
+#   which builds a single UEFI Secure Boot GPT USB with UBUNTU_LIVE, CIDATA, and OSCAR_MEDIA (exFAT).
+#   For manual two-stick staging:
+#     1. Format a small FAT32 partition with volume label: CIDATA
+#     2. Copy THIS file onto CIDATA renamed to: user-data   (no .yaml extension!)
+#     3. Copy meta-data, stage-oscar.sh, oscar-unpack-bundle.py, and oscar-wizard alongside it on CIDATA.
+#     4. Boot from Ubuntu Server or Desktop 26.04 LTS (recommended) or 24.04 LTS with CIDATA attached.
 #
 # WHAT THIS SOLVES AUTOMATICALLY:
 #   - Works 100% offline with zero internet or DHCP required ('apt.fallback: offline-install',
 #     'geoip: false', 'source.search_drivers: false', and zero non-ISO-pool APT dependencies;
 #     'oscar.sh prepare-host --offline' installs Docker CE, chrony, ethtool, jq, ntfs-3g, etc.).
-#   - Dynamically pins LVM ('sizing-policy: all' — 100% of disk) strictly to the target server's
+#   - Dynamically pins LVM ('sizing-policy: all' — 100% of disk) strictly to the target machine's
 #     internal non-USB NVMe/SSD so USB installer or backup drives can never be selected or wiped.
+#   - Fail-soft copy-only media staging via standalone CIDATA/stage-oscar.sh: never extracts the
+#     1+ GiB offline archive inside Subiquity and never aborts the Ubuntu OS install on USB errors;
+#     SHA-256 verification and Zip-Slip-safe extraction happen on first boot inside /usr/local/bin/oscar-wizard.
 #   - Never installs Snap-confined Docker.
-#   - Enables OpenSSH server from the Ubuntu ISO pool and configures non-blocking 'optional: true'
-#     networking so air-gapped sites boot in seconds instead of hanging 2 minutes.
+#   - Enables OpenSSH server from the Ubuntu ISO pool (server profile) and configures non-blocking
+#     'optional: true' networking so air-gapped sites boot in seconds instead of hanging 2 minutes.
 #
 # BEFORE PRODUCTION USE: Replace 'password' below with a fresh SHA-512 hash generated via:
 #   openssl passwd -6 'ChangeMeBeforeInstall!'
@@ -173,107 +179,30 @@ autoinstall:
       EOF
       update-grub || true
       '
-    # Optional: if an OSCAR_MEDIA partition/stick containing oscar-*-ubuntu-x86_64-offline-full.zip is attached, stage it into /srv/oscar
+    # Optional: fail-soft copy of OSCAR offline bundle + seed files from OSCAR_MEDIA via standalone CIDATA script
+    # (zero nested YAML/Python quoting; ZIP verification & extraction happen on first boot in oscar-wizard)
     - |
-      bash -euc '
-      DEV=$(blkid -L OSCAR_MEDIA || true)
-      if [ -n "$DEV" ]; then
-        mkdir -p /mnt/oscar-media /target/srv/oscar
-        mount -o ro "$DEV" /mnt/oscar-media
-        for f in /mnt/oscar-media/oscar-*-ubuntu-x86_64-offline-full.zip /mnt/oscar-media/*.sha256 /mnt/oscar-media/*SHA256SUMS* /mnt/oscar-media/*.pdf /mnt/oscar-media/README*.txt; do
-          [ -f "$f" ] || continue
-          case "$(basename "$f")" in
-            *OneSheet*|*one-sheet*|*onesheet*) continue ;;
-          esac
-          cp -f "$f" /target/srv/oscar/ || true
-        done
-        if [ -d /mnt/oscar-media/seed ]; then
-          mkdir -p /target/srv/oscar/seed
-          cp -a /mnt/oscar-media/seed/. /target/srv/oscar/seed/ || true
-          chmod 0700 /target/srv/oscar/seed
-          for sf_priv in /target/srv/oscar/seed/*key*.txt /target/srv/oscar/seed/*password*.txt /target/srv/oscar/seed/*.env; do
-            [ -f "$sf_priv" ] && chmod 0600 "$sf_priv" || true
-          done
+      bash -c '
+      mkdir -p /mnt/oscar-cidata
+      CIDEV=$(blkid -L CIDATA 2>/dev/null || true)
+      if [ -n "$CIDEV" ]; then
+        CIMNT=$(findmnt -rn -o TARGET "$CIDEV" 2>/dev/null | head -n 1 || true)
+        MOUNTED=0
+        if [ -z "$CIMNT" ] && mount -o ro "$CIDEV" /mnt/oscar-cidata 2>/dev/null; then
+          CIMNT="/mnt/oscar-cidata"
+          MOUNTED=1
         fi
-        for kf in /mnt/oscar-media/*backup*key*.txt; do
-          if [ -f "$kf" ]; then
-            mkdir -p /target/srv/oscar/seed
-            cp -f "$kf" /target/srv/oscar/seed/
-            chmod 0600 "/target/srv/oscar/seed/$(basename "$kf")"
-          fi
-        done
-        for sf in /target/srv/oscar/oscar-*-ubuntu-x86_64-offline-full.zip.sha256; do
-          [ -f "$sf" ] && (cd /target/srv/oscar && sha256sum -c "$(basename "$sf")")
-        done
-        for zf_path in /target/srv/oscar/oscar-*-ubuntu-x86_64-offline-full.zip; do
-          [ -f "$zf_path" ] || continue
-          python3 - "$zf_path" <<"PYZ"
-      import os, pathlib, re, stat, sys, zipfile
-      dst_root = pathlib.Path("/target/srv/oscar").resolve()
-      drive_re = re.compile(r"^[A-Za-z]:")
-      with zipfile.ZipFile(sys.argv[1], "r") as zf:
-          infos = zf.infolist()
-          if not infos or len(infos) > 100000:
-              raise SystemExit(f"Rejected offline bundle with invalid entry count: {len(infos)}")
-          for info in infos:
-              raw = info.filename
-              if not raw or "\x00" in raw or "\\" in raw or raw.startswith("/") or drive_re.match(raw):
-                  raise SystemExit(f"Rejected unsafe archive entry path: {raw!r}")
-              parts = [p for p in raw.split("/") if p != ""]
-              if not parts or any(p in (".", "..") for p in parts):
-                  raise SystemExit(f"Rejected Zip-Slip traversal entry: {raw!r}")
-              unix_mode = info.external_attr >> 16
-              ftype = stat.S_IFMT(unix_mode)
-              if ftype and ftype not in (stat.S_IFREG, stat.S_IFDIR):
-                  raise SystemExit(f"Rejected symlink or special file entry: {raw!r}")
-              target = (dst_root / pathlib.PurePosixPath(*parts)).resolve()
-              if dst_root not in target.parents and target != dst_root:
-                  raise SystemExit(f"Rejected Zip-Slip traversal entry: {raw!r}")
-          for info in infos:
-              parts = [p for p in info.filename.split("/") if p != ""]
-              target = dst_root.joinpath(*parts)
-              if info.is_dir():
-                  target.mkdir(parents=True, exist_ok=True)
-                  continue
-              target.parent.mkdir(parents=True, exist_ok=True)
-              if target.is_symlink():
-                  raise SystemExit(f"Refused pre-existing symlink during extraction: {target}")
-              with zf.open(info, "r") as src_fh, open(target, "wb") as dst_fh:
-                  while True:
-                      chunk = src_fh.read(1024 * 1024)
-                      if not chunk:
-                          break
-                      dst_fh.write(chunk)
-              unix_mode = info.external_attr >> 16
-              if unix_mode:
-                  os.chmod(target, stat.S_IMODE(unix_mode) & 0o777)
-              elif str(target).endswith(".sh"):
-                  os.chmod(target, 0o755)
-      PYZ
-        done
-        umount /mnt/oscar-media
-        curtin in-target --target=/target -- chown -R oscaradmin:oscaradmin /srv/oscar
+        if [ -n "$CIMNT" ] && [ -f "$CIMNT/stage-oscar.sh" ]; then
+          bash "$CIMNT/stage-oscar.sh" "oscaradmin" "$CIMNT" || true
+        fi
+        if [ "$MOUNTED" -eq 1 ]; then
+          umount /mnt/oscar-cidata 2>/dev/null || true
+        fi
       fi
       '
-    # Install /usr/local/bin/oscar-wizard and auto-launch on first uninitialized interactive login
+    # Enable unattended first-boot provisioning service and interactive login auto-launch
     - |
       curtin in-target --target=/target -- bash -euc '
-      cat >/usr/local/bin/oscar-wizard <<\EOF
-      #!/usr/bin/env bash
-      set -Eeuo pipefail
-      for d in /srv/oscar/oscar-*-ubuntu-x86_64-offline-full /srv/oscar/oscar-*; do
-        if [ -f "$d/oscar.sh" ]; then
-          if [ "${EUID:-$(id -u)}" -eq 0 ]; then
-            exec bash "$d/oscar.sh" wizard "$@"
-          else
-            exec sudo bash "$d/oscar.sh" wizard "$@"
-          fi
-        fi
-      done
-      echo "OSCAR bundle directory was not found under /srv/oscar." >&2
-      exit 1
-      EOF
-      chmod 0755 /usr/local/bin/oscar-wizard
       cat >/etc/systemd/system/oscar-autoprovision.service <<\EOF
       [Unit]
       Description=OSCAR Turnkey First-Boot Unattended Provisioning
@@ -294,10 +223,12 @@ autoinstall:
       ln -sf /etc/systemd/system/oscar-autoprovision.service /etc/systemd/system/multi-user.target.wants/oscar-autoprovision.service
       cat >/etc/profile.d/99-oscar-firstboot-wizard.sh <<\EOF
       # Launch OSCAR First-Boot Provisioning Wizard on interactive login until initialized or dismissed
-      if [ -t 0 ] && [ -t 1 ] && [ -z "${OSCAR_WIZARD_ACTIVE:-}" ] && [ ! -f /etc/oscar/wizard-completed ] && [ ! -f /etc/oscar/wizard-dismissed ]; then
+      if [ -t 0 ] && [ -t 1 ] && [ -x /usr/local/bin/oscar-wizard ] && [ -z "${OSCAR_WIZARD_ACTIVE:-}" ] && [ ! -f /etc/oscar/wizard-completed ] && [ ! -f /etc/oscar/wizard-dismissed ]; then
         if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet oscar-autoprovision.service 2>/dev/null; then
           echo "==> OSCAR unattended first-boot provisioning is currently running in the background."
           echo "    Monitor live progress with: sudo tail -f /var/log/oscar-autoprovision.log"
+        elif [ -f /etc/oscar/media-stage-error.txt ]; then
+          /usr/local/bin/oscar-wizard || true
         else
           for _oscar_d in /srv/oscar/oscar-*-ubuntu-x86_64-offline-full /srv/oscar/oscar-*; do
             if [ -f "$_oscar_d/oscar.sh" ] && [ ! -f "$_oscar_d/.env" ]; then
@@ -305,7 +236,15 @@ autoinstall:
               break
             fi
           done
-          unset _oscar_d
+          if [ ! -f /etc/oscar/wizard-completed ]; then
+            for _oscar_z in /srv/oscar/oscar-*-ubuntu-x86_64-offline-full.zip; do
+              if [ -f "$_oscar_z" ]; then
+                /usr/local/bin/oscar-wizard || true
+                break
+              fi
+            done
+          fi
+          unset _oscar_d _oscar_z
         fi
       fi
       EOF

@@ -95,7 +95,9 @@ jobs:
             dist/release/oscar-rpm-proxy.sh \
             dist/release/oscar-remote-access.sh \
             dist/release/validate-storage-archive.sh \
-            dist/release/verify-bundle.sh
+            dist/release/verify-bundle.sh \
+            dist/release/ubuntu/autoinstall/stage-oscar.sh \
+            dist/release/ubuntu/autoinstall/oscar-wizard
 
       - name: Prove adopted Compose volumes are preserved
         run: ./tools/test-compose-volume-preservation.sh

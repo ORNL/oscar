@@ -1,6 +1,6 @@
-# Ubuntu 24.04 & 26.04 LTS Bare-Metal Autoinstall USB Creator & Declarative Templates
+# Ubuntu 26.04 & 24.04 LTS Bare-Metal Autoinstall USB Creator & Declarative Templates
 
-**Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB** is the **preferred production deployment method** for OSCAR. It builds a deterministic, hardened, air-gap-ready appliance with Docker CE, UFW firewall, 100% LVM storage, optional LUKS2/SSH hardening, native UPS readiness, offline bundle staging, and a local printable Technician Handover One-Sheet PDF.
+**Ubuntu 26.04 LTS (recommended) / 24.04 LTS Bare-Metal Autoinstall USB** is the **preferred production deployment method** for OSCAR. Both Windows and Ubuntu creators build the same 3-partition UEFI Secure Boot GPT USB (`UBUNTU_LIVE` FAT32 with patched `grub.cfg`, `CIDATA` FAT32 with standalone staging helpers, and `OSCAR_MEDIA` exFAT) delivering a deterministic, hardened, air-gap-ready appliance with Docker CE, UFW firewall, 100% LVM storage, optional LUKS2/SSH hardening, native UPS readiness, fail-soft offline bundle staging (verified and unpacked on first boot in `oscar-wizard`), and a local printable Technician Handover One-Sheet PDF.
 
 This directory provides the cross-platform **OSCAR Bare-Metal Autoinstall USB Creator** (**GUI + TUI + CLI** for **Windows 11** and **Ubuntu**) plus declarative templates for off-site staging and air-gapped sites. For the full step-by-step field manual, read [UBUNTU_FIELD_SETUP_GUIDE.md](../../../docs/UBUNTU_FIELD_SETUP_GUIDE.md).
 
@@ -8,8 +8,8 @@ This directory provides the cross-platform **OSCAR Bare-Metal Autoinstall USB Cr
 
 | Profile | Ubuntu LTS ISO | Best For & Key Behavior |
 | --- | --- | --- |
-| **`server`** *(Default — Preferred Production)* | `ubuntu-24.04.x-live-server-amd64.iso` or `26.04` LTS | Dedicated production portals accessed from separate client browser workstations or tablets over HTTPS. Lowest CPU and RAM overhead (`ubuntu-server`, `networkd`). |
-| **`desktop`** *(Standalone All-in-One Workstation)* | `ubuntu-24.04.x-desktop-amd64.iso` or `26.04` Desktop LTS | Single-PC sites needing a local browser on the same machine (`ubuntu-desktop-minimal`, `NetworkManager`). Creates a dedicated non-`sudo`/non-`docker` local operator user (`oscarop`), adds a 1-click **OSCAR Console** launcher, enforces GNOME AC no-sleep policy, and configures automatic local Firefox Snap TLS trust (`/etc/firefox/policies/policies.json`). |
+| **`server`** *(Default — Preferred Production)* | `ubuntu-26.04.x-live-server-amd64.iso` *(recommended)* or `24.04.x` LTS | Dedicated production portals accessed from separate client browser workstations or tablets over HTTPS. Lowest CPU and RAM overhead (`ubuntu-server`, `networkd`). |
+| **`desktop`** *(Standalone All-in-One Workstation)* | `ubuntu-26.04.x-desktop-amd64.iso` *(recommended)* or `24.04.x` Desktop LTS | Single-PC sites needing a local browser on the same machine (`ubuntu-desktop-minimal`, `NetworkManager`). Creates a dedicated non-`sudo`/non-`docker` local operator user (`oscarop`), installs pre-trusted 1-click **OSCAR First-Boot Setup** and **OSCAR Console** desktop launchers (suppressing the GNOME Welcome popup and untrusted badge), enforces GNOME AC no-sleep policy, and configures automatic local Firefox Snap TLS trust (`/etc/firefox/policies/policies.json`). |
 
 ## Quick Start (Standalone `oscar-*-autoinstall-usb-creator.zip` or Bundled `ubuntu/`)
 
@@ -40,5 +40,5 @@ When building the USB stick, you can optionally supply:
 | `site-network.example.env` | Fill-in-the-blanks worksheet for staging site static IPs off-site (`sudo bash oscar.sh stage-site-network --config ubuntu/site-network.env`) without dropping hotel Wi-Fi/DHCP. |
 | `netplan/01-single-nic-static.yaml.example` | Netplan v2 template when Operator PCs, RPMs, and cameras share a single Ethernet switch (with or without a default gateway). |
 | `netplan/02-dual-nic-operator-and-sensor-vlan.yaml.example` | Netplan v2 template for 2-NIC portal servers: Port 1 = Operator/Site LAN, Port 2 = Isolated air-gapped RPM & camera switch (`optional: true`, no gateway). |
-| `autoinstall/user-data.yaml` & `autoinstall/meta-data` | Zero-touch declarative Ubuntu 24.04 / 26.04 LTS `cloud-init` installer config (`CIDATA` USB label or PXE): allocates `100%` of the NVMe (`sizing-policy: all`), skips Snap Docker, configures USB-NVMe quirks, and prevents offline boot hangs. |
+| `autoinstall/user-data.yaml`, `meta-data`, `stage-oscar.sh`, `oscar-unpack-bundle.py` & `oscar-wizard` | Zero-touch declarative Ubuntu 26.04 / 24.04 LTS `cloud-init` installer config and standalone `CIDATA` staging helpers: allocates `100%` of the NVMe (`sizing-policy: all`), skips Snap Docker, configures USB-NVMe quirks, fail-soft copies `OSCAR_MEDIA` (`exFAT` default, dirty-NTFS fallback) into `/target/srv/oscar` without unpacking inside Subiquity, and runs SHA-256 verification and Zip-Slip-safe extraction on first boot inside `/usr/local/bin/oscar-wizard`. |
 | `ansible-site-hosts.yml` | Optional single-file Ansible playbook to converge one or multiple Ubuntu hosts remotely over SSH from a laptop. |

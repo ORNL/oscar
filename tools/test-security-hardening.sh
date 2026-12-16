@@ -492,25 +492,30 @@ for bad_zip in traversal.zip absolute.zip symlink.zip; do
 done
 pass "oscar-update.sh rejects Zip-Slip traversal, absolute paths, and symlinks pre-extraction"
 
-# 5b. user-data.yaml embedded Python extractor rejects all three
-python3 - "$repo_root/dist/release/ubuntu/autoinstall/user-data.yaml" "$h11_dir" <<'PY'
-import pathlib, subprocess, sys, yaml
+# 5b. Standalone CIDATA offline bundle extractor (oscar-unpack-bundle.py) rejects all three
+python3 - "$repo_root/dist/release/ubuntu/autoinstall/oscar-unpack-bundle.py" "$h11_dir" <<'PY'
+import pathlib, subprocess, sys, zipfile
 
-ud = yaml.safe_load(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-extract_cmd = next(
-    c for c in ud["autoinstall"]["late-commands"]
-    if isinstance(c, str) and '<<"PYZ"' in c
-)
-snippet = extract_cmd.split('<<"PYZ"\n', 1)[1].split("\nPYZ", 1)[0]
-snippet = snippet.replace('pathlib.Path("/target/srv/oscar")', 'pathlib.Path(sys.argv[2])')
+extractor = pathlib.Path(sys.argv[1])
+assert extractor.is_file(), f"Missing standalone extractor: {extractor}"
 d = pathlib.Path(sys.argv[2])
 for name in ("traversal.zip", "absolute.zip", "symlink.zip"):
     out = d / f"out-ud-{name}"
     out.mkdir()
-    res = subprocess.run([sys.executable, "-c", snippet, str(d / name), str(out)], capture_output=True, text=True)
-    assert res.returncode != 0, f"user-data.yaml extractor accepted malicious archive: {name}"
+    res = subprocess.run([sys.executable, str(extractor), str(d / name), str(out)], capture_output=True, text=True)
+    assert res.returncode != 0, f"oscar-unpack-bundle.py accepted malicious archive: {name}"
+    assert not any(out.iterdir()), f"oscar-unpack-bundle.py wrote files before rejecting {name}"
+
+good_zip = d / "clean-bundle.zip"
+with zipfile.ZipFile(good_zip, "w") as zf:
+    zf.writestr("oscar-test/oscar.sh", "#!/bin/sh\necho ok\n")
+out_good = d / "out-ud-clean"
+res_good = subprocess.run([sys.executable, str(extractor), str(good_zip), str(out_good)], capture_output=True, text=True)
+assert res_good.returncode == 0, f"oscar-unpack-bundle.py failed on clean archive: {res_good.stderr}"
+assert (out_good / "oscar-test" / "oscar.sh").is_file()
+assert ((out_good / "oscar-test" / "oscar.sh").stat().st_mode & 0o111) != 0, "Extracted .sh must be executable"
 PY
-pass "user-data.yaml offline bundle extractor rejects Zip-Slip traversal, absolute paths, and symlinks"
+pass "oscar-unpack-bundle.py offline bundle extractor rejects Zip-Slip traversal, absolute paths, and symlinks"
 
 # 5c. Nginx default.conf hardening & syntax test
 python3 - "$repo_root/dist/release/docker/gateway/default.conf" <<'PY'
@@ -1312,5 +1317,39 @@ for block_name in ("    init)\n", "    refresh-tls)\n", "    upgrade)\n"):
     assert "sync_local_firefox_tls_policy" in seg, f"sync_local_firefox_tls_policy missing from {block_name.strip()}"
 PY
 pass "Firefox sync_local_firefox_tls_policy refuses symlinks and is wired into init, refresh-tls, and upgrade"
+
+# ------------------------------------------------------------------------------
+# 12. verify-bundle.sh parity with verify-bundle.ps1 (post-init host-health & host-ipc)
+# ------------------------------------------------------------------------------
+echo "--- [verify-bundle.sh] Runtime host-health & host-ipc parity ---"
+vb_dir="$work_dir/verify-bundle-parity"
+mkdir -p "$vb_dir/host-health" \
+         "$vb_dir/host-ipc/host-admin-control" \
+         "$vb_dir/host-ipc/sandbox-control" \
+         "$vb_dir/host-ipc/update-control" \
+         "$vb_dir/host-ipc/usb-backup-control"
+cp -f "$repo_root/dist/release/verify-bundle.sh" "$vb_dir/verify-bundle.sh"
+printf 'ok\n' >"$vb_dir/payload.txt"
+(
+    cd "$vb_dir"
+    sha256sum --binary payload.txt verify-bundle.sh >SHA256SUMS
+)
+printf '{"ok":true}\n' >"$vb_dir/host-health/status.json"
+printf '{"state":"IDLE"}\n' >"$vb_dir/host-ipc/host-admin-control/status.json"
+printf '{"state":"IDLE"}\n' >"$vb_dir/host-ipc/sandbox-control/status.json"
+printf '{"state":"IDLE"}\n' >"$vb_dir/host-ipc/update-control/status.json"
+printf '{"state":"IDLE"}\n' >"$vb_dir/host-ipc/usb-backup-control/status.json"
+bash "$vb_dir/verify-bundle.sh" >/dev/null || fail "verify-bundle.sh rejected valid post-init host-health/host-ipc runtime files"
+[[ -s "$vb_dir/.bundle-verified" ]] || fail "verify-bundle.sh did not write .bundle-verified receipt"
+# Ensure SHA256SUMS is STILL forbidden from claiming host-health/ or host-ipc/ files
+for bad_entry in "host-health/status.json" "host-ipc/update-control/status.json"; do
+    cp -f "$vb_dir/SHA256SUMS" "$vb_dir/SHA256SUMS.orig"
+    (cd "$vb_dir" && sha256sum --binary "$bad_entry" >>SHA256SUMS)
+    if bash "$vb_dir/verify-bundle.sh" >/dev/null 2>&1; then
+        fail "verify-bundle.sh accepted reserved runtime path in SHA256SUMS: $bad_entry"
+    fi
+    mv -f "$vb_dir/SHA256SUMS.orig" "$vb_dir/SHA256SUMS"
+done
+pass "verify-bundle.sh allows post-init host-health/ and host-ipc/ runtime files on disk while rejecting them in SHA256SUMS"
 
 echo "PASS: All OSCAR 4.0 security hardening regression checks succeeded."

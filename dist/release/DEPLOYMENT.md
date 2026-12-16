@@ -496,14 +496,14 @@ OSCAR 4.5.12 manages operator and service identities without requiring command-l
 
 #### Securing host privilege, at-rest storage & bare-metal autoinstall deployments
 
-Because `reset-admin-password` and persistent state (`/var/lib/oscar/config.json`, `secrets/`, and `postgres_data`) sit inside the **host OS administrator / physical disk trust boundary**, production portals—especially turnkey **Bare-Metal Ubuntu 24.04 Autoinstall USB (`create-autoinstall-usb`)** deployments where the site controls the entire hardware and OS stack—must enforce all six defense-in-depth layers below:
+Because `reset-admin-password` and persistent state (`/var/lib/oscar/config.json`, `secrets/`, and `postgres_data`) sit inside the **host OS administrator / physical disk trust boundary**, production portals—especially turnkey **Bare-Metal Ubuntu 26.04 / 24.04 LTS Autoinstall USB (`create-autoinstall-usb`)** deployments where the site controls the entire hardware and OS stack—must enforce all six defense-in-depth layers below:
 
 1. **Physical & Pre-Boot Firmware Lock (`UEFI Supervisor Password` + `Secure Boot` + USB Sanitization):**
    - Keep **UEFI Secure Boot** enabled (preserved automatically by `create-autoinstall-usb`), set a **UEFI/BIOS Supervisor Password**, and disable external USB/PXE boot priority after initial OS installation so an unauthorized person with physical access cannot boot a live Linux USB stick to inspect raw disks.
    - Store or wipe the `create-autoinstall-usb` installer stick after commissioning, as its `CIDATA` / `OSCAR_MEDIA` partitions hold the initial provisioning profile and any pre-staged `seed/` files.
-2. **Full-Disk Encryption at Rest (`LUKS2` on Ubuntu 24.04; `BitLocker` on Windows 11):**
+2. **Full-Disk Encryption at Rest (`LUKS2` on Ubuntu 26.04 / 24.04 LTS; `BitLocker` on Windows 11):**
    - Without full-disk encryption, anyone who removes the NVMe SSD or boots external media can mount the root filesystem offline and edit `/var/lib/docker/volumes/oscar_oscar_state/_data/config.json`.
-   - When building a bare-metal Ubuntu 24.04 installer stick, pass `--luks-passphrase-file FILE` (Linux) or `-LuksPassphraseFile FILE` (Windows) to `create-autoinstall-usb` so Subiquity encrypts `100%` of the internal NVMe with **LUKS2 (`dm_crypt` -> `ubuntu-vg` -> `ubuntu-lv`)** from first boot.
+   - When building a bare-metal Ubuntu 26.04 / 24.04 LTS installer stick, pass `--luks-passphrase-file FILE` (Linux) or `-LuksPassphraseFile FILE` (Windows) to `create-autoinstall-usb` so Subiquity encrypts `100%` of the internal NVMe with **LUKS2 (`dm_crypt` -> `ubuntu-vg` -> `ubuntu-lv`)** from first boot.
    - On unattended 24/7 portals with a hardware **TPM 2.0** chip and **UEFI Secure Boot** enabled, you can optionally bind automatic hands-free power-outage reboot unlock to the signed UEFI boot chain (`PCR 0+7`) after first boot while retaining your recovery passphrase in a safe:
      ```sh
      sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7 /dev/nvme0n1p3

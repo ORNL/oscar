@@ -35,6 +35,9 @@ cp -f -- "$src_ubuntu/site-network.example.env" "$pkg_dir/site-network.example.e
 cp -f -- "$src_ubuntu/ansible-site-hosts.yml" "$pkg_dir/ansible-site-hosts.yml"
 cp -f -- "$src_ubuntu/autoinstall/user-data.yaml" "$pkg_dir/autoinstall/user-data.yaml"
 cp -f -- "$src_ubuntu/autoinstall/meta-data" "$pkg_dir/autoinstall/meta-data"
+cp -f -- "$src_ubuntu/autoinstall/stage-oscar.sh" "$pkg_dir/autoinstall/stage-oscar.sh"
+cp -f -- "$src_ubuntu/autoinstall/oscar-unpack-bundle.py" "$pkg_dir/autoinstall/oscar-unpack-bundle.py"
+cp -f -- "$src_ubuntu/autoinstall/oscar-wizard" "$pkg_dir/autoinstall/oscar-wizard"
 cp -f -- "$src_ubuntu/netplan/01-single-nic-static.yaml.example" "$pkg_dir/netplan/01-single-nic-static.yaml.example"
 cp -f -- "$src_ubuntu/netplan/02-dual-nic-operator-and-sensor-vlan.yaml.example" "$pkg_dir/netplan/02-dual-nic-operator-and-sensor-vlan.yaml.example"
 
@@ -42,7 +45,12 @@ cp -f -- "$src_ubuntu/netplan/02-dual-nic-operator-and-sensor-vlan.yaml.example"
 sed "s|(../../../docs/UBUNTU_FIELD_SETUP_GUIDE.md)|(https://github.com/ORNL/oscar/blob/v${version}/docs/UBUNTU_FIELD_SETUP_GUIDE.md)|g" \
     "$src_ubuntu/README.md" > "$pkg_dir/README.md"
 
-chmod 0755 "$pkg_dir/create-autoinstall-usb.sh" "$pkg_dir/oscar-firstboot-wizard.sh"
+chmod 0755 \
+    "$pkg_dir/create-autoinstall-usb.sh" \
+    "$pkg_dir/oscar-firstboot-wizard.sh" \
+    "$pkg_dir/autoinstall/stage-oscar.sh" \
+    "$pkg_dir/autoinstall/oscar-unpack-bundle.py" \
+    "$pkg_dir/autoinstall/oscar-wizard"
 chmod 0644 \
     "$pkg_dir/create-autoinstall-usb.bat" \
     "$pkg_dir/create-autoinstall-usb.ps1" \
@@ -79,7 +87,7 @@ with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compressle
         zi = zipfile.ZipInfo(rel)
         zi.date_time = (2026, 1, 1, 0, 0, 0)
         zi.compress_type = zipfile.ZIP_DEFLATED
-        mode = 0o755 if path.suffix == ".sh" else 0o644
+        mode = 0o755 if (path.suffix in (".sh", ".py") or path.name == "oscar-wizard") else 0o644
         zi.external_attr = (stat.S_IFREG | mode) << 16
         zf.writestr(zi, path.read_bytes())
 

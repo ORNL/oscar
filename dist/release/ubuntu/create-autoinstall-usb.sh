@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# OSCAR Bare-Metal Ubuntu 24.04 / 26.04 LTS Offline Autoinstall USB Builder (Linux: GUI + TUI + CLI)
-# Supports two target profiles:
-#   - server (default): Ubuntu Server (Headless — Preferred for Dedicated Portals)
-#       * Partitions 1-3: Signed Ubuntu Live Server ISO image
-#       * Partition 4 (CIDATA, FAT32): Declarative cloud-init autoinstall profile
-#       * Partition 5 (OSCAR_MEDIA, NTFS/exFAT/ext4): Offline bundle + seed files
-#   - desktop: Ubuntu Desktop + Local Firefox (Standalone Single-PC Workstation)
-#       * Partition 1 (UBUNTU_LIVE, 8 GiB FAT32 EF00): Extracted signed UEFI Desktop ISO + patched grub.cfg
-#       * Partition 2 (CIDATA, 64 MiB FAT32): Declarative cloud-init desktop autoinstall profile
-#       * Partition 3 (OSCAR_MEDIA, NTFS/exFAT/ext4): Offline bundle + seed files
+# OSCAR Bare-Metal Ubuntu 26.04 / 24.04 LTS Offline Autoinstall USB Builder (Linux: GUI + TUI + CLI)
+# Both target profiles use the unified 3-partition UEFI Secure Boot GPT layout:
+#   - Partition 1 (UBUNTU_LIVE, FAT32 EF00): Extracted signed Ubuntu Live ISO (6 GiB server / 8 GiB desktop) + patched grub.cfg
+#   - Partition 2 (CIDATA, 64 MiB FAT32): Declarative cloud-init autoinstall profile + standalone staging helpers
+#   - Partition 3 (OSCAR_MEDIA, exFAT / NTFS / ext4): Offline bundle + manuals + seed files
+# Profiles:
+#   - server (default): Ubuntu Server 26.04 LTS (recommended) or 24.04 LTS (Headless — Preferred for Dedicated Portals)
+#   - desktop: Ubuntu Desktop 26.04 LTS (recommended) or 24.04 LTS + Local Firefox (Standalone Single-PC Workstation)
 set -Eeuo pipefail
 
 script_path=${BASH_SOURCE[0]}
@@ -19,6 +17,9 @@ release_dir=$(CDPATH= cd -P -- "$ubuntu_dir/.." && pwd -P)
 
 template_user_data="$ubuntu_dir/autoinstall/user-data.yaml"
 template_meta_data="$ubuntu_dir/autoinstall/meta-data"
+template_stage_oscar="$ubuntu_dir/autoinstall/stage-oscar.sh"
+template_unpack_bundle="$ubuntu_dir/autoinstall/oscar-unpack-bundle.py"
+template_oscar_wizard="$ubuntu_dir/autoinstall/oscar-wizard"
 
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 info() { printf '==> %s\n' "$*"; }
@@ -33,8 +34,8 @@ Usage:
   sudo bash create-autoinstall-usb.sh --list-drives               (List candidate removable USB drives)
   sudo bash create-autoinstall-usb.sh \
       [--profile server|desktop] \
-      --iso /path/to/ubuntu-24.04.5-live-server-amd64.iso \
-      [--offline-bundle /path/to/oscar-3.12.0-ubuntu-x86_64-offline-full.zip] \
+      --iso /path/to/ubuntu-26.04.1-live-server-amd64.iso \
+      [--offline-bundle /path/to/oscar-4.5.12-ubuntu-x86_64-offline-full.zip] \
       (--device /dev/sdX | --output-image /path/to/autoinstall.img) \
       [--hostname oscar-host] \
       [--username oscaradmin] \
@@ -220,7 +221,7 @@ inject = (
 text = re.sub(r"(?m)^(\s*set\s+timeout=)30(\s*)$", r"\g<1>5\g<2>", text)
 
 kernel_line_re = re.compile(
-    r"^(\s*linux\s+/casper/(?:hwe-)?vmlinuz\b[^\n]*?)\s+(---\s*)$",
+    r"^(\s*linux(?:efi)?\s+/casper/(?:hwe-)?vmlinuz\b[^\n]*?)\s+(---[^\n]*)$",
     re.M,
 )
 
@@ -437,6 +438,7 @@ elif username != "oscaradmin":
     text = text.replace("90-oscaradmin", f"90-{username}")
 
 if username != "oscaradmin":
+    text = text.replace("stage-oscar.sh\" \"oscaradmin\"", f"stage-oscar.sh\" \"{username}\"")
     text = text.replace("chown -R oscaradmin:oscaradmin /srv/oscar", f"chown -R {username}:{username} /srv/oscar")
 
 if install_profile == "desktop":
@@ -573,13 +575,56 @@ Version=1.0
 Type=Application
 Name=OSCAR First-Boot Setup
 Comment=Launch the interactive OSCAR First-Boot Provisioning Wizard
-Exec=/bin/bash -lc "if command -v gnome-terminal >/dev/null 2>&1; then exec gnome-terminal -- /usr/local/bin/oscar-wizard; else exec x-terminal-emulator -e /usr/local/bin/oscar-wizard; fi"
+Exec=/bin/bash -lc "if command -v gnome-terminal >/dev/null 2>&1; then exec gnome-terminal -- /usr/local/bin/oscar-wizard; elif command -v ptyxis >/dev/null 2>&1; then exec ptyxis -- /usr/local/bin/oscar-wizard; elif command -v xdg-terminal-exec >/dev/null 2>&1; then exec xdg-terminal-exec /usr/local/bin/oscar-wizard; else exec x-terminal-emulator -e /usr/local/bin/oscar-wizard; fi"
 Icon=utilities-terminal
 Terminal=false
 Categories=System;Settings;
 OSCAR_FIRSTBOOT_DESKTOP_EOF
 chown {username}:{username} /home/{username}/Desktop/OSCAR-First-Boot-Setup.desktop
 chmod 0755 /home/{username}/Desktop/OSCAR-First-Boot-Setup.desktop
+mkdir -p /usr/local/libexec /etc/xdg/autostart /etc/skel/.config/gnome-initial-setup
+cat >/usr/local/libexec/oscar-trust-desktop-launchers.sh <<\\OSCAR_TRUST_LAUNCHERS_EOF
+#!/usr/bin/env bash
+set -u
+command -v gio >/dev/null 2>&1 || exit 0
+for _attempt in 1 2 3 4 5; do
+  _ok=true
+  for _f in "$HOME/Desktop"/OSCAR-*.desktop; do
+    [ -f "$_f" ] || continue
+    chmod 0755 "$_f" 2>/dev/null || true
+    if ! gio set -t string "$_f" metadata::trusted true 2>/dev/null; then
+      _ok=false
+    fi
+  done
+  $_ok && exit 0
+  sleep 1
+done
+exit 0
+OSCAR_TRUST_LAUNCHERS_EOF
+chmod 0755 /usr/local/libexec/oscar-trust-desktop-launchers.sh
+cat >/etc/xdg/autostart/oscar-trust-desktop-launchers.desktop <<\\OSCAR_TRUST_AUTOSTART_EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Trust OSCAR Desktop Launchers
+Exec=/usr/local/libexec/oscar-trust-desktop-launchers.sh
+OnlyShowIn=GNOME;
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+OSCAR_TRUST_AUTOSTART_EOF
+chmod 0644 /etc/xdg/autostart/oscar-trust-desktop-launchers.desktop
+printf "yes\\n" > /etc/skel/.config/gnome-initial-setup-done
+printf "yes\\n" > /etc/skel/.config/gnome-initial-setup/upgrade-26.04-done
+chmod 0644 /etc/skel/.config/gnome-initial-setup-done /etc/skel/.config/gnome-initial-setup/upgrade-26.04-done
+for _gis_user in {username} {operator_user}; do
+  if id -u "$_gis_user" >/dev/null 2>&1; then
+    install -d -m 0755 -o "$_gis_user" -g "$_gis_user" "/home/$_gis_user/.config" "/home/$_gis_user/.config/gnome-initial-setup"
+    printf "yes\\n" > "/home/$_gis_user/.config/gnome-initial-setup-done"
+    printf "yes\\n" > "/home/$_gis_user/.config/gnome-initial-setup/upgrade-26.04-done"
+    chown "$_gis_user:$_gis_user" "/home/$_gis_user/.config/gnome-initial-setup-done" "/home/$_gis_user/.config/gnome-initial-setup/upgrade-26.04-done"
+    chmod 0644 "/home/$_gis_user/.config/gnome-initial-setup-done" "/home/$_gis_user/.config/gnome-initial-setup/upgrade-26.04-done"
+  fi
+done
 cat >/etc/firefox/policies/policies.json <<\\OSCAR_FIREFOX_POLICIES_EOF
 {firefox_policies_str}
 OSCAR_FIREFOX_POLICIES_EOF
@@ -1088,7 +1133,7 @@ else:
 
 checklist_steps = [
     "1. Boot Target Machine: Insert this USB into the target x86-64 machine (no internet needed) and select USB in UEFI Boot Menu.",
-    f"2. Complete Unattended Install: Ubuntu ({'Desktop Minimal + Local Firefox' if install_profile == 'desktop' else 'Server'}) installs onto the internal NVMe/SSD (100% LVM; USB drives protected) and unpacks OSCAR into /srv/oscar/. Remove USB when prompted and press Enter.",
+    f"2. Complete Unattended Install: Ubuntu ({'Desktop Minimal + Local Firefox' if install_profile == 'desktop' else 'Server'}) installs onto the internal NVMe/SSD (100% LVM; USB drives protected) and stages OSCAR into /srv/oscar/ (verified & unpacked on first boot). Remove USB when prompted and press Enter.",
     f"3. Unlock & Sign In: {'Enter the LUKS2 Boot Passphrase above when prompted. ' if luks_pass else ''}Log in as admin '{username}'{' (daily operators sign in as ' + repr(operator_user) + ')' if install_profile == 'desktop' else ' on console or SSH'}.",
     step4,
     "5. Hardware & Ops Check: Verify Admin Console (/admin/), time sync, and lanes. Power 1-4 TB M.2 NVMe USB backup drives via a mains-powered USB 3.2 Gen 2 hub or 15W USB-C port (USB-NVMe quirks pre-installed).",
@@ -2151,40 +2196,39 @@ fi
 
 render_custom_user_data "$work_dir/user-data" "$hostname_val" "$username_val" "$password_hash" "$luks_passphrase" "$require_sudo_password" "$ssh_keys_only" "$install_profile" "$operator_user_val" "$operator_password_hash" "${ssh_keys[@]}"
 cp -f -- "$template_meta_data" "$work_dir/meta-data"
+for _helper_src in "$template_stage_oscar" "$template_unpack_bundle" "$template_oscar_wizard"; do
+    [[ -f $_helper_src ]] || fail "Missing autoinstall CIDATA helper: $_helper_src"
+done
 
-# Validate ISO matches selected profile before touching the target drive or image
+# Validate ISO matches selected profile and keep mounted read-only for unified UEFI Secure Boot FAT32 extraction
+info "Mounting Ubuntu ISO read-only to verify UEFI Secure Boot & ${install_profile} squashfs..."
+mount -o loop,ro "$iso_path" "$iso_mnt"
+if [[ ! -f "$iso_mnt/EFI/boot/bootx64.efi" && ! -f "$iso_mnt/efi/boot/bootx64.efi" ]]; then
+    fail "Selected ISO does not contain UEFI Secure Boot loader (EFI/boot/bootx64.efi): $iso_path"
+fi
+[[ -f "$iso_mnt/boot/grub/grub.cfg" ]] || fail "Selected ISO does not contain /boot/grub/grub.cfg: $iso_path"
+iso_info=''
+[[ -f "$iso_mnt/.disk/info" ]] && iso_info=$(cat "$iso_mnt/.disk/info" 2>/dev/null || true)
 if [[ $install_profile == desktop ]]; then
-    info "Mounting Ubuntu Desktop ISO read-only to verify UEFI Secure Boot & desktop squashfs..."
-    mount -o loop,ro "$iso_path" "$iso_mnt"
-    if [[ ! -f "$iso_mnt/EFI/boot/bootx64.efi" && ! -f "$iso_mnt/efi/boot/bootx64.efi" ]]; then
-        fail "Selected ISO does not contain UEFI Secure Boot loader (EFI/boot/bootx64.efi): $iso_path"
-    fi
-    [[ -f "$iso_mnt/boot/grub/grub.cfg" ]] || fail "Selected ISO does not contain /boot/grub/grub.cfg: $iso_path"
-    iso_info=''
-    [[ -f "$iso_mnt/.disk/info" ]] && iso_info=$(cat "$iso_mnt/.disk/info" 2>/dev/null || true)
     has_desktop_squashfs=false
     for sq in "$iso_mnt"/casper/minimal.standard*.squashfs "$iso_mnt"/casper/*desktop*.squashfs "$iso_mnt"/casper/filesystem.squashfs; do
         [[ -f $sq ]] && has_desktop_squashfs=true && break
     done
     if [[ $iso_info == *Ubuntu-Server* ]] || ! $has_desktop_squashfs; then
-        fail "Selected ISO ($iso_path) appears to be an Ubuntu Server ISO (missing desktop squashfs; .disk/info='${iso_info:-unknown}'). Pass ubuntu-24.04.x-desktop-amd64.iso or ubuntu-26.04.x-desktop-amd64.iso for --profile desktop, or switch to --profile server."
+        fail "Selected ISO ($iso_path) appears to be an Ubuntu Server ISO (missing desktop squashfs; .disk/info='${iso_info:-unknown}'). Pass ubuntu-26.04.x-desktop-amd64.iso or ubuntu-24.04.x-desktop-amd64.iso for --profile desktop, or switch to --profile server."
     fi
 else
-    if mount -o loop,ro "$iso_path" "$iso_mnt" 2>/dev/null; then
-        iso_info=''
-        [[ -f "$iso_mnt/.disk/info" ]] && iso_info=$(cat "$iso_mnt/.disk/info" 2>/dev/null || true)
-        has_server_squashfs=false
-        for sq in "$iso_mnt"/casper/ubuntu-server*.squashfs; do
-            [[ -f $sq ]] && has_server_squashfs=true && break
-        done
-        umount "$iso_mnt"
-        if [[ -n $iso_info && $iso_info != *Ubuntu-Server* ]] && ! $has_server_squashfs; then
-            fail "Selected ISO ($iso_path) appears to be an Ubuntu Desktop ISO (.disk/info='$iso_info'), not Ubuntu Live Server. Pass --profile desktop for Desktop ISOs, or select ubuntu-24.04.x-live-server-amd64.iso / ubuntu-26.04.x-live-server-amd64.iso."
-        fi
-    elif [[ $(basename -- "$iso_path") == *-desktop-*.iso ]]; then
-        fail "Selected ISO ($iso_path) appears to be an Ubuntu Desktop ISO. Pass --profile desktop for Desktop ISOs, or select an Ubuntu Live Server ISO."
+    has_server_squashfs=false
+    for sq in "$iso_mnt"/casper/ubuntu-server*.squashfs; do
+        [[ -f $sq ]] && has_server_squashfs=true && break
+    done
+    if [[ -n $iso_info && $iso_info != *Ubuntu-Server* ]] && ! $has_server_squashfs; then
+        fail "Selected ISO ($iso_path) appears to be an Ubuntu Desktop ISO (.disk/info='$iso_info'), not Ubuntu Live Server. Pass --profile desktop for Desktop ISOs, or select ubuntu-26.04.x-live-server-amd64.iso / ubuntu-24.04.x-live-server-amd64.iso."
     fi
 fi
+
+live_part_size_gib=6
+[[ $install_profile == desktop ]] && live_part_size_gib=8
 
 write_target=''
 p_live=''
@@ -2198,30 +2242,21 @@ if [[ -n $output_image ]]; then
             output_image_size_gib=16
         fi
         (( output_image_size_gib >= 16 )) || fail "--image-size-gib must be >= 16 for --profile desktop."
+    else
+        (( output_image_size_gib >= 8 )) || fail "--image-size-gib must be >= 8 for --profile server."
     fi
-    info "Creating ${output_image_size_gib} GiB sparse autoinstall disk image at $output_image..."
+    info "Creating ${output_image_size_gib} GiB sparse autoinstall disk image at $output_image (UBUNTU_LIVE ${live_part_size_gib} GiB, CIDATA 64 MiB, OSCAR_MEDIA)..."
     rm -f -- "$output_image"
     truncate -s "${output_image_size_gib}G" "$output_image"
-    if [[ $install_profile == desktop ]]; then
-        sgdisk --zap-all "$output_image" >/dev/null
-        sgdisk -o "$output_image" >/dev/null
-        sgdisk -n 1:0:+8G -t 1:EF00 -c 1:UBUNTU_LIVE -n 2:0:+64M -t 2:0700 -c 2:CIDATA -n 3:0:0 -t 3:0700 -c 3:OSCAR_MEDIA "$output_image" >/dev/null
-        loop_dev=$(losetup --find --show --partscan "$output_image")
-        udevadm settle 2>/dev/null || sleep 1
-        write_target=$loop_dev
-        p_live="${loop_dev}p1"
-        p_cidata="${loop_dev}p2"
-        p_media="${loop_dev}p3"
-    else
-        dd if="$iso_path" of="$output_image" bs=16M conv=notrunc,fsync status=none
-        sgdisk -e "$output_image" >/dev/null
-        sgdisk -n 4:0:+64M -t 4:0700 -c 4:CIDATA -n 5:0:0 -t 5:0700 -c 5:OSCAR_MEDIA "$output_image" >/dev/null
-        loop_dev=$(losetup --find --show --partscan "$output_image")
-        udevadm settle 2>/dev/null || sleep 1
-        write_target=$loop_dev
-        p_cidata="${loop_dev}p4"
-        p_media="${loop_dev}p5"
-    fi
+    sgdisk --zap-all "$output_image" >/dev/null
+    sgdisk -o "$output_image" >/dev/null
+    sgdisk -n "1:0:+${live_part_size_gib}G" -t 1:EF00 -c 1:UBUNTU_LIVE -n 2:0:+64M -t 2:0700 -c 2:CIDATA -n 3:0:0 -t 3:0700 -c 3:OSCAR_MEDIA "$output_image" >/dev/null
+    loop_dev=$(losetup --find --show --partscan "$output_image")
+    udevadm settle 2>/dev/null || sleep 1
+    write_target=$loop_dev
+    p_live="${loop_dev}p1"
+    p_cidata="${loop_dev}p2"
+    p_media="${loop_dev}p3"
 else
     validate_safe_usb_device "$target_device"
     real_dev=$(realpath -P -- "$target_device")
@@ -2244,82 +2279,56 @@ else
         umount "$mp_dev" 2>/dev/null || umount -l "$mp_dev" 2>/dev/null || true
     done
 
-    if [[ $install_profile == desktop ]]; then
-        info "Partitioning $real_dev with UEFI Secure Boot GPT layout (UBUNTU_LIVE 8 GiB, CIDATA 64 MiB, OSCAR_MEDIA)..."
-        sgdisk --zap-all "$real_dev" >/dev/null
-        sgdisk -o "$real_dev" >/dev/null
-        sgdisk -n 1:0:+8G -t 1:EF00 -c 1:UBUNTU_LIVE -n 2:0:+64M -t 2:0700 -c 2:CIDATA -n 3:0:0 -t 3:0700 -c 3:OSCAR_MEDIA "$real_dev" >/dev/null
-        partprobe "$real_dev" 2>/dev/null || blockdev --rereadpt "$real_dev" 2>/dev/null || true
-        udevadm settle 2>/dev/null || sleep 2
+    info "Partitioning $real_dev with unified UEFI Secure Boot GPT layout (UBUNTU_LIVE ${live_part_size_gib} GiB, CIDATA 64 MiB, OSCAR_MEDIA)..."
+    sgdisk --zap-all "$real_dev" >/dev/null
+    sgdisk -o "$real_dev" >/dev/null
+    sgdisk -n "1:0:+${live_part_size_gib}G" -t 1:EF00 -c 1:UBUNTU_LIVE -n 2:0:+64M -t 2:0700 -c 2:CIDATA -n 3:0:0 -t 3:0700 -c 3:OSCAR_MEDIA "$real_dev" >/dev/null
+    partprobe "$real_dev" 2>/dev/null || blockdev --rereadpt "$real_dev" 2>/dev/null || true
+    udevadm settle 2>/dev/null || sleep 2
 
-        write_target=$real_dev
-        if [[ $real_dev =~ [0-9]$ ]]; then
-            p_live="${real_dev}p1"
-            p_cidata="${real_dev}p2"
-            p_media="${real_dev}p3"
-        else
-            p_live="${real_dev}1"
-            p_cidata="${real_dev}2"
-            p_media="${real_dev}3"
-        fi
+    write_target=$real_dev
+    if [[ $real_dev =~ [0-9]$ ]]; then
+        p_live="${real_dev}p1"
+        p_cidata="${real_dev}p2"
+        p_media="${real_dev}p3"
     else
-        info "Writing Ubuntu Live Server ISO to $real_dev (preserving signed UEFI + BIOS boot sectors)..."
-        dd if="$iso_path" of="$real_dev" bs=16M conv=fsync status=progress
-        sync
-
-        info "Appending CIDATA (64 MiB FAT32) and OSCAR_MEDIA partitions onto $real_dev..."
-        sgdisk -e "$real_dev" >/dev/null
-        sgdisk -n 4:0:+64M -t 4:0700 -c 4:CIDATA -n 5:0:0 -t 5:0700 -c 5:OSCAR_MEDIA "$real_dev" >/dev/null
-        partprobe "$real_dev" 2>/dev/null || blockdev --rereadpt "$real_dev" 2>/dev/null || true
-        udevadm settle 2>/dev/null || sleep 2
-
-        write_target=$real_dev
-        if [[ $real_dev =~ [0-9]$ ]]; then
-            p_cidata="${real_dev}p4"
-            p_media="${real_dev}p5"
-        else
-            p_cidata="${real_dev}4"
-            p_media="${real_dev}5"
-        fi
+        p_live="${real_dev}1"
+        p_cidata="${real_dev}2"
+        p_media="${real_dev}3"
     fi
 fi
 
 for _w in {1..20}; do
-    if [[ $install_profile == desktop ]]; then
-        [[ -b $p_live && -b $p_cidata && -b $p_media ]] && break
-    else
-        [[ -b $p_cidata && -b $p_media ]] && break
-    fi
+    [[ -b $p_live && -b $p_cidata && -b $p_media ]] && break
     sleep 0.5
 done
-if [[ $install_profile == desktop ]]; then
-    [[ -b $p_live && -b $p_cidata && -b $p_media ]] || fail "Expected partitions $p_live, $p_cidata, and $p_media did not appear."
-    info "Formatting $p_live (FAT32 UBUNTU_LIVE) and copying signed Ubuntu Desktop ISO files..."
-    mkfs.vfat -F 32 -n UBUNTU_LIVE "$p_live" >/dev/null
-    mount "$p_live" "$live_mnt"
-    copy_iso_tree_to_fat32 "$iso_mnt" "$live_mnt"
-    info "Patching $live_mnt/boot/grub/grub.cfg for unattended autoinstall + USB-NVMe stability quirks..."
-    patch_grub_cfg_for_autoinstall "$live_mnt/boot/grub/grub.cfg"
-    sync
-    umount "$live_mnt"
-    umount "$iso_mnt"
-else
-    [[ -b $p_cidata && -b $p_media ]] || fail "Expected partitions $p_cidata and $p_media did not appear."
-fi
+[[ -b $p_live && -b $p_cidata && -b $p_media ]] || fail "Expected partitions $p_live, $p_cidata, and $p_media did not appear."
+info "Formatting $p_live (FAT32 UBUNTU_LIVE) and copying signed Ubuntu ISO files..."
+mkfs.vfat -F 32 -n UBUNTU_LIVE "$p_live" >/dev/null
+mount "$p_live" "$live_mnt"
+copy_iso_tree_to_fat32 "$iso_mnt" "$live_mnt"
+info "Patching $live_mnt/boot/grub/grub.cfg for unattended autoinstall + USB-NVMe stability quirks..."
+patch_grub_cfg_for_autoinstall "$live_mnt/boot/grub/grub.cfg"
+sync
+umount "$live_mnt"
+umount "$iso_mnt"
 
-info "Formatting $p_cidata (FAT32 CIDATA) and staging cloud-init autoinstall profile..."
+info "Formatting $p_cidata (FAT32 CIDATA) and staging cloud-init autoinstall profile + standalone helpers..."
 mkfs.vfat -F 32 -n CIDATA "$p_cidata" >/dev/null
 mount "$p_cidata" "$cidata_mnt"
 cp -f -- "$work_dir/user-data" "$cidata_mnt/user-data"
 cp -f -- "$work_dir/meta-data" "$cidata_mnt/meta-data"
+cp -f -- "$template_stage_oscar" "$cidata_mnt/stage-oscar.sh"
+cp -f -- "$template_unpack_bundle" "$cidata_mnt/oscar-unpack-bundle.py"
+cp -f -- "$template_oscar_wizard" "$cidata_mnt/oscar-wizard"
 sync
 umount "$cidata_mnt"
 
 info "Formatting $p_media (OSCAR_MEDIA) and staging offline payload + seed files..."
-if command -v mkfs.ntfs >/dev/null 2>&1; then
-    mkfs.ntfs -f -Q -L OSCAR_MEDIA "$p_media" >/dev/null
-elif command -v mkfs.exfat >/dev/null 2>&1; then
+if command -v mkfs.exfat >/dev/null 2>&1; then
     mkfs.exfat -L OSCAR_MEDIA "$p_media" >/dev/null
+elif command -v mkfs.ntfs >/dev/null 2>&1; then
+    mkfs.ntfs -f -Q -L OSCAR_MEDIA "$p_media" >/dev/null
 else
     mkfs.ext4 -F -L OSCAR_MEDIA "$p_media" >/dev/null
 fi
@@ -2380,7 +2389,7 @@ if [[ $install_profile == desktop ]]; then
     readme_desktop_account_line="Local Operator:  $operator_user_val (non-sudo, non-docker local browser account; password on local One-Sheet PDF)"
     readme_step3="  3. Ubuntu Desktop Minimal + Local Firefox installs automatically onto the internal
      NVMe/SSD (100% LVM capacity, USB drives excluded, USB-NVMe stability quirks enabled)
-     and unpacks OSCAR into /srv/oscar/."
+     and stages OSCAR into /srv/oscar/ (verified and unpacked on first boot)."
     readme_step5="  5. Sign in to the GNOME desktop as admin '$username_val' and double-click
      'OSCAR-First-Boot-Setup' on the Desktop (or open a terminal and run: sudo oscar-wizard)
      to install Docker Engine, OpenSSH server, and OSCAR completely offline.
@@ -2391,7 +2400,7 @@ else
     readme_desktop_account_line=""
     readme_step3="  3. Ubuntu Server LTS installs automatically onto the internal NVMe/SSD
      (100% LVM capacity, USB drives excluded, USB-NVMe stability quirks enabled)
-     and unpacks OSCAR into /srv/oscar/."
+     and stages OSCAR into /srv/oscar/ (verified and unpacked on first boot)."
     readme_step5="  5. Log in as '$username_val' — the interactive OSCAR First-Boot Provisioning
      Wizard launches automatically so you can:
        - Optimize the Ubuntu host offline (Docker, sysctl, UFW, USB-NVMe quirks)

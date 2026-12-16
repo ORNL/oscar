@@ -710,6 +710,9 @@ jobs:
               ubuntu/create-autoinstall-usb.sh
               ubuntu/create-autoinstall-usb.ps1
               ubuntu/oscar-firstboot-wizard.sh
+              ubuntu/autoinstall/stage-oscar.sh
+              ubuntu/autoinstall/oscar-unpack-bundle.py
+              ubuntu/autoinstall/oscar-wizard
             )
             if [ -f "dist/release/release-signing-pubkey.pem" ]; then
               required_files+=(release-signing-pubkey.pem)

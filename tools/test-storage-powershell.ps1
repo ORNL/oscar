@@ -106,6 +106,7 @@ try {
     Assert-True ($renderedText.Contains('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey fixture@oscar')) 'Rendered user-data did not inject SSH authorized_keys.'
     Assert-True ($renderedText.Contains('0bda:9210:u') -and $renderedText.Contains('0bda:9210:k')) 'Rendered user-data is missing USB-NVMe BOT + No-LPM quirks.'
     Assert-True ($renderedText.Contains('/usr/local/bin/oscar-wizard')) 'Rendered user-data is missing first-boot oscar-wizard installer.'
+    Assert-True ($renderedText.Contains('stage-oscar.sh" "siteadmin"')) 'Rendered user-data did not pass custom username to stage-oscar.sh.'
 
     $luksPassFixture = Join-Path $temporaryRoot 'luks-passphrase.txt'
     $adminPassFixture = Join-Path $temporaryRoot 'admin-password.txt'
@@ -158,6 +159,7 @@ try {
     Assert-True ($desktopText.Contains('/home/siteadmin/.ssh/authorized_keys')) 'Desktop rendered user-data did not install admin SSH authorized_keys.'
     Assert-True ($desktopText.Contains('/usr/local/bin/oscar-open-console')) 'Desktop rendered user-data is missing oscar-open-console launcher.'
     Assert-True ($desktopText.Contains('/usr/share/applications/oscar-console.desktop') -and $desktopText.Contains('/etc/skel/Desktop/OSCAR-Console.desktop') -and $desktopText.Contains('/home/oscarop/Desktop/OSCAR-Console.desktop') -and $desktopText.Contains('/home/siteadmin/Desktop/OSCAR-First-Boot-Setup.desktop')) 'Desktop rendered user-data is missing required desktop launcher files.'
+    Assert-True ($desktopText.Contains('/usr/local/libexec/oscar-trust-desktop-launchers.sh') -and $desktopText.Contains('/etc/xdg/autostart/oscar-trust-desktop-launchers.desktop') -and $desktopText.Contains('metadata::trusted true') -and $desktopText.Contains('gnome-initial-setup-done') -and $desktopText.Contains('upgrade-26.04-done')) 'Desktop rendered user-data is missing GNOME launcher auto-trust or initial-setup suppression.'
     Assert-True ($desktopText.Contains('/etc/dconf/profile/user') -and $desktopText.Contains('/etc/dconf/db/local.d/00-oscar-workstation') -and $desktopText.Contains("sleep-inactive-ac-type='nothing'") -and $desktopText.Contains('sleep-inactive-ac-timeout=0')) 'Desktop rendered user-data is missing GNOME AC no-sleep dconf policy.'
     Assert-True ($desktopText.Contains('/etc/firefox/policies/policies.json') -and $desktopText.Contains('"OverrideFirstRunPage": ""') -and $desktopText.Contains('"DontCheckDefaultBrowser": true') -and $desktopText.Contains('"ManagedBookmarks"')) 'Desktop rendered user-data is missing baseline Firefox policies.json.'
 
@@ -173,7 +175,7 @@ try {
     $serverGrubPath = Join-Path $temporaryRoot 'server-grub.cfg'
     $desktopGrubPath = Join-Path $temporaryRoot 'desktop-grub.cfg'
     [IO.File]::WriteAllText($serverGrubPath, "set timeout=30`nmenuentry `"Ubuntu Server`" {`n    linux /casper/vmlinuz ---`n    initrd /casper/initrd`n}`nmenuentry `"HWE`" {`n    linux /casper/hwe-vmlinuz ---`n}`n", (New-Object Text.UTF8Encoding($false)))
-    [IO.File]::WriteAllText($desktopGrubPath, "set timeout=30`nmenuentry `"Try or Install Ubuntu`" {`n    linux /casper/vmlinuz quiet splash ---`n    initrd /casper/initrd`n}`n", (New-Object Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText($desktopGrubPath, "set timeout=30`nmenuentry `"Try or Install Ubuntu`" {`n    linux /casper/vmlinuz quiet splash ---`n    initrd /casper/initrd`n}`nmenuentry `"Try or Install Ubuntu 26.04`" {`n    linux /casper/vmlinuz --- quiet splash`n    initrd /casper/initrd`n}`n", (New-Object Text.UTF8Encoding($false)))
     foreach ($gp in @($serverGrubPath, $desktopGrubPath)) {
         & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
             -File $autoinstallUsbScript -PatchGrubCfgOnly $gp | Out-Null
@@ -183,7 +185,7 @@ try {
     $desktopGrubOnce = [IO.File]::ReadAllText($desktopGrubPath)
     Assert-True ($serverGrubOnce.Contains('set timeout=5') -and -not $serverGrubOnce.Contains('set timeout=30')) 'Server grub.cfg timeout was not updated to 5.'
     Assert-True ($serverGrubOnce.Contains('linux /casper/vmlinuz autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u') -and $serverGrubOnce.Contains('linux /casper/hwe-vmlinuz autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u')) 'Server grub.cfg kernel lines were not patched with autoinstall ds=nocloud and USB quirks.'
-    Assert-True ($desktopGrubOnce.Contains('set timeout=5') -and $desktopGrubOnce.Contains('linux /casper/vmlinuz quiet splash autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u') -and $desktopGrubOnce.Contains('usbcore.quirks=0bda:9210:k')) 'Desktop grub.cfg quiet splash line was not patched with autoinstall ds=nocloud and USB quirks.'
+    Assert-True ($desktopGrubOnce.Contains('set timeout=5') -and $desktopGrubOnce.Contains('linux /casper/vmlinuz quiet splash autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u') -and $desktopGrubOnce.Contains('linux /casper/vmlinuz autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u') -and $desktopGrubOnce.Contains('--- quiet splash') -and $desktopGrubOnce.Contains('usbcore.quirks=0bda:9210:k')) 'Desktop grub.cfg quiet splash / Ubuntu 26.04 --- quiet splash lines were not patched with autoinstall ds=nocloud and USB quirks.'
     foreach ($gp in @($serverGrubPath, $desktopGrubPath)) {
         & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
             -File $autoinstallUsbScript -PatchGrubCfgOnly $gp | Out-Null

@@ -124,6 +124,7 @@ const expected = [
     'ubuntu/README.md', 'ubuntu/site-network.example.env', 'ubuntu/ansible-site-hosts.yml',
     'ubuntu/create-autoinstall-usb.bat', 'ubuntu/create-autoinstall-usb.sh', 'ubuntu/create-autoinstall-usb.ps1', 'ubuntu/oscar-firstboot-wizard.sh',
     'ubuntu/autoinstall/user-data.yaml', 'ubuntu/autoinstall/meta-data',
+    'ubuntu/autoinstall/stage-oscar.sh', 'ubuntu/autoinstall/oscar-unpack-bundle.py', 'ubuntu/autoinstall/oscar-wizard',
     'ubuntu/netplan/01-single-nic-static.yaml.example',
     'ubuntu/netplan/02-dual-nic-operator-and-sensor-vlan.yaml.example',
     'postgis/archive-wal.sh', 'postgis/merge-wal-restore.sh', 'postgis/prepare-restore.sh', 'postgis/upgrade-pg-cluster.sh',
