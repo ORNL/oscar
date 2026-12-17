@@ -27,12 +27,21 @@ pkg_root="$work_dir/unpack/oscar-${version}-autoinstall-usb-creator"
 (cd "$pkg_root" && sha256sum --check --strict SHA256SUMS >/dev/null)
 
 # Verify executable bits and CRLF/LF hygiene
-[[ -x "$pkg_root/create-autoinstall-usb.sh" ]] || { printf 'FAIL: create-autoinstall-usb.sh must be executable.\n' >&2; exit 1; }
+for exec_script in \
+    "$pkg_root/create-autoinstall-usb.sh" \
+    "$pkg_root/oscar-firstboot-wizard.sh" \
+    "$pkg_root/autoinstall/stage-oscar.sh" \
+    "$pkg_root/autoinstall/oscar-unpack-bundle.py" \
+    "$pkg_root/autoinstall/oscar-wizard"; do
+    [[ -x "$exec_script" ]] || { printf 'FAIL: %s must be executable.\n' "$exec_script" >&2; exit 1; }
+    if grep -q $'\r$' "$exec_script"; then
+        printf 'FAIL: %s must have LF line endings.\n' "$exec_script" >&2
+        exit 1
+    fi
+done
+bash -n "$pkg_root/autoinstall/stage-oscar.sh" "$pkg_root/autoinstall/oscar-wizard"
+python3 -m py_compile "$pkg_root/autoinstall/oscar-unpack-bundle.py"
 grep -q $'\r$' "$pkg_root/create-autoinstall-usb.bat" || { printf 'FAIL: create-autoinstall-usb.bat must have CRLF line endings.\n' >&2; exit 1; }
-if grep -q $'\r$' "$pkg_root/create-autoinstall-usb.sh"; then
-    printf 'FAIL: create-autoinstall-usb.sh must have LF line endings.\n' >&2
-    exit 1
-fi
 
 # Verify --help and --list-drives work from the standalone extracted folder (outside full OSCAR tree)
 help_out=$(bash "$pkg_root/create-autoinstall-usb.sh" --help)
@@ -63,10 +72,14 @@ grep -Fq '"StrongLuksDiskPass!2026"' "$work_dir/rendered-user-data.yaml"
 grep -Fq 'allow-pw: false' "$work_dir/rendered-user-data.yaml"
 grep -Fq 'PasswordAuthentication no' "$work_dir/rendered-user-data.yaml"
 grep -Fq 'oscar-autoprovision.service' "$work_dir/rendered-user-data.yaml"
+grep -Fq 'stage-oscar.sh" "siteadmin"' "$work_dir/rendered-user-data.yaml"
+if grep -Fq '<<"PYZ"' "$work_dir/rendered-user-data.yaml"; then
+    printf 'FAIL: user-data.yaml must delegate extraction to standalone CIDATA scripts, not inline PYZ heredocs.\n' >&2
+    exit 1
+fi
 # Curtin runs each string late-command with sh -c. Replay the ones that wrap a script in
-# bash -euc '...' against recording stubs: the outer shell must hand exactly one intact
-# script to bash/curtin and run nothing itself, the script must parse as bash, and the
-# offline-bundle extractor heredoc must reach python3 as valid Python.
+# bash -euc / bash -c '...' against recording stubs: the outer shell must hand exactly one intact
+# script to bash/curtin and run nothing itself, and every inner script must parse as valid bash.
 python3 - "$work_dir/rendered-user-data.yaml" "$work_dir/late-command-stubs" <<'PY'
 import os, pathlib, re, stat, subprocess, sys
 
@@ -94,8 +107,8 @@ while i < len(lines):
         i += 1
     commands.append("\n".join(body).rstrip("\n") + "\n")
 
-nested = [c for c in commands if re.match(r"(bash -euc|curtin in-target .*-- bash -euc) '", c)]
-assert len(nested) >= 2, f"expected the offline-bundle and first-boot wizard late-commands, found {len(nested)}"
+nested = [c for c in commands if re.match(r"(bash -(?:euc|c)|curtin in-target .*-- bash -euc) '", c)]
+assert len(nested) >= 3, f"expected usb-quirks, stage-oscar, and first-boot wizard late-commands, found {len(nested)}"
 
 stub_dir = pathlib.Path(sys.argv[2])
 stub_dir.mkdir()
@@ -105,7 +118,7 @@ for name in ("bash", "curtin", "touch", "chmod", "mkdir", "ln", "cat"):
                     'for a in "$@"; do last=$a; done\nprintf "%s" "$last" >"$STUB_LAST"\n')
     stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
 log, last = stub_dir / "calls.log", stub_dir / "last-arg"
-extract_script = None
+found_stage = False
 for cmd in nested:
     log.write_text("")
     env = dict(os.environ, PATH=f"{stub_dir}:/usr/bin:/bin", STUB_LOG=str(log), STUB_LAST=str(last))
@@ -117,20 +130,18 @@ for cmd in nested:
     inner = last.read_text()
     syntax = subprocess.run(["bash", "-n"], input=inner, capture_output=True, text=True)
     assert syntax.returncode == 0, f"late-command script is not valid bash: {syntax.stderr.strip()}"
-    if "python3 - " in inner and "PYZ" in inner:
-        extract_script = inner
-assert extract_script is not None, "offline-bundle extractor late-command not found"
-
-# Run the heredoc through bash with cat in place of python3, so the check sees the text
-# python3 really receives, including any heredoc expansion.
-script_lines = extract_script.splitlines()
-first = next(n for n, l in enumerate(script_lines) if l.lstrip().startswith("python3 - ") and "PYZ" in l)
-term = next(n for n in range(first + 1, len(script_lines)) if script_lines[n] == "PYZ")
-heredoc = "\n".join([re.sub(r"python3 - \S+", "cat", script_lines[first], count=1)]
-                    + script_lines[first + 1:term + 1]) + "\n"
-snippet = subprocess.run(["bash", "-c", heredoc], capture_output=True, text=True, check=True).stdout
-compile(snippet, "user-data.yaml:offline-bundle-extractor", "exec")
+    if 'stage-oscar.sh" "siteadmin"' in inner:
+        found_stage = True
+        assert not re.search(r"\bchown\b", inner), (
+            "offline staging late-command must not call unguarded chown before cloud-init creates the login account"
+        )
+assert found_stage, "fail-soft stage-oscar.sh late-command with custom username not found"
 PY
+# Verify create-autoinstall-usb.sh remains compatible with macOS stock Bash 3.2 (no Bash 4+ builtins)
+if grep -En '^\s*(local|declare)\s+-A\b|\b(mapfile|readarray)\b|\$\{[A-Za-z_][A-Za-z0-9_]*,,' "$pkg_root/create-autoinstall-usb.sh"; then
+    printf 'FAIL: create-autoinstall-usb.sh contains Bash 4+ syntax incompatible with stock macOS Bash 3.2.\n' >&2
+    exit 1
+fi
 if grep -Fq 'NOPASSWD:ALL' "$work_dir/rendered-user-data.yaml"; then
     printf 'FAIL: NOPASSWD:ALL must be omitted when --require-sudo-password is set.\n' >&2
     exit 1
@@ -271,6 +282,12 @@ for needle in [
     "/home/oscarop/Desktop/OSCAR-Console.desktop",
     "/home/siteadmin/Desktop/OSCAR-First-Boot-Setup.desktop",
     "gnome-terminal -- /usr/local/bin/oscar-wizard",
+    "ptyxis -- /usr/local/bin/oscar-wizard",
+    "/usr/local/libexec/oscar-trust-desktop-launchers.sh",
+    "/etc/xdg/autostart/oscar-trust-desktop-launchers.desktop",
+    "metadata::trusted true",
+    "gnome-initial-setup-done",
+    "upgrade-26.04-done",
     "/etc/dconf/profile/user",
     "/etc/dconf/db/local.d/00-oscar-workstation",
     "sleep-inactive-ac-type='nothing'",
@@ -400,6 +417,11 @@ menuentry "Try or Install Ubuntu" {
 	linux	/casper/vmlinuz quiet splash ---
 	initrd	/casper/initrd
 }
+menuentry "Try or Install Ubuntu 26.04" {
+	set gfxpayload=keep
+	linux	/casper/vmlinuz --- quiet splash
+	initrd	/casper/initrd
+}
 menuentry "Ubuntu (HWE kernel)" {
 	set gfxpayload=keep
 	linux	/casper/hwe-vmlinuz quiet splash ---
@@ -444,8 +466,9 @@ quirks = (
 
 desk = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 assert "set timeout=5" in desk and "set timeout=30" not in desk, f"Desktop timeout not patched: {desk}"
-assert desk.count("autoinstall") == 2, f"Expected exactly 2 autoinstall entries in desktop grub.cfg: {desk}"
+assert desk.count("autoinstall") == 3, f"Expected exactly 3 autoinstall entries in desktop grub.cfg: {desk}"
 assert f"/casper/vmlinuz quiet splash {quirks} ---" in desk, f"Desktop vmlinuz line malformed: {desk}"
+assert f"/casper/vmlinuz {quirks} --- quiet splash" in desk, f"Ubuntu 26.04 Desktop --- quiet splash line malformed: {desk}"
 assert f"/casper/hwe-vmlinuz quiet splash {quirks} ---" in desk, f"Desktop hwe-vmlinuz line malformed: {desk}"
 
 srv = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
@@ -586,6 +609,18 @@ lines = pathlib.Path(log_path).read_text().splitlines()
 assert f"umount-done:{wd_path}/mnt-cidata" in lines, f"cidata umount aborted: {lines}"
 assert f"umount-done:{wd_path}/mnt-media" in lines, f"media umount aborted: {lines}"
 assert lines.count("losetup:-d /dev/loop99") == 1, f"Expected losetup -d once, got: {lines}"
+PY
+
+# Verify exFAT default preference and unified UBUNTU_LIVE layout across both Linux and Windows creators
+python3 - "$pkg_root/create-autoinstall-usb.sh" "$pkg_root/create-autoinstall-usb.ps1" <<'PY'
+import pathlib, sys
+sh_txt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+ps1_txt = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+assert sh_txt.index("mkfs.exfat") < sh_txt.index("mkfs.ntfs"), "Linux creator must prefer exFAT over NTFS for OSCAR_MEDIA"
+assert "FileSystem exFAT -NewFileSystemLabel 'OSCAR_MEDIA'" in ps1_txt, "Windows creator must format OSCAR_MEDIA as exFAT"
+for helper in ("stage-oscar.sh", "oscar-unpack-bundle.py", "oscar-wizard"):
+    assert helper in sh_txt, f"Linux creator missing CIDATA helper copy: {helper}"
+    assert helper in ps1_txt, f"Windows creator missing CIDATA helper copy: {helper}"
 PY
 
 printf 'PASS: Standalone oscar-%s-autoinstall-usb-creator.zip validated (%d bytes).\n' "$version" "$zip_bytes"

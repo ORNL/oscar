@@ -2952,13 +2952,23 @@ create_backup() (
         --cap-add DAC_READ_SEARCH --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
         --workdir / --user 0 --entrypoint sh "${secret_volumes[@]}" \
         "$image" -eu -c \
-        'if [ -d /remote-access-src ] && [ -f /remote-access-src/tunnel.env ] && [ ! -L /remote-access-src/tunnel.env ]; then
-             mkdir -p /tmp/secret-stage/secrets /tmp/secret-stage/tls /tmp/secret-stage/remote-access
-             cp /deployment/.env /tmp/secret-stage/.env
-             cp /deployment/secrets/backup-key.txt /deployment/secrets/oscar-admin-password.txt /deployment/secrets/oscar-db-password.txt /deployment/secrets/postgres-bootstrap-password.txt /tmp/secret-stage/secrets/
-             cp /deployment/tls/server.crt /deployment/tls/server.key /tmp/secret-stage/tls/
+        'mkdir -p /tmp/secret-stage/secrets /tmp/secret-stage/tls
+         cp /deployment/.env /tmp/secret-stage/.env
+         cp /deployment/secrets/backup-key.txt /deployment/secrets/oscar-admin-password.txt /deployment/secrets/oscar-db-password.txt /deployment/secrets/postgres-bootstrap-password.txt /tmp/secret-stage/secrets/
+         cp /deployment/tls/server.crt /deployment/tls/server.key /tmp/secret-stage/tls/
+         set -- .env secrets secrets/backup-key.txt secrets/oscar-admin-password.txt secrets/oscar-db-password.txt secrets/postgres-bootstrap-password.txt tls tls/server.crt tls/server.key
+         if [ -f /deployment/tls/local-ca.crt ] && [ ! -L /deployment/tls/local-ca.crt ]; then
+             cp /deployment/tls/local-ca.crt /tmp/secret-stage/tls/local-ca.crt
+             set -- "$@" tls/local-ca.crt
+         fi
+         if [ -f /deployment/tls/local-ca.key ] && [ ! -L /deployment/tls/local-ca.key ]; then
+             cp /deployment/tls/local-ca.key /tmp/secret-stage/tls/local-ca.key
+             set -- "$@" tls/local-ca.key
+         fi
+         if [ -d /remote-access-src ] && [ -f /remote-access-src/tunnel.env ] && [ ! -L /remote-access-src/tunnel.env ]; then
+             mkdir -p /tmp/secret-stage/remote-access
              cp /remote-access-src/tunnel.env /tmp/secret-stage/remote-access/tunnel.env
-             set -- .env secrets secrets/backup-key.txt secrets/oscar-admin-password.txt secrets/oscar-db-password.txt secrets/postgres-bootstrap-password.txt tls tls/server.crt tls/server.key remote-access remote-access/tunnel.env
+             set -- "$@" remote-access remote-access/tunnel.env
              if [ -f /remote-access-src/tunnel-auth-key.txt ] && [ ! -L /remote-access-src/tunnel-auth-key.txt ]; then
                  cp /remote-access-src/tunnel-auth-key.txt /tmp/secret-stage/remote-access/tunnel-auth-key.txt
                  set -- "$@" remote-access/tunnel-auth-key.txt
@@ -2970,11 +2980,9 @@ create_backup() (
                  cp /remote-access-src/state/tailscaled.state /tmp/secret-stage/remote-access/tailscaled.state
                  set -- "$@" remote-access/tailscaled.state
              fi
-             tar -C /tmp/secret-stage --no-recursion -czf /tmp/secrets.tar.gz "$@"
-             rm -rf /tmp/secret-stage
-         else
-             tar -C /deployment --no-recursion -czf /tmp/secrets.tar.gz .env secrets secrets/backup-key.txt secrets/oscar-admin-password.txt secrets/oscar-db-password.txt secrets/postgres-bootstrap-password.txt tls tls/server.crt tls/server.key
          fi
+         tar -C /tmp/secret-stage --no-recursion -czf /tmp/secrets.tar.gz "$@"
+         rm -rf /tmp/secret-stage
          openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:/backup-key.txt -in /tmp/secrets.tar.gz -out /deployment-secrets.tar.gz.enc
          rm -f /tmp/secrets.tar.gz'
     release_config_files=(

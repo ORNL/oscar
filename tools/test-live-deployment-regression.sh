@@ -136,7 +136,11 @@ sudo env OSCAR_SETUP_ADMIN_PASSWORD="$admin_password" \
 sudo bash "$deploy_dir/oscar.sh" status
 
 cert_copy="$suite_dir/oscar-ci-server.crt"
-sudo cp "$deploy_dir/tls/server.crt" "$cert_copy"
+if sudo test -f "$deploy_dir/tls/local-ca.crt"; then
+    sudo cp "$deploy_dir/tls/local-ca.crt" "$cert_copy"
+else
+    sudo cp "$deploy_dir/tls/server.crt" "$cert_copy"
+fi
 sudo chmod 644 "$cert_copy"
 
 printf '== Step 3: Run headless Playwright UI, gateway, ConSys API, and 50-lane fixture regression checks ==\n'

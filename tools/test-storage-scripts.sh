@@ -2915,8 +2915,10 @@ windows_neutral_root_helper_count=$(grep -hE -- "'--workdir', '/', '--user', '0(
 }
 assert_contains '-days 3650' "$setup_shell_script"
 assert_contains '-checkend 0' "$setup_shell_script"
-assert_contains "'-days', '3650'" "$setup_powershell_script"
+assert_contains 'basicConstraints=critical,CA:FALSE' "$setup_shell_script"
+assert_contains '-days 3650' "$setup_powershell_script"
 assert_contains '-checkend 0' "$setup_powershell_script"
+assert_contains 'basicConstraints=critical,CA:FALSE' "$setup_powershell_script"
 
 # A failure after both validation and extraction must remove the private
 # snapshot and resume exactly the application services that were running.

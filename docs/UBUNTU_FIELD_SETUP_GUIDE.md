@@ -1,17 +1,17 @@
-# Ubuntu 24.04 & 26.04 LTS Bare-Metal Autoinstall, Field Setup & Air-Gapped Staging Guide
+# Ubuntu 26.04 & 24.04 LTS Bare-Metal Autoinstall, Field Setup & Air-Gapped Staging Guide
 
-**Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB** (`oscar-4.5.11-autoinstall-usb-creator.zip` / `create-autoinstall-usb`) is the **preferred production deployment method** for **OSCAR 4.5.11**. It supports two unattended install profiles:
+**Ubuntu 26.04 LTS (recommended) / 24.04 LTS Bare-Metal Autoinstall USB** (`oscar-4.5.12-autoinstall-usb-creator.zip` / `create-autoinstall-usb`) is the **preferred production deployment method** for **OSCAR 4.5.12**. It supports two unattended install profiles on a unified 3-partition UEFI Secure Boot GPT layout (`UBUNTU_LIVE` FAT32, `CIDATA` FAT32 with standalone staging helpers, and `OSCAR_MEDIA` exFAT):
 
-1. **`server` (Default — Preferred Production for Dedicated Portals):** Installs headless Ubuntu Server 24.04 / 26.04 LTS (`ubuntu-*-live-server-amd64.iso`) with minimal CPU/RAM overhead, accessed from separate operator client workstations or tablets over HTTPS.
-2. **`desktop` (Standalone All-in-One Workstation — Single-PC Sites):** Installs lightweight Ubuntu Desktop 24.04 / 26.04 LTS (`ubuntu-*-desktop-amd64.iso`, `ubuntu-desktop-minimal`) with a dedicated non-`sudo`/non-`docker` local browser user (`oscarop`), 1-click **OSCAR Console** desktop launcher, GNOME AC no-sleep policy, and automatic local Firefox Snap TLS trust (`/etc/firefox/policies/policies.json`).
+1. **`server` (Default — Preferred Production for Dedicated Portals):** Installs headless Ubuntu Server 26.04 LTS (recommended) or 24.04 LTS (`ubuntu-*-live-server-amd64.iso`) with minimal CPU/RAM overhead, accessed from separate operator client workstations or tablets over HTTPS.
+2. **`desktop` (Standalone All-in-One Workstation — Single-PC Sites):** Installs lightweight Ubuntu Desktop 26.04 LTS (recommended) or 24.04 LTS (`ubuntu-*-desktop-amd64.iso`, `ubuntu-desktop-minimal`) with a dedicated non-`sudo`/non-`docker` local browser user (`oscarop`), pre-trusted 1-click **OSCAR First-Boot Setup** and **OSCAR Console** desktop launchers (no untrusted red-`X` prompt or GNOME Welcome wizard), GNOME AC no-sleep policy, and automatic local Firefox Snap TLS trust (`/etc/firefox/policies/policies.json`).
 
 Both profiles install Docker CE, UFW firewall, 100% LVM storage, optional LUKS2 full-disk encryption and SSH key hardening, native UPS readiness, offline bundle support, and a printable Technician Handover One-Sheet PDF. For existing hosts, deploy with `oscar.sh` on Ubuntu or `oscar.bat` on Windows 11 + WSL 2.
 
 This guide walks step-by-step through setting up an Ubuntu 24.04 or 26.04 LTS host from scratch — **even if you have never used Ubuntu Linux or OSCAR before** — and also covers deploying onto an existing Ubuntu host or pre-staging off-site:
 
-- **[Preferred Production — Bare-Metal Autoinstall USB (`create-autoinstall-usb` + `oscar-wizard`)](#option-3a--preferred-production-declarative-zero-touch-bare-metal-autoinstall-usb-create-autoinstall-usb--oscar-wizard):** Build a single deterministic installer stick on Windows 11 or Ubuntu, boot the target server offline (~4 minutes, zero prompts), and finish site initialization or USB NVMe restore cleanly.
+- **[Preferred Production — Bare-Metal Autoinstall USB (`create-autoinstall-usb` + `oscar-wizard`)](#option-3a--preferred-production-declarative-zero-touch-bare-metal-autoinstall-usb-create-autoinstall-usb--oscar-wizard):** Build a single deterministic installer stick on Windows 11, macOS, or Ubuntu, boot the target server offline (~4 minutes, zero prompts), and finish site initialization or USB NVMe restore cleanly.
 - **[Scenario A — Hotel-Room / Off-Site Pre-Staging](#4-scenario-a--hotel-room--off-site-staging-dhcpwi-fi-now--static-ip-on-site-later):** Install and pre-configure lanes/users over hotel Wi-Fi or DHCP, stage static site IPs **without dropping hotel internet**, and cut over on-site in one command (`sudo bash oscar.sh apply-site-network`).
-- **[Scenario B — Manual Bare-Metal Air-Gapped Setup](#5-scenario-b--bare-metal-from-scratch-on-site-with-zero-internet--zero-dhcp):** Install Ubuntu interactively on a blank machine with zero internet and zero DHCP, then deploy `oscar-4.5.11-ubuntu-x86_64-offline-full.zip` off USB.
+- **[Scenario B — Manual Bare-Metal Air-Gapped Setup](#5-scenario-b--bare-metal-from-scratch-on-site-with-zero-internet--zero-dhcp):** Install Ubuntu interactively on a blank machine with zero internet and zero DHCP, then deploy `oscar-4.5.12-ubuntu-x86_64-offline-full.zip` off USB.
 - **[Scenario C — Discovering Unknown RPM & Camera IPs On-Site](#6-scenario-c--when-rpm-or-camera-ip-addresses-are-unknown-on-site):** Use `sudo bash oscar.sh discover-devices` to find every live camera and RPM controller on an undocumented or no-DHCP subnet.
 
 > **Captioned Video Walkthrough (`#26`, `15.6s`):** Watch **[Stage Ubuntu 24.04 Off-Site & Cut Over to Air-Gapped Portal Subnets](VIDEO_GUIDES.md#26-ubuntu-hotel-staging-and-airgapped-cutover)** ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/26-ubuntu-hotel-staging-and-airgapped-cutover.mp4) · [WebVTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/26-ubuntu-hotel-staging-and-airgapped-cutover.vtt), also bundled offline inside OSCAR at `/video-guides/index.html` and **Help (`?`)**).
@@ -28,23 +28,23 @@ Before traveling to a hotel or air-gapped site, prepare a compact **two-drive fi
 
 | Tool / Media | Official Download URL | Which File to Pick & Why |
 | --- | --- | --- |
-| **Ubuntu Server 24.04 LTS ISO** *(Default — `server` profile for dedicated 24/7 portals)* | [https://releases.ubuntu.com/24.04/](https://releases.ubuntu.com/24.04/) | Download **`ubuntu-24.04.2-live-server-amd64.iso`** (or latest `24.04.x`/`26.04.x-live-server-amd64.iso`, ~`2.6 GB`). Lowest memory/CPU overhead for 24/7 portals. |
-| **Ubuntu Desktop 24.04 LTS ISO** *(Optional — `desktop` profile for standalone single-PC sites)* | [https://releases.ubuntu.com/24.04/](https://releases.ubuntu.com/24.04/) | Download **`ubuntu-24.04.2-desktop-amd64.iso`** (or latest `24.04.x`/`26.04.x-desktop-amd64.iso`, ~`5.8 GB`). Pair with `-InstallProfile desktop` / `--profile desktop` on a `16+ GiB` USB drive for a standalone workstation with local Firefox. |
+| **Ubuntu Server 26.04 LTS ISO** *(Recommended — `server` profile for dedicated 24/7 portals; 24.04 LTS also supported)* | [https://releases.ubuntu.com/26.04/](https://releases.ubuntu.com/26.04/) *(or [24.04](https://releases.ubuntu.com/24.04/))* | Download **`ubuntu-26.04.1-live-server-amd64.iso`** (or latest `26.04.x`/`24.04.x-live-server-amd64.iso`, ~`2.8 GB`). Lowest memory/CPU overhead for 24/7 portals; newer kernel hardware support and security lifecycle through 2031. |
+| **Ubuntu Desktop 26.04 LTS ISO** *(Recommended — `desktop` profile for standalone single-PC sites; 24.04 LTS also supported)* | [https://releases.ubuntu.com/26.04/](https://releases.ubuntu.com/26.04/) *(or [24.04](https://releases.ubuntu.com/24.04/))* | Download **`ubuntu-26.04.1-desktop-amd64.iso`** (or latest `26.04.x`/`24.04.x-desktop-amd64.iso`, ~`6.1 GB`). Pair with `-InstallProfile desktop` / `--profile desktop` on a `16+ GiB` USB drive for a standalone workstation with local Firefox. |
 | **Ventoy Multi-File Bootable USB Creator** *(Strongly Recommended)* | [https://www.ventoy.net/en/download.html](https://www.ventoy.net/en/download.html) | Install Ventoy once onto a 32 GB+ USB stick, then **drag-and-drop** the Ubuntu `.iso` *plus* the OSCAR `.zip` *plus* your `site-network.env` file straight onto the same USB stick like a normal folder! |
 | **Rufus** *(Alternative single-ISO USB flasher for Windows)* | [https://rufus.ie/](https://rufus.ie/) | Download `rufus-<version>p.exe` (Portable). Writes one `.iso` to one USB stick; put the OSCAR `.zip` on a second USB stick. |
 | **balenaEtcher** *(Alternative USB flasher for macOS / Windows)* | [https://etcher.balena.io/](https://etcher.balena.io/) | Simple 3-click `.iso` USB writer (use a second USB stick for the OSCAR `.zip`). |
 
-### 1.2 Which OSCAR 4.5.11 Release File Should You Put on the USB Stick?
+### 1.2 Which OSCAR 4.5.12 Release File Should You Put on the USB Stick?
 
 Download from **[GitHub Releases — `ORNL/oscar`](https://github.com/ORNL/oscar/releases)**:
 
 | OSCAR Release Asset | Size | When to Use |
 | --- | --- | --- |
-| **`oscar-4.5.11-autoinstall-usb-creator.zip`** *(Standalone USB Builder — GUI + TUI + CLI)* | `~53 KB` | **Builds a zero-touch Ubuntu 24.04 + OSCAR Autoinstall USB directly on Windows 11 (`create-autoinstall-usb.bat` GUI/TUI/CLI) or Ubuntu (`create-autoinstall-usb.sh` GUI/TUI/CLI)** using `ubuntu-24.04.x-live-server-amd64.iso` and `oscar-4.5.11-ubuntu-x86_64-offline-full.zip` without unpacking the offline bundle first—including optional PBKDF2-hashed initial OSCAR web `admin` password, `lanes.csv` / `config.json` lane pre-configuration, and unattended first-boot OSCAR initialization. |
-| **`oscar-4.5.11-ubuntu-x86_64-offline-full.zip`** *(Best all-around field choice)* | `~1.1 GB` | **Works BOTH completely offline on-site AND in a hotel room.** Includes OSCAR 4.5.11, pre-built `oscar`, `oscar-postgis`, and `nginx` Docker images (`offline-images.tar`), *plus* official Ubuntu 24.04 `.deb` installers for Docker Engine, Compose v2, `chrony`, `ethtool`, `nmap`, and `arp-scan`. **Zero hotel Wi-Fi downloads needed!** |
-| **`oscar-4.5.11.zip`** *(Connected release)* | `~476 MiB` | Smaller native-pruned download when you know you will run `prepare-host` and `init` over fast internet (for example, in the office or hotel room). |
+| **`oscar-4.5.12-autoinstall-usb-creator.zip`** *(Standalone USB Builder — GUI + TUI + CLI)* | `~100 KB` | **Builds a zero-touch Ubuntu 26.04 / 24.04 LTS + OSCAR Autoinstall USB directly on Windows 11 (`create-autoinstall-usb.bat` GUI/TUI/CLI), macOS (`sudo bash create-autoinstall-usb.sh` using native `diskutil`/`hdiutil` with zero third-party tools), or Ubuntu Linux (`create-autoinstall-usb.sh` GUI/TUI/CLI)** using `ubuntu-26.04.x-live-server-amd64.iso` (or `desktop-amd64.iso` / `24.04.x` LTS) and `oscar-4.5.12-ubuntu-x86_64-offline-full.zip` without unpacking the offline bundle first—using fail-soft copy-only Subiquity staging onto `exFAT` `OSCAR_MEDIA` with first-boot SHA-256 verification and extraction inside `oscar-wizard`, plus optional PBKDF2-hashed initial OSCAR web `admin` password, `lanes.csv` / `config.json` lane pre-configuration, and unattended first-boot OSCAR initialization. |
+| **`oscar-4.5.12-ubuntu-x86_64-offline-full.zip`** *(Best all-around field choice)* | `~1.2 GB` | **Works BOTH completely offline on-site AND in a hotel room.** Includes OSCAR 4.5.12, pre-built `oscar`, `oscar-postgis`, and `nginx` Docker images (`offline-images.tar`), *plus* official Ubuntu **26.04 LTS (`resolute`)** and **24.04 LTS (`noble`)** `.deb` installers for Docker Engine, Compose v2, `chrony`, `ethtool`, `nmap`, and `arp-scan`. **Zero hotel Wi-Fi downloads needed!** |
+| **`oscar-4.5.12.zip`** *(Connected release)* | `~476 MiB` | Smaller native-pruned download when you know you will run `prepare-host` and `init` over fast internet (for example, in the office or hotel room). |
 
-Also download **`OSCAR-4.5.11-Administrator-Operator-Manual-en.pdf`** and **`OSCAR-4.5.11-SHA256SUMS.txt`** onto the USB stick so you have offline manuals and checksum verification on-site.
+Also download **`OSCAR-4.5.12-Administrator-Operator-Manual-en.pdf`** and **`OSCAR-4.5.12-SHA256SUMS.txt`** onto the USB stick so you have offline manuals and checksum verification on-site.
 
 > **Captioned Video Walkthrough (`#31`, `67s`):** Watch **[Build an Air-Gapped Ubuntu 24.04 Autoinstall USB Drive (GUI, TUI & CLI)](VIDEO_GUIDES.md#31-bare-metal-autoinstall-usb-creator)** ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/31-bare-metal-autoinstall-usb-creator.mp4) · [WebVTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/31-bare-metal-autoinstall-usb-creator.vtt)).
 
@@ -79,13 +79,13 @@ Use **Option 3A (Bare-Metal Autoinstall USB)** for all new production deployment
 
 ### Option 3A — Preferred Production: Declarative Zero-Touch Bare-Metal Autoinstall USB (`create-autoinstall-usb` + `oscar-wizard`)
 
-Builds a **single-stick unattended bare-metal installer** (`oscar-4.5.11-autoinstall-usb-creator.zip` or `ubuntu/create-autoinstall-usb.*`) for either **Ubuntu Server (`server`, default)** or **Ubuntu Desktop + Local Firefox (`desktop`, standalone single-PC workstation)**. Both profiles allocate `100%` LVM capacity on the internal NVMe/SSD (never touching USB drives), bake in USB-to-NVMe stability quirks, unpack `oscar-4.5.11-ubuntu-x86_64-offline-full.zip` into `/srv/oscar/`, and launch `oscar-wizard` on first login:
+Builds a **single-stick unattended bare-metal installer** (`oscar-4.5.12-autoinstall-usb-creator.zip` or `ubuntu/create-autoinstall-usb.*`) for either **Ubuntu Server (`server`, default)** or **Ubuntu Desktop + Local Firefox (`desktop`, standalone single-PC workstation)** on a unified 3-partition UEFI Secure Boot GPT layout (`UBUNTU_LIVE` FAT32 + patched `grub.cfg`, `CIDATA` FAT32 with standalone staging helpers, and `OSCAR_MEDIA` exFAT). Both profiles allocate `100%` LVM capacity on the internal NVMe/SSD (never touching USB drives), bake in USB-to-NVMe stability quirks, fail-soft copy `oscar-4.5.12-ubuntu-x86_64-offline-full.zip` and seed files into `/srv/oscar/` during Subiquity (logging to `/var/log/oscar-media-stage.log` so removable-media hiccups never abort OS installation), and verify/extract the archive cleanly on first boot inside `oscar-wizard`:
 
 1. **Build the Bare-Metal Autoinstall USB Stick** on either **Windows 11** or **Ubuntu**:
    - **Windows 11 (Administrator prompt, zero third-party tools needed):** Double-click `create-autoinstall-usb.bat` or run `.\oscar.bat create-autoinstall-usb`.
    - **Ubuntu Linux:** Run `sudo bash create-autoinstall-usb.sh --gui` or `sudo bash oscar.sh create-autoinstall-usb`.
-   - **Select Install Profile & Media:** Keep the default **`server`** profile with `ubuntu-24.04.x-live-server-amd64.iso` (or `26.04` LTS) for dedicated portals. For single-PC sites needing a local browser, choose **`desktop`** (`-InstallProfile desktop` / `--profile desktop`) with `ubuntu-24.04.x-desktop-amd64.iso` (or `26.04` Desktop LTS) on a `16+ GiB` USB drive and configure the non-`sudo`/non-`docker` local operator user (`oscarop`, blank password auto-generates onto the One-Sheet PDF).
-   - **Stage Credentials & Lanes:** Select `oscar-4.5.11-ubuntu-x86_64-offline-full.zip`, set a strong Linux password for `oscaradmin`, and optionally pre-configure the initial OSCAR web `admin` password (`14+` chars, PBKDF2-hashed in memory), `lanes.csv` or `config.json`, extra `seed/` files (`site-network.env`, `*.pmtiles`, `backup-key.txt`), and `-AutoInitOscar` / `--auto-init-oscar`.
+   - **Select Install Profile & Media:** Keep the default **`server`** profile with `ubuntu-26.04.x-live-server-amd64.iso` (recommended; `24.04.x` LTS also supported) for dedicated portals. For single-PC sites needing a local browser, choose **`desktop`** (`-InstallProfile desktop` / `--profile desktop`) with `ubuntu-26.04.x-desktop-amd64.iso` (recommended; `24.04.x` Desktop LTS also supported) on a `16+ GiB` USB drive and configure the non-`sudo`/non-`docker` local operator user (`oscarop`, blank password auto-generates onto the One-Sheet PDF).
+   - **Stage Credentials & Lanes:** Select `oscar-4.5.12-ubuntu-x86_64-offline-full.zip`, set a strong Linux password for `oscaradmin`, and optionally pre-configure the initial OSCAR web `admin` password (`14+` chars, PBKDF2-hashed in memory), `lanes.csv` or `config.json`, extra `seed/` files (`site-network.env`, `*.pmtiles`, `backup-key.txt`), and `-AutoInitOscar` / `--auto-init-oscar`.
    - **Production security hardening (strongly recommended):** Pass `--luks-passphrase-file FILE` (`-LuksPassphraseFile`) for **LUKS2 Full-Disk Encryption** (optionally binding TPM 2.0 `PCR 0+7` after first boot via `sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7 /dev/nvme0n1p3`), `--require-sudo-password` (`-RequireSudoPassword`), and `--ssh-key-file ~/.ssh/id_ed25519.pub --ssh-keys-only` (`-SshKeyFile ... -SshKeysOnly`). After commissioning, set a UEFI supervisor password, keep Secure Boot enabled, disable external USB boot, sanitize/store the installer stick, scope `22/tcp` via `prepare-host --ufw-ssh-cidr <MGMT_CIDR>` (or `--ufw-disable-ssh`), keep operators out of `sudo` and `docker` groups, and verify with `sudo bash oscar.sh host-check --strict`.
    - **Printable Technician Handover One-Sheet PDF (generated locally):** Both creators automatically write a single-page Letter PDF (`OSCAR-Install-OneSheet-<hostname>-<timestamp>.pdf`, `0600` / current-user NTFS ACL — **never** written to the USB stick) capturing profile, hostname, URLs, admin and local operator credentials, LUKS2 passphrase, SSH/sudo policy, network summary, verified bundle SHA-256, and sign-off checklist (override with `--one-sheet-pdf` / `-OneSheetPdfPath` or skip with `--no-one-sheet-pdf` / `-NoOneSheetPdf`).
 2. **Boot the Target Machine Offline:** Insert the USB drive, choose it from the UEFI One-Time Boot Menu (`F9`/`F11`/`F12`), wait ~4–6 minutes with zero prompts, remove the USB stick when prompted, and press `Enter`.
@@ -133,12 +133,12 @@ sudo chown "$USER:$USER" /srv/oscar
 cd /srv/oscar
 ```
 
-Copy `oscar-4.5.11-ubuntu-x86_64-offline-full.zip` (or `oscar-4.5.11.zip` if downloading over hotel Wi-Fi) into `/srv/oscar` and extract it:
+Copy `oscar-4.5.12-ubuntu-x86_64-offline-full.zip` (or `oscar-4.5.12.zip` if downloading over hotel Wi-Fi) into `/srv/oscar` and extract it:
 
 ```bash
-unzip oscar-4.5.11-ubuntu-x86_64-offline-full.zip
-cd oscar-4.5.11-ubuntu-x86_64-offline-full
-# (Or if using the connected zip: unzip oscar-4.5.11.zip && cd oscar-4.5.11)
+unzip oscar-4.5.12-ubuntu-x86_64-offline-full.zip
+cd oscar-4.5.12-ubuntu-x86_64-offline-full
+# (Or if using the connected zip: unzip oscar-4.5.12.zip && cd oscar-4.5.12)
 ```
 
 ### Step A2 — Run `prepare-host` (Installs Docker, Expands Disk, Disables Sleep & 2 AM Reboots)
@@ -148,7 +148,7 @@ sudo bash oscar.sh prepare-host --expand-lvm --configure-ufw
 ```
 
 What this single command configures automatically:
-- Installs official **Docker Engine + Docker Compose v2** (`docker-ce`, using bundled `.deb`s automatically if you extracted `offline-full`, or official APT over hotel internet if you extracted `oscar-4.5.11.zip`).
+- Installs official **Docker Engine + Docker Compose v2** (`docker-ce`, using bundled `.deb`s automatically if you extracted `offline-full`, or official APT over hotel internet if you extracted `oscar-4.5.12.zip`).
 - Expands Ubuntu's `100 GiB` LVM root volume (`--expand-lvm`) so 100% of your NVMe SSD is available.
 - Configures `/etc/docker/daemon.json` log rotation (`50m` × `5`), masks `sleep`/`suspend`/`hibernate`/lid-close, disables `unattended-upgrades` automatic reboots, tunes RTSP/PostgreSQL kernel socket buffers (`/etc/sysctl.d/90-oscar.conf`), bounds boot network wait to `10s` so offline sites never stall at boot, configures `chrony` offline clock stability, and opens `22/tcp`, `80/tcp`, and `443/tcp` in `ufw`.
 - Companion `sudo bash oscar.sh host-check` verifies LVM capacity, Docker health, `gateway-tls-cert` expiration (`<= 30 d` WARN, `<= 7 d` / expired FAIL), `postgres-xid-headroom` (`age(datfrozenxid)`), and network address stability, while `compose.yaml` pairs `shm_size: 256m` on `oscar-postgres-1` with G1GC concurrent periodic idle-heap uncommit (`-XX:G1PeriodicGCInterval=300000`) for sustained multi-year headroom.
@@ -203,7 +203,7 @@ When you arrive at the site:
 2. Log in at the server keyboard/monitor (or via hotel/laptop link) and activate your staged static IP plan with **one command**:
 
 ```bash
-cd /srv/oscar/oscar-4.5.11-ubuntu-x86_64-offline-full   # (or /srv/oscar/oscar-4.5.11)
+cd /srv/oscar/oscar-4.5.12-ubuntu-x86_64-offline-full   # (or /srv/oscar/oscar-4.5.12)
 sudo bash oscar.sh apply-site-network
 ```
 
@@ -228,7 +228,7 @@ Follow **[Option 3B — Interactive Manual Bare-Metal Install](#option-3b--inter
 
 ### 5.2 Copy the OSCAR Offline Bundle Off Your USB Stick
 
-Plug in the USB stick containing **`oscar-4.5.11-ubuntu-x86_64-offline-full.zip`** and run these 4 commands to mount the USB drive and extract the bundle:
+Plug in the USB stick containing **`oscar-4.5.12-ubuntu-x86_64-offline-full.zip`** and run these 4 commands to mount the USB drive and extract the bundle:
 
 ```bash
 # 1. List attached disks/USB partitions (look for TYPE="part" on a removable USB drive, e.g. sdb1 or sdc1):
@@ -240,11 +240,11 @@ sudo mount -o ro /dev/sdb1 /mnt/usb
 
 # 3. Copy and extract the offline bundle onto the server's internal NVMe SSD:
 sudo chown "$USER:$USER" /srv/oscar
-unzip /mnt/usb/oscar-4.5.11-ubuntu-x86_64-offline-full.zip -d /srv/oscar
+unzip /mnt/usb/oscar-4.5.12-ubuntu-x86_64-offline-full.zip -d /srv/oscar
 sudo umount /mnt/usb
 
 # 4. Enter the extracted release directory and verify every SHA-256 checksum offline:
-cd /srv/oscar/oscar-4.5.11-ubuntu-x86_64-offline-full
+cd /srv/oscar/oscar-4.5.12-ubuntu-x86_64-offline-full
 sudo bash verify-bundle.sh
 ```
 
@@ -265,7 +265,7 @@ sudo bash oscar.sh apply-site-network
 sudo bash oscar.sh init
 ```
 
-OSCAR loads `oscar:4.5.11`, `oscar-postgis:4.5.11`, and `nginx/nginx-unprivileged:1.30.8-alpine` directly from `offline-images.tar`, generates your TLS certificate covering the static NIC IPs, initializes PostgreSQL 19.0 + PostGIS 3.7.0 (`PGDATA=/var/lib/postgresql/19/docker`, `data_checksums=on`), and starts all services cleanly offline.
+OSCAR loads `oscar:4.5.12`, `oscar-postgis:4.5.12`, and `nginx/nginx-unprivileged:1.30.8-alpine` directly from `offline-images.tar`, generates your TLS certificate covering the static NIC IPs, initializes PostgreSQL 19.0 + PostGIS 3.7.0 (`PGDATA=/var/lib/postgresql/19/docker`, `data_checksums=on`), and starts all services cleanly offline.
 
 ---
 

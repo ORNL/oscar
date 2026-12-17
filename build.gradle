@@ -2,7 +2,7 @@ apply from: gradle.oshCoreDir + '/common.gradle'
 description = ''
 
 allprojects {
-    version = "4.5.11"
+    version = "4.5.12"
 }
 
 subprojects {
@@ -369,6 +369,9 @@ distributions{
                 include 'ubuntu/oscar-firstboot-wizard.sh'
                 include 'ubuntu/autoinstall/user-data.yaml'
                 include 'ubuntu/autoinstall/meta-data'
+                include 'ubuntu/autoinstall/stage-oscar.sh'
+                include 'ubuntu/autoinstall/oscar-unpack-bundle.py'
+                include 'ubuntu/autoinstall/oscar-wizard'
                 include 'ubuntu/netplan/01-single-nic-static.yaml.example'
                 include 'ubuntu/netplan/02-dual-nic-operator-and-sensor-vlan.yaml.example'
                 include 'validate-storage-archive.sh'
@@ -384,7 +387,7 @@ distributions{
                 filesMatching(['DEPLOYMENT.md', 'QUICKSTART.md']) {
                     filter { line -> line.replace('../../docs/', 'documentation/') }
                 }
-                filesMatching(['**/*.sh', 'oscar-academy-agent.py']) {
+                filesMatching(['**/*.sh', 'oscar-academy-agent.py', 'ubuntu/autoinstall/oscar-unpack-bundle.py', 'ubuntu/autoinstall/oscar-wizard']) {
                     // Preserve desktop/terminal launchability in the release ZIP,
                     // even when the archive is assembled on Windows.
                     permissions {

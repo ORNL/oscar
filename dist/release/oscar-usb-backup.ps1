@@ -1849,6 +1849,12 @@ function Invoke-Sync([string[]]$Tokens) {
             foreach ($t in @('server.crt', 'server.key')) {
                 Copy-Item -LiteralPath (Join-Path $ScriptRoot "tls\$t") -Destination (Join-Path $depStageDir "tls\$t") -Force
             }
+            foreach ($optTls in @('local-ca.crt', 'local-ca.key')) {
+                $optTlsSrc = Join-Path $ScriptRoot "tls\$optTls"
+                if (Test-Path -LiteralPath $optTlsSrc -PathType Leaf) {
+                    Copy-Item -LiteralPath $optTlsSrc -Destination (Join-Path $depStageDir "tls\$optTls") -Force
+                }
+            }
             foreach ($relC in @('.dockerignore', '.env.example', 'DEPLOYMENT.md', 'QUICKSTART.md', 'compose.yaml', 'compose.tunnel.yaml',
                 'oscar.sh', 'oscar.bat', 'oscar-setup.sh', 'oscar-setup.ps1', 'oscar-storage.sh', 'oscar-storage.ps1',
                 'oscar-usb-backup.sh', 'oscar-usb-backup.ps1', 'oscar-usb-backup-engine.sh',
@@ -2038,6 +2044,8 @@ for s in oscar-admin-password.txt oscar-db-password.txt postgres-bootstrap-passw
     cp -f "/stage/deployment/secrets/$s" "/tmp/work/sec/secrets/$s"
 done
 cp -f /stage/deployment/tls/server.crt /stage/deployment/tls/server.key /tmp/work/sec/tls/
+[[ -f /stage/deployment/tls/local-ca.crt && ! -L /stage/deployment/tls/local-ca.crt ]] && cp -f /stage/deployment/tls/local-ca.crt /tmp/work/sec/tls/local-ca.crt || true
+[[ -f /stage/deployment/tls/local-ca.key && ! -L /stage/deployment/tls/local-ca.key ]] && cp -f /stage/deployment/tls/local-ca.key /tmp/work/sec/tls/local-ca.key || true
 if [[ -d /stage/remote-access-src && -f /stage/remote-access-src/tunnel.env && ! -L /stage/remote-access-src/tunnel.env ]]; then
     mkdir -p /tmp/work/sec/remote-access
     cp -f /stage/remote-access-src/tunnel.env /tmp/work/sec/remote-access/tunnel.env
@@ -2791,6 +2799,10 @@ function Invoke-Restore([string[]]$Tokens) {
         $restoredBackupKey = Join-Path $ScriptRoot 'secrets\backup-key.txt'
         if (Test-Path -LiteralPath $restoredBackupKey) {
             Protect-OscarSecretPath -Path $restoredBackupKey -DockerUsersAccess 'None'
+        }
+        $restoredLocalCaKey = Join-Path $ScriptRoot 'tls\local-ca.key'
+        if (Test-Path -LiteralPath $restoredLocalCaKey) {
+            Protect-OscarSecretPath -Path $restoredLocalCaKey -DockerUsersAccess 'None'
         }
 
         foreach ($vol in @('oscar_oscar_state', 'oscar_postgres_data')) {

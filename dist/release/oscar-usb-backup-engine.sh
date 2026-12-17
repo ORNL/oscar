@@ -919,6 +919,8 @@ cmd_pack_sync() {
         cp -f "$DEPLOYMENT_MOUNT/secrets/$sec" "$scratch/secret-stage/secrets/$sec"
     done
     cp -f "$DEPLOYMENT_MOUNT/tls/server.crt" "$DEPLOYMENT_MOUNT/tls/server.key" "$scratch/secret-stage/tls/"
+    [[ -f "$DEPLOYMENT_MOUNT/tls/local-ca.crt" && ! -L "$DEPLOYMENT_MOUNT/tls/local-ca.crt" ]] && cp -f "$DEPLOYMENT_MOUNT/tls/local-ca.crt" "$scratch/secret-stage/tls/local-ca.crt" || true
+    [[ -f "$DEPLOYMENT_MOUNT/tls/local-ca.key" && ! -L "$DEPLOYMENT_MOUNT/tls/local-ca.key" ]] && cp -f "$DEPLOYMENT_MOUNT/tls/local-ca.key" "$scratch/secret-stage/tls/local-ca.key" || true
     if [[ -d "$REMOTE_ACCESS_MOUNT" && -f "$REMOTE_ACCESS_MOUNT/tunnel.env" && ! -L "$REMOTE_ACCESS_MOUNT/tunnel.env" ]]; then
         mkdir -p "$scratch/secret-stage/remote-access"
         cp -f "$REMOTE_ACCESS_MOUNT/tunnel.env" "$scratch/secret-stage/remote-access/tunnel.env"

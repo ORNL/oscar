@@ -104,46 +104,107 @@ for target_spec in "${ubuntu_lts_targets[@]}"; do
     lts_ver=${target_spec%%:*}
     lts_code=${target_spec##*:}
     deb_cache="${output_root}/.cache/ubuntu-${lts_ver}-x86_64"
-    if ! compgen -G "${deb_cache}/docker/*.deb" >/dev/null || ! compgen -G "${deb_cache}/host-tools/openssh-server_*.deb" >/dev/null; then
+    if ! compgen -G "${deb_cache}/docker/*.deb" >/dev/null \
+        || ! compgen -G "${deb_cache}/host-tools/openssh-server_*.deb" >/dev/null \
+        || ! compgen -G "${deb_cache}/host-tools/openssh-client_*.deb" >/dev/null \
+        || ! compgen -G "${deb_cache}/host-tools/curl_*.deb" >/dev/null; then
         printf '==> Resolving Ubuntu %s LTS (%s amd64) offline Docker & host-tool .deb closure...\n' "$lts_ver" "$lts_code"
         rm -rf "${deb_cache}/docker" "${deb_cache}/host-tools"
         mkdir -p "${deb_cache}/docker" "${deb_cache}/host-tools"
-        docker run --rm --platform linux/amd64 \
+        docker run --rm -i --platform linux/amd64 \
             -v "${deb_cache}:/out" \
             -e "OSCAR_UBUNTU_CODENAME=${lts_code}" \
-            "ubuntu:${lts_ver}" bash -Eeuo pipefail -c '
-                export DEBIAN_FRONTEND=noninteractive
-                apt-get update -qq
-                mkdir -p /tmp/dl-docker/partial /tmp/dl-tools/partial
-                apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg systemd python3 ufw iproute2 >/dev/null
-                # Download openssh-server and its dependency closure BEFORE installing it in the
-                # builder container so air-gapped Ubuntu Desktop installs (whose ISO omits
-                # openssh-server) receive OpenSSH offline via prepare-host --offline.
-                apt-get install -y --no-install-recommends --download-only -o Dir::Cache::archives=/tmp/dl-tools \
-                    openssh-server >/dev/null
-                apt-get install -y -qq --no-install-recommends openssh-server >/dev/null
-                install -m 0755 -d /etc/apt/keyrings
-                curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-                chmod a+r /etc/apt/keyrings/docker.asc
-                echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${OSCAR_UBUNTU_CODENAME} stable" > /etc/apt/sources.list.d/docker.list
-                apt-get update -qq
+            "ubuntu:${lts_ver}" bash -Eeuo pipefail -s <<'CONTAINER_EOF'
+export DEBIAN_FRONTEND=noninteractive
+cat > /etc/apt/apt.conf.d/80-oscar-retries <<'APTCONF'
+Acquire::Retries "3";
+Acquire::http::Timeout "30";
+Acquire::https::Timeout "30";
+Acquire::http::Pipeline-Depth "0";
+Acquire::http::No-Cache "true";
+Acquire::BrokenProxy "true";
+Acquire::By-Hash "yes";
+APTCONF
 
-                apt-get install -y --no-install-recommends --download-only -o Dir::Cache::archives=/tmp/dl-docker \
-                    docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
-                    iptables libltdl7 pigz >/dev/null
-                for f in /tmp/dl-docker/*.deb; do
-                    base=$(basename "$f")
-                    cp -f "$f" "/out/docker/${base//%/_}"
-                done
+rewrite_ubuntu_mirror() {
+    local mirror="$1"
+    for src in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+        [ -f "$src" ] || continue
+        case "$(basename "$src")" in
+            docker.list|docker.sources) continue ;;
+        esac
+        sed -i -E \
+            "s#https?://(azure\.archive|us\.archive|archive|security)\.ubuntu\.com/ubuntu/?#${mirror}/#g; s#https://mirrors\.edge\.kernel\.org/ubuntu/?#${mirror}/#g" \
+            "$src"
+    done
+}
 
-                apt-get install -y --no-install-recommends --download-only -o Dir::Cache::archives=/tmp/dl-tools \
-                    chrony ethtool nmap arp-scan jq ntfs-3g rsync >/dev/null
-                for f in /tmp/dl-tools/*.deb; do
-                    base=$(basename "$f")
-                    cp -f "$f" "/out/host-tools/${base//%/_}"
-                done
-                chmod -R a+rX /out
-            '
+apt_update_with_retry() {
+    local attempt=0
+    local mirrors=(
+        ""
+        ""
+        "http://us.archive.ubuntu.com/ubuntu"
+        "http://azure.archive.ubuntu.com/ubuntu"
+        "https://mirrors.edge.kernel.org/ubuntu"
+    )
+    local mirror
+    for mirror in "${mirrors[@]}"; do
+        attempt=$((attempt + 1))
+        if [ -n "$mirror" ]; then
+            printf '    [apt-retry] Switching Ubuntu APT mirror to %s (attempt %d/%d)...\n' "$mirror" "$attempt" "${#mirrors[@]}" >&2
+            rewrite_ubuntu_mirror "$mirror"
+        elif [ "$attempt" -gt 1 ]; then
+            printf '    [apt-retry] Retrying Ubuntu APT index refresh after mirror sync backoff (attempt %d/%d)...\n' "$attempt" "${#mirrors[@]}" >&2
+        fi
+        rm -rf /var/lib/apt/lists/*
+        if apt-get update -qq; then
+            return 0
+        fi
+        if [ "$attempt" -lt "${#mirrors[@]}" ]; then
+            sleep 20
+        fi
+    done
+    echo "ERROR: apt-get update failed across all configured Ubuntu mirrors" >&2
+    return 1
+}
+
+apt_update_with_retry
+mkdir -p /tmp/dl-docker/partial /tmp/dl-tools/partial
+# Download curl and its runtime libraries BEFORE installing curl in the builder container,
+# because ubuntu-desktop-minimal ISOs omit curl and offline hosts need it for update/health checks.
+apt-get install -y --no-install-recommends --download-only --reinstall -o Dir::Cache::archives=/tmp/dl-tools \
+    curl >/dev/null
+apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg systemd python3 ufw iproute2 >/dev/null
+# Download openssh-server plus exact version-locked openssh-client and openssh-sftp-server
+# (--reinstall ensures packages already present in the builder image are still fetched
+# into host-tools/ so air-gapped Ubuntu Desktop ISOs with older point-release openssh-client
+# upgrade cleanly without dpkg dependency mismatch errors).
+apt-get install -y --no-install-recommends --download-only --reinstall -o Dir::Cache::archives=/tmp/dl-tools \
+    openssh-server openssh-client openssh-sftp-server >/dev/null
+apt-get install -y -qq --no-install-recommends openssh-server >/dev/null
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${OSCAR_UBUNTU_CODENAME} stable" > /etc/apt/sources.list.d/docker.list
+apt_update_with_retry
+
+apt-get install -y --no-install-recommends --download-only -o Dir::Cache::archives=/tmp/dl-docker \
+    docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
+    iptables libltdl7 pigz >/dev/null
+for f in /tmp/dl-docker/*.deb; do
+    base=$(basename "$f")
+    cp -f "$f" "/out/docker/${base//%/_}"
+done
+
+apt-get install -y --no-install-recommends --download-only -o Dir::Cache::archives=/tmp/dl-tools \
+    chrony ethtool nmap arp-scan jq ntfs-3g rsync >/dev/null
+for f in /tmp/dl-tools/*.deb; do
+    base=$(basename "$f")
+    cp -f "$f" "/out/host-tools/${base//%/_}"
+done
+chmod -R a+rX /out
+CONTAINER_EOF
     fi
 done
 

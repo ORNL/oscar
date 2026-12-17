@@ -402,16 +402,26 @@ print_client_access_instructions() {
     for value in "${resolved_tls_sans[@]}"; do
         printf '  https://%s:%s/\n' "$(tls_url_host "$value")" "$port_value"
     done
+    local trust_cert_file='server.crt'
     if [[ $tls_mode == self-signed ]]; then
-        printf 'LAN/Tailscale clients must trust the public certificate: %s\n' "$script_dir/tls/server.crt"
+        if [[ -f $script_dir/tls/local-ca.crt && ! -L $script_dir/tls/local-ca.crt ]]; then
+            trust_cert_file='local-ca.crt'
+            printf 'LAN/Tailscale clients must trust the local Root CA certificate: %s\n' "$script_dir/tls/local-ca.crt"
+        else
+            printf 'LAN/Tailscale clients must trust the public certificate: %s\n' "$script_dir/tls/server.crt"
+        fi
     else
         printf 'LAN/Tailscale clients must trust the imported certificate issuer chain presented by: %s\n' "$script_dir/tls/server.crt"
     fi
     fingerprint=$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
         --workdir / --user 0:0 --entrypoint openssl --volume "$script_dir/tls:/tls:ro" "$(oscar_image)" \
-        x509 -in /tls/server.crt -noout -fingerprint -sha256)
+        x509 -in "/tls/$trust_cert_file" -noout -fingerprint -sha256)
     printf 'Verify before trusting: %s\n' "$fingerprint"
-    printf 'Copy only server.crt to clients; never copy tls/server.key.\n'
+    if [[ $trust_cert_file == 'local-ca.crt' ]]; then
+        printf 'Copy only local-ca.crt to clients; never copy tls/local-ca.key or tls/server.key.\n'
+    else
+        printf 'Copy only server.crt to clients; never copy tls/server.key.\n'
+    fi
     printf 'DNS names must resolve to this host on each client. Direct IP URLs require that IP in the list above.\n'
     printf 'The gateway listens on host interfaces. Permit inbound TCP %s only from approved LAN/Tailscale clients; permit TCP 80 only when the hostname redirect is required.\n' "$port_value"
 }
@@ -881,6 +891,7 @@ assert_deployment_paths_safe() {
         "$script_dir/secrets/backup-key.txt" "$script_dir/secrets/release-signing-pubkey.pem" \
         "$script_dir/release-signing-pubkey.pem" \
         "$script_dir/tls/server.crt" "$script_dir/tls/server.key" \
+        "$script_dir/tls/local-ca.crt" "$script_dir/tls/local-ca.key" \
         "$script_dir/ups/status.json" "$script_dir/host-health/status.json"; do
         if [[ -e $leaf || -L $leaf ]]; then
             [[ -f $leaf && ! -L $leaf ]] || fail "Deployment credential file is unsafe: $leaf"
@@ -893,6 +904,13 @@ protect_deployment_files() {
     # Compose file-backed secrets retain host file modes. The protected parent
     # prevents host traversal while 0644 lets the non-root containers read mounts.
     chmod 644 "$script_dir"/secrets/*.txt "$script_dir/tls/server.crt" "$script_dir/tls/server.key"
+    if [[ -f $script_dir/tls/local-ca.crt && ! -L $script_dir/tls/local-ca.crt ]]; then
+        chmod 644 "$script_dir/tls/local-ca.crt"
+    fi
+    # local-ca.key is host-only (never mounted into containers): enforce 0600.
+    if [[ -f $script_dir/tls/local-ca.key && ! -L $script_dir/tls/local-ca.key ]]; then
+        chmod 600 "$script_dir/tls/local-ca.key"
+    fi
     # backup-key.txt is host-only (never mounted into containers): enforce 0600.
     if [[ -f $script_dir/secrets/backup-key.txt && ! -L $script_dir/secrets/backup-key.txt ]]; then
         chmod 600 "$script_dir/secrets/backup-key.txt"
@@ -918,7 +936,7 @@ harden_runtime_config_permissions() {
                 chmod 0600 "$f"
             fi
         done
-    ' >/dev/null 2>&1 || true
+    ' </dev/null >/dev/null 2>&1 || true
 }
 
 allow_docker_desktop_bind_mount_access() {
@@ -1055,6 +1073,8 @@ inspect_existing_tls_certificate() {
             # (including RFC 5280 SAN-only certificates with an empty Subject DN) as CA-issued.
             if [ -n "$issuer" ] && [ "$subject" = "$issuer" ]; then
                 printf "ORIGIN=self-signed\n"
+            elif [ -f /tls/local-ca.crt ] && openssl verify -CAfile /tls/local-ca.crt /tls/server.crt >/dev/null 2>&1; then
+                printf "ORIGIN=self-signed\n"
             elif [ -n "$issuer" ]; then
                 printf "ORIGIN=ca-issued\n"
             else
@@ -1148,14 +1168,46 @@ initialize_tls() {
             import)
                 [[ -f $certificate_path ]] || fail 'A valid --certificate PEM file is required.'
                 [[ -f $private_key_path ]] || fail 'A valid --private-key PEM file is required.'
+                rm -f "$tls_dir/local-ca.crt" "$tls_dir/local-ca.key"
                 cp "$certificate_path" "$cert"
                 cp "$private_key_path" "$key"
                 ;;
             self-signed)
+                # RFC 5280 2-tier local PKI: generate (or reuse valid) Local Site Root CA
+                # (CA:TRUE, pathlen:0) and sign a strict end-entity server leaf (CA:FALSE,
+                # serverAuth) so Mozilla NSS / Firefox Enterprise Policies and OS trust stores
+                # trust HTTPS without MOZILLA_PKIX_ERROR_CA_CERT_USED_AS_END_ENTITY.
                 docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-                    --tmpfs /tmp:rw,noexec,nosuid,nodev --workdir / --user 0:0 --entrypoint openssl --volume "${tls_dir}:/out" "$image" \
-                    req -x509 -newkey rsa:3072 -sha256 -nodes -days 3650 -subj "/CN=$name" \
-                    -addext "subjectAltName=$(tls_san_extension)" -keyout /out/server.key -out /out/server.crt
+                    --tmpfs /tmp:rw,noexec,nosuid,nodev --workdir / --user 0:0 --entrypoint sh --volume "${tls_dir}:/out" "$image" -eu -c '
+                    cn=$1
+                    san_ext=$2
+                    reuse_ca=false
+                    if [ -f /out/local-ca.crt ] && [ -f /out/local-ca.key ] \
+                        && openssl x509 -in /out/local-ca.crt -noout -checkend 86400 >/dev/null 2>&1 \
+                        && openssl x509 -in /out/local-ca.crt -pubkey -noout >/tmp/ca.pub 2>/dev/null \
+                        && openssl pkey -in /out/local-ca.key -pubout >/tmp/cakey.pub 2>/dev/null \
+                        && cmp -s /tmp/ca.pub /tmp/cakey.pub; then
+                        reuse_ca=true
+                    fi
+                    if [ "$reuse_ca" != true ]; then
+                        openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 3650 \
+                            -subj "/CN=OSCAR Local Root CA ($cn)" \
+                            -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+                            -addext "keyUsage=critical,keyCertSign,cRLSign" \
+                            -keyout /out/local-ca.key -out /out/local-ca.crt
+                    fi
+                    openssl req -newkey rsa:3072 -sha256 -nodes -subj "/CN=$cn" \
+                        -keyout /out/server.key -out /tmp/server.csr
+                    cat >/tmp/leaf.ext <<EOF
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=${san_ext}
+EOF
+                    openssl x509 -req -in /tmp/server.csr -CA /out/local-ca.crt -CAkey /out/local-ca.key \
+                        -CAcreateserial -CAserial /tmp/local-ca.srl -days 3650 -sha256 \
+                        -extfile /tmp/leaf.ext -out /out/server.crt
+                ' tls-gen "$name" "$(tls_san_extension)"
                 ;;
             *) fail "Unsupported TLS mode: $tls_mode" ;;
         esac
@@ -1164,6 +1216,12 @@ initialize_tls() {
     # The parent directory remains mode 0700, while file-backed Compose secrets
     # must be readable by the deliberately non-root service processes.
     chmod 644 "$cert" "$key"
+    if [[ -f $tls_dir/local-ca.crt && ! -L $tls_dir/local-ca.crt ]]; then
+        chmod 644 "$tls_dir/local-ca.crt"
+    fi
+    if [[ -f $tls_dir/local-ca.key && ! -L $tls_dir/local-ca.key ]]; then
+        chmod 600 "$tls_dir/local-ca.key"
+    fi
     docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
         --tmpfs /tmp:rw,noexec,nosuid,nodev --workdir / --user 0:0 --entrypoint sh --volume "${tls_dir}:/tls:ro" "$image" -c \
         'openssl x509 -in /tls/server.crt -pubkey -noout >/tmp/cert.pub && openssl pkey -in /tls/server.key -pubout >/tmp/key.pub && cmp -s /tmp/cert.pub /tmp/key.pub' \
@@ -1194,8 +1252,67 @@ sync_local_firefox_tls_policy() {
     local host=${1:-$(get_env_value OSCAR_HOSTNAME)}
     local port=${2:-$(get_env_value OSCAR_HTTPS_PORT)}
     local policies_dir=${OSCAR_FIREFOX_POLICIES_DIR:-/etc/firefox/policies}
+    local local_ca_src="$script_dir/tls/local-ca.crt"
     local cert_src="$script_dir/tls/server.crt"
+    local sync_system_ca=false
+    if [[ -e $local_ca_src || -L $local_ca_src ]]; then
+        cert_src=$local_ca_src
+        if [[ -z ${OSCAR_FIREFOX_POLICIES_DIR:-} && ${EUID:-$(id -u)} -eq 0 && -d /usr/local/share/ca-certificates && ! -L /usr/local/share/ca-certificates ]]; then
+            sync_system_ca=true
+        fi
+    fi
     local should_sync=false url_host port_suffix='' console_url admin_url rc=0
+
+    if $sync_system_ca; then
+        if [[ ! -L $cert_src && -f $cert_src ]] && command -v python3 >/dev/null 2>&1; then
+            python3 - "$cert_src" <<'SYSPY' 2>/dev/null || true
+import os, pathlib, secrets, stat, sys
+
+src = pathlib.Path(sys.argv[1])
+ca_dir = pathlib.Path("/usr/local/share/ca-certificates")
+if src.is_symlink() or not src.is_file() or ca_dir.is_symlink() or not ca_dir.is_dir():
+    sys.exit(0)
+sfd = os.open(str(src), os.O_RDONLY | os.O_NOFOLLOW)
+try:
+    st = os.fstat(sfd)
+    if not stat.S_ISREG(st.st_mode):
+        sys.exit(0)
+    data = os.read(sfd, max(1, st.st_size + 1))
+    while True:
+        chunk = os.read(sfd, 65536)
+        if not chunk:
+            break
+        data += chunk
+finally:
+    os.close(sfd)
+dfd = os.open(str(ca_dir), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+tmp = f".oscar-local.crt.{secrets.token_hex(8)}.tmp"
+fd = -1
+try:
+    try:
+        dst_st = os.lstat("oscar-local.crt", dir_fd=dfd)
+        if stat.S_ISLNK(dst_st.st_mode) or not stat.S_ISREG(dst_st.st_mode):
+            sys.exit(0)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
+    os.write(fd, data)
+    os.fsync(fd)
+    os.fchmod(fd, 0o644)
+    os.close(fd)
+    fd = -1
+    os.replace(tmp, "oscar-local.crt", src_dir_fd=dfd, dst_dir_fd=dfd)
+finally:
+    if fd != -1:
+        try: os.close(fd)
+        except OSError: pass
+    try: os.unlink(tmp, dir_fd=dfd)
+    except OSError: pass
+    os.close(dfd)
+SYSPY
+            command -v update-ca-certificates >/dev/null 2>&1 && update-ca-certificates >/dev/null 2>&1 || true
+        fi
+    fi
 
     if [[ -n ${OSCAR_FIREFOX_POLICIES_DIR:-} ]]; then
         should_sync=true
@@ -1357,10 +1474,12 @@ def main() -> int:
             install_list = []
         install_list = [item for item in install_list if isinstance(item, str) and item != cert_dst_path]
         install_list.append(cert_dst_path)
+        certs_cfg["ImportEnterpriseRoots"] = True
         certs_cfg["Install"] = install_list
         policies["Certificates"] = certs_cfg
         policies["OverrideFirstRunPage"] = ""
         policies["DontCheckDefaultBrowser"] = True
+        policies["DisableTelemetry"] = True
         policies["ManagedBookmarks"] = [
             {"toplevel_name": "OSCAR"},
             {"name": "OSCAR Console", "url": console_url},
@@ -1548,7 +1667,7 @@ psql_bootstrap() {
         PGPASSWORD=$(cat /run/secrets/postgres_bootstrap_password)
         export PGPASSWORD
         exec psql --set=ON_ERROR_STOP=1 --username oscar_bootstrap --dbname gis "$@"
-    ' psql-wrapper "$@"
+    ' psql-wrapper "$@" </dev/null
 }
 
 ensure_storage_database_features() {
@@ -1588,7 +1707,7 @@ finalize_pending_fresh_init() {
         test "$(grep -Fxc "version=$expected_version" "$marker")" = 1
         test "$(grep -Fxc data_checksums=on "$marker")" = 1
         test "$(grep -Ec "^initialized_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" "$marker")" = 1
-    ' profile-check "$expected_version" || fail "The PostgreSQL volume is not marked as a complete OSCAR $expected_version storage profile."
+    ' profile-check "$expected_version" </dev/null || fail "The PostgreSQL volume is not marked as a complete OSCAR $expected_version storage profile."
     # The HTTP health endpoint can become ready while SensorHub is completing
     # its first durable configuration save. Treat that short interval as
     # startup, while retaining a strict bounded failure for the wrong profile.
@@ -1599,7 +1718,7 @@ finalize_pending_fresh_init() {
             grep -Fq "\"objClass\": \"com.botts.impl.service.dailyfile.DailyFileJournalServiceConfig\"" "$config"
             grep -Fq "\"objClass\": \"org.sensorhub.impl.datastore.postgis.database.OscarTieredObsSystemDatabaseConfig\"" "$config"
             grep -Fq "\"frameRetentionCount\": 5" "$config"
-        ' >/dev/null 2>&1; then
+        ' </dev/null >/dev/null 2>&1; then
             profile_ready=true
             break
         fi
@@ -2445,12 +2564,16 @@ case "$command_name" in
         chmod 0700 "$tls_backup_tmp"
         cp -f "$script_dir/tls/server.crt" "$tls_backup_tmp/server.crt"
         cp -f "$script_dir/tls/server.key" "$tls_backup_tmp/server.key"
+        [[ -f $script_dir/tls/local-ca.crt ]] && cp -f "$script_dir/tls/local-ca.crt" "$tls_backup_tmp/local-ca.crt"
+        [[ -f $script_dir/tls/local-ca.key ]] && cp -f "$script_dir/tls/local-ca.key" "$tls_backup_tmp/local-ca.key"
         rm -f "$script_dir/tls/server.crt" "$script_dir/tls/server.key"
         # Subshell: initialize_tls reports errors through fail (exit 1), which would otherwise
         # end the whole script here and skip restoring the previous certificate and key.
         if ! (initialize_tls "$hostname_value"); then
             cp -f "$tls_backup_tmp/server.crt" "$script_dir/tls/server.crt"
             cp -f "$tls_backup_tmp/server.key" "$script_dir/tls/server.key"
+            [[ -f $tls_backup_tmp/local-ca.crt ]] && cp -f "$tls_backup_tmp/local-ca.crt" "$script_dir/tls/local-ca.crt"
+            [[ -f $tls_backup_tmp/local-ca.key ]] && cp -f "$tls_backup_tmp/local-ca.key" "$script_dir/tls/local-ca.key"
             protect_deployment_files
             rm -rf -- "$tls_backup_tmp"
             fail 'Failed to refresh TLS certificate; restored previous certificate/key.'

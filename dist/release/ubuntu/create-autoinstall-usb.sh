@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# OSCAR Bare-Metal Ubuntu 24.04 / 26.04 LTS Offline Autoinstall USB Builder (Linux: GUI + TUI + CLI)
-# Supports two target profiles:
-#   - server (default): Ubuntu Server (Headless — Preferred for Dedicated Portals)
-#       * Partitions 1-3: Signed Ubuntu Live Server ISO image
-#       * Partition 4 (CIDATA, FAT32): Declarative cloud-init autoinstall profile
-#       * Partition 5 (OSCAR_MEDIA, NTFS/exFAT/ext4): Offline bundle + seed files
-#   - desktop: Ubuntu Desktop + Local Firefox (Standalone Single-PC Workstation)
-#       * Partition 1 (UBUNTU_LIVE, 8 GiB FAT32 EF00): Extracted signed UEFI Desktop ISO + patched grub.cfg
-#       * Partition 2 (CIDATA, 64 MiB FAT32): Declarative cloud-init desktop autoinstall profile
-#       * Partition 3 (OSCAR_MEDIA, NTFS/exFAT/ext4): Offline bundle + seed files
+# OSCAR Bare-Metal Ubuntu 26.04 / 24.04 LTS Offline Autoinstall USB Builder (Linux & macOS: GUI + TUI + CLI)
+# Both target profiles use the unified 3-partition UEFI Secure Boot GPT layout:
+#   - Partition 1 (UBUNTU_LIVE, FAT32 EF00): Extracted signed Ubuntu Live ISO (6 GiB server / 8 GiB desktop) + patched grub.cfg
+#   - Partition 2 (CIDATA, 64 MiB FAT32): Declarative cloud-init autoinstall profile + standalone staging helpers
+#   - Partition 3 (OSCAR_MEDIA, exFAT / NTFS / ext4): Offline bundle + manuals + seed files
+# Profiles:
+#   - server (default): Ubuntu Server 26.04 LTS (recommended) or 24.04 LTS (Headless — Preferred for Dedicated Portals)
+#   - desktop: Ubuntu Desktop 26.04 LTS (recommended) or 24.04 LTS + Local Firefox (Standalone Single-PC Workstation)
+# Host OS support:
+#   - Linux: sgdisk, mkfs.vfat, mkfs.exfat/ntfs/ext4, python3, sha256sum (GUI via zenity, TUI via whiptail, or CLI)
+#   - macOS (Darwin, stock Bash 3.2+): built-in diskutil, hdiutil, mount_cd9660, shasum, python3 (zero third-party tools)
 set -Eeuo pipefail
+
+host_os=$(uname -s)
 
 script_path=${BASH_SOURCE[0]}
 [[ ! -L $script_path ]] || { printf 'ERROR: Refusing to execute symlinked script: %s\n' "$script_path" >&2; exit 1; }
@@ -19,10 +22,52 @@ release_dir=$(CDPATH= cd -P -- "$ubuntu_dir/.." && pwd -P)
 
 template_user_data="$ubuntu_dir/autoinstall/user-data.yaml"
 template_meta_data="$ubuntu_dir/autoinstall/meta-data"
+template_stage_oscar="$ubuntu_dir/autoinstall/stage-oscar.sh"
+template_unpack_bundle="$ubuntu_dir/autoinstall/oscar-unpack-bundle.py"
+template_oscar_wizard="$ubuntu_dir/autoinstall/oscar-wizard"
 
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 info() { printf '==> %s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
+
+sha256_file() {
+    local f=$1
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum --binary "$f" | awk '{print $1}'
+    else
+        shasum -a 256 "$f" | awk '{print $1}'
+    fi
+}
+
+sha256_write_file() {
+    local rel=$1 out=$2
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum --binary "$rel" > "$out"
+    else
+        printf '%s *%s\n' "$(shasum -a 256 "$rel" | awk '{print $1}')" "$rel" > "$out"
+    fi
+}
+
+sha256_check_file() {
+    local sum_file=$1
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum --check --strict "$sum_file"
+    else
+        shasum -a 256 -c "$sum_file"
+    fi
+}
+
+resolve_real_path() {
+    python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+
+get_user_home() {
+    python3 -c 'import pwd, sys
+try:
+    print(pwd.getpwnam(sys.argv[1]).pw_dir)
+except KeyError:
+    pass' "$1"
+}
 
 usage() {
     cat <<'EOF'
@@ -33,8 +78,8 @@ Usage:
   sudo bash create-autoinstall-usb.sh --list-drives               (List candidate removable USB drives)
   sudo bash create-autoinstall-usb.sh \
       [--profile server|desktop] \
-      --iso /path/to/ubuntu-24.04.5-live-server-amd64.iso \
-      [--offline-bundle /path/to/oscar-3.12.0-ubuntu-x86_64-offline-full.zip] \
+      --iso /path/to/ubuntu-26.04.1-live-server-amd64.iso \
+      [--offline-bundle /path/to/oscar-4.5.12-ubuntu-x86_64-offline-full.zip] \
       (--device /dev/sdX | --output-image /path/to/autoinstall.img) \
       [--hostname oscar-host] \
       [--username oscaradmin] \
@@ -133,7 +178,7 @@ validate_operator_password_plain() {
 
 hash_linux_password() {
     local plain=$1
-    if command -v openssl >/dev/null 2>&1; then
+    if [[ $host_os != Darwin ]] && command -v openssl >/dev/null 2>&1 && printf 'x' | openssl passwd -6 -stdin >/dev/null 2>&1; then
         printf '%s' "$plain" | openssl passwd -6 -stdin | head -n 1
     else
         # M-4: Pass plaintext strictly over stdin (never process argv).
@@ -220,7 +265,7 @@ inject = (
 text = re.sub(r"(?m)^(\s*set\s+timeout=)30(\s*)$", r"\g<1>5\g<2>", text)
 
 kernel_line_re = re.compile(
-    r"^(\s*linux\s+/casper/(?:hwe-)?vmlinuz\b[^\n]*?)\s+(---\s*)$",
+    r"^(\s*linux(?:efi)?\s+/casper/(?:hwe-)?vmlinuz\b[^\n]*?)\s+(---[^\n]*)$",
     re.M,
 )
 
@@ -268,6 +313,38 @@ print(f"# PBKDF2_PREENCODED:PBKDF2WithHmacSHA256:310000:{salt_b64}:{dk_b64}")
 }
 
 protected_disk_names() {
+    if [[ $host_os == Darwin ]]; then
+        python3 - <<'PY'
+import plistlib, subprocess
+
+def plist_cmd(args):
+    try:
+        raw = subprocess.check_output(args, stderr=subprocess.DEVNULL)
+        return plistlib.loads(raw)
+    except Exception:
+        return {}
+
+dl = plist_cmd(["diskutil", "list", "-plist"])
+protected = set()
+for disk_id in dl.get("WholeDisks") or []:
+    info = plist_cmd(["diskutil", "info", "-plist", f"/dev/{disk_id}"])
+    is_internal = bool(info.get("Internal", True))
+    is_virtual = info.get("VirtualOrPhysical") == "Virtual" or bool(info.get("APFSPhysicalStores"))
+    if is_internal or is_virtual:
+        protected.add(disk_id)
+    for d_entry in dl.get("AllDisksAndPartitions") or []:
+        if d_entry.get("DeviceIdentifier") != disk_id:
+            continue
+        for part in d_entry.get("Partitions") or []:
+            if (part.get("VolumeName") or "") == "OSCAR_BACKUP":
+                protected.add(disk_id)
+            if (part.get("MountPoint") or "") in ("/", "/System/Volumes/Data"):
+                protected.add(disk_id)
+for name in sorted(protected):
+    print(name)
+PY
+        return 0
+    fi
     {
         local p src
         for p in / /boot /boot/efi /var /home "$release_dir"; do
@@ -287,11 +364,49 @@ protected_disk_names() {
 }
 
 list_candidate_usb_disks() {
-    local -A prot=()
-    local p
-    for p in $(protected_disk_names); do
-        [[ -n $p ]] && prot[$p]=1
-    done
+    if [[ $host_os == Darwin ]]; then
+        local min_gib=8
+        [[ ${install_profile:-server} == desktop ]] && min_gib=16
+        python3 - "$min_gib" <<'PY'
+import plistlib, subprocess, sys
+
+min_bytes = int(sys.argv[1]) * 1024 * 1024 * 1024
+
+def plist_cmd(args):
+    try:
+        raw = subprocess.check_output(args, stderr=subprocess.DEVNULL)
+        return plistlib.loads(raw)
+    except Exception:
+        return {}
+
+dl = plist_cmd(["diskutil", "list", "-plist", "external", "physical"])
+for disk_id in dl.get("WholeDisks") or []:
+    info = plist_cmd(["diskutil", "info", "-plist", f"/dev/{disk_id}"])
+    if info.get("Internal", True):
+        continue
+    if info.get("VirtualOrPhysical") == "Virtual" or info.get("APFSPhysicalStores"):
+        continue
+    has_backup = False
+    for d_entry in dl.get("AllDisksAndPartitions") or []:
+        if d_entry.get("DeviceIdentifier") != disk_id:
+            continue
+        for part in d_entry.get("Partitions") or []:
+            if (part.get("VolumeName") or "") == "OSCAR_BACKUP":
+                has_backup = True
+    if has_backup:
+        continue
+    size_bytes = int(info.get("TotalSize") or 0)
+    if size_bytes < min_bytes:
+        continue
+    sz_gib = size_bytes // (1024 ** 3)
+    model = (info.get("MediaName") or info.get("IORegistryEntryName") or "External USB Drive").strip()
+    proto = (info.get("BusProtocol") or "USB").strip()
+    print(f"/dev/{disk_id}\t{sz_gib} GiB\t{model}\t{proto}")
+PY
+        return 0
+    fi
+    local prot_list
+    prot_list=$'\n'"$(protected_disk_names)"$'\n'
 
     local line NAME PATH_VAL TYPE TRAN RM SIZE MODEL SERIAL
     while IFS= read -r line; do
@@ -305,7 +420,7 @@ list_candidate_usb_disks() {
         MODEL=$(sed -n 's/.*\<MODEL="\([^"]*\)".*/\1/p' <<<"$line")
         SERIAL=$(sed -n 's/.*\<SERIAL="\([^"]*\)".*/\1/p' <<<"$line")
         [[ $TYPE == disk ]] || continue
-        [[ -z ${prot[$NAME]:-} ]] || continue
+        [[ $prot_list != *$'\n'"$NAME"$'\n'* ]] || continue
         [[ $NAME != nvme* && $NAME != loop* && $NAME != dm-* && $NAME != md* ]] || continue
         if [[ $TRAN == usb || $RM == 1 ]]; then
             if lsblk -rno LABEL "$PATH_VAL" 2>/dev/null | grep -Fxq 'OSCAR_BACKUP'; then
@@ -319,9 +434,45 @@ list_candidate_usb_disks() {
 
 validate_safe_usb_device() {
     local dev=$1
+    local min_gib=8
+    [[ ${install_profile:-server} == desktop ]] && min_gib=16
+    if [[ $host_os == Darwin ]]; then
+        [[ $dev =~ ^/dev/r?disk[0-9]+$ ]] || fail "Pass a whole macOS disk device such as /dev/disk4 (not a partition slice like /dev/disk4s1): $dev"
+        local clean_dev="/dev/${dev#/dev/}"
+        clean_dev="${clean_dev#/dev/r}"
+        [[ $clean_dev == /dev/* ]] || clean_dev="/dev/$clean_dev"
+        [[ -b $clean_dev ]] || fail "Block device does not exist: $clean_dev"
+        python3 - "$clean_dev" "$min_gib" "${install_profile:-server}" <<'PY'
+import plistlib, subprocess, sys
+
+dev, min_gib, profile = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+disk_id = dev.replace("/dev/", "")
+try:
+    info = plistlib.loads(subprocess.check_output(["diskutil", "info", "-plist", dev], stderr=subprocess.DEVNULL))
+except Exception as exc:
+    raise SystemExit(f"ERROR: Could not inspect macOS disk {dev}: {exc}")
+if not info.get("WholeDisk", False):
+    raise SystemExit(f"ERROR: {dev} is not a whole disk (pass e.g. /dev/disk4, not a partition slice).")
+if info.get("Internal", True):
+    raise SystemExit(f"ERROR: Refusing internal macOS system disk: {dev}")
+if info.get("VirtualOrPhysical") == "Virtual" or info.get("APFSPhysicalStores"):
+    raise SystemExit(f"ERROR: Refusing virtual/synthesized APFS container disk: {dev}")
+dl = plistlib.loads(subprocess.check_output(["diskutil", "list", "-plist", dev], stderr=subprocess.DEVNULL))
+for entry in dl.get("AllDisksAndPartitions") or []:
+    for part in entry.get("Partitions") or []:
+        if (part.get("VolumeName") or "") == "OSCAR_BACKUP":
+            raise SystemExit(f"ERROR: Refusing {dev} because it contains an OSCAR_BACKUP partition.")
+        if (part.get("MountPoint") or "") in ("/", "/System/Volumes/Data"):
+            raise SystemExit(f"ERROR: Refusing protected OS disk: {dev}")
+size_bytes = int(info.get("TotalSize") or 0)
+if size_bytes < min_gib * 1024 * 1024 * 1024:
+    raise SystemExit(f"ERROR: USB drive {dev} is smaller than {min_gib} GiB required for --profile {profile} (16+ GiB recommended when bundling offline-full.zip).")
+PY
+        return 0
+    fi
     [[ -b $dev ]] || fail "Block device does not exist: $dev"
     local real_dev base_name dev_type tran rm_flag size_bytes
-    real_dev=$(realpath -P -- "$dev")
+    real_dev=$(resolve_real_path "$dev")
     base_name=${real_dev#/dev/}
     dev_type=$(lsblk -dnro TYPE "$real_dev" 2>/dev/null | tr -d '[:space:]')
     [[ $dev_type == disk ]] || fail "$dev ($real_dev) is a '$dev_type', not a whole disk (pass e.g. /dev/sdb, not /dev/sdb1)."
@@ -341,8 +492,6 @@ validate_safe_usb_device() {
         fail "Refusing non-USB / non-removable disk $real_dev (TRAN=${tran:-none}, RM=${rm_flag:-0})."
     fi
 
-    local min_gib=8
-    [[ ${install_profile:-server} == desktop ]] && min_gib=16
     size_bytes=$(lsblk -bdnro SIZE "$real_dev" 2>/dev/null | tr -d '[:space:]')
     (( size_bytes >= min_gib * 1024 * 1024 * 1024 )) || fail "USB drive $real_dev is smaller than ${min_gib} GiB required for --profile ${install_profile:-server} (16+ GiB recommended when bundling offline-full.zip)."
 }
@@ -437,7 +586,7 @@ elif username != "oscaradmin":
     text = text.replace("90-oscaradmin", f"90-{username}")
 
 if username != "oscaradmin":
-    text = text.replace("chown -R oscaradmin:oscaradmin /srv/oscar", f"chown -R {username}:{username} /srv/oscar")
+    text = text.replace("stage-oscar.sh\" \"oscaradmin\"", f"stage-oscar.sh\" \"{username}\"")
 
 if install_profile == "desktop":
     if not operator_user or operator_user in ("root", username) or not re.match(r"^[a-z_][a-z0-9_-]{0,30}$", operator_user):
@@ -461,6 +610,10 @@ if install_profile == "desktop":
         "policies": {
             "OverrideFirstRunPage": "",
             "DontCheckDefaultBrowser": True,
+            "DisableTelemetry": True,
+            "Certificates": {
+                "ImportEnterpriseRoots": True,
+            },
             "ManagedBookmarks": [
                 {"toplevel_name": "OSCAR"},
                 {"name": "OSCAR Console", "url": f"https://{hostname}/"},
@@ -474,12 +627,14 @@ if install_profile == "desktop":
     if ssh_keys:
         ssh_keys_b64 = base64.b64encode(("\n".join(ssh_keys) + "\n").encode("utf-8")).decode("ascii")
         ssh_keys_block = (
-            f"install -d -m 0700 -o {username} -g {username} /home/{username}/.ssh\n"
-            f"base64 -d <<\\OSCAR_SSH_KEYS_B64 > /home/{username}/.ssh/authorized_keys\n"
+            f"if id -u {username} >/dev/null 2>&1; then\n"
+            f"  install -d -m 0700 -o {username} -g {username} /home/{username}/.ssh\n"
+            f"  base64 -d <<\\OSCAR_SSH_KEYS_B64 > /home/{username}/.ssh/authorized_keys\n"
             f"{ssh_keys_b64}\n"
             f"OSCAR_SSH_KEYS_B64\n"
-            f"chown {username}:{username} /home/{username}/.ssh/authorized_keys\n"
-            f"chmod 0600 /home/{username}/.ssh/authorized_keys\n"
+            f"  chown {username}:{username} /home/{username}/.ssh/authorized_keys\n"
+            f"  chmod 0600 /home/{username}/.ssh/authorized_keys\n"
+            f"fi\n"
         )
 
     desktop_inner = f"""mkdir -p /etc/oscar /etc/firefox/policies /usr/share/applications /etc/skel/Desktop
@@ -566,20 +721,73 @@ install -d -m 0755 -o {operator_user} -g {operator_user} /home/{operator_user}/D
 cp -f /usr/share/applications/oscar-console.desktop /home/{operator_user}/Desktop/OSCAR-Console.desktop
 chown {operator_user}:{operator_user} /home/{operator_user}/Desktop/OSCAR-Console.desktop
 chmod 0755 /home/{operator_user}/Desktop/OSCAR-Console.desktop
-install -d -m 0755 -o {username} -g {username} /home/{username}/Desktop
-cat >/home/{username}/Desktop/OSCAR-First-Boot-Setup.desktop <<\\OSCAR_FIRSTBOOT_DESKTOP_EOF
+cat >/usr/share/applications/oscar-first-boot-setup.desktop <<\\OSCAR_FIRSTBOOT_DESKTOP_EOF
 [Desktop Entry]
 Version=1.0
 Type=Application
 Name=OSCAR First-Boot Setup
 Comment=Launch the interactive OSCAR First-Boot Provisioning Wizard
-Exec=/bin/bash -lc "if command -v gnome-terminal >/dev/null 2>&1; then exec gnome-terminal -- /usr/local/bin/oscar-wizard; else exec x-terminal-emulator -e /usr/local/bin/oscar-wizard; fi"
+Exec=/bin/bash -lc "if command -v gnome-terminal >/dev/null 2>&1; then exec gnome-terminal -- /usr/local/bin/oscar-wizard; elif command -v ptyxis >/dev/null 2>&1; then exec ptyxis -- /usr/local/bin/oscar-wizard; elif command -v xdg-terminal-exec >/dev/null 2>&1; then exec xdg-terminal-exec /usr/local/bin/oscar-wizard; else exec x-terminal-emulator -e /usr/local/bin/oscar-wizard; fi"
 Icon=utilities-terminal
 Terminal=false
 Categories=System;Settings;
 OSCAR_FIRSTBOOT_DESKTOP_EOF
-chown {username}:{username} /home/{username}/Desktop/OSCAR-First-Boot-Setup.desktop
-chmod 0755 /home/{username}/Desktop/OSCAR-First-Boot-Setup.desktop
+chmod 0755 /usr/share/applications/oscar-first-boot-setup.desktop
+if id -u {username} >/dev/null 2>&1; then
+  install -d -m 0755 -o {username} -g {username} /home/{username}/Desktop
+  cp -f /usr/share/applications/oscar-first-boot-setup.desktop /home/{username}/Desktop/OSCAR-First-Boot-Setup.desktop
+  chown {username}:{username} /home/{username}/Desktop/OSCAR-First-Boot-Setup.desktop
+  chmod 0755 /home/{username}/Desktop/OSCAR-First-Boot-Setup.desktop
+fi
+mkdir -p /usr/local/libexec /etc/xdg/autostart /etc/skel/.config/gnome-initial-setup
+cat >/usr/local/libexec/oscar-trust-desktop-launchers.sh <<\\OSCAR_TRUST_LAUNCHERS_EOF
+#!/usr/bin/env bash
+set -u
+if id -Gn 2>/dev/null | tr " " "\\n" | grep -Fxq sudo; then
+  if [ -f /usr/share/applications/oscar-first-boot-setup.desktop ] && [ ! -f /etc/oscar/wizard-completed ] && [ ! -f "$HOME/Desktop/OSCAR-First-Boot-Setup.desktop" ]; then
+    mkdir -p "$HOME/Desktop" 2>/dev/null || true
+    cp -f /usr/share/applications/oscar-first-boot-setup.desktop "$HOME/Desktop/OSCAR-First-Boot-Setup.desktop" 2>/dev/null || true
+  fi
+fi
+command -v gio >/dev/null 2>&1 || exit 0
+for _attempt in 1 2 3 4 5; do
+  _ok=true
+  for _f in "$HOME/Desktop"/OSCAR-*.desktop; do
+    [ -f "$_f" ] || continue
+    chmod 0755 "$_f" 2>/dev/null || true
+    if ! gio set -t string "$_f" metadata::trusted true 2>/dev/null; then
+      _ok=false
+    fi
+  done
+  $_ok && exit 0
+  sleep 1
+done
+exit 0
+OSCAR_TRUST_LAUNCHERS_EOF
+chmod 0755 /usr/local/libexec/oscar-trust-desktop-launchers.sh
+cat >/etc/xdg/autostart/oscar-trust-desktop-launchers.desktop <<\\OSCAR_TRUST_AUTOSTART_EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Trust OSCAR Desktop Launchers
+Exec=/usr/local/libexec/oscar-trust-desktop-launchers.sh
+OnlyShowIn=GNOME;
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+OSCAR_TRUST_AUTOSTART_EOF
+chmod 0644 /etc/xdg/autostart/oscar-trust-desktop-launchers.desktop
+printf "yes\\n" > /etc/skel/.config/gnome-initial-setup-done
+printf "yes\\n" > /etc/skel/.config/gnome-initial-setup/upgrade-26.04-done
+chmod 0644 /etc/skel/.config/gnome-initial-setup-done /etc/skel/.config/gnome-initial-setup/upgrade-26.04-done
+for _gis_user in {username} {operator_user}; do
+  if id -u "$_gis_user" >/dev/null 2>&1; then
+    install -d -m 0755 -o "$_gis_user" -g "$_gis_user" "/home/$_gis_user/.config" "/home/$_gis_user/.config/gnome-initial-setup"
+    printf "yes\\n" > "/home/$_gis_user/.config/gnome-initial-setup-done"
+    printf "yes\\n" > "/home/$_gis_user/.config/gnome-initial-setup/upgrade-26.04-done"
+    chown "$_gis_user:$_gis_user" "/home/$_gis_user/.config/gnome-initial-setup-done" "/home/$_gis_user/.config/gnome-initial-setup/upgrade-26.04-done"
+    chmod 0644 "/home/$_gis_user/.config/gnome-initial-setup-done" "/home/$_gis_user/.config/gnome-initial-setup/upgrade-26.04-done"
+  fi
+done
 cat >/etc/firefox/policies/policies.json <<\\OSCAR_FIREFOX_POLICIES_EOF
 {firefox_policies_str}
 OSCAR_FIREFOX_POLICIES_EOF
@@ -632,7 +840,7 @@ resolve_default_one_sheet_pdf_path() {
     host_slug=$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')
     ts=$(date '+%Y%m%d-%H%M%S')
     if [[ -n ${SUDO_USER:-} && ${SUDO_USER} != root ]]; then
-        target_home=$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)
+        target_home=$(get_user_home "$SUDO_USER" 2>/dev/null || true)
     else
         target_home=${HOME:-}
     fi
@@ -1088,7 +1296,7 @@ else:
 
 checklist_steps = [
     "1. Boot Target Machine: Insert this USB into the target x86-64 machine (no internet needed) and select USB in UEFI Boot Menu.",
-    f"2. Complete Unattended Install: Ubuntu ({'Desktop Minimal + Local Firefox' if install_profile == 'desktop' else 'Server'}) installs onto the internal NVMe/SSD (100% LVM; USB drives protected) and unpacks OSCAR into /srv/oscar/. Remove USB when prompted and press Enter.",
+    f"2. Complete Unattended Install: Ubuntu ({'Desktop Minimal + Local Firefox' if install_profile == 'desktop' else 'Server'}) installs onto the internal NVMe/SSD (100% LVM; USB drives protected) and stages OSCAR into /srv/oscar/ (verified & unpacked on first boot). Remove USB when prompted and press Enter.",
     f"3. Unlock & Sign In: {'Enter the LUKS2 Boot Passphrase above when prompted. ' if luks_pass else ''}Log in as admin '{username}'{' (daily operators sign in as ' + repr(operator_user) + ')' if install_profile == 'desktop' else ' on console or SSH'}.",
     step4,
     "5. Hardware & Ops Check: Verify Admin Console (/admin/), time sync, and lanes. Power 1-4 TB M.2 NVMe USB backup drives via a mains-powered USB 3.2 Gen 2 hub or 15W USB-C port (USB-NVMe quirks pre-installed).",
@@ -1437,7 +1645,8 @@ fi
 
 if [[ -n $lanes_file ]]; then
     [[ -f $lanes_file ]] || fail "Pre-configured lanes file not found: $lanes_file"
-    case "${lanes_file,,}" in
+    lanes_file_lower=$(printf '%s' "$lanes_file" | tr '[:upper:]' '[:lower:]')
+    case "$lanes_file_lower" in
         *.csv|*.json) ;;
         *) fail "--lanes-file must be a .csv lane spreadsheet or .json SensorHub/OSCAR configuration: $lanes_file" ;;
     esac
@@ -1450,7 +1659,7 @@ if [[ -n $render_one_sheet_pdf_only ]]; then
         validate_desktop_operator_user
     fi
     declare -a ssh_keys=()
-    for kf in "${ssh_key_files[@]}"; do
+    for kf in "${ssh_key_files[@]+"${ssh_key_files[@]}"}"; do
         [[ -f $kf ]] || fail "SSH public key file not found: $kf"
         while IFS= read -r line; do
             line=${line%$'\r'}
@@ -1459,7 +1668,7 @@ if [[ -n $render_one_sheet_pdf_only ]]; then
     done
     preview_sha=""
     if [[ -n $offline_bundle && -f $offline_bundle ]]; then
-        preview_sha=$(sha256sum --binary "$offline_bundle" | awk '{print $1}')
+        preview_sha=$(sha256_file "$offline_bundle")
     fi
     emit_one_sheet_pdf_from_state "$render_one_sheet_pdf_only" "${target_device:-${output_image:-Preview / Dry-Run}}" "$preview_sha"
     unset linux_pw_for_sheet operator_pw_for_sheet oscar_web_pw_for_sheet luks_passphrase
@@ -1473,7 +1682,7 @@ if [[ -n $render_user_data_only ]]; then
         validate_desktop_operator_user
     fi
     declare -a render_keys=()
-    for kf in "${ssh_key_files[@]}"; do
+    for kf in "${ssh_key_files[@]+"${ssh_key_files[@]}"}"; do
         [[ -f $kf ]] || fail "SSH public key file not found: $kf"
         while IFS= read -r line; do
             line=${line%$'\r'}
@@ -1493,7 +1702,7 @@ if [[ -n $render_user_data_only ]]; then
         operator_password_hash=$(hash_password_sha512 "$gen_render_op_pw")
         unset gen_render_op_pw
     fi
-    render_custom_user_data "$render_user_data_only" "$hostname_val" "$username_val" "$password_hash" "$luks_passphrase" "$require_sudo_password" "$ssh_keys_only" "$install_profile" "$operator_user_val" "$operator_password_hash" "${render_keys[@]}"
+    render_custom_user_data "$render_user_data_only" "$hostname_val" "$username_val" "$password_hash" "$luks_passphrase" "$require_sudo_password" "$ssh_keys_only" "$install_profile" "$operator_user_val" "$operator_password_hash" "${render_keys[@]+"${render_keys[@]}"}"
     exit 0
 fi
 
@@ -1514,9 +1723,15 @@ fi
 [[ $hostname_val =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]] || fail "Invalid --hostname: $hostname_val"
 [[ $username_val =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || fail "Invalid Linux --username: $username_val"
 
-for req_cmd in dd sgdisk mkfs.vfat python3 sha256sum; do
-    command -v "$req_cmd" >/dev/null 2>&1 || fail "Required tool '$req_cmd' is missing (apt-get install -y gdisk dosfstools python3)."
-done
+if [[ $host_os == Darwin ]]; then
+    for req_cmd in diskutil hdiutil mount_cd9660 python3 shasum; do
+        command -v "$req_cmd" >/dev/null 2>&1 || fail "Required macOS system tool '$req_cmd' is missing."
+    done
+else
+    for req_cmd in dd sgdisk mkfs.vfat python3 sha256sum; do
+        command -v "$req_cmd" >/dev/null 2>&1 || fail "Required tool '$req_cmd' is missing (apt-get install -y gdisk dosfstools python3)."
+    done
+fi
 
 has_zenity=false
 if $want_gui && ! $want_tui && command -v zenity >/dev/null 2>&1 && [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
@@ -1544,6 +1759,8 @@ find_default_iso() {
             "$ubuntu_dir"/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso \
             "$(dirname "$release_dir")"/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso \
             "${SUDO_USER:+/home/$SUDO_USER/Downloads}"/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso \
+            "${SUDO_USER:+/Users/$SUDO_USER/Downloads}"/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso \
+            "${HOME:-}/Downloads"/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso \
             /srv/oscar/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso \
             /tmp/*/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso \
             /tmp/ubuntu-"$ver"*-"$iso_flavor"-amd64.iso; do
@@ -1559,6 +1776,8 @@ find_default_bundle() {
         "$ubuntu_dir"/oscar-*-ubuntu-x86_64-offline-full.zip \
         "$(dirname "$release_dir")"/oscar-*-ubuntu-x86_64-offline-full.zip \
         "${SUDO_USER:+/home/$SUDO_USER/Downloads}"/oscar-*-ubuntu-x86_64-offline-full.zip \
+        "${SUDO_USER:+/Users/$SUDO_USER/Downloads}"/oscar-*-ubuntu-x86_64-offline-full.zip \
+        "${HOME:-}/Downloads"/oscar-*-ubuntu-x86_64-offline-full.zip \
         /srv/oscar/oscar-*-ubuntu-x86_64-offline-full.zip; do
         if [[ -f $cand ]]; then printf '%s' "$cand"; return 0; fi
     done
@@ -1582,7 +1801,10 @@ if $has_zenity && $interactive_wizard; then
 
     min_usb_gib=8
     [[ $install_profile == desktop ]] && min_usb_gib=16
-    mapfile -t usb_rows < <(list_candidate_usb_disks)
+    usb_rows=()
+    while IFS= read -r _usb_r; do
+        [[ -n $_usb_r ]] && usb_rows+=("$_usb_r")
+    done < <(list_candidate_usb_disks)
     if ((${#usb_rows[@]} == 0)); then
         zenity --error --title="OSCAR Autoinstall USB Creator" \
             --text="No safe removable USB drives (>= ${min_usb_gib} GiB) detected.\n\nInsert an external USB flash drive or SSD (16+ GiB recommended) and run again." || true
@@ -1720,8 +1942,12 @@ if $has_zenity && $interactive_wizard; then
         seed_dir=$(zenity --file-selection --directory --title="Select Seed Directory" || true)
     fi
 
-    real_dev=$(realpath -P -- "$target_device")
-    dev_desc=$(lsblk -dnro SIZE,MODEL,SERIAL "$real_dev" 2>/dev/null | tr '\n' ' ')
+    real_dev=$(resolve_real_path "$target_device")
+    if [[ $host_os == Darwin ]]; then
+        dev_desc=$(diskutil info "$real_dev" 2>/dev/null | awk -F: '/Device \/ Media Name:|Disk Size:/ {gsub(/^[ \t]+/, "", $2); printf "%s ", $2}')
+    else
+        dev_desc=$(lsblk -dnro SIZE,MODEL,SERIAL "$real_dev" 2>/dev/null | tr '\n' ' ')
+    fi
     confirm_token=$(zenity --entry --width=520 --title="Confirm USB Erase" \
         --text="WARNING: ALL DATA ON $real_dev ($dev_desc) WILL BE ERASED!\n\nType ERASE-USB to build the bootable installer:") || exit 1
     [[ $confirm_token == ERASE-USB ]] || { zenity --error --text="Cancelled (expected exact confirmation ERASE-USB)." || true; exit 1; }
@@ -1754,7 +1980,10 @@ if ! $has_zenity && [[ -z $target_device && -z $output_image ]]; then
     [[ -t 0 && -t 1 ]] || fail "Specify --device /dev/sdX (or --output-image FILE) when running non-interactively."
     min_usb_gib=8
     [[ $install_profile == desktop ]] && min_usb_gib=16
-    mapfile -t usb_rows < <(list_candidate_usb_disks)
+    usb_rows=()
+    while IFS= read -r _usb_r; do
+        [[ -n $_usb_r ]] && usb_rows+=("$_usb_r")
+    done < <(list_candidate_usb_disks)
     ((${#usb_rows[@]} > 0)) || fail "No safe removable USB drives (>= ${min_usb_gib} GiB) detected. Plug in a target USB stick/SSD and re-run."
 
     if $has_tui; then
@@ -1953,13 +2182,16 @@ fi
 # Collect SSH public keys
 declare -a ssh_keys=()
 if ((${#ssh_key_files[@]} == 0)) && [[ -t 0 && -t 1 || $has_zenity == true ]]; then
-    user_home=${SUDO_USER:+$(getent passwd "$SUDO_USER" | cut -d: -f6)}
+    user_home=''
+    if [[ -n ${SUDO_USER:-} && ${SUDO_USER} != root ]]; then
+        user_home=$(get_user_home "$SUDO_USER" 2>/dev/null || true)
+    fi
     user_home=${user_home:-$HOME}
     for pub in "$user_home"/.ssh/*.pub; do
         [[ -f $pub ]] && ssh_key_files+=("$pub")
     done
 fi
-for kf in "${ssh_key_files[@]}"; do
+for kf in "${ssh_key_files[@]+"${ssh_key_files[@]}"}"; do
     [[ -f $kf ]] || fail "SSH public key file not found: $kf"
     while IFS= read -r line; do
         line=${line%$'\r'}
@@ -2057,7 +2289,7 @@ if ! $has_zenity && [[ -z $seed_dir && ${#seed_files[@]} -eq 0 ]] && $interactiv
     fi
 fi
 [[ -z $seed_dir || -d $seed_dir ]] || fail "Seed directory not found: $seed_dir"
-for sf in "${seed_files[@]}"; do
+for sf in "${seed_files[@]+"${seed_files[@]}"}"; do
     [[ -f $sf ]] || fail "Seed file not found: $sf"
 done
 if $auto_init_oscar; then
@@ -2071,6 +2303,8 @@ fi
 
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/oscar-autoinstall-usb.XXXXXX")
 loop_dev=''
+darwin_iso_dev=''
+darwin_img_dev=''
 iso_mnt="$work_dir/mnt-iso"
 live_mnt="$work_dir/mnt-live"
 cidata_mnt="$work_dir/mnt-cidata"
@@ -2079,16 +2313,26 @@ mkdir -p "$iso_mnt" "$live_mnt" "$cidata_mnt" "$media_mnt"
 
 cleanup() {
     local rc=$?
+    local _os=${host_os:-$(uname -s)}
     set +e
     trap '' HUP INT TERM
     if [[ -n ${saved_printk_level:-} && -w /proc/sys/kernel/printk ]]; then
         printf '%s\n' "$saved_printk_level" >/proc/sys/kernel/printk 2>/dev/null || true
     fi
-    [[ -n ${iso_mnt:-} ]] && mountpoint -q "$iso_mnt" 2>/dev/null && umount "$iso_mnt"
-    [[ -n ${live_mnt:-} ]] && mountpoint -q "$live_mnt" 2>/dev/null && umount "$live_mnt"
-    mountpoint -q "$cidata_mnt" 2>/dev/null && umount "$cidata_mnt"
-    mountpoint -q "$media_mnt" 2>/dev/null && umount "$media_mnt"
-    [[ -n ${loop_dev:-} ]] && losetup -d "$loop_dev" 2>/dev/null
+    if [[ $_os == Darwin ]]; then
+        [[ -n ${iso_mnt:-} ]] && { umount "$iso_mnt" 2>/dev/null || diskutil unmount force "$iso_mnt" >/dev/null 2>&1 || true; }
+        [[ -n ${live_mnt:-} ]] && { umount "$live_mnt" 2>/dev/null || diskutil unmount force "$live_mnt" >/dev/null 2>&1 || true; }
+        [[ -n ${cidata_mnt:-} ]] && { umount "$cidata_mnt" 2>/dev/null || diskutil unmount force "$cidata_mnt" >/dev/null 2>&1 || true; }
+        [[ -n ${media_mnt:-} ]] && { umount "$media_mnt" 2>/dev/null || diskutil unmount force "$media_mnt" >/dev/null 2>&1 || true; }
+        [[ -n ${darwin_iso_dev:-} ]] && hdiutil detach -force "$darwin_iso_dev" >/dev/null 2>&1 || true
+        [[ -n ${darwin_img_dev:-} ]] && hdiutil detach -force "$darwin_img_dev" >/dev/null 2>&1 || true
+    else
+        [[ -n ${iso_mnt:-} ]] && mountpoint -q "$iso_mnt" 2>/dev/null && umount "$iso_mnt"
+        [[ -n ${live_mnt:-} ]] && mountpoint -q "$live_mnt" 2>/dev/null && umount "$live_mnt"
+        [[ -n ${cidata_mnt:-} ]] && mountpoint -q "$cidata_mnt" 2>/dev/null && umount "$cidata_mnt"
+        [[ -n ${media_mnt:-} ]] && mountpoint -q "$media_mnt" 2>/dev/null && umount "$media_mnt"
+        [[ -n ${loop_dev:-} ]] && losetup -d "$loop_dev" 2>/dev/null
+    fi
     rm -rf -- "$work_dir"
     return "$rc"
 }
@@ -2149,42 +2393,47 @@ if $ssh_keys_only && ((${#ssh_keys[@]} == 0)); then
     fail "--ssh-keys-only requires at least one SSH public key (--ssh-key-file or ~/.ssh/*.pub)."
 fi
 
-render_custom_user_data "$work_dir/user-data" "$hostname_val" "$username_val" "$password_hash" "$luks_passphrase" "$require_sudo_password" "$ssh_keys_only" "$install_profile" "$operator_user_val" "$operator_password_hash" "${ssh_keys[@]}"
+render_custom_user_data "$work_dir/user-data" "$hostname_val" "$username_val" "$password_hash" "$luks_passphrase" "$require_sudo_password" "$ssh_keys_only" "$install_profile" "$operator_user_val" "$operator_password_hash" "${ssh_keys[@]+"${ssh_keys[@]}"}"
 cp -f -- "$template_meta_data" "$work_dir/meta-data"
+for _helper_src in "$template_stage_oscar" "$template_unpack_bundle" "$template_oscar_wizard"; do
+    [[ -f $_helper_src ]] || fail "Missing autoinstall CIDATA helper: $_helper_src"
+done
 
-# Validate ISO matches selected profile before touching the target drive or image
-if [[ $install_profile == desktop ]]; then
-    info "Mounting Ubuntu Desktop ISO read-only to verify UEFI Secure Boot & desktop squashfs..."
+# Validate ISO matches selected profile and keep mounted read-only for unified UEFI Secure Boot FAT32 extraction
+info "Mounting Ubuntu ISO read-only to verify UEFI Secure Boot & ${install_profile} squashfs..."
+if [[ $host_os == Darwin ]]; then
+    darwin_iso_dev=$(hdiutil attach -readonly -nobrowse -noverify -nomount "$iso_path" | awk 'NR==1{print $1}')
+    [[ -n $darwin_iso_dev ]] || fail "Failed to attach Ubuntu ISO via hdiutil: $iso_path"
+    mount_cd9660 -o rdonly "$darwin_iso_dev" "$iso_mnt" || fail "Failed to mount Ubuntu ISO via mount_cd9660: $iso_path"
+else
     mount -o loop,ro "$iso_path" "$iso_mnt"
-    if [[ ! -f "$iso_mnt/EFI/boot/bootx64.efi" && ! -f "$iso_mnt/efi/boot/bootx64.efi" ]]; then
-        fail "Selected ISO does not contain UEFI Secure Boot loader (EFI/boot/bootx64.efi): $iso_path"
-    fi
-    [[ -f "$iso_mnt/boot/grub/grub.cfg" ]] || fail "Selected ISO does not contain /boot/grub/grub.cfg: $iso_path"
-    iso_info=''
-    [[ -f "$iso_mnt/.disk/info" ]] && iso_info=$(cat "$iso_mnt/.disk/info" 2>/dev/null || true)
+fi
+if [[ ! -f "$iso_mnt/EFI/boot/bootx64.efi" && ! -f "$iso_mnt/efi/boot/bootx64.efi" ]]; then
+    fail "Selected ISO does not contain UEFI Secure Boot loader (EFI/boot/bootx64.efi): $iso_path"
+fi
+[[ -f "$iso_mnt/boot/grub/grub.cfg" ]] || fail "Selected ISO does not contain /boot/grub/grub.cfg: $iso_path"
+iso_info=''
+[[ -f "$iso_mnt/.disk/info" ]] && iso_info=$(cat "$iso_mnt/.disk/info" 2>/dev/null || true)
+if [[ $install_profile == desktop ]]; then
     has_desktop_squashfs=false
     for sq in "$iso_mnt"/casper/minimal.standard*.squashfs "$iso_mnt"/casper/*desktop*.squashfs "$iso_mnt"/casper/filesystem.squashfs; do
         [[ -f $sq ]] && has_desktop_squashfs=true && break
     done
     if [[ $iso_info == *Ubuntu-Server* ]] || ! $has_desktop_squashfs; then
-        fail "Selected ISO ($iso_path) appears to be an Ubuntu Server ISO (missing desktop squashfs; .disk/info='${iso_info:-unknown}'). Pass ubuntu-24.04.x-desktop-amd64.iso or ubuntu-26.04.x-desktop-amd64.iso for --profile desktop, or switch to --profile server."
+        fail "Selected ISO ($iso_path) appears to be an Ubuntu Server ISO (missing desktop squashfs; .disk/info='${iso_info:-unknown}'). Pass ubuntu-26.04.x-desktop-amd64.iso or ubuntu-24.04.x-desktop-amd64.iso for --profile desktop, or switch to --profile server."
     fi
 else
-    if mount -o loop,ro "$iso_path" "$iso_mnt" 2>/dev/null; then
-        iso_info=''
-        [[ -f "$iso_mnt/.disk/info" ]] && iso_info=$(cat "$iso_mnt/.disk/info" 2>/dev/null || true)
-        has_server_squashfs=false
-        for sq in "$iso_mnt"/casper/ubuntu-server*.squashfs; do
-            [[ -f $sq ]] && has_server_squashfs=true && break
-        done
-        umount "$iso_mnt"
-        if [[ -n $iso_info && $iso_info != *Ubuntu-Server* ]] && ! $has_server_squashfs; then
-            fail "Selected ISO ($iso_path) appears to be an Ubuntu Desktop ISO (.disk/info='$iso_info'), not Ubuntu Live Server. Pass --profile desktop for Desktop ISOs, or select ubuntu-24.04.x-live-server-amd64.iso / ubuntu-26.04.x-live-server-amd64.iso."
-        fi
-    elif [[ $(basename -- "$iso_path") == *-desktop-*.iso ]]; then
-        fail "Selected ISO ($iso_path) appears to be an Ubuntu Desktop ISO. Pass --profile desktop for Desktop ISOs, or select an Ubuntu Live Server ISO."
+    has_server_squashfs=false
+    for sq in "$iso_mnt"/casper/ubuntu-server*.squashfs; do
+        [[ -f $sq ]] && has_server_squashfs=true && break
+    done
+    if [[ -n $iso_info && $iso_info != *Ubuntu-Server* ]] && ! $has_server_squashfs; then
+        fail "Selected ISO ($iso_path) appears to be an Ubuntu Desktop ISO (.disk/info='$iso_info'), not Ubuntu Live Server. Pass --profile desktop for Desktop ISOs, or select ubuntu-26.04.x-live-server-amd64.iso / ubuntu-24.04.x-live-server-amd64.iso."
     fi
 fi
+
+live_part_size_gib=6
+[[ $install_profile == desktop ]] && live_part_size_gib=8
 
 write_target=''
 p_live=''
@@ -2198,34 +2447,43 @@ if [[ -n $output_image ]]; then
             output_image_size_gib=16
         fi
         (( output_image_size_gib >= 16 )) || fail "--image-size-gib must be >= 16 for --profile desktop."
+    else
+        (( output_image_size_gib >= 8 )) || fail "--image-size-gib must be >= 8 for --profile server."
     fi
-    info "Creating ${output_image_size_gib} GiB sparse autoinstall disk image at $output_image..."
+    info "Creating ${output_image_size_gib} GiB sparse autoinstall disk image at $output_image (UBUNTU_LIVE ${live_part_size_gib} GiB, CIDATA 64 MiB, OSCAR_MEDIA)..."
     rm -f -- "$output_image"
-    truncate -s "${output_image_size_gib}G" "$output_image"
-    if [[ $install_profile == desktop ]]; then
+    if [[ $host_os == Darwin ]]; then
+        python3 - "$output_image" "$output_image_size_gib" <<'PY'
+import sys
+with open(sys.argv[1], "wb") as fh:
+    fh.truncate(int(sys.argv[2]) * 1024 * 1024 * 1024)
+PY
+        darwin_img_dev=$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$output_image" | awk 'NR==1{print $1}')
+        [[ -n $darwin_img_dev ]] || fail "Failed to attach raw image via hdiutil: $output_image"
+        write_target=$darwin_img_dev
+    else
+        truncate -s "${output_image_size_gib}G" "$output_image"
         sgdisk --zap-all "$output_image" >/dev/null
         sgdisk -o "$output_image" >/dev/null
-        sgdisk -n 1:0:+8G -t 1:EF00 -c 1:UBUNTU_LIVE -n 2:0:+64M -t 2:0700 -c 2:CIDATA -n 3:0:0 -t 3:0700 -c 3:OSCAR_MEDIA "$output_image" >/dev/null
+        sgdisk -n "1:0:+${live_part_size_gib}G" -t 1:EF00 -c 1:UBUNTU_LIVE -n 2:0:+64M -t 2:0700 -c 2:CIDATA -n 3:0:0 -t 3:0700 -c 3:OSCAR_MEDIA "$output_image" >/dev/null
         loop_dev=$(losetup --find --show --partscan "$output_image")
         udevadm settle 2>/dev/null || sleep 1
         write_target=$loop_dev
         p_live="${loop_dev}p1"
         p_cidata="${loop_dev}p2"
         p_media="${loop_dev}p3"
-    else
-        dd if="$iso_path" of="$output_image" bs=16M conv=notrunc,fsync status=none
-        sgdisk -e "$output_image" >/dev/null
-        sgdisk -n 4:0:+64M -t 4:0700 -c 4:CIDATA -n 5:0:0 -t 5:0700 -c 5:OSCAR_MEDIA "$output_image" >/dev/null
-        loop_dev=$(losetup --find --show --partscan "$output_image")
-        udevadm settle 2>/dev/null || sleep 1
-        write_target=$loop_dev
-        p_cidata="${loop_dev}p4"
-        p_media="${loop_dev}p5"
     fi
 else
     validate_safe_usb_device "$target_device"
-    real_dev=$(realpath -P -- "$target_device")
-    dev_desc=$(lsblk -dnro SIZE,MODEL,SERIAL "$real_dev" 2>/dev/null | tr '\n' ' ')
+    real_dev=$(resolve_real_path "$target_device")
+    if [[ $host_os == Darwin ]]; then
+        real_dev="/dev/${real_dev#/dev/}"
+        real_dev="${real_dev#/dev/r}"
+        [[ $real_dev == /dev/* ]] || real_dev="/dev/$real_dev"
+        dev_desc=$(diskutil info "$real_dev" 2>/dev/null | awk -F: '/Device \/ Media Name:|Disk Size:/ {gsub(/^[ \t]+/, "", $2); printf "%s ", $2}')
+    else
+        dev_desc=$(lsblk -dnro SIZE,MODEL,SERIAL "$real_dev" 2>/dev/null | tr '\n' ' ')
+    fi
     if [[ $confirm_token != ERASE-USB ]]; then
         [[ -t 0 && -t 1 ]] || fail "Pass --confirm ERASE-USB to confirm erasing $real_dev."
         if $has_tui; then
@@ -2239,16 +2497,18 @@ else
         [[ $confirm_token == ERASE-USB ]] || fail "Confirmation cancelled (expected ERASE-USB)."
     fi
 
-    info "Unmounting any mounted partitions on $real_dev..."
-    for mp_dev in $(lsblk -lnpo NAME "$real_dev" | tail -n +2); do
-        umount "$mp_dev" 2>/dev/null || umount -l "$mp_dev" 2>/dev/null || true
-    done
+    if [[ $host_os == Darwin ]]; then
+        write_target=$real_dev
+    else
+        info "Unmounting any mounted partitions on $real_dev..."
+        for mp_dev in $(lsblk -lnpo NAME "$real_dev" | tail -n +2); do
+            umount "$mp_dev" 2>/dev/null || umount -l "$mp_dev" 2>/dev/null || true
+        done
 
-    if [[ $install_profile == desktop ]]; then
-        info "Partitioning $real_dev with UEFI Secure Boot GPT layout (UBUNTU_LIVE 8 GiB, CIDATA 64 MiB, OSCAR_MEDIA)..."
+        info "Partitioning $real_dev with unified UEFI Secure Boot GPT layout (UBUNTU_LIVE ${live_part_size_gib} GiB, CIDATA 64 MiB, OSCAR_MEDIA)..."
         sgdisk --zap-all "$real_dev" >/dev/null
         sgdisk -o "$real_dev" >/dev/null
-        sgdisk -n 1:0:+8G -t 1:EF00 -c 1:UBUNTU_LIVE -n 2:0:+64M -t 2:0700 -c 2:CIDATA -n 3:0:0 -t 3:0700 -c 3:OSCAR_MEDIA "$real_dev" >/dev/null
+        sgdisk -n "1:0:+${live_part_size_gib}G" -t 1:EF00 -c 1:UBUNTU_LIVE -n 2:0:+64M -t 2:0700 -c 2:CIDATA -n 3:0:0 -t 3:0700 -c 3:OSCAR_MEDIA "$real_dev" >/dev/null
         partprobe "$real_dev" 2>/dev/null || blockdev --rereadpt "$real_dev" 2>/dev/null || true
         udevadm settle 2>/dev/null || sleep 2
 
@@ -2262,39 +2522,66 @@ else
             p_cidata="${real_dev}2"
             p_media="${real_dev}3"
         fi
-    else
-        info "Writing Ubuntu Live Server ISO to $real_dev (preserving signed UEFI + BIOS boot sectors)..."
-        dd if="$iso_path" of="$real_dev" bs=16M conv=fsync status=progress
-        sync
-
-        info "Appending CIDATA (64 MiB FAT32) and OSCAR_MEDIA partitions onto $real_dev..."
-        sgdisk -e "$real_dev" >/dev/null
-        sgdisk -n 4:0:+64M -t 4:0700 -c 4:CIDATA -n 5:0:0 -t 5:0700 -c 5:OSCAR_MEDIA "$real_dev" >/dev/null
-        partprobe "$real_dev" 2>/dev/null || blockdev --rereadpt "$real_dev" 2>/dev/null || true
-        udevadm settle 2>/dev/null || sleep 2
-
-        write_target=$real_dev
-        if [[ $real_dev =~ [0-9]$ ]]; then
-            p_cidata="${real_dev}p4"
-            p_media="${real_dev}p5"
-        else
-            p_cidata="${real_dev}4"
-            p_media="${real_dev}5"
-        fi
     fi
 fi
 
-for _w in {1..20}; do
-    if [[ $install_profile == desktop ]]; then
+if [[ $host_os == Darwin ]]; then
+    info "Partitioning and formatting $write_target on macOS (GPT: FAT32 UBUNTU_LIVE ${live_part_size_gib} GiB, FAT32 CIDATA 64 MiB, ExFAT OSCAR_MEDIA)..."
+    diskutil unmountDisk force "$write_target" >/dev/null 2>&1 || true
+    diskutil partitionDisk "$write_target" GPT \
+        FAT32 UBUNTU_LIVE "${live_part_size_gib}G" \
+        FAT32 CIDATA 64M \
+        ExFAT OSCAR_MEDIA R >/dev/null
+    diskutil unmountDisk force "$write_target" >/dev/null 2>&1 || true
+    darwin_slices=$(python3 - "$write_target" <<'PY'
+import plistlib, subprocess, sys
+dl = plistlib.loads(subprocess.check_output(["diskutil", "list", "-plist", sys.argv[1]]))
+found = {}
+for entry in dl.get("AllDisksAndPartitions") or []:
+    for part in entry.get("Partitions") or []:
+        vn = (part.get("VolumeName") or "").upper()
+        dev = part.get("DeviceIdentifier")
+        if vn in ("UBUNTU_LIVE", "CIDATA", "OSCAR_MEDIA") and dev:
+            found[vn] = f"/dev/{dev}"
+for k in ("UBUNTU_LIVE", "CIDATA", "OSCAR_MEDIA"):
+    if k not in found:
+        raise SystemExit(f"ERROR: Partition {k} not found on {sys.argv[1]} after diskutil partitionDisk")
+print(found["UBUNTU_LIVE"], found["CIDATA"], found["OSCAR_MEDIA"])
+PY
+)
+    read -r p_live p_cidata p_media <<<"$darwin_slices"
+    info "Copying signed Ubuntu ISO files to $p_live (FAT32 UBUNTU_LIVE)..."
+    diskutil mount -mountPoint "$live_mnt" "$p_live" >/dev/null
+    copy_iso_tree_to_fat32 "$iso_mnt" "$live_mnt"
+    info "Patching $live_mnt/boot/grub/grub.cfg for unattended autoinstall + USB-NVMe stability quirks..."
+    patch_grub_cfg_for_autoinstall "$live_mnt/boot/grub/grub.cfg"
+    rm -rf "$live_mnt/.Spotlight-V100" "$live_mnt/.fseventsd" "$live_mnt/.Trashes" 2>/dev/null || true
+    sync
+    diskutil unmount "$live_mnt" >/dev/null
+    umount "$iso_mnt"
+    hdiutil detach -force "$darwin_iso_dev" >/dev/null 2>&1 || true
+    darwin_iso_dev=''
+
+    info "Staging cloud-init autoinstall profile + standalone helpers to $p_cidata (FAT32 CIDATA)..."
+    diskutil mount -mountPoint "$cidata_mnt" "$p_cidata" >/dev/null
+    cp -f -- "$work_dir/user-data" "$cidata_mnt/user-data"
+    cp -f -- "$work_dir/meta-data" "$cidata_mnt/meta-data"
+    cp -f -- "$template_stage_oscar" "$cidata_mnt/stage-oscar.sh"
+    cp -f -- "$template_unpack_bundle" "$cidata_mnt/oscar-unpack-bundle.py"
+    cp -f -- "$template_oscar_wizard" "$cidata_mnt/oscar-wizard"
+    rm -rf "$cidata_mnt/.Spotlight-V100" "$cidata_mnt/.fseventsd" "$cidata_mnt/.Trashes" 2>/dev/null || true
+    sync
+    diskutil unmount "$cidata_mnt" >/dev/null
+
+    info "Staging offline payload + seed files to $p_media (ExFAT OSCAR_MEDIA)..."
+    diskutil mount -mountPoint "$media_mnt" "$p_media" >/dev/null
+else
+    for _w in {1..20}; do
         [[ -b $p_live && -b $p_cidata && -b $p_media ]] && break
-    else
-        [[ -b $p_cidata && -b $p_media ]] && break
-    fi
-    sleep 0.5
-done
-if [[ $install_profile == desktop ]]; then
+        sleep 0.5
+    done
     [[ -b $p_live && -b $p_cidata && -b $p_media ]] || fail "Expected partitions $p_live, $p_cidata, and $p_media did not appear."
-    info "Formatting $p_live (FAT32 UBUNTU_LIVE) and copying signed Ubuntu Desktop ISO files..."
+    info "Formatting $p_live (FAT32 UBUNTU_LIVE) and copying signed Ubuntu ISO files..."
     mkfs.vfat -F 32 -n UBUNTU_LIVE "$p_live" >/dev/null
     mount "$p_live" "$live_mnt"
     copy_iso_tree_to_fat32 "$iso_mnt" "$live_mnt"
@@ -2303,28 +2590,29 @@ if [[ $install_profile == desktop ]]; then
     sync
     umount "$live_mnt"
     umount "$iso_mnt"
-else
-    [[ -b $p_cidata && -b $p_media ]] || fail "Expected partitions $p_cidata and $p_media did not appear."
+
+    info "Formatting $p_cidata (FAT32 CIDATA) and staging cloud-init autoinstall profile + standalone helpers..."
+    mkfs.vfat -F 32 -n CIDATA "$p_cidata" >/dev/null
+    mount "$p_cidata" "$cidata_mnt"
+    cp -f -- "$work_dir/user-data" "$cidata_mnt/user-data"
+    cp -f -- "$work_dir/meta-data" "$cidata_mnt/meta-data"
+    cp -f -- "$template_stage_oscar" "$cidata_mnt/stage-oscar.sh"
+    cp -f -- "$template_unpack_bundle" "$cidata_mnt/oscar-unpack-bundle.py"
+    cp -f -- "$template_oscar_wizard" "$cidata_mnt/oscar-wizard"
+    sync
+    umount "$cidata_mnt"
+
+    info "Formatting $p_media (OSCAR_MEDIA) and staging offline payload + seed files..."
+    if command -v mkfs.exfat >/dev/null 2>&1; then
+        mkfs.exfat -L OSCAR_MEDIA "$p_media" >/dev/null
+    elif command -v mkfs.ntfs >/dev/null 2>&1; then
+        mkfs.ntfs -f -Q -L OSCAR_MEDIA "$p_media" >/dev/null
+    else
+        mkfs.ext4 -F -L OSCAR_MEDIA "$p_media" >/dev/null
+    fi
+
+    mount "$p_media" "$media_mnt"
 fi
-
-info "Formatting $p_cidata (FAT32 CIDATA) and staging cloud-init autoinstall profile..."
-mkfs.vfat -F 32 -n CIDATA "$p_cidata" >/dev/null
-mount "$p_cidata" "$cidata_mnt"
-cp -f -- "$work_dir/user-data" "$cidata_mnt/user-data"
-cp -f -- "$work_dir/meta-data" "$cidata_mnt/meta-data"
-sync
-umount "$cidata_mnt"
-
-info "Formatting $p_media (OSCAR_MEDIA) and staging offline payload + seed files..."
-if command -v mkfs.ntfs >/dev/null 2>&1; then
-    mkfs.ntfs -f -Q -L OSCAR_MEDIA "$p_media" >/dev/null
-elif command -v mkfs.exfat >/dev/null 2>&1; then
-    mkfs.exfat -L OSCAR_MEDIA "$p_media" >/dev/null
-else
-    mkfs.ext4 -F -L OSCAR_MEDIA "$p_media" >/dev/null
-fi
-
-mount "$p_media" "$media_mnt"
 mkdir -p "$media_mnt/seed"
 
 verified_bundle_sha=''
@@ -2336,9 +2624,9 @@ if [[ -n $offline_bundle ]]; then
     if [[ -f "${offline_bundle}.sha256" ]]; then
         cp -f -- "${offline_bundle}.sha256" "$media_mnt/${bundle_base}.sha256"
     else
-        (cd "$media_mnt" && sha256sum --binary "$bundle_base" > "${bundle_base}.sha256")
+        (cd "$media_mnt" && sha256_write_file "$bundle_base" "${bundle_base}.sha256")
     fi
-    (cd "$media_mnt" && sha256sum --check --strict "${bundle_base}.sha256")
+    (cd "$media_mnt" && sha256_check_file "${bundle_base}.sha256")
     verified_bundle_sha=$(awk '{print $1; exit}' "$media_mnt/${bundle_base}.sha256" | tr -d '\r')
     bundle_dir=$(dirname -- "$offline_bundle")
     for extra_doc in \
@@ -2356,7 +2644,7 @@ fi
 if [[ -n $seed_dir ]]; then
     cp -a -- "$seed_dir/." "$media_mnt/seed/"
 fi
-for sf in "${seed_files[@]}"; do
+for sf in "${seed_files[@]+"${seed_files[@]}"}"; do
     cp -f -- "$sf" "$media_mnt/seed/$(basename -- "$sf")"
 done
 if [[ -n $lanes_file ]]; then
@@ -2380,7 +2668,7 @@ if [[ $install_profile == desktop ]]; then
     readme_desktop_account_line="Local Operator:  $operator_user_val (non-sudo, non-docker local browser account; password on local One-Sheet PDF)"
     readme_step3="  3. Ubuntu Desktop Minimal + Local Firefox installs automatically onto the internal
      NVMe/SSD (100% LVM capacity, USB drives excluded, USB-NVMe stability quirks enabled)
-     and unpacks OSCAR into /srv/oscar/."
+     and stages OSCAR into /srv/oscar/ (verified and unpacked on first boot)."
     readme_step5="  5. Sign in to the GNOME desktop as admin '$username_val' and double-click
      'OSCAR-First-Boot-Setup' on the Desktop (or open a terminal and run: sudo oscar-wizard)
      to install Docker Engine, OpenSSH server, and OSCAR completely offline.
@@ -2391,7 +2679,7 @@ else
     readme_desktop_account_line=""
     readme_step3="  3. Ubuntu Server LTS installs automatically onto the internal NVMe/SSD
      (100% LVM capacity, USB drives excluded, USB-NVMe stability quirks enabled)
-     and unpacks OSCAR into /srv/oscar/."
+     and stages OSCAR into /srv/oscar/ (verified and unpacked on first boot)."
     readme_step5="  5. Log in as '$username_val' — the interactive OSCAR First-Boot Provisioning
      Wizard launches automatically so you can:
        - Optimize the Ubuntu host offline (Docker, sysctl, UFW, USB-NVMe quirks)
@@ -2427,16 +2715,27 @@ Hardware Power Tip for 1-4 TB M.2 NVMe USB Backup Enclosures:
 EOF
 
 sync
-umount "$media_mnt"
-
-if [[ -n $loop_dev ]]; then
-    losetup -d "$loop_dev"
-    loop_dev=''
-elif [[ -n ${real_dev:-} && -b $real_dev ]]; then
-    udevadm settle 2>/dev/null || sleep 1
-    for mp_dev in $(lsblk -lnpo NAME "$real_dev" | tail -n +2); do
-        umount "$mp_dev" 2>/dev/null || true
-    done
+if [[ $host_os == Darwin ]]; then
+    rm -rf "$media_mnt/.Spotlight-V100" "$media_mnt/.fseventsd" "$media_mnt/.Trashes" 2>/dev/null || true
+    sync
+    diskutil unmount "$media_mnt" >/dev/null
+    if [[ -n $darwin_img_dev ]]; then
+        hdiutil detach "$darwin_img_dev" >/dev/null
+        darwin_img_dev=''
+    elif [[ -n ${real_dev:-} ]]; then
+        diskutil eject "$real_dev" >/dev/null 2>&1 || diskutil unmountDisk force "$real_dev" >/dev/null 2>&1 || true
+    fi
+else
+    umount "$media_mnt"
+    if [[ -n $loop_dev ]]; then
+        losetup -d "$loop_dev"
+        loop_dev=''
+    elif [[ -n ${real_dev:-} && -b $real_dev ]]; then
+        udevadm settle 2>/dev/null || sleep 1
+        for mp_dev in $(lsblk -lnpo NAME "$real_dev" | tail -n +2); do
+            umount "$mp_dev" 2>/dev/null || true
+        done
+    fi
 fi
 sync
 

@@ -32,7 +32,8 @@ param(
     [string]$OperatorUser = 'oscarop',
     [string]$OperatorPasswordFile = '',
     [string]$OperatorPasswordHash = '',
-    [string]$PatchGrubCfgOnly = ''
+    [string]$PatchGrubCfgOnly = '',
+    [switch]$AllowVirtualDisk
 )
 
 Set-StrictMode -Version 2.0
@@ -676,8 +677,8 @@ public static class OscarOneSheetPdfWriter {
             ? "1. Boot Target Workstation: Insert this USB into the target x86-64 PC (no internet needed) and select USB in UEFI Boot Menu."
             : "1. Boot Target Server: Insert this USB into the target x86-64 machine (no internet needed) and select USB in UEFI Boot Menu.";
         string step2 = isDesktop
-            ? "2. Complete Unattended Install: Ubuntu Desktop LTS installs onto internal NVMe/SSD (100% LVM; USB drives protected), creates non-privileged '" + opUser + "', and unpacks OSCAR into /srv/oscar/. Remove USB when prompted and press Enter."
-            : "2. Complete Unattended Install: Ubuntu Server LTS installs onto internal NVMe/SSD (100% LVM; USB drives protected) and unpacks OSCAR into /srv/oscar/. Remove USB when prompted and press Enter.";
+            ? "2. Complete Unattended Install: Ubuntu Desktop LTS installs onto internal NVMe/SSD (100% LVM; USB drives protected), creates non-privileged '" + opUser + "', and stages OSCAR into /srv/oscar/ (verified & unpacked on first boot). Remove USB when prompted and press Enter."
+            : "2. Complete Unattended Install: Ubuntu Server LTS installs onto internal NVMe/SSD (100% LVM; USB drives protected) and stages OSCAR into /srv/oscar/ (verified & unpacked on first boot). Remove USB when prompted and press Enter.";
         string step3 = isDesktop
             ? ("3. Unlock & Sign In: " + (!string.IsNullOrEmpty(spec.LuksPassphrase) ? "Enter the LUKS2 Boot Passphrase above when prompted. " : "") + "Sign in as admin '" + username + "' for first-boot setup, then use '" + opUser + "' + OSCAR Console desktop icon (Local Firefox auto-trusts OSCAR TLS).")
             : ("3. Unlock & Sign In: " + (!string.IsNullOrEmpty(spec.LuksPassphrase) ? "Enter the LUKS2 Boot Passphrase above when prompted. " : "") + "Log in on console or SSH as '" + username + "'.");
@@ -822,6 +823,9 @@ $UbuntuDir = Split-Path -Parent ([IO.Path]::GetFullPath($ScriptFilePath))
 $ReleaseDir = Split-Path -Parent $UbuntuDir
 $TemplateUserData = Join-Path (Join-Path $UbuntuDir 'autoinstall') 'user-data.yaml'
 $TemplateMetaData = Join-Path (Join-Path $UbuntuDir 'autoinstall') 'meta-data'
+$TemplateStageOscar = Join-Path (Join-Path $UbuntuDir 'autoinstall') 'stage-oscar.sh'
+$TemplateUnpackBundle = Join-Path (Join-Path $UbuntuDir 'autoinstall') 'oscar-unpack-bundle.py'
+$TemplateOscarWizard = Join-Path (Join-Path $UbuntuDir 'autoinstall') 'oscar-wizard'
 
 function Show-Usage {
     Write-Host @'
@@ -831,8 +835,8 @@ Usage (run from create-autoinstall-usb.bat, Administrator PowerShell, or .\oscar
   .\create-autoinstall-usb.bat -ListDrives                        (List safe external USB drives)
   .\create-autoinstall-usb.ps1 `
       -InstallProfile server `
-      -IsoPath C:\Downloads\ubuntu-24.04.5-live-server-amd64.iso `
-      -OfflineBundlePath C:\Downloads\oscar-4.0.4-ubuntu-x86_64-offline-full.zip `
+      -IsoPath C:\Downloads\ubuntu-26.04.1-live-server-amd64.iso `
+      -OfflineBundlePath C:\Downloads\oscar-4.5.12-ubuntu-x86_64-offline-full.zip `
       -DiskNumber 2 `
       -Hostname oscar-host `
       -Username oscaradmin `
@@ -1079,7 +1083,7 @@ function Build-CustomUserData(
         if ($UserVal -ne 'oscaradmin') {
             $modLine = $modLine.Replace('oscaradmin ALL=(ALL) NOPASSWD:ALL', "$UserVal ALL=(ALL) NOPASSWD:ALL")
             $modLine = $modLine.Replace('90-oscaradmin', "90-$UserVal")
-            $modLine = $modLine.Replace('chown -R oscaradmin:oscaradmin /srv/oscar', "chown -R ${UserVal}:${UserVal} /srv/oscar")
+            $modLine = $modLine.Replace('stage-oscar.sh" "oscaradmin"', "stage-oscar.sh`" `"$UserVal`"")
         }
         $outLines.Add($modLine)
     }
@@ -1147,7 +1151,7 @@ __OP_PW_BLOCK__
         url="https://${host}:${port}/"
       fi
       if [ "${1:-}" = "--admin" ]; then
-        url="${url}sensorhub/admin"
+        url="${url}admin/"
       fi
       if command -v firefox >/dev/null 2>&1; then
         exec firefox "$url"
@@ -1180,22 +1184,73 @@ __OP_PW_BLOCK__
       cp -f /usr/share/applications/oscar-console.desktop "/home/__OP_USER__/Desktop/OSCAR-Console.desktop"
       chown "__OP_USER__:__OP_USER__" "/home/__OP_USER__/Desktop/OSCAR-Console.desktop"
       chmod 0755 "/home/__OP_USER__/Desktop/OSCAR-Console.desktop"
-      if id -u "__ADMIN_USER__" >/dev/null 2>&1; then
-        install -d -m 0755 -o "__ADMIN_USER__" -g "__ADMIN_USER__" "/home/__ADMIN_USER__/Desktop"
-        cat >"/home/__ADMIN_USER__/Desktop/OSCAR-First-Boot-Setup.desktop" <<'OSCAR_SETUP_ENTRY_EOF'
+      cat >/usr/share/applications/oscar-first-boot-setup.desktop <<'OSCAR_SETUP_ENTRY_EOF'
       [Desktop Entry]
       Type=Application
       Version=1.0
       Name=OSCAR First-Boot Setup
       Comment=Launch the OSCAR First-Boot Provisioning Wizard in a terminal
-      Exec=/usr/local/bin/oscar-wizard
+      Exec=/bin/bash -lc "if command -v gnome-terminal >/dev/null 2>&1; then exec gnome-terminal -- /usr/local/bin/oscar-wizard; elif command -v ptyxis >/dev/null 2>&1; then exec ptyxis -- /usr/local/bin/oscar-wizard; elif command -v xdg-terminal-exec >/dev/null 2>&1; then exec xdg-terminal-exec /usr/local/bin/oscar-wizard; else exec x-terminal-emulator -e /usr/local/bin/oscar-wizard; fi"
       Icon=utilities-terminal
-      Terminal=true
+      Terminal=false
       Categories=System;Settings;
       OSCAR_SETUP_ENTRY_EOF
+      chmod 0755 /usr/share/applications/oscar-first-boot-setup.desktop
+      if id -u "__ADMIN_USER__" >/dev/null 2>&1; then
+        install -d -m 0755 -o "__ADMIN_USER__" -g "__ADMIN_USER__" "/home/__ADMIN_USER__/Desktop"
+        cp -f /usr/share/applications/oscar-first-boot-setup.desktop "/home/__ADMIN_USER__/Desktop/OSCAR-First-Boot-Setup.desktop"
         chown "__ADMIN_USER__:__ADMIN_USER__" "/home/__ADMIN_USER__/Desktop/OSCAR-First-Boot-Setup.desktop"
         chmod 0755 "/home/__ADMIN_USER__/Desktop/OSCAR-First-Boot-Setup.desktop"
       fi
+      mkdir -p /usr/local/libexec /etc/xdg/autostart /etc/skel/.config/gnome-initial-setup
+      cat >/usr/local/libexec/oscar-trust-desktop-launchers.sh <<'OSCAR_TRUST_LAUNCHERS_EOF'
+      #!/usr/bin/env bash
+      set -u
+      if id -Gn 2>/dev/null | tr ' ' '\n' | grep -Fxq sudo; then
+        if [ -f /usr/share/applications/oscar-first-boot-setup.desktop ] && [ ! -f /etc/oscar/wizard-completed ] && [ ! -f "$HOME/Desktop/OSCAR-First-Boot-Setup.desktop" ]; then
+          mkdir -p "$HOME/Desktop" 2>/dev/null || true
+          cp -f /usr/share/applications/oscar-first-boot-setup.desktop "$HOME/Desktop/OSCAR-First-Boot-Setup.desktop" 2>/dev/null || true
+        fi
+      fi
+      command -v gio >/dev/null 2>&1 || exit 0
+      for _attempt in 1 2 3 4 5; do
+        _ok=true
+        for _f in "$HOME/Desktop"/OSCAR-*.desktop; do
+          [ -f "$_f" ] || continue
+          chmod 0755 "$_f" 2>/dev/null || true
+          if ! gio set -t string "$_f" metadata::trusted true 2>/dev/null; then
+            _ok=false
+          fi
+        done
+        $_ok && exit 0
+        sleep 1
+      done
+      exit 0
+      OSCAR_TRUST_LAUNCHERS_EOF
+      chmod 0755 /usr/local/libexec/oscar-trust-desktop-launchers.sh
+      cat >/etc/xdg/autostart/oscar-trust-desktop-launchers.desktop <<'OSCAR_TRUST_AUTOSTART_EOF'
+      [Desktop Entry]
+      Type=Application
+      Version=1.0
+      Name=Trust OSCAR Desktop Launchers
+      Exec=/usr/local/libexec/oscar-trust-desktop-launchers.sh
+      OnlyShowIn=GNOME;
+      NoDisplay=true
+      X-GNOME-Autostart-enabled=true
+      OSCAR_TRUST_AUTOSTART_EOF
+      chmod 0644 /etc/xdg/autostart/oscar-trust-desktop-launchers.desktop
+      printf 'yes\n' >/etc/skel/.config/gnome-initial-setup-done
+      printf 'yes\n' >/etc/skel/.config/gnome-initial-setup/upgrade-26.04-done
+      chmod 0644 /etc/skel/.config/gnome-initial-setup-done /etc/skel/.config/gnome-initial-setup/upgrade-26.04-done
+      for _gis_user in "__ADMIN_USER__" "__OP_USER__"; do
+        if id -u "$_gis_user" >/dev/null 2>&1; then
+          install -d -m 0755 -o "$_gis_user" -g "$_gis_user" "/home/$_gis_user/.config" "/home/$_gis_user/.config/gnome-initial-setup"
+          printf 'yes\n' >"/home/$_gis_user/.config/gnome-initial-setup-done"
+          printf 'yes\n' >"/home/$_gis_user/.config/gnome-initial-setup/upgrade-26.04-done"
+          chown "$_gis_user:$_gis_user" "/home/$_gis_user/.config/gnome-initial-setup-done" "/home/$_gis_user/.config/gnome-initial-setup/upgrade-26.04-done"
+          chmod 0644 "/home/$_gis_user/.config/gnome-initial-setup-done" "/home/$_gis_user/.config/gnome-initial-setup/upgrade-26.04-done"
+        fi
+      done
       mkdir -p /etc/dconf/profile /etc/dconf/db/local.d
       cat >/etc/dconf/profile/user <<'OSCAR_DCONF_PROFILE_EOF'
       user-db:user
@@ -1219,6 +1274,10 @@ __OP_PW_BLOCK__
         "policies": {
           "OverrideFirstRunPage": "",
           "DontCheckDefaultBrowser": true,
+          "DisableTelemetry": true,
+          "Certificates": {
+            "ImportEnterpriseRoots": true
+          },
           "ManagedBookmarks": [
             {
               "toplevel_name": "OSCAR"
@@ -1303,7 +1362,8 @@ function Test-IsoMatchesInstallProfile([string]$IsoRoot, [string]$Profile, [stri
 function Get-ProtectedDiskNumbers {
     $protected = New-Object 'System.Collections.Generic.HashSet[int]'
     foreach ($d in @(Get-Disk)) {
-        if ($d.IsBoot -or $d.IsSystem -or $d.BusType -ne 'USB') {
+        $isAllowedBus = ($d.BusType -eq 'USB') -or ($AllowVirtualDisk -and $d.BusType -eq 'File Backed Virtual')
+        if ($d.IsBoot -or $d.IsSystem -or -not $isAllowedBus) {
             [void]$protected.Add([int]$d.Number)
         }
     }
@@ -1329,7 +1389,8 @@ function Get-CandidateUsbDisks {
     $results = New-Object System.Collections.Generic.List[object]
     foreach ($d in @(Get-Disk | Sort-Object Number)) {
         if ($protected -contains [int]$d.Number) { continue }
-        if ($d.BusType -ne 'USB') { continue }
+        $isAllowedBus = ($d.BusType -eq 'USB') -or ($AllowVirtualDisk -and $d.BusType -eq 'File Backed Virtual')
+        if (-not $isAllowedBus) { continue }
         if ($d.Size -lt 8GB) { continue }
         $hasBackupLabel = $false
         foreach ($p in @(Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue)) {
@@ -1568,6 +1629,14 @@ function Invoke-BuildAutoinstallUsb(
     & $emit "Rendering cloud-init autoinstall profile '$InstallProfile' for '$HostVal' (admin '$UserVal')..." 5
     $userDataContent = Build-CustomUserData $TemplateUserData $HostVal $UserVal $PassHash $LuksPass $ReqSudoPw $KeysOnly $AuthorizedKeys $InstallProfile $OperatorUser $OperatorPassHash
     $metaDataContent = [IO.File]::ReadAllText($TemplateMetaData, $Utf8NoBom) -replace "`r`n", "`n"
+    foreach ($helperPath in @($TemplateStageOscar, $TemplateUnpackBundle, $TemplateOscarWizard)) {
+        if (-not (Test-Path -LiteralPath $helperPath -PathType Leaf)) {
+            throw "Missing autoinstall CIDATA helper: $helperPath"
+        }
+    }
+    $stageOscarContent = [IO.File]::ReadAllText($TemplateStageOscar, $Utf8NoBom) -replace "`r`n", "`n"
+    $unpackBundleContent = [IO.File]::ReadAllText($TemplateUnpackBundle, $Utf8NoBom) -replace "`r`n", "`n"
+    $oscarWizardContent = [IO.File]::ReadAllText($TemplateOscarWizard, $Utf8NoBom) -replace "`r`n", "`n"
 
     $mountedIso = $null
     try {
@@ -1594,7 +1663,7 @@ function Invoke-BuildAutoinstallUsb(
 
         $liveSizeBytes = if ($InstallProfile -eq 'desktop') { 8GB } else { 6GB }
         $liveSizeLabel = if ($InstallProfile -eq 'desktop') { '8 GiB' } else { '6 GiB' }
-        & $emit "Creating UBUNTU_LIVE ($liveSizeLabel FAT32), CIDATA (64 MiB FAT32), and OSCAR_MEDIA (NTFS) partitions..." 28
+        & $emit "Creating UBUNTU_LIVE ($liveSizeLabel FAT32), CIDATA (64 MiB FAT32), and OSCAR_MEDIA (exFAT) partitions..." 28
         $pLive = New-Partition -DiskNumber $TargetDiskNumber -Size $liveSizeBytes -AssignDriveLetter
         Format-Volume -Partition $pLive -FileSystem FAT32 -NewFileSystemLabel 'UBUNTU_LIVE' -Confirm:$false | Out-Null
 
@@ -1602,7 +1671,7 @@ function Invoke-BuildAutoinstallUsb(
         Format-Volume -Partition $pCidata -FileSystem FAT32 -NewFileSystemLabel 'CIDATA' -Confirm:$false | Out-Null
 
         $pMedia = New-Partition -DiskNumber $TargetDiskNumber -UseMaximumSize -AssignDriveLetter
-        Format-Volume -Partition $pMedia -FileSystem NTFS -NewFileSystemLabel 'OSCAR_MEDIA' -Confirm:$false | Out-Null
+        Format-Volume -Partition $pMedia -FileSystem exFAT -NewFileSystemLabel 'OSCAR_MEDIA' -Confirm:$false | Out-Null
 
         $liveDrive = "$((Get-Partition -DiskNumber $TargetDiskNumber -PartitionNumber $pLive.PartitionNumber).DriveLetter):\"
         $cidataDrive = "$((Get-Partition -DiskNumber $TargetDiskNumber -PartitionNumber $pCidata.PartitionNumber).DriveLetter):\"
@@ -1619,9 +1688,12 @@ function Invoke-BuildAutoinstallUsb(
             Update-AutoinstallGrubCfg $grubCfgPath
         }
 
-        & $emit "Writing cloud-init autoinstall profile to $cidataDrive (CIDATA)..." 68
+        & $emit "Writing cloud-init autoinstall profile and staging helpers to $cidataDrive (CIDATA)..." 68
         [IO.File]::WriteAllText((Join-Path $cidataDrive 'user-data'), $userDataContent, $Utf8NoBom)
         [IO.File]::WriteAllText((Join-Path $cidataDrive 'meta-data'), $metaDataContent, $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $cidataDrive 'stage-oscar.sh'), $stageOscarContent, $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $cidataDrive 'oscar-unpack-bundle.py'), $unpackBundleContent, $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $cidataDrive 'oscar-wizard'), $oscarWizardContent, $Utf8NoBom)
 
         $seedOutDir = Join-Path $mediaDrive 'seed'
         New-Item -ItemType Directory -Force -Path $seedOutDir | Out-Null
@@ -1694,7 +1766,8 @@ How to Install on Bare-Metal Standalone Workstation PC:
   2. Power on and select this USB drive from the UEFI One-Time Boot Menu.
   3. Ubuntu Desktop LTS (ubuntu-desktop-minimal) installs automatically onto the
      internal NVMe/SSD (100% LVM capacity, USB drives excluded, USB-NVMe quirks
-     and GNOME AC no-sleep policy enabled) and unpacks OSCAR into /srv/oscar/.
+     and GNOME AC no-sleep policy enabled) and stages OSCAR into /srv/oscar/
+     (verified and unpacked on first boot).
   4. Remove this USB drive when prompted at the end of installation and press Enter.
   5. Sign in as administrator '$UserVal' and double-click OSCAR-First-Boot-Setup
      on the Desktop (or open a terminal and run: sudo oscar-wizard) to finish
@@ -1724,7 +1797,7 @@ How to Install on Bare-Metal Server / Laptop:
   2. Power on and select this USB drive from the UEFI One-Time Boot Menu.
   3. Ubuntu Server LTS installs automatically onto the internal NVMe/SSD
      (100% LVM capacity, USB drives excluded, USB-NVMe stability quirks enabled)
-     and unpacks OSCAR into /srv/oscar/.
+     and stages OSCAR into /srv/oscar/ (verified and unpacked on first boot).
   4. Remove this USB drive when prompted at the end of installation and press Enter.
   5. Log in as '$UserVal' - the interactive OSCAR First-Boot Provisioning Wizard
      launches automatically (or run: sudo oscar-wizard), including optional
@@ -2880,3 +2953,4 @@ $linuxPwForSheet = ''; $operatorPwForSheet = ''; $oscarWebPwForSheet = ''; $luks
 if ($savedCliPdf -and (Test-Path -LiteralPath $savedCliPdf -PathType Leaf)) {
     Write-Host "Print this Technician Handover One-Sheet PDF for site handover and securely delete the digital copy afterwards: $savedCliPdf" -ForegroundColor Yellow
 }
+$global:LASTEXITCODE = 0

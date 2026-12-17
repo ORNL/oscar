@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# Unified Parallelized Release Certification Orchestrator for OSCAR Deployment,
+# Bare-Metal Autoinstall USB (Linux / macOS / Windows), Day-0 Multi-OS Appliances,
+# and Multi-Detector / RPM Edge Proxy Paths.
+#
+# Runs three parallelized waves and prints a deterministic PASS/FAIL/SKIP matrix
+# so release certification exercises every operator deployment path before promotion.
+set -Eeuo pipefail
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd -P)
+
+export NO_PROXY="${NO_PROXY:+${NO_PROXY},}127.0.0.1,localhost"
+export no_proxy="$NO_PROXY"
+
+WAVE="all"
+ISO_SERVER=""
+ISO_DESKTOP=""
+ISO_2404=""
+OFFLINE_BUNDLE=""
+RELEASE_ZIP=""
+OSCAR_URL=""
+OSCAR_USER="admin"
+OSCAR_PASSWORD_FILE=""
+MOCK_CONNECT_HOST="172.17.0.1"
+WIN_HOST=""
+MAC_HOST=""
+WORK_DIR=""
+VERSION=""
+
+usage() {
+    cat <<'EOF'
+Usage: tools/certify-release-all-deployment-paths.sh [options]
+
+Options:
+  --wave 1|2|3|all              Wave(s) to execute (default: all)
+  --version X.Y.Z               Release version for metadata validation (auto-detected if omitted)
+  --iso-server PATH             Ubuntu 26.04 LTS Server ISO (for KVM Server + LUKS2 tests)
+  --iso-desktop PATH            Ubuntu 26.04 LTS Desktop ISO (for KVM Desktop + Firefox TLS tests)
+  --iso-2404 PATH               Ubuntu 24.04 LTS Server ISO (for dual-LTS noble .deb pool test)
+  --offline-bundle PATH         oscar-X.Y.Z-ubuntu-x86_64-offline-full.zip
+  --release-zip PATH            oscar-X.Y.Z.zip (for connected Day-0 macOS/Linux checks)
+  --oscar-url URL               Live OSCAR portal URL for Wave 3 multi-detector E2E
+  --oscar-user USER             OSCAR admin username for Wave 3 (default: admin)
+  --oscar-password-file FILE    Admin password file for Wave 3
+  --mock-connect-host HOST      Host/IP OSCAR container uses to reach Wave 3 mock detectors
+  --win-host USER@HOST          Optional SSH target for Windows 11 Day-0 + USB creator check
+  --mac-host HOST               Optional SSH target for macOS Day-0 + USB creator check
+  --work-dir DIR                Working directory for logs and temporary artifacts
+  -h, --help                    Show this help
+EOF
+}
+
+while (($# > 0)); do
+    case "$1" in
+        --wave) WAVE=${2:?}; shift 2 ;;
+        --version) VERSION=${2:?}; shift 2 ;;
+        --iso-server) ISO_SERVER=${2:?}; shift 2 ;;
+        --iso-desktop) ISO_DESKTOP=${2:?}; shift 2 ;;
+        --iso-2404) ISO_2404=${2:?}; shift 2 ;;
+        --offline-bundle) OFFLINE_BUNDLE=${2:?}; shift 2 ;;
+        --release-zip) RELEASE_ZIP=${2:?}; shift 2 ;;
+        --oscar-url) OSCAR_URL=${2:?}; shift 2 ;;
+        --oscar-user) OSCAR_USER=${2:?}; shift 2 ;;
+        --oscar-password-file) OSCAR_PASSWORD_FILE=${2:?}; shift 2 ;;
+        --mock-connect-host) MOCK_CONNECT_HOST=${2:?}; shift 2 ;;
+        --win-host) WIN_HOST=${2:?}; shift 2 ;;
+        --mac-host) MAC_HOST=${2:?}; shift 2 ;;
+        --work-dir) WORK_DIR=${2:?}; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "ERROR: Unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+if [[ -z $VERSION && -f "$repo_root/build.gradle" ]]; then
+    VERSION=$(sed -n "s/^[[:space:]]*version[[:space:]]*=[[:space:]]*['\"]\([^'\"]*\)['\"].*/\1/p" "$repo_root/build.gradle" | head -n 1 || true)
+fi
+if [[ -z $WORK_DIR ]]; then
+    WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/oscar-deploy-cert.XXXXXX")
+else
+    mkdir -p "$WORK_DIR"
+fi
+LOG_DIR="$WORK_DIR/logs"
+mkdir -p "$LOG_DIR"
+
+declare -a JOB_NAMES=()
+declare -a JOB_PIDS=()
+declare -a RESULTS=()
+FAILURES=0
+
+launch_job() {
+    local name=$1
+    shift
+    local log_file="$LOG_DIR/${name}.log"
+    echo "==> [START] $name (log: $log_file)"
+    ( "$@" ) >"$log_file" 2>&1 &
+    JOB_NAMES+=("$name")
+    JOB_PIDS+=("$!")
+}
+
+record_skip() {
+    local name=$1 reason=$2
+    echo "==> [SKIP ] $name ($reason)"
+    RESULTS+=("SKIP|$name|$reason")
+}
+
+wait_wave() {
+    local wave_label=$1
+    local i name pid rc
+    for ((i = 0; i < ${#JOB_PIDS[@]}; i++)); do
+        name=${JOB_NAMES[$i]}
+        pid=${JOB_PIDS[$i]}
+        if wait "$pid"; then
+            echo "==> [PASS ] $name"
+            RESULTS+=("PASS|$name|$LOG_DIR/${name}.log")
+        else
+            rc=$?
+            echo "==> [FAIL ] $name (exit $rc; see $LOG_DIR/${name}.log)" >&2
+            tail -n 20 "$LOG_DIR/${name}.log" >&2 || true
+            RESULTS+=("FAIL|$name|exit=$rc ($LOG_DIR/${name}.log)")
+            FAILURES=$((FAILURES + 1))
+        fi
+    done
+    JOB_NAMES=()
+    JOB_PIDS=()
+    echo "--- Wave $wave_label complete (cumulative failures: $FAILURES) ---"
+}
+
+run_wave_1() {
+    echo "=== Wave 1: Fast Deterministic Validators & Unit Suites (Parallel) ==="
+    launch_job "w1-autoinstall-usb-creator" bash "$repo_root/tools/test-autoinstall-usb-creator.sh"
+    launch_job "w1-security-hardening" bash "$repo_root/tools/test-security-hardening.sh"
+    launch_job "w1-detector-mock-units" python3 -m unittest discover -s "$repo_root/tools/mobile-detector-mocks" -p 'test_*.py' -v
+    launch_job "w1-architecture-invariants" node "$repo_root/tools/validate-architecture-invariants.js"
+    if [[ -n $VERSION && -f "$repo_root/tools/validate-release-metadata.js" ]]; then
+        launch_job "w1-release-metadata" node "$repo_root/tools/validate-release-metadata.js" "$VERSION"
+    fi
+    wait_wave "1"
+}
+
+run_wave_2() {
+    echo "=== Wave 2: Bare-Metal KVM & Multi-OS Day-0 Deployment Paths (Parallel) ==="
+    if [[ -n $ISO_SERVER && -n $OFFLINE_BUNDLE && -r /dev/kvm ]]; then
+        launch_job "w2-kvm-2604-server" sudo -n bash "$repo_root/tools/test-autoinstall-kvm-e2e.sh" \
+            --profile server --iso-server "$ISO_SERVER" --offline-bundle "$OFFLINE_BUNDLE" \
+            --work-dir "$WORK_DIR/kvm-2604-server"
+    else
+        record_skip "w2-kvm-2604-server" "requires --iso-server, --offline-bundle, and /dev/kvm"
+    fi
+
+    if [[ -n $ISO_DESKTOP && -n $OFFLINE_BUNDLE && -r /dev/kvm ]]; then
+        launch_job "w2-kvm-2604-desktop" sudo -n bash "$repo_root/tools/test-autoinstall-kvm-e2e.sh" \
+            --profile desktop --iso-desktop "$ISO_DESKTOP" --offline-bundle "$OFFLINE_BUNDLE" \
+            --work-dir "$WORK_DIR/kvm-2604-desktop"
+    else
+        record_skip "w2-kvm-2604-desktop" "requires --iso-desktop, --offline-bundle, and /dev/kvm"
+    fi
+
+    if [[ -n $ISO_2404 && -n $OFFLINE_BUNDLE && -r /dev/kvm ]]; then
+        launch_job "w2-kvm-2404-server" sudo -n bash "$repo_root/tools/test-autoinstall-kvm-e2e.sh" \
+            --profile server --iso-server "$ISO_2404" --offline-bundle "$OFFLINE_BUNDLE" \
+            --work-dir "$WORK_DIR/kvm-2404-server"
+    else
+        record_skip "w2-kvm-2404-server" "requires --iso-2404, --offline-bundle, and /dev/kvm"
+    fi
+
+    if [[ -n $WIN_HOST ]]; then
+        launch_job "w2-windows-day0" bash -ceu '
+            scp -q "$1" "$2:C:/Temp/test-windows-day0-deployment.ps1"
+            ssh "$2" "powershell -NoProfile -ExecutionPolicy Bypass -File C:\Temp\test-windows-day0-deployment.ps1"
+        ' _ "$repo_root/tools/test-windows-day0-deployment.ps1" "$WIN_HOST"
+    else
+        record_skip "w2-windows-day0" "pass --win-host USER@HOST to run Windows 11 Day-0 validation"
+    fi
+
+    if [[ -n $MAC_HOST && -n $RELEASE_ZIP ]]; then
+        launch_job "w2-macos-day0" bash -ceu '
+            ssh "$1" "mkdir -p /tmp/oscar-cert-mac"
+            scp -q "$2" "$3" "$1:/tmp/oscar-cert-mac/"
+            ssh "$1" "set -euo pipefail
+                export PATH=\"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:\$PATH\"
+                rm -rf /tmp/oscar-cert-mac/src && mkdir -p /tmp/oscar-cert-mac/src
+                unzip -q /tmp/oscar-cert-mac/$(basename "$2") -d /tmp/oscar-cert-mac/src
+                REL=\$(ls -d /tmp/oscar-cert-mac/src/oscar-* | head -n 1)
+                chmod 0755 /tmp/oscar-cert-mac/test-macos-day0-provision.sh
+                bash /tmp/oscar-cert-mac/test-macos-day0-provision.sh \"\$REL\"
+            "
+        ' _ "$MAC_HOST" "$RELEASE_ZIP" "$repo_root/tools/test-macos-day0-provision.sh"
+    else
+        record_skip "w2-macos-day0" "pass --mac-host and --release-zip to run isolated macOS Day-0 E2E"
+    fi
+
+    wait_wave "2"
+}
+
+run_wave_3() {
+    echo "=== Wave 3: Multi-Detector (Aspect/RS-350/D5/OSCAR-MIKE) & oscar-rpm-proxy E2E ==="
+    if [[ -n $OSCAR_URL && -n $OSCAR_PASSWORD_FILE ]]; then
+        launch_job "w3-alt-detectors-rpm-proxy" bash "$repo_root/tools/test-alt-detectors-and-rpm-proxy-e2e.sh" \
+            --url "$OSCAR_URL" --user "$OSCAR_USER" \
+            --password-file "$OSCAR_PASSWORD_FILE" \
+            --mock-connect-host "$MOCK_CONNECT_HOST"
+        wait_wave "3"
+    else
+        record_skip "w3-alt-detectors-rpm-proxy" "pass --oscar-url and --oscar-password-file to execute live multi-detector E2E"
+    fi
+}
+
+case "$WAVE" in
+    1) run_wave_1 ;;
+    2) run_wave_2 ;;
+    3) run_wave_3 ;;
+    all)
+        run_wave_1
+        run_wave_2
+        run_wave_3
+        ;;
+    *) echo "ERROR: Invalid --wave value: $WAVE" >&2; exit 2 ;;
+esac
+
+echo ""
+echo "======================================================================"
+echo " OSCAR All-Deployment-Paths Certification Summary (logs: $LOG_DIR)"
+echo "======================================================================"
+for row in "${RESULTS[@]+"${RESULTS[@]}"}"; do
+    IFS='|' read -r st nm detail <<<"$row"
+    printf '  [%-4s] %-30s %s\n' "$st" "$nm" "$detail"
+done
+echo "======================================================================"
+if ((FAILURES > 0)); then
+    echo "CERTIFICATION RESULT: FAIL ($FAILURES failed job(s))" >&2
+    exit 1
+fi
+echo "CERTIFICATION RESULT: PASS (0 failed jobs)"

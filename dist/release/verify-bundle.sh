@@ -28,13 +28,13 @@ atomic_replace_receipt() {
 }
 is_reserved_runtime_path() {
     local candidate=$1
-    [[ $candidate =~ ^(SHA256SUMS|\.bundle-verified|\.bundle-verified\.tmp\.[A-Za-z0-9._-]+|\.env|\.oscar-init-state|\.oscar-init-state\.tmp\.[A-Za-z0-9._-]+|secrets/((oscar-admin-password|oscar-db-password|postgres-bootstrap-password|backup-key)\.txt|release-signing-pubkey\.pem)|tls/server\.(crt|key)|ups/(status\.json|\.status\.json\.tmp\.[A-Za-z0-9._-]+)|pre-restore-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}/(\.env|secrets/((oscar-admin-password|oscar-db-password|postgres-bootstrap-password|backup-key)\.txt|release-signing-pubkey\.pem)|tls/server\.(crt|key)))$ ]]
+    [[ $candidate =~ ^(SHA256SUMS|\.bundle-verified|\.bundle-verified\.tmp\.[A-Za-z0-9._-]+|\.env|\.oscar-init-state|\.oscar-init-state\.tmp\.[A-Za-z0-9._-]+|secrets/((oscar-admin-password|oscar-db-password|postgres-bootstrap-password|backup-key)\.txt|release-signing-pubkey\.pem)|tls/(server|local-ca)\.(crt|key)|ups/(status\.json|\.status\.json\.tmp\.[A-Za-z0-9._-]+)|host-health/(status\.json|\.status\.json\.tmp\.[A-Za-z0-9._-]+)|host-ipc/(usb-backup-control|sandbox-control|host-admin-control|update-control)/([A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*)|pre-restore-(usb-)?[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}(-[0-9]{8}T[0-9]{6}Z)?/(\.env|secrets/((oscar-admin-password|oscar-db-password|postgres-bootstrap-password|backup-key)\.txt|release-signing-pubkey\.pem)|tls/(server|local-ca)\.(crt|key)))$ ]]
 }
 is_reserved_manifest_path() {
     local lowered
     lowered=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
     case $lowered in
-        secrets/*|tls/*|ups/*|pre-restore-*/*) return 0 ;;
+        secrets/*|tls/*|ups/*|host-health/*|host-ipc/*|pre-restore-*/*) return 0 ;;
     esac
     is_reserved_runtime_path "$lowered"
 }
