@@ -32,7 +32,8 @@ param(
     [string]$OperatorUser = 'oscarop',
     [string]$OperatorPasswordFile = '',
     [string]$OperatorPasswordHash = '',
-    [string]$PatchGrubCfgOnly = ''
+    [string]$PatchGrubCfgOnly = '',
+    [switch]$AllowVirtualDisk
 )
 
 Set-StrictMode -Version 2.0
@@ -1083,7 +1084,6 @@ function Build-CustomUserData(
             $modLine = $modLine.Replace('oscaradmin ALL=(ALL) NOPASSWD:ALL', "$UserVal ALL=(ALL) NOPASSWD:ALL")
             $modLine = $modLine.Replace('90-oscaradmin', "90-$UserVal")
             $modLine = $modLine.Replace('stage-oscar.sh" "oscaradmin"', "stage-oscar.sh`" `"$UserVal`"")
-            $modLine = $modLine.Replace('chown -R oscaradmin:oscaradmin /srv/oscar', "chown -R ${UserVal}:${UserVal} /srv/oscar")
         }
         $outLines.Add($modLine)
     }
@@ -1184,9 +1184,7 @@ __OP_PW_BLOCK__
       cp -f /usr/share/applications/oscar-console.desktop "/home/__OP_USER__/Desktop/OSCAR-Console.desktop"
       chown "__OP_USER__:__OP_USER__" "/home/__OP_USER__/Desktop/OSCAR-Console.desktop"
       chmod 0755 "/home/__OP_USER__/Desktop/OSCAR-Console.desktop"
-      if id -u "__ADMIN_USER__" >/dev/null 2>&1; then
-        install -d -m 0755 -o "__ADMIN_USER__" -g "__ADMIN_USER__" "/home/__ADMIN_USER__/Desktop"
-        cat >"/home/__ADMIN_USER__/Desktop/OSCAR-First-Boot-Setup.desktop" <<'OSCAR_SETUP_ENTRY_EOF'
+      cat >/usr/share/applications/oscar-first-boot-setup.desktop <<'OSCAR_SETUP_ENTRY_EOF'
       [Desktop Entry]
       Type=Application
       Version=1.0
@@ -1197,6 +1195,10 @@ __OP_PW_BLOCK__
       Terminal=false
       Categories=System;Settings;
       OSCAR_SETUP_ENTRY_EOF
+      chmod 0755 /usr/share/applications/oscar-first-boot-setup.desktop
+      if id -u "__ADMIN_USER__" >/dev/null 2>&1; then
+        install -d -m 0755 -o "__ADMIN_USER__" -g "__ADMIN_USER__" "/home/__ADMIN_USER__/Desktop"
+        cp -f /usr/share/applications/oscar-first-boot-setup.desktop "/home/__ADMIN_USER__/Desktop/OSCAR-First-Boot-Setup.desktop"
         chown "__ADMIN_USER__:__ADMIN_USER__" "/home/__ADMIN_USER__/Desktop/OSCAR-First-Boot-Setup.desktop"
         chmod 0755 "/home/__ADMIN_USER__/Desktop/OSCAR-First-Boot-Setup.desktop"
       fi
@@ -1204,6 +1206,12 @@ __OP_PW_BLOCK__
       cat >/usr/local/libexec/oscar-trust-desktop-launchers.sh <<'OSCAR_TRUST_LAUNCHERS_EOF'
       #!/usr/bin/env bash
       set -u
+      if id -Gn 2>/dev/null | tr ' ' '\n' | grep -Fxq sudo; then
+        if [ -f /usr/share/applications/oscar-first-boot-setup.desktop ] && [ ! -f /etc/oscar/wizard-completed ] && [ ! -f "$HOME/Desktop/OSCAR-First-Boot-Setup.desktop" ]; then
+          mkdir -p "$HOME/Desktop" 2>/dev/null || true
+          cp -f /usr/share/applications/oscar-first-boot-setup.desktop "$HOME/Desktop/OSCAR-First-Boot-Setup.desktop" 2>/dev/null || true
+        fi
+      fi
       command -v gio >/dev/null 2>&1 || exit 0
       for _attempt in 1 2 3 4 5; do
         _ok=true
@@ -1266,6 +1274,10 @@ __OP_PW_BLOCK__
         "policies": {
           "OverrideFirstRunPage": "",
           "DontCheckDefaultBrowser": true,
+          "DisableTelemetry": true,
+          "Certificates": {
+            "ImportEnterpriseRoots": true
+          },
           "ManagedBookmarks": [
             {
               "toplevel_name": "OSCAR"
@@ -1350,7 +1362,8 @@ function Test-IsoMatchesInstallProfile([string]$IsoRoot, [string]$Profile, [stri
 function Get-ProtectedDiskNumbers {
     $protected = New-Object 'System.Collections.Generic.HashSet[int]'
     foreach ($d in @(Get-Disk)) {
-        if ($d.IsBoot -or $d.IsSystem -or $d.BusType -ne 'USB') {
+        $isAllowedBus = ($d.BusType -eq 'USB') -or ($AllowVirtualDisk -and $d.BusType -eq 'File Backed Virtual')
+        if ($d.IsBoot -or $d.IsSystem -or -not $isAllowedBus) {
             [void]$protected.Add([int]$d.Number)
         }
     }
@@ -1376,7 +1389,8 @@ function Get-CandidateUsbDisks {
     $results = New-Object System.Collections.Generic.List[object]
     foreach ($d in @(Get-Disk | Sort-Object Number)) {
         if ($protected -contains [int]$d.Number) { continue }
-        if ($d.BusType -ne 'USB') { continue }
+        $isAllowedBus = ($d.BusType -eq 'USB') -or ($AllowVirtualDisk -and $d.BusType -eq 'File Backed Virtual')
+        if (-not $isAllowedBus) { continue }
         if ($d.Size -lt 8GB) { continue }
         $hasBackupLabel = $false
         foreach ($p in @(Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue)) {
@@ -2939,3 +2953,4 @@ $linuxPwForSheet = ''; $operatorPwForSheet = ''; $oscarWebPwForSheet = ''; $luks
 if ($savedCliPdf -and (Test-Path -LiteralPath $savedCliPdf -PathType Leaf)) {
     Write-Host "Print this Technician Handover One-Sheet PDF for site handover and securely delete the digital copy afterwards: $savedCliPdf" -ForegroundColor Yellow
 }
+$global:LASTEXITCODE = 0

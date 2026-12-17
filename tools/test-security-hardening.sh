@@ -782,6 +782,7 @@ case "\${1:-}" in
                 if \$expect_script; then
                     a=\${a//\/tmp/\$shim_tmp}
                     a=\${a//\/tls/\$vol_tls}
+                    a=\${a//\/out/\$vol_out}
                     args+=("\$a")
                     expect_script=false
                 elif [[ \$a == -c ]]; then
@@ -947,20 +948,27 @@ cmp -s "$tls_ca/import-ca.crt" "$tls_deploy/tls/server.crt" || fail "TLS: explic
 grep -Fxq 'OSCAR_HOSTNAME=new-import.local' "$tls_deploy/.env" || fail "TLS: explicit --tls-mode import did not update OSCAR_HOSTNAME"
 pass "TLS: explicit --tls-mode import replaces CA cert and updates .env"
 
-# 9g. Explicit --tls-mode self-signed replaces CA cert with self-signed cert
+# 9g. Explicit --tls-mode self-signed replaces CA cert with RFC 5280 2-tier Local Root CA + CA:FALSE leaf cert
 run_setup_tls refresh-tls --hostname reverted-self.local --tls-mode self-signed --no-auto-network-sans --skip-hosts-entry >/dev/null
+[[ -f "$tls_deploy/tls/local-ca.crt" && -f "$tls_deploy/tls/local-ca.key" ]] || fail "TLS: explicit --tls-mode self-signed did not generate local-ca.crt/key"
+[[ $(stat -c '%a' "$tls_deploy/tls/local-ca.key") == "600" ]] || fail "TLS: local-ca.key must be mode 0600"
 subj=$(openssl x509 -in "$tls_deploy/tls/server.crt" -noout -subject -nameopt RFC2253 | sed 's/^subject=[[:space:]]*//')
-iss=$(openssl x509 -in "$tls_deploy/tls/server.crt" -noout -issuer -nameopt RFC2253 | sed 's/^issuer=[[:space:]]*//')
-[[ $subj == "$iss" && $subj == "CN=reverted-self.local" ]] || fail "TLS: explicit --tls-mode self-signed did not generate self-signed cert (subj=$subj iss=$iss)"
+[[ $subj == "CN=reverted-self.local" ]] || fail "TLS: unexpected server.crt subject ($subj)"
+openssl verify -CAfile "$tls_deploy/tls/local-ca.crt" "$tls_deploy/tls/server.crt" >/dev/null || fail "TLS: server.crt failed verification against local-ca.crt"
+openssl x509 -in "$tls_deploy/tls/server.crt" -noout -ext basicConstraints | grep -Fq 'CA:FALSE' || fail "TLS: server.crt leaf must have CA:FALSE"
+openssl x509 -in "$tls_deploy/tls/local-ca.crt" -noout -ext basicConstraints | grep -Fq 'CA:TRUE' || fail "TLS: local-ca.crt must have CA:TRUE"
 grep -Fxq 'OSCAR_HOSTNAME=reverted-self.local' "$tls_deploy/.env" || fail "TLS: explicit --tls-mode self-signed did not update OSCAR_HOSTNAME"
-pass "TLS: explicit --tls-mode self-signed replaces CA cert and updates .env"
+pass "TLS: explicit --tls-mode self-signed generates 2-tier Local Root CA (0600 key) + CA:FALSE leaf and updates .env"
 
-# 9h. Self-signed cert refreshes cleanly without --tls-mode flag
+# 9h. 2-tier self-signed cert refreshes cleanly without --tls-mode flag and preserves Local Root CA
 before_self_sha=$(sha256sum "$tls_deploy/tls/server.crt" | awk '{print $1}')
+before_ca_sha=$(sha256sum "$tls_deploy/tls/local-ca.crt" | awk '{print $1}')
 run_setup_tls refresh-tls --hostname refreshed-self.local --no-auto-network-sans --skip-hosts-entry >/dev/null
 [[ $(sha256sum "$tls_deploy/tls/server.crt" | awk '{print $1}') != "$before_self_sha" ]] || fail "TLS: self-signed cert was not refreshed"
+[[ $(sha256sum "$tls_deploy/tls/local-ca.crt" | awk '{print $1}') == "$before_ca_sha" ]] || fail "TLS: refresh-tls rotated valid local-ca.crt unnecessarily"
+openssl verify -CAfile "$tls_deploy/tls/local-ca.crt" "$tls_deploy/tls/server.crt" >/dev/null || fail "TLS: refreshed server.crt failed verification against reused local-ca.crt"
 grep -Fxq 'OSCAR_HOSTNAME=refreshed-self.local' "$tls_deploy/.env" || fail "TLS: self-signed refresh did not update OSCAR_HOSTNAME"
-pass "TLS: existing self-signed cert refreshes normally without --tls-mode"
+pass "TLS: existing 2-tier self-signed cert refreshes normally without --tls-mode and reuses Local Root CA"
 
 # 9i. initialize_tls (init re-run) refuses to silently delete expired CA-issued cert, but regenerates expired self-signed cert
 cp -f "$tls_ca/expired-ca.crt" "$tls_deploy/tls/server.crt"
@@ -1260,8 +1268,10 @@ doc = json.loads((pol_dir / "policies.json").read_text(encoding="utf-8"))
 p = doc["policies"]
 expected_cert = str(pol_dir / "certificates" / "oscar-local.crt")
 assert p["Certificates"]["Install"] == [expected_cert], f"Unexpected Certificates.Install: {p.get('Certificates')}"
+assert p["Certificates"].get("ImportEnterpriseRoots") is True, f"Expected ImportEnterpriseRoots=True: {p.get('Certificates')}"
 assert p["OverrideFirstRunPage"] == "", f"Unexpected OverrideFirstRunPage: {p.get('OverrideFirstRunPage')}"
 assert p["DontCheckDefaultBrowser"] is True, f"Unexpected DontCheckDefaultBrowser: {p.get('DontCheckDefaultBrowser')}"
+assert p.get("DisableTelemetry") is True, f"Expected DisableTelemetry=True: {p}"
 bms = p["ManagedBookmarks"]
 assert {"name": "OSCAR Console", "url": "https://workstation.local:8443/"} in bms, f"Missing Console bookmark: {bms}"
 assert {"name": "OSCAR Admin", "url": "https://workstation.local:8443/admin/"} in bms, f"Missing Admin bookmark: {bms}"
@@ -1307,6 +1317,20 @@ if run_firefox_policy_sync "$ff_policies" "portal.local" "443" >/dev/null 2>&1; 
 fi
 [[ $(cat "$ff_sentinel") == 'UNTOUCHED-FIREFOX-SENTINEL' ]] || fail "Firefox sync modified sentinel via server.crt symlink!"
 
+# 11c2. 2-tier Local Root CA preference (tls/local-ca.crt preferred over tls/server.crt; symlink refused)
+rm -f "$ff_deploy/tls/server.crt"
+cp -f "$tls_ca/self.crt" "$ff_deploy/tls/server.crt"
+cp -f "$tls_ca/ca.crt" "$ff_deploy/tls/local-ca.crt"
+run_firefox_policy_sync "$ff_policies" "portal.local" "443"
+cmp -s "$ff_deploy/tls/local-ca.crt" "$ff_policies/certificates/oscar-local.crt" || fail "Firefox sync did not prefer tls/local-ca.crt over tls/server.crt"
+rm -f "$ff_deploy/tls/local-ca.crt"
+ln -s "$ff_sentinel" "$ff_deploy/tls/local-ca.crt"
+if run_firefox_policy_sync "$ff_policies" "portal.local" "443" >/dev/null 2>&1; then
+    fail "Firefox sync accepted symlinked source tls/local-ca.crt!"
+fi
+[[ $(cat "$ff_sentinel") == 'UNTOUCHED-FIREFOX-SENTINEL' ]] || fail "Firefox sync modified sentinel via local-ca.crt symlink!"
+rm -f "$ff_deploy/tls/local-ca.crt"
+
 # 11d. Verify oscar-setup.sh hooks sync_local_firefox_tls_policy in init, refresh-tls, and upgrade
 python3 - "$repo_root/dist/release/oscar-setup.sh" <<'PY'
 import pathlib, sys
@@ -1324,6 +1348,10 @@ pass "Firefox sync_local_firefox_tls_policy refuses symlinks and is wired into i
 echo "--- [verify-bundle.sh] Runtime host-health & host-ipc parity ---"
 vb_dir="$work_dir/verify-bundle-parity"
 mkdir -p "$vb_dir/host-health" \
+         "$vb_dir/tls" \
+         "$vb_dir/pre-restore-20261216T000000Z-deadbeef/tls" \
+         "$vb_dir/pre-restore-usb-20261216T000000Z-deadbeef/tls" \
+         "$vb_dir/pre-restore-usb-20261216T000000Z-deadbeef/secrets" \
          "$vb_dir/host-ipc/host-admin-control" \
          "$vb_dir/host-ipc/sandbox-control" \
          "$vb_dir/host-ipc/update-control" \
@@ -1335,6 +1363,14 @@ printf 'ok\n' >"$vb_dir/payload.txt"
     sha256sum --binary payload.txt verify-bundle.sh >SHA256SUMS
 )
 printf '{"ok":true}\n' >"$vb_dir/host-health/status.json"
+printf 'CERT\n' >"$vb_dir/tls/server.crt"
+printf 'KEY\n' >"$vb_dir/tls/server.key"
+printf 'CA-CERT\n' >"$vb_dir/tls/local-ca.crt"
+printf 'CA-KEY\n' >"$vb_dir/tls/local-ca.key"
+printf 'CA-CERT\n' >"$vb_dir/pre-restore-20261216T000000Z-deadbeef/tls/local-ca.crt"
+printf 'CA-KEY\n' >"$vb_dir/pre-restore-20261216T000000Z-deadbeef/tls/local-ca.key"
+printf 'CA-CERT\n' >"$vb_dir/pre-restore-usb-20261216T000000Z-deadbeef/tls/local-ca.crt"
+printf 'KEY\n' >"$vb_dir/pre-restore-usb-20261216T000000Z-deadbeef/secrets/backup-key.txt"
 printf '{"state":"IDLE"}\n' >"$vb_dir/host-ipc/host-admin-control/status.json"
 printf '{"state":"IDLE"}\n' >"$vb_dir/host-ipc/sandbox-control/status.json"
 printf '{"state":"IDLE"}\n' >"$vb_dir/host-ipc/update-control/status.json"

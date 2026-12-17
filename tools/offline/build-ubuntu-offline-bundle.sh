@@ -104,7 +104,10 @@ for target_spec in "${ubuntu_lts_targets[@]}"; do
     lts_ver=${target_spec%%:*}
     lts_code=${target_spec##*:}
     deb_cache="${output_root}/.cache/ubuntu-${lts_ver}-x86_64"
-    if ! compgen -G "${deb_cache}/docker/*.deb" >/dev/null || ! compgen -G "${deb_cache}/host-tools/openssh-server_*.deb" >/dev/null; then
+    if ! compgen -G "${deb_cache}/docker/*.deb" >/dev/null \
+        || ! compgen -G "${deb_cache}/host-tools/openssh-server_*.deb" >/dev/null \
+        || ! compgen -G "${deb_cache}/host-tools/openssh-client_*.deb" >/dev/null \
+        || ! compgen -G "${deb_cache}/host-tools/curl_*.deb" >/dev/null; then
         printf '==> Resolving Ubuntu %s LTS (%s amd64) offline Docker & host-tool .deb closure...\n' "$lts_ver" "$lts_code"
         rm -rf "${deb_cache}/docker" "${deb_cache}/host-tools"
         mkdir -p "${deb_cache}/docker" "${deb_cache}/host-tools"
@@ -168,12 +171,17 @@ apt_update_with_retry() {
 
 apt_update_with_retry
 mkdir -p /tmp/dl-docker/partial /tmp/dl-tools/partial
+# Download curl and its runtime libraries BEFORE installing curl in the builder container,
+# because ubuntu-desktop-minimal ISOs omit curl and offline hosts need it for update/health checks.
+apt-get install -y --no-install-recommends --download-only --reinstall -o Dir::Cache::archives=/tmp/dl-tools \
+    curl >/dev/null
 apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg systemd python3 ufw iproute2 >/dev/null
-# Download openssh-server and its dependency closure BEFORE installing it in the
-# builder container so air-gapped Ubuntu Desktop installs (whose ISO omits
-# openssh-server) receive OpenSSH offline via prepare-host --offline.
-apt-get install -y --no-install-recommends --download-only -o Dir::Cache::archives=/tmp/dl-tools \
-    openssh-server >/dev/null
+# Download openssh-server plus exact version-locked openssh-client and openssh-sftp-server
+# (--reinstall ensures packages already present in the builder image are still fetched
+# into host-tools/ so air-gapped Ubuntu Desktop ISOs with older point-release openssh-client
+# upgrade cleanly without dpkg dependency mismatch errors).
+apt-get install -y --no-install-recommends --download-only --reinstall -o Dir::Cache::archives=/tmp/dl-tools \
+    openssh-server openssh-client openssh-sftp-server >/dev/null
 apt-get install -y -qq --no-install-recommends openssh-server >/dev/null
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc

@@ -19,6 +19,7 @@ script_dir=$(CDPATH= cd -- "$script_parent" && pwd -P)
 
 vm_name=${OSCAR_MACOS_VM_NAME:-oscar-linux}
 disk_name=${OSCAR_MACOS_DISK_NAME:-oscar-data}
+sandbox_port=${OSCAR_MACOS_SANDBOX_PORT:-8444}
 launchd_dir=${OSCAR_MACOS_LAUNCHD_DIR:-/Library/LaunchDaemons}
 state_dir=${OSCAR_MACOS_STATE_DIR:-"${HOME}/.config/oscar-macos"}
 limactl_bin=${OSCAR_MACOS_LIMACTL_BIN:-limactl}
@@ -409,7 +410,7 @@ ${forward_http}
 - guestIP: "0.0.0.0"
   guestPort: 8444
   hostIP: "127.0.0.1"
-  hostPort: 8444
+  hostPort: ${sandbox_port}
   proto: tcp
 - guestIP: "0.0.0.0"
   guestIPMustBeZero: false

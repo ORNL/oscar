@@ -3618,13 +3618,23 @@ cat /tmp/output.sha256
         $secretVolumes += @('--volume', "${remoteAccessSrc}:/remote-access-src:ro")
     }
     $encryptSecrets = @'
+mkdir -p /tmp/secret-stage/secrets /tmp/secret-stage/tls
+cp /deployment/.env /tmp/secret-stage/.env
+cp /deployment/secrets/backup-key.txt /deployment/secrets/oscar-admin-password.txt /deployment/secrets/oscar-db-password.txt /deployment/secrets/postgres-bootstrap-password.txt /tmp/secret-stage/secrets/
+cp /deployment/tls/server.crt /deployment/tls/server.key /tmp/secret-stage/tls/
+secret_entries=".env secrets secrets/backup-key.txt secrets/oscar-admin-password.txt secrets/oscar-db-password.txt secrets/postgres-bootstrap-password.txt tls tls/server.crt tls/server.key"
+if [ -f /deployment/tls/local-ca.crt ] && [ ! -L /deployment/tls/local-ca.crt ]; then
+    cp /deployment/tls/local-ca.crt /tmp/secret-stage/tls/local-ca.crt
+    secret_entries="$secret_entries tls/local-ca.crt"
+fi
+if [ -f /deployment/tls/local-ca.key ] && [ ! -L /deployment/tls/local-ca.key ]; then
+    cp /deployment/tls/local-ca.key /tmp/secret-stage/tls/local-ca.key
+    secret_entries="$secret_entries tls/local-ca.key"
+fi
 if [ -d /remote-access-src ] && [ -f /remote-access-src/tunnel.env ] && [ ! -L /remote-access-src/tunnel.env ]; then
-    mkdir -p /tmp/secret-stage/secrets /tmp/secret-stage/tls /tmp/secret-stage/remote-access
-    cp /deployment/.env /tmp/secret-stage/.env
-    cp /deployment/secrets/backup-key.txt /deployment/secrets/oscar-admin-password.txt /deployment/secrets/oscar-db-password.txt /deployment/secrets/postgres-bootstrap-password.txt /tmp/secret-stage/secrets/
-    cp /deployment/tls/server.crt /deployment/tls/server.key /tmp/secret-stage/tls/
+    mkdir -p /tmp/secret-stage/remote-access
     cp /remote-access-src/tunnel.env /tmp/secret-stage/remote-access/tunnel.env
-    secret_entries=".env secrets secrets/backup-key.txt secrets/oscar-admin-password.txt secrets/oscar-db-password.txt secrets/postgres-bootstrap-password.txt tls tls/server.crt tls/server.key remote-access remote-access/tunnel.env"
+    secret_entries="$secret_entries remote-access remote-access/tunnel.env"
     if [ -f /remote-access-src/tunnel-auth-key.txt ] && [ ! -L /remote-access-src/tunnel-auth-key.txt ]; then
         cp /remote-access-src/tunnel-auth-key.txt /tmp/secret-stage/remote-access/tunnel-auth-key.txt
         secret_entries="$secret_entries remote-access/tunnel-auth-key.txt"
@@ -3636,12 +3646,10 @@ if [ -d /remote-access-src ] && [ -f /remote-access-src/tunnel.env ] && [ ! -L /
         cp /remote-access-src/state/tailscaled.state /tmp/secret-stage/remote-access/tailscaled.state
         secret_entries="$secret_entries remote-access/tailscaled.state"
     fi
-    # Fixed ASCII paths under /tmp/secret-stage; word splitting is intentional.
-    tar -C /tmp/secret-stage --no-recursion -czf /tmp/secrets.tar.gz $secret_entries
-    rm -rf /tmp/secret-stage
-else
-    tar -C /deployment --no-recursion -czf /tmp/secrets.tar.gz .env secrets secrets/backup-key.txt secrets/oscar-admin-password.txt secrets/oscar-db-password.txt secrets/postgres-bootstrap-password.txt tls tls/server.crt tls/server.key
 fi
+# Fixed ASCII paths under /tmp/secret-stage; word splitting is intentional.
+tar -C /tmp/secret-stage --no-recursion -czf /tmp/secrets.tar.gz $secret_entries
+rm -rf /tmp/secret-stage
 openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:/backup-key.txt -in /tmp/secrets.tar.gz -out /deployment-secrets.tar.gz.enc
 rm -f /tmp/secrets.tar.gz
 '@

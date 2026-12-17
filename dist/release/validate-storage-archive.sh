@@ -463,6 +463,12 @@ tls
 tls/server.crt
 tls/server.key
 EOF
+        if grep -Fxq -- "$(printf -- '-\ttls/local-ca.crt')" "$records"; then
+            printf 'tls/local-ca.crt\n' >>"$expected"
+        fi
+        if grep -Fxq -- "$(printf -- '-\ttls/local-ca.key')" "$records"; then
+            printf 'tls/local-ca.key\n' >>"$expected"
+        fi
         if grep -Fxq -- "$(printf 'd\tremote-access')" "$records"; then
             grep -Fxq -- "$(printf -- '-\tremote-access/tunnel.env')" "$records" || {
                 echo 'deployment-secrets remote-access directory must contain regular file tunnel.env' >&2

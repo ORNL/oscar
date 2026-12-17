@@ -315,10 +315,10 @@ run_server_certification() {
     start_ts=$(date +%s)
     while true; do
         state=$(ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 'systemctl show -p ActiveState,SubState,Result --value oscar-autoprovision.service' 2>/dev/null | tr '\n' ':' || true)
-        if [[ $state == active:exited:success:* ]]; then
-            info "[Server] oscar-autoprovision.service completed cleanly (active:exited:success)!"
+        if [[ $state == active:exited:success:* || $state == active:success:exited:* ]]; then
+            info "[Server] oscar-autoprovision.service completed cleanly ($state)!"
             break
-        elif [[ $state == failed:* ]]; then
+        elif [[ $state == *failed* ]]; then
             ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 'sudo tail -n 80 /var/log/oscar-autoprovision.log' >&2 || true
             fail "[Server] oscar-autoprovision.service failed: $state"
         fi

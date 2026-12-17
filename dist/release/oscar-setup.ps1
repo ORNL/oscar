@@ -605,15 +605,26 @@ function Format-TlsUrlHost([string]$Name) {
 function Write-ClientAccessInstructions([string[]]$Names) {
     Write-Host "`nOSCAR client URLs covered by this certificate:"
     foreach ($name in $Names) { Write-Host "  https://$(Format-TlsUrlHost $name):$Port/" }
+    $trustCertName = 'server.crt'
+    $localCaPath = Join-Path $ScriptRoot 'tls\local-ca.crt'
     if ($TlsMode -eq 'self-signed') {
-        Write-Host "LAN/Tailscale clients must trust the public certificate: $(Join-Path $ScriptRoot 'tls\server.crt')"
+        if (Test-Path -LiteralPath $localCaPath -PathType Leaf) {
+            $trustCertName = 'local-ca.crt'
+            Write-Host "LAN/Tailscale clients must trust the local Root CA certificate: $localCaPath"
+        } else {
+            Write-Host "LAN/Tailscale clients must trust the public certificate: $(Join-Path $ScriptRoot 'tls\server.crt')"
+        }
     } else {
         Write-Host "LAN/Tailscale clients must trust the imported certificate issuer chain presented by: $(Join-Path $ScriptRoot 'tls\server.crt')"
     }
     $fingerprint = Get-DockerOutput @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--workdir', '/', '--user', '0:0', '--entrypoint', 'openssl', '--volume', "$(Join-Path $ScriptRoot 'tls'):/tls:ro", (Get-OscarImage),
-        'x509', '-in', '/tls/server.crt', '-noout', '-fingerprint', '-sha256')
+        'x509', '-in', "/tls/$trustCertName", '-noout', '-fingerprint', '-sha256')
     Write-Host "Verify before trusting: $fingerprint"
-    Write-Host 'Copy only server.crt to clients; never copy tls\server.key.'
+    if ($trustCertName -ceq 'local-ca.crt') {
+        Write-Host 'Copy only local-ca.crt to clients; never copy tls\local-ca.key or tls\server.key.'
+    } else {
+        Write-Host 'Copy only server.crt to clients; never copy tls\server.key.'
+    }
     Write-Host 'DNS names must resolve to this host on each client. Direct IP URLs require that IP in the list above.'
     Write-Host "The gateway listens on host interfaces. Permit inbound TCP $Port only from approved LAN/Tailscale clients; permit TCP 80 only when the hostname redirect is required."
 }
@@ -638,6 +649,8 @@ printf 'NOT_AFTER=%s\n' "$not_after"
 # Treat any certificate with a non-empty issuer that differs from its subject
 # (including RFC 5280 SAN-only certificates with an empty Subject DN) as CA-issued.
 if [ -n "$issuer" ] && [ "$subject" = "$issuer" ]; then
+    printf 'ORIGIN=self-signed\n'
+elif [ -f /tls/local-ca.crt ] && openssl verify -CAfile /tls/local-ca.crt /tls/server.crt >/dev/null 2>&1; then
     printf 'ORIGIN=self-signed\n'
 elif [ -n "$issuer" ]; then
     printf 'ORIGIN=ca-issued\n'
@@ -1370,13 +1383,47 @@ function Initialize-Tls([string]$Name, [string[]]$Names) {
         if ($TlsMode -eq 'import') {
             $sourceCertificate = Read-RequiredValue 'Certificate PEM path' $CertificatePath
             $sourceKey = Read-RequiredValue 'Unencrypted private-key PEM path' $PrivateKeyPath
+            foreach ($staleCa in @((Join-Path $tlsDirectory 'local-ca.crt'), (Join-Path $tlsDirectory 'local-ca.key'))) {
+                if (Test-Path -LiteralPath $staleCa) { Remove-Item -LiteralPath $staleCa -Force }
+            }
             Copy-Item -LiteralPath $sourceCertificate -Destination $certificate
             Copy-Item -LiteralPath $sourceKey -Destination $privateKey
         } else {
-            $parsedIp = $null
             $image = Get-OscarImage
-            Invoke-External 'docker' @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--workdir', '/', '--user', '0:0', '--entrypoint', 'openssl', '--volume', "${tlsDirectory}:/out", $image,
-                'req', '-x509', '-newkey', 'rsa:3072', '-sha256', '-nodes', '-days', '3650', '-subj', "/CN=$Name", '-addext', "subjectAltName=$(Get-TlsSanExtension $Names)", '-keyout', '/out/server.key', '-out', '/out/server.crt')
+            $sanExt = Get-TlsSanExtension $Names
+            $tlsGenScript = @'
+cn=$1
+san_ext=$2
+reuse_ca=false
+if [ -f /out/local-ca.crt ] && [ -f /out/local-ca.key ] \
+    && openssl x509 -in /out/local-ca.crt -noout -checkend 86400 >/dev/null 2>&1 \
+    && openssl x509 -in /out/local-ca.crt -pubkey -noout >/tmp/ca.pub 2>/dev/null \
+    && openssl pkey -in /out/local-ca.key -pubout >/tmp/cakey.pub 2>/dev/null \
+    && cmp -s /tmp/ca.pub /tmp/cakey.pub; then
+    reuse_ca=true
+fi
+if [ "$reuse_ca" != true ]; then
+    openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 3650 \
+        -subj "/CN=OSCAR Local Root CA ($cn)" \
+        -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+        -addext "keyUsage=critical,keyCertSign,cRLSign" \
+        -keyout /out/local-ca.key -out /out/local-ca.crt
+fi
+openssl req -newkey rsa:3072 -sha256 -nodes -subj "/CN=$cn" \
+    -keyout /out/server.key -out /tmp/server.csr
+cat >/tmp/leaf.ext <<EOF
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=${san_ext}
+EOF
+openssl x509 -req -in /tmp/server.csr -CA /out/local-ca.crt -CAkey /out/local-ca.key \
+    -CAcreateserial -CAserial /tmp/local-ca.srl -days 3650 -sha256 \
+    -extfile /tmp/leaf.ext -out /out/server.crt
+chmod 0644 /out/local-ca.crt
+chmod 0600 /out/local-ca.key
+'@
+            [void](Get-DockerShellInputOutput $tlsGenScript @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--workdir', '/', '--user', '0:0', '--entrypoint', 'sh', '--volume', "${tlsDirectory}:/out", $image, '-seu', '--', $Name, $sanExt))
         }
     }
 

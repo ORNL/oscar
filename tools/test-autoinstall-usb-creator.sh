@@ -132,8 +132,16 @@ for cmd in nested:
     assert syntax.returncode == 0, f"late-command script is not valid bash: {syntax.stderr.strip()}"
     if 'stage-oscar.sh" "siteadmin"' in inner:
         found_stage = True
+        assert not re.search(r"\bchown\b", inner), (
+            "offline staging late-command must not call unguarded chown before cloud-init creates the login account"
+        )
 assert found_stage, "fail-soft stage-oscar.sh late-command with custom username not found"
 PY
+# Verify create-autoinstall-usb.sh remains compatible with macOS stock Bash 3.2 (no Bash 4+ builtins)
+if grep -En '^\s*(local|declare)\s+-A\b|\b(mapfile|readarray)\b|\$\{[A-Za-z_][A-Za-z0-9_]*,,' "$pkg_root/create-autoinstall-usb.sh"; then
+    printf 'FAIL: create-autoinstall-usb.sh contains Bash 4+ syntax incompatible with stock macOS Bash 3.2.\n' >&2
+    exit 1
+fi
 if grep -Fq 'NOPASSWD:ALL' "$work_dir/rendered-user-data.yaml"; then
     printf 'FAIL: NOPASSWD:ALL must be omitted when --require-sudo-password is set.\n' >&2
     exit 1

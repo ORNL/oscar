@@ -1470,6 +1470,8 @@ cmd_restore() {
     cp -a -- "$creds_stage/tls" "$script_dir/tls"
     chmod 0700 "$script_dir/secrets" "$script_dir/tls"
     chmod 0644 "$script_dir"/secrets/*.txt "$script_dir/tls/server.crt" "$script_dir/tls/server.key"
+    [[ -f "$script_dir/tls/local-ca.crt" && ! -L "$script_dir/tls/local-ca.crt" ]] && chmod 0644 "$script_dir/tls/local-ca.crt" || true
+    [[ -f "$script_dir/tls/local-ca.key" && ! -L "$script_dir/tls/local-ca.key" ]] && chmod 0600 "$script_dir/tls/local-ca.key" || true
     [[ -f "$script_dir/secrets/backup-key.txt" ]] && chmod 0600 "$script_dir/secrets/backup-key.txt" || true
     chmod 0600 "$script_dir/.env"
 
