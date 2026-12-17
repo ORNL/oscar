@@ -4346,7 +4346,11 @@ function Invoke-SingleBackupRecoveryCleanup {
             if ($currentId) {
                 if ($deleting.Id -ceq $currentId) { Fail 'Refusing to delete the authenticated CURRENT backup tombstone.' }
                 if ($disposition.State -ceq 'Accepted') {
-                    $deletingSnapshotsToRemove.Add($deleting)
+                    $deletingSnapshotsToRemove.Add([pscustomobject]@{ Item = $deleting.Item; Id = $deleting.Id; PriorVersion = $null })
+                } elseif ($disposition.State -ceq 'PriorRelease') {
+                    $priorVerProp = $disposition.PSObject.Properties['Version']
+                    $priorVerVal = if ($null -ne $priorVerProp -and -not [string]::IsNullOrWhiteSpace([string]$priorVerProp.Value)) { [string]$priorVerProp.Value } else { 'unknown' }
+                    $deletingSnapshotsToRemove.Add([pscustomobject]@{ Item = $deleting.Item; Id = $deleting.Id; PriorVersion = $priorVerVal })
                 } else {
                     Write-Warning "Preserving backup deletion tombstone for operator review ($($disposition.Reason)): $($deleting.Item.FullName)"
                 }
@@ -4369,7 +4373,7 @@ function Invoke-SingleBackupRecoveryCleanup {
             }
             if ($disposition.State -ceq 'Accepted') {
                 if ($currentId) {
-                    $snapshotCandidatesToRemove.Add($candidate)
+                    $snapshotCandidatesToRemove.Add([pscustomobject]@{ Item = $candidate; PriorVersion = $null })
                 } else {
                     $acceptedWithoutCurrent.Add([pscustomobject]@{ Item = $candidate; Id = $candidate.Name; IsTombstone = $false })
                 }
@@ -4377,8 +4381,13 @@ function Invoke-SingleBackupRecoveryCleanup {
                 Write-Warning "Preserving legacy schema-version-1 recovery point: $($candidate.FullName)"
             } elseif ($disposition.State -ceq 'PriorRelease') {
                 $priorVerProp = $disposition.PSObject.Properties['Version']
-                $priorVerText = if ($null -ne $priorVerProp -and -not [string]::IsNullOrWhiteSpace([string]$priorVerProp.Value)) { " ($($priorVerProp.Value))" } else { '' }
-                Write-Warning "Preserving authenticated prior-release$priorVerText schema-version-2 recovery point for operator review/archival: $($candidate.FullName)"
+                $priorVerVal = if ($null -ne $priorVerProp -and -not [string]::IsNullOrWhiteSpace([string]$priorVerProp.Value)) { [string]$priorVerProp.Value } else { '' }
+                if ($currentId) {
+                    $snapshotCandidatesToRemove.Add([pscustomobject]@{ Item = $candidate; PriorVersion = $(if ($priorVerVal) { $priorVerVal } else { 'unknown' }) })
+                } else {
+                    $priorVerText = if ($priorVerVal) { " ($priorVerVal)" } else { '' }
+                    Write-Warning "Preserving authenticated prior-release$priorVerText schema-version-2 recovery point for operator review/archival: $($candidate.FullName)"
+                }
             } else {
                 Write-Warning "Preserving backup candidate for operator review ($($disposition.Reason)): $($candidate.FullName)"
             }
@@ -4427,8 +4436,12 @@ function Invoke-SingleBackupRecoveryCleanup {
                 Fail 'CURRENT changed during serialized snapshot cleanup.'
             }
             Remove-SafeBackupCleanupDirectory $deleting.Item.FullName $deleting.Item.Name 'deleting backup snapshot'
+            if ($null -ne $deleting.PriorVersion) {
+                Write-Host "Removed superseded authenticated prior-release ($($deleting.PriorVersion)) schema-version-2 backup tombstone: $($deleting.Id)"
+            }
         }
-        foreach ($candidate in $snapshotCandidatesToRemove) {
+        foreach ($entry in $snapshotCandidatesToRemove) {
+            $candidate = $entry.Item
             $observedCurrentId = Read-CurrentBackupId -AllowMissing
             if (($currentId -and $observedCurrentId -cne $currentId) -or
                 (-not $currentId -and $null -ne $observedCurrentId)) {
@@ -4439,7 +4452,11 @@ function Invoke-SingleBackupRecoveryCleanup {
             Move-DurableNoReplace $candidate.FullName $tombstone
             Sync-DurableMetadata $BackupDirectory
             Remove-SafeBackupCleanupDirectory $tombstone $tombstoneName 'deleting backup snapshot'
-            Write-Host "Removed authenticated accepted schema-version-2 non-current backup: $($candidate.Name)"
+            if ($null -ne $entry.PriorVersion) {
+                Write-Host "Removed superseded authenticated prior-release ($($entry.PriorVersion)) schema-version-2 backup: $($candidate.Name)"
+            } else {
+                Write-Host "Removed authenticated accepted schema-version-2 non-current backup: $($candidate.Name)"
+            }
         }
     }
 }

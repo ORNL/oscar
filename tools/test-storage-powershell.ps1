@@ -3583,13 +3583,29 @@ exit 0
 
         New-SignedV2Snapshot $crossBackups $newCurrentId $curVer
         Write-SignedCurrentPointer $crossBackups $newCurrentId
-        $postCommitWarnings = @(Invoke-SingleBackupRecoveryCleanup 3>&1 | ForEach-Object { [string]$_ })
+        $postCommitOutput = @(Invoke-SingleBackupRecoveryCleanup 3>&1 6>&1 | ForEach-Object { [string]$_ })
         Assert-True ((Test-Path -LiteralPath (Join-Path $crossBackups $newCurrentId) -PathType Container) -and
-            (Test-Path -LiteralPath (Join-Path $crossBackups $priorId) -PathType Container) -and
+            (-not (Test-Path -LiteralPath (Join-Path $crossBackups $priorId))) -and
             (-not (Test-Path -LiteralPath (Join-Path $crossBackups $staleCurrentId)))) `
-            'Windows post-commit cleanup failed to preserve prior-release snapshot while deleting stale same-release snapshot.'
-        Assert-True ((($postCommitWarnings -join "`n").Contains("Preserving authenticated prior-release ($priorVer) schema-version-2 recovery point for operator review/archival:"))) `
-            "Windows post-commit cleanup did not emit expected prior-release preservation warning: $($postCommitWarnings -join ' | ')"
+            'Windows post-commit cleanup failed to remove superseded prior-release and stale same-release snapshots while preserving CURRENT.'
+        Assert-True ((($postCommitOutput -join "`n").Contains("Removed superseded authenticated prior-release ($priorVer) schema-version-2 backup: $priorId"))) `
+            "Windows post-commit cleanup did not emit expected superseded prior-release removal notice: $($postCommitOutput -join ' | ')"
+
+        # When CURRENT is missing, an authenticated prior-release snapshot must still be preserved with a warning.
+        $noCurDir = Join-Path $crossRoot 'missing-current-prior'
+        New-Item -ItemType Directory -Path $noCurDir -Force | Out-Null
+        New-SignedV2Snapshot $noCurDir $priorId $priorVer
+        $savedBackupDir = $BackupDirectory
+        try {
+            $BackupDirectory = $noCurDir
+            $noCurWarnings = @(Invoke-SingleBackupRecoveryCleanup 3>&1 | ForEach-Object { [string]$_ })
+            Assert-True (Test-Path -LiteralPath (Join-Path $noCurDir $priorId) -PathType Container) `
+                'Windows missing-CURRENT cleanup unexpectedly deleted an authenticated prior-release snapshot.'
+            Assert-True ((($noCurWarnings -join "`n").Contains("Preserving authenticated prior-release ($priorVer) schema-version-2 recovery point for operator review/archival:"))) `
+                "Windows missing-CURRENT cleanup did not emit expected prior-release preservation warning: $($noCurWarnings -join ' | ')"
+        } finally {
+            $BackupDirectory = $savedBackupDir
+        }
 
         # Verify CleanupMetadataOnly fast-path: established CURRENT + superseded snapshot cleanup
         # must NOT invoke Confirm-BackupArchiveMembers, Confirm-ReleaseConfigArchive, or Confirm-PostgresBaseBackup,
@@ -4739,12 +4755,12 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
 
         # H. v4.4.3 guards (ORNL/oscar#271 VHDX storage reality, wait-for-idle queue, indefinite triggers, no -cnewer)
         $runtimeTxt443 = [IO.File]::ReadAllText($windowsRuntimeScript)
-        foreach ($tok in @('Ext4UsedBytes', 'Ext4TotalBytes', 'Remove-StaleVhdxPendingMarker', 'df -P -k')) {
-            Assert-True ($runtimeTxt443.Contains($tok)) "oscar-windows-runtime.ps1 missing v4.4.3 token: $tok"
+        foreach ($tok in @('Ext4UsedBytes', 'Ext4TotalBytes', 'Remove-StaleVhdxPendingMarker', 'df -P -k', '-TimeoutMs 8000', '-TimeoutMs 12000', '$runningRes.TimedOut', '$dfRes.TimedOut')) {
+            Assert-True ($runtimeTxt443.Contains($tok)) "oscar-windows-runtime.ps1 missing v4.4.3/VHDX-resilience token: $tok"
         }
         $healthTxt443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-host-health.ps1'))
-        foreach ($tok in @('wslVhdxExt4UsedBytes', 'wslVhdxSlackBytes')) {
-            Assert-True ($healthTxt443.Contains($tok)) "oscar-host-health.ps1 missing v4.4.3 token: $tok"
+        foreach ($tok in @('wslVhdxExt4UsedBytes', 'wslVhdxSlackBytes', 'Carry forward recent (<60 min) WSL ext4/inode telemetry')) {
+            Assert-True ($healthTxt443.Contains($tok)) "oscar-host-health.ps1 missing v4.4.3/VHDX-resilience token: $tok"
         }
         $migrateTxt443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-migrate-wsl.ps1'))
         foreach ($tok in @('$WaitForIdleSeconds', '$CancelFile', '$ProgressFile', 'Test-CompactCancelRequested', 'Write-CompactProgressState', 'WAITING_FOR_IDLE', 'Get-OscarWslOwnerAccountSummary', 'Write-OscarWslOwnerAccountSecurityNotice')) {
