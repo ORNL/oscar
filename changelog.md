@@ -1,6 +1,25 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.13 — 2026-12-17
+
+**OSCAR 4.5.13** hardens cross-platform disk hygiene, automated macOS appliance maintenance, macOS 26+/27+ Autoinstall USB image handling, and multi-OS release certification: enforces strict `<= 1` previous release image retention and bounded `4 GB` Docker BuildKit cache pruning across Ubuntu Linux, Windows 11 WSL 2, and macOS (`ORNL/oscar#310`), fixes the Windows WSL 2 `ROLLBACK_PRESENT` shell-quoting bug that prevented post-upgrade pruning, automates weekly zero-downtime macOS VM maintenance and online `fstrim` (`oscar-macos-maintenance.timer`), adopts `diskutil image attach` on macOS 26+/27+ to eliminate `hdiutil` deprecation warnings, wires real Windows 11 and macOS Autoinstall USB KVM cross-boot certification directly into CI and Wave 2 release orchestration, fixes two endurance-harness oracles (`ORNL/oscar-regression#136`), and synchronizes all 11 localized Operator Manuals and Viewer Help metadata to `4.5.13` (`ORNL/osh-oakridge-modules#182`, `ORNL/oscar-viewer#176`).
+
+### Fixed & Improved
+
+- **Strict `<= 1` Previous Image & Bounded BuildKit Cache Pruning Across All Platforms (`ORNL/oscar#310`):**
+  - Fixed the Windows 11 WSL 2 `ROLLBACK_PRESENT` quoting bug in `dist/release/oscar-update.ps1` (which caused PowerShell -> `wsl.exe` to skip post-upgrade pruning) by switching both `dist/release/oscar-update.ps1` and `dist/release/oscar-update.sh` to shell-free `--entrypoint find` probes.
+  - Enforced strict `active + 1` previous-version retention (`keep-prior=1` default), stripped registry prefixes (`ghcr.io/ornl/oscar-postgis`), pruned unreferenced superseded bundled base images (`nginx/nginx-unprivileged`, `postgis/postgis`, `ghcr.io/ornl/postgis`) and dangling layers immediately, capped Docker BuildKit cache (`until=24h` + `--reserved-space 4GB` with `--keep-storage 4GB` fallback), and fixed Windows release-directory pruning when a stale `.zip` sits beside an older `oscar-<ver>` folder.
+- **Automated Zero-Downtime macOS VM Compaction & Maintenance (`ORNL/oscar#310`):**
+  - Provisioned and enabled weekly `oscar-macos-maintenance.timer` inside `oscar-linux` (`dist/release/oscar-macos-vm.sh`) running `oscar-update.sh prune-after-upgrade`, bounded BuildKit cache pruning, `journalctl` vacuum, and online zero-downtime `fstrim` on `/srv/oscar` and `/` (reclaiming host macOS APFS sparse `datadisk` space live without stopping OSCAR or PostgreSQL).
+  - Synced the maintenance timer and added automatic post-upgrade online `fstrim` in `delegate upgrade`, and surfaced timer status plus host APFS sparse disk allocation in `oscar.sh macos check`.
+- **Native macOS 26+/27+ `diskutil image attach` & Cross-OS Autoinstall USB KVM Certification (`ORNL/oscar#310`):**
+  - Updated `dist/release/ubuntu/create-autoinstall-usb.sh` to prefer `diskutil image attach` + `diskutil eject` on modern macOS (with automatic `hdiutil` fallback on macOS 13–15), eliminating `hdiutil` deprecation warnings, and eliminated Bash 3.2 `source <(...)` and GNU-only flags across packaging and VM test scripts.
+  - Added `tools/test-macos-autoinstall-usb-e2e.sh`, extended `tools/test-autoinstall-kvm-e2e.sh` with `--usb-image` (including automatic `.vhdx -> raw` conversion) and ephemeral `--ssh-port auto`, wired `w2-win-autoinstall-usb-kvm` and `w2-mac-autoinstall-usb-kvm` into parallel Wave 2 in `tools/certify-release-all-deployment-paths.sh`, and added native `macos-latest` (`macos-autoinstall-and-vm`) and Windows `create-autoinstall-usb.ps1 -ListDrives` CI checks in `.github/workflows/ci.yml`.
+- **Endurance Harness Oracle & 11-Language Metadata Sync (`ORNL/oscar-regression#136`, `ORNL/osh-oakridge-modules#182`, `ORNL/oscar-viewer#176`):**
+  - Fixed `ui-endurance.ts` vehicle-search `startTime=` 29-day filtering and historical retired-lane scoped `/event-log` view checks (`ORNL/oscar-regression#136`).
+  - Synchronized all 11 localized Operator Manuals, in-app Quick Guide titles, and release metadata to `4.5.13` with zero PostgreSQL DDL breaking changes (`4.0.0+` / `4.5.12` -> `4.5.13` seamless in-place upgrade).
+
 ## 4.5.12 — 2026-12-16
 
 **OSCAR 4.5.12** overhauls the Bare-Metal Ubuntu 26.04 / 24.04 LTS Autoinstall USB installer with fail-soft standalone `CIDATA` staging, `exFAT` `OSCAR_MEDIA`, unified UEFI Secure Boot GPT partitioning, GNOME Desktop launcher auto-trust, and `verify-bundle.sh` post-`init` runtime parity (`ORNL/oscar#308`), adds an accessible exclusive `Video | Pictures` event media toggle on Event Details (`ORNL/oscar-viewer#175`), exposes live background storage-maintenance health telemetry across `/health`, `/sensorhub/oscar/diagnostics/storage-maintenance`, and Support Bundles (`ORNL/osh-addons#52`, `ORNL/osh-oakridge-modules#181`, `ORNL/oscar-viewer#175`), bounds Parquet V2 compaction catch-up with disk headroom guards (`ORNL/osh-addons#52`), hardens offline Ubuntu bundle APT builds with mirror failover (`ORNL/oscar#308`), and adds 2-context cross-workstation Wallboard synchronization checks (`ORNL/oscar-regression#134`, `#135`).

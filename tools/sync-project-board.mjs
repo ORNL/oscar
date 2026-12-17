@@ -527,6 +527,11 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar-regression', kind: 'pr', number: 134, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-regression', kind: 'pr', number: 135, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 308, targetColumn: 'Done' },
+    // Incorporated (v4.5.13 — Strict <=1 Prior-Release Disk Pruning, Automated macOS Online fstrim, macOS diskutil Attach & 3-OS Autoinstall USB KVM Certification)
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 136, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 310, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 182, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 176, targetColumn: 'Done' },
 ];
 
 function ghGraphql(query, variables = {}) {
