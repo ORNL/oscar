@@ -534,6 +534,10 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 176, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 311, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-regression', kind: 'pr', number: 137, targetColumn: 'Done' },
+    // Incorporated (v4.5.14 — 2-Page Duplex BIOS/Troubleshooting One-Sheet, Unified Troubleshooting Guide & 11-Language Contextual In-App Help)
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 183, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 177, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 312, targetColumn: 'Done' },
 ];
 
 function ghGraphql(query, variables = {}) {
