@@ -24,6 +24,10 @@ profile="server"
 iso_server=""
 iso_desktop=""
 offline_bundle=""
+usb_image=""
+external_ssh_key=""
+ssh_port="auto"
+expect_offline_bundle="auto"
 work_root=""
 keep_artifacts=false
 vm_ram_mb=8192
@@ -40,6 +44,10 @@ Usage:
       [--iso-server /path/to/ubuntu-26.04.x-live-server-amd64.iso] \
       [--iso-desktop /path/to/ubuntu-26.04.x-desktop-amd64.iso] \
       [--offline-bundle /path/to/oscar-X.Y.Z-ubuntu-x86_64-offline-full.zip] \
+      [--usb-image /path/to/prebuilt-usb.img|.vhdx] \
+      [--ssh-key-file /path/to/vm_ed25519] \
+      [--ssh-port auto|PORT] \
+      [--expect-offline-bundle auto|true|false] \
       [--creator /path/to/create-autoinstall-usb.sh] \
       [--work-dir /path/to/run-dir] \
       [--ram-mb 8192] [--cpus 4] [--nvme-size 40G] \
@@ -56,6 +64,10 @@ while (($# > 0)); do
         --iso-server) iso_server=${2:?missing --iso-server}; shift 2 ;;
         --iso-desktop) iso_desktop=${2:?missing --iso-desktop}; shift 2 ;;
         --offline-bundle) offline_bundle=${2:?missing --offline-bundle}; shift 2 ;;
+        --usb-image) usb_image=${2:?missing --usb-image}; shift 2 ;;
+        --ssh-key-file) external_ssh_key=${2:?missing --ssh-key-file}; shift 2 ;;
+        --ssh-port) ssh_port=${2:?missing --ssh-port}; shift 2 ;;
+        --expect-offline-bundle) expect_offline_bundle=${2:?missing --expect-offline-bundle}; shift 2 ;;
         --creator) creator_script=${2:?missing --creator}; shift 2 ;;
         --work-dir) work_root=${2:?missing --work-dir}; shift 2 ;;
         --ram-mb) vm_ram_mb=${2:?missing --ram-mb}; shift 2 ;;
@@ -68,19 +80,34 @@ while (($# > 0)); do
 done
 
 [[ $profile == server || $profile == desktop || $profile == both ]] || fail "Invalid --profile: $profile"
-[[ -f $creator_script ]] || fail "Creator script not found: $creator_script"
+if [[ -z $usb_image ]]; then
+    [[ -f $creator_script ]] || fail "Creator script not found: $creator_script"
+else
+    [[ -f $usb_image ]] || fail "Prebuilt --usb-image not found: $usb_image"
+    [[ $profile != both ]] || fail "--usb-image requires --profile server or --profile desktop (not both)."
+fi
 [[ -r /dev/kvm ]] || fail "/dev/kvm is not accessible on this host."
 [[ -f $ovmf_code && -f $ovmf_vars_tpl ]] || fail "Microsoft Secure Boot OVMF firmware not found under /usr/share/OVMF/."
 for bin in qemu-system-x86_64 qemu-img ssh ssh-keygen python3; do
     command -v "$bin" >/dev/null 2>&1 || fail "Missing required tool: $bin"
 done
 
-if [[ $profile == server || $profile == both ]]; then
-    [[ -f $iso_server ]] || fail "--iso-server is required for profile=$profile"
-    [[ -f $offline_bundle ]] || fail "--offline-bundle is required for profile=$profile"
+if [[ -z $usb_image ]]; then
+    if [[ $profile == server || $profile == both ]]; then
+        [[ -f $iso_server ]] || fail "--iso-server is required for profile=$profile"
+        [[ -f $offline_bundle ]] || fail "--offline-bundle is required for profile=$profile"
+    fi
+    if [[ $profile == desktop || $profile == both ]]; then
+        [[ -f $iso_desktop ]] || fail "--iso-desktop is required for profile=$profile"
+    fi
 fi
-if [[ $profile == desktop || $profile == both ]]; then
-    [[ -f $iso_desktop ]] || fail "--iso-desktop is required for profile=$profile"
+
+if [[ $expect_offline_bundle == auto ]]; then
+    if [[ -n $offline_bundle && -f $offline_bundle ]]; then
+        expect_offline_bundle=true
+    else
+        expect_offline_bundle=false
+    fi
 fi
 
 if [[ -z $work_root ]]; then
@@ -111,13 +138,27 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Generate ephemeral per-run SSH key and test credentials
+# Generate ephemeral per-run SSH key (or reuse caller-supplied key for cross-OS USB images) and test credentials
 umask 077
-ssh_key="$work_root/vm_ed25519"
-ssh-keygen -q -t ed25519 -N "" -f "$ssh_key" -C "oscar-kvm-e2e"
+if [[ -n $external_ssh_key ]]; then
+    [[ -f $external_ssh_key ]] || fail "SSH private key not found: $external_ssh_key"
+    ssh_key="$external_ssh_key"
+else
+    ssh_key="$work_root/vm_ed25519"
+    ssh-keygen -q -t ed25519 -N "" -f "$ssh_key" -C "oscar-kvm-e2e"
+fi
 printf 'OscarKvmAdmin!2026\n' >"$work_root/admin_pw.txt"
 printf 'OscarKvmWebAdm!2026\n' >"$work_root/oscar_web_pw.txt"
 printf 'OscarKvmOpUser!2026\n' >"$work_root/op_pw.txt"
+
+pick_free_local_port() {
+    python3 - <<'PY'
+import socket
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+    s.bind(("127.0.0.1", 0))
+    print(s.getsockname()[1])
+PY
+}
 
 qmp_cmd() {
     local sock=$1 payload=$2
@@ -235,24 +276,40 @@ run_server_certification() {
     local usb_img="$run_dir/usb-server.img"
     local nvme_img="$run_dir/nvme-target.qcow2"
     local ovmf_vars="$run_dir/OVMF_VARS.fd"
-    local ssh_port=22224
+    local active_ssh_port="$ssh_port"
+    if [[ $active_ssh_port == auto ]]; then
+        active_ssh_port=$(pick_free_local_port)
+    fi
 
-    info "[Server] Building unified 3-partition UEFI Secure Boot Autoinstall USB image (exFAT + standalone CIDATA)..."
-    sudo bash "$creator_script" \
-        --profile server \
-        --iso "$iso_server" \
-        --offline-bundle "$offline_bundle" \
-        --output-image "$usb_img" \
-        --image-size-gib 12 \
-        --hostname oscar-kvm-srv \
-        --username oscaradmin \
-        --password-file "$work_root/admin_pw.txt" \
-        --ssh-key-file "${ssh_key}.pub" \
-        --oscar-admin-password-file "$work_root/oscar_web_pw.txt" \
-        --auto-init-oscar \
-        --no-one-sheet-pdf \
-        --confirm ERASE-USB
-    sudo chown "$(id -u):$(id -g)" "$usb_img"
+    if [[ -n $usb_image ]]; then
+        case "$usb_image" in
+            *.vhdx|*.VHDX)
+                info "[Server] Converting Windows VHDX USB image to raw for UEFI Secure Boot KVM boot..."
+                qemu-img convert -f vhdx -O raw "$usb_image" "$usb_img"
+                ;;
+            *)
+                info "[Server] Using prebuilt USB image directly for UEFI Secure Boot KVM boot: $usb_image"
+                ln -sf "$(realpath "$usb_image")" "$usb_img"
+                ;;
+        esac
+    else
+        info "[Server] Building unified 3-partition UEFI Secure Boot Autoinstall USB image (exFAT + standalone CIDATA)..."
+        sudo bash "$creator_script" \
+            --profile server \
+            --iso "$iso_server" \
+            --offline-bundle "$offline_bundle" \
+            --output-image "$usb_img" \
+            --image-size-gib 12 \
+            --hostname oscar-kvm-srv \
+            --username oscaradmin \
+            --password-file "$work_root/admin_pw.txt" \
+            --ssh-key-file "${ssh_key}.pub" \
+            --oscar-admin-password-file "$work_root/oscar_web_pw.txt" \
+            --auto-init-oscar \
+            --no-one-sheet-pdf \
+            --confirm ERASE-USB
+        sudo chown "$(id -u):$(id -g)" "$usb_img"
+    fi
 
     qemu-img create -f qcow2 "$nvme_img" "$nvme_size" >/dev/null
     cp -f "$ovmf_vars_tpl" "$ovmf_vars"
@@ -290,7 +347,7 @@ run_server_certification() {
         -drive "if=pflash,format=raw,unit=1,file=${ovmf_vars}" \
         -device nvme,serial=OSCARNVME01,drive=nvme0,bootindex=1 \
         -drive "id=nvme0,file=${nvme_img},format=qcow2,if=none" \
-        -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:${ssh_port}-:22" \
+        -netdev "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:${active_ssh_port}-:22" \
         -device virtio-net-pci,netdev=net0 \
         -display none \
         -serial "file:${run_dir}/phase2-serial.log" \
@@ -299,7 +356,7 @@ run_server_certification() {
     local p2_pid=$!
     active_pids+=("$p2_pid")
 
-    local ssh_opts=(-i "$ssh_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -p "$ssh_port")
+    local ssh_opts=(-i "$ssh_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -p "$active_ssh_port")
     local ready=false
     for _i in $(seq 1 60); do
         if ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 'echo SSH_READY' >/dev/null 2>&1; then
@@ -309,49 +366,65 @@ run_server_certification() {
         sleep 3
     done
     $ready || fail "[Server] Phase 2 SSH did not become reachable within 180s"
-    info "[Server] Phase 2 SSH online; waiting for oscar-autoprovision.service completion..."
+    if [[ $expect_offline_bundle == true ]]; then
+        info "[Server] Phase 2 SSH online; waiting for oscar-autoprovision.service completion..."
 
-    local start_ts now_ts state
-    start_ts=$(date +%s)
-    while true; do
-        state=$(ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 'systemctl show -p ActiveState,SubState,Result --value oscar-autoprovision.service' 2>/dev/null | tr '\n' ':' || true)
-        if [[ $state == active:exited:success:* || $state == active:success:exited:* ]]; then
-            info "[Server] oscar-autoprovision.service completed cleanly ($state)!"
-            break
-        elif [[ $state == *failed* ]]; then
-            ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 'sudo tail -n 80 /var/log/oscar-autoprovision.log' >&2 || true
-            fail "[Server] oscar-autoprovision.service failed: $state"
-        fi
-        now_ts=$(date +%s)
-        if (( now_ts - start_ts >= phase2_timeout )); then
-            ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 'sudo tail -n 80 /var/log/oscar-autoprovision.log' >&2 || true
-            fail "[Server] oscar-autoprovision.service timed out after ${phase2_timeout}s (state=${state})"
-        fi
-        sleep 5
-    done
+        local start_ts now_ts state
+        start_ts=$(date +%s)
+        while true; do
+            state=$(ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 'systemctl show -p ActiveState,SubState,Result --value oscar-autoprovision.service' 2>/dev/null | tr '\n' ':' || true)
+            if [[ $state == active:exited:success:* || $state == active:success:exited:* ]]; then
+                info "[Server] oscar-autoprovision.service completed cleanly ($state)!"
+                break
+            elif [[ $state == *failed* ]]; then
+                ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 'sudo tail -n 80 /var/log/oscar-autoprovision.log' >&2 || true
+                fail "[Server] oscar-autoprovision.service failed: $state"
+            fi
+            now_ts=$(date +%s)
+            if (( now_ts - start_ts >= phase2_timeout )); then
+                ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 'sudo tail -n 80 /var/log/oscar-autoprovision.log' >&2 || true
+                fail "[Server] oscar-autoprovision.service timed out after ${phase2_timeout}s (state=${state})"
+            fi
+            sleep 5
+        done
 
-    ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 'bash -euc '\''
-        echo "--- OS & Kernel ---"
-        . /etc/os-release && echo "${PRETTY_NAME} ($(uname -r))"
-        echo "--- Media Staging Status ---"
-        test -f /etc/oscar/media-stage-ok
-        test ! -f /etc/oscar/media-stage-error.txt
-        cat /etc/oscar/media-stage-ok
-        echo "--- Docker Containers ---"
-        sudo docker ps --format "{{.Names}}: {{.Status}}"
-        healthy=$(sudo docker ps --format "{{.Status}}" | grep -c "(healthy)" || true)
-        test "$healthy" -ge 3
-        echo "--- HTTPS Readiness ---"
-        code=$(curl -sk -o /dev/null -w "%{http_code}" https://127.0.0.1/login)
-        echo "LOCAL_443_LOGIN=${code}"
-        test "$code" = "200"
-        echo "--- Post-Init verify-bundle.sh ---"
-        bundle_dir=$(ls -d /srv/oscar/oscar-*-ubuntu-x86_64-offline-full | head -n 1)
-        sudo bash "${bundle_dir}/verify-bundle.sh"
-        echo "--- Firewall ---"
-        sudo ufw status | head -n 8
-        test -f /etc/oscar/wizard-completed
-    '\'''
+        ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 'bash -euc '\''
+            echo "--- OS & Kernel ---"
+            . /etc/os-release && echo "${PRETTY_NAME} ($(uname -r))"
+            echo "--- Media Staging Status ---"
+            test -f /etc/oscar/media-stage-ok
+            test ! -f /etc/oscar/media-stage-error.txt
+            cat /etc/oscar/media-stage-ok
+            echo "--- Docker Containers ---"
+            sudo docker ps --format "{{.Names}}: {{.Status}}"
+            healthy=$(sudo docker ps --format "{{.Status}}" | grep -c "(healthy)" || true)
+            test "$healthy" -ge 3
+            echo "--- HTTPS Readiness ---"
+            code=$(curl -sk -o /dev/null -w "%{http_code}" https://127.0.0.1/login)
+            echo "LOCAL_443_LOGIN=${code}"
+            test "$code" = "200"
+            echo "--- Post-Init verify-bundle.sh ---"
+            bundle_dir=$(ls -d /srv/oscar/oscar-*-ubuntu-x86_64-offline-full | head -n 1)
+            sudo bash "${bundle_dir}/verify-bundle.sh"
+            echo "--- Firewall ---"
+            sudo ufw status | head -n 8
+            test -f /etc/oscar/wizard-completed
+        '\'''
+    else
+        info "[Server] Phase 2 SSH online; verifying installed Ubuntu OS, CIDATA staging, and oscar-wizard (no embedded offline bundle)..."
+        ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 'bash -euc '\''
+            echo "--- OS & Kernel ---"
+            . /etc/os-release && echo "${PRETTY_NAME} ($(uname -r))"
+            echo "--- Installed OSCAR Autoinstall Helpers ---"
+            test -x /usr/local/bin/oscar-wizard
+            test -x /usr/local/libexec/oscar-unpack-bundle.py
+            test -d /srv/oscar
+            test -f /etc/oscar/media-stage-ok
+            test ! -f /etc/oscar/media-stage-error.txt
+            cat /etc/oscar/media-stage-ok
+            echo "CROSS_OS_SERVER_PHASE2_VERIFIED"
+        '\'''
+    fi
 
     ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 'sudo poweroff' >/dev/null 2>&1 || true
     wait_for_vm_exit "$p2_pid" 60 "Server Phase 2 graceful poweroff"

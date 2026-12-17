@@ -1249,10 +1249,10 @@ prune_superseded_releases_and_artifacts() {
         local rb_check=""
         rb_check=$(docker run --rm --memory=128m --pids-limit=64 --network none --read-only \
             --user 999:999 -v oscar_postgres_data:/var/lib/postgresql:ro \
-            --entrypoint sh "oscar-postgis:${active_ver}" -c \
-            'for d in /var/lib/postgresql/.oscar-rollback-*; do [ -e "$d" ] && echo ROLLBACK_PRESENT && break; done' \
+            --entrypoint find "oscar-postgis:${active_ver}" \
+            /var/lib/postgresql -maxdepth 1 -name '.oscar-rollback-*' \
             2>/dev/null </dev/null || true)
-        if [[ $rb_check == *ROLLBACK_PRESENT* ]]; then
+        if [[ $rb_check == */.oscar-rollback-* ]]; then
             printf 'Skipping post-upgrade cleanup because a PostgreSQL .oscar-rollback-* directory is still present.\n' >>"$log_file"
             return 0
         fi
@@ -1353,12 +1353,17 @@ prune_superseded_releases_and_artifacts() {
     env_ver=$(env_value OSCAR_VERSION '' "$active_real/.env")
     [[ -n $env_ver ]] && retained_versions[$env_ver]=1
 
-    local idx=0 dir_cand cand_ver nested_parent
+    local -a retained_release_dirs=("$active_real")
+    local idx=0 kept_prior_versions=0 dir_cand cand_ver nested_parent
     for dir_cand in "${ordered_priors[@]}"; do
         if ((idx < keep_prior)); then
+            retained_release_dirs+=("$dir_cand")
             cand_ver=$(env_value OSCAR_VERSION '' "$dir_cand/.env")
             [[ -n $cand_ver ]] || cand_ver=$(env_value OSCAR_VERSION '' "$dir_cand/.env.example")
-            [[ -n $cand_ver ]] && retained_versions[$cand_ver]=1
+            if [[ -n $cand_ver && -z ${retained_versions[$cand_ver]:-} && kept_prior_versions -lt keep_prior ]]; then
+                retained_versions[$cand_ver]=1
+                ((kept_prior_versions += 1))
+            fi
         else
             printf 'Pruning superseded OSCAR release directory: %s (keeping active + %s prior)\n' "$dir_cand" "$keep_prior" >>"$log_file"
             rm -rf -- "$dir_cand" 2>>"$log_file" || true
@@ -1369,60 +1374,93 @@ prune_superseded_releases_and_artifacts() {
         fi
         ((idx += 1))
     done
-    # Always protect immediate rollback version images when keep_prior >= 1
-    if ((keep_prior >= 1)); then
+    # Always protect at most keep_prior (default: 1) prior rollback version images.
+    if ((keep_prior >= 1 && kept_prior_versions < keep_prior)); then
         if [[ -n $prior_real && $prior_real != "$active_real" ]]; then
             local prev_ver
             prev_ver=$(oscar_version)
-            [[ -n $prev_ver ]] && retained_versions[$prev_ver]=1
+            if [[ -n $prev_ver && -z ${retained_versions[$prev_ver]:-} ]]; then
+                retained_versions[$prev_ver]=1
+                ((kept_prior_versions += 1))
+            fi
         fi
         # Fallback for single-directory/in-place upgrades with no sibling release folder on disk:
-        # still protect the newest keep_prior non-active semver image tag(s) for rollback safety.
-        if ((${#retained_versions[@]} <= 1)) && command -v docker >/dev/null 2>&1; then
-            local kept_extra=0 fallback_tag
+        # still protect the newest non-active semver image tag(s) up to keep_prior.
+        if ((kept_prior_versions < keep_prior)) && command -v docker >/dev/null 2>&1; then
+            local fallback_tag
             while IFS= read -r fallback_tag; do
                 [[ -n $fallback_tag ]] || continue
                 [[ $fallback_tag =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || continue
                 [[ -z ${retained_versions[$fallback_tag]:-} ]] || continue
                 retained_versions[$fallback_tag]=1
-                ((kept_extra += 1))
-                ((kept_extra < keep_prior)) || break
-            done < <(docker image ls --format '{{.Repository}}|{{.Tag}}' 2>/dev/null | awk -F'|' '$1 == "oscar" { print $2 }' | sort -V -r -u || true)
+                ((kept_prior_versions += 1))
+                ((kept_prior_versions < keep_prior)) || break
+            done < <(docker image ls --format '{{.Repository}}|{{.Tag}}' 2>/dev/null | awk -F'|' '$1 == "oscar" || $1 ~ /\/oscar$/ { print $2 }' | sort -V -r -u || true)
         fi
     fi
 
-    # Prune superseded OSCAR container images, old dangling layers (> 168h), and orphaned USB stage volumes (> 24h)
+    # Prune superseded OSCAR container images (keeping active + at most keep_prior prior versions),
+    # unreferenced stale bundled base tags, dangling layers, bounded BuildKit cache, and orphaned USB stage volumes.
     if [[ ${OSCAR_UPDATE_DRY_RUN_UPGRADE:-0} != 1 || ${OSCAR_UPDATE_ENABLE_DOCKER_PRUNE:-0} == 1 ]] && command -v docker >/dev/null 2>&1; then
         local -A protected_image_ids=()
-        local cid_img img_id v repo_name
+        local cid_img img_id v repo_name rel_dir_iter
         while IFS= read -r cid_img; do
             [[ -n $cid_img ]] || continue
             img_id=$(docker image inspect --format '{{.Id}}' "$cid_img" 2>/dev/null || true)
             [[ -n $img_id ]] && protected_image_ids[$img_id]=1
         done < <(docker ps -a --format '{{.Image}}' 2>/dev/null | sort -u || true)
 
+        for rel_dir_iter in "${retained_release_dirs[@]}"; do
+            if [[ -f "$rel_dir_iter/compose.yaml" && -f "$rel_dir_iter/.env" ]]; then
+                while IFS= read -r cid_img; do
+                    [[ -n $cid_img ]] || continue
+                    img_id=$(docker image inspect --format '{{.Id}}' "$cid_img" 2>/dev/null || true)
+                    [[ -n $img_id ]] && protected_image_ids[$img_id]=1
+                done < <(docker compose --project-name oscar --project-directory "$rel_dir_iter" \
+                    --env-file "$rel_dir_iter/.env" --file "$rel_dir_iter/compose.yaml" \
+                    config --images 2>/dev/null || true)
+            fi
+        done
+
         for v in "${!retained_versions[@]}"; do
-            for repo_name in oscar oscar-postgis oscar-gateway oscar-tunnel oscar-rpm-proxy oscar-academy-proxy oscar-sandbox; do
+            for repo_name in oscar oscar-postgis oscar-gateway oscar-tunnel oscar-rpm-proxy oscar-academy-proxy oscar-sandbox ghcr.io/ornl/oscar ghcr.io/ornl/oscar-postgis; do
                 img_id=$(docker image inspect --format '{{.Id}}' "${repo_name}:${v}" 2>/dev/null || true)
                 [[ -n $img_id ]] && protected_image_ids[$img_id]=1
             done
         done
 
-        local img_line repo tag full_id
+        local repo leaf_repo tag full_id
         while IFS='|' read -r repo tag full_id; do
             [[ -n $repo && -n $tag ]] || continue
-            case "$repo" in
-                oscar|oscar-postgis|oscar-gateway|oscar-tunnel|oscar-rpm-proxy|oscar-academy-proxy|oscar-sandbox) ;;
-                *) continue ;;
+            [[ $tag != "<none>" ]] || continue
+            leaf_repo=${repo##*/}
+            case "$leaf_repo" in
+                oscar|oscar-postgis|oscar-gateway|oscar-tunnel|oscar-rpm-proxy|oscar-academy-proxy|oscar-sandbox)
+                    [[ $tag =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || continue
+                    [[ -z ${retained_versions[$tag]:-} ]] || continue
+                    [[ -z ${protected_image_ids[$full_id]:-} ]] || continue
+                    printf 'Pruning superseded OSCAR image: %s:%s\n' "$repo" "$tag" >>"$log_file"
+                    docker image rm "${repo}:${tag}" >>"$log_file" 2>&1 </dev/null || true
+                    ;;
+                *)
+                    case "$repo" in
+                        nginx/nginx-unprivileged|postgis/postgis|ghcr.io/ornl/postgis)
+                            [[ -z ${protected_image_ids[$full_id]:-} ]] || continue
+                            printf 'Pruning unreferenced superseded base image: %s:%s\n' "$repo" "$tag" >>"$log_file"
+                            docker image rm "${repo}:${tag}" >>"$log_file" 2>&1 </dev/null || true
+                            ;;
+                        *) continue ;;
+                    esac
+                    ;;
             esac
-            [[ $tag =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || continue
-            [[ -z ${retained_versions[$tag]:-} ]] || continue
-            [[ -z ${protected_image_ids[$full_id]:-} ]] || continue
-            printf 'Pruning superseded OSCAR image: %s:%s\n' "$repo" "$tag" >>"$log_file"
-            docker image rm "${repo}:${tag}" >>"$log_file" 2>&1 </dev/null || true
         done < <(docker image ls --no-trunc --format '{{.Repository}}|{{.Tag}}|{{.ID}}' 2>/dev/null || true)
 
-        docker image prune --force --filter "dangling=true" --filter "until=168h" >>"$log_file" 2>&1 </dev/null || true
+        docker image prune --force --filter "dangling=true" >>"$log_file" 2>&1 </dev/null || true
+        local build_cache_cap=${OSCAR_BUILD_CACHE_KEEP_STORAGE:-4GB}
+        docker builder prune --force --filter "until=24h" >>"$log_file" 2>&1 </dev/null || true
+        if ! docker builder prune --force --reserved-space "$build_cache_cap" >>"$log_file" 2>&1 </dev/null; then
+            docker builder prune --force --keep-storage "$build_cache_cap" >>"$log_file" 2>&1 </dev/null || true
+        fi
         cleanup_orphaned_usb_stage_volumes "$log_file"
     fi
 }

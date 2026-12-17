@@ -1761,10 +1761,12 @@ function Get-ReleaseCleanupCandidates {
             $nestedChild = Join-Path $entry.FullName ("oscar-" + $verStr)
             if ((Test-Path -LiteralPath $nestedChild -PathType Container) -and
                 (Test-Path -LiteralPath (Join-Path $nestedChild 'oscar-setup.ps1') -PathType Leaf)) {
+                $releaseDir = [IO.Path]::GetFullPath($nestedChild)
                 $childItems = @(Get-ChildItem -LiteralPath $entry.FullName -Force -ErrorAction SilentlyContinue)
                 if ($childItems.Count -eq 1) {
-                    $releaseDir = [IO.Path]::GetFullPath($nestedChild)
                     $deleteTarget = [IO.Path]::GetFullPath($entry.FullName)
+                } else {
+                    $deleteTarget = $releaseDir
                 }
             }
         }
@@ -1819,16 +1821,18 @@ function Invoke-PostUpgradeCleanup {
     try {
         $activeVer = Get-EnvFileValue -Key 'OSCAR_VERSION' -DefaultValue '' -FilePath (Join-Path $ActiveReleaseDir '.env')
         # Guard: refuse cleanup if a PostgreSQL side-by-side rollback directory is still present.
+        # Use --entrypoint find directly (no sh -c / $var / inner quotes) so Windows PowerShell 5.1 -> wsl.exe
+        # argument marshaling can never corrupt quoting or falsely trigger the rollback guard.
         if (-not [string]::IsNullOrWhiteSpace($activeVer)) {
             $rbCheckInv = Resolve-UpdateDockerInvocation @(
                 'run', '--rm', '--memory=128m', '--pids-limit=64', '--network', 'none', '--read-only',
                 '--user', '999:999', '-v', 'oscar_postgres_data:/var/lib/postgresql:ro',
-                '--entrypoint', 'sh', "oscar-postgis:$activeVer", '-c',
-                'for d in /var/lib/postgresql/.oscar-rollback-*; do [ -e "$d" ] && echo ROLLBACK_PRESENT && break; done'
+                '--entrypoint', 'find', "oscar-postgis:$activeVer",
+                '/var/lib/postgresql', '-maxdepth', '1', '-name', '.oscar-rollback-*'
             )
             $rbCheckInvSplatArgs = @($rbCheckInv.Arguments)
-            $rbOut = (@(& $rbCheckInv.FilePath @rbCheckInvSplatArgs 2>$null) -join '').Trim()
-            if ($rbOut -match 'ROLLBACK_PRESENT') {
+            $rbOut = (@(& $rbCheckInv.FilePath @rbCheckInvSplatArgs 2>$null) -join "`n").Trim()
+            if ($rbOut -match '(?m)^/var/lib/postgresql/\.oscar-rollback-') {
                 Write-Warning 'Skipping post-upgrade cleanup because a PostgreSQL .oscar-rollback-* directory is still present.'
                 return
             }
@@ -1852,7 +1856,7 @@ function Invoke-PostUpgradeCleanup {
             }
             $rVer = Get-EnvFileValue -Key 'OSCAR_VERSION' -DefaultValue '' -FilePath $envPath
             if (-not [string]::IsNullOrWhiteSpace($rVer)) {
-                foreach ($repo in @('oscar', 'oscar-postgis', 'oscar-tunnel', 'oscar-rpm-proxy', 'oscar-academy-proxy', 'oscar-sandbox')) {
+                foreach ($repo in @('oscar', 'oscar-postgis', 'oscar-gateway', 'oscar-tunnel', 'oscar-rpm-proxy', 'oscar-academy-proxy', 'oscar-sandbox', 'ghcr.io/ornl/oscar', 'ghcr.io/ornl/oscar-postgis')) {
                     [void]$protectedImages.Add("${repo}:${rVer}")
                 }
             }
@@ -1872,7 +1876,7 @@ function Invoke-PostUpgradeCleanup {
             $keptExtra = 0
             foreach ($pv in @($priorSemVers.ToArray())) {
                 if ($keptExtra -ge $keepPrior) { break }
-                foreach ($repo in @('oscar', 'oscar-postgis', 'oscar-tunnel', 'oscar-rpm-proxy', 'oscar-academy-proxy', 'oscar-sandbox')) {
+                foreach ($repo in @('oscar', 'oscar-postgis', 'oscar-gateway', 'oscar-tunnel', 'oscar-rpm-proxy', 'oscar-academy-proxy', 'oscar-sandbox', 'ghcr.io/ornl/oscar', 'ghcr.io/ornl/oscar-postgis')) {
                     [void]$protectedImages.Add("${repo}:${pv}")
                 }
                 $keptExtra++
@@ -1896,8 +1900,10 @@ function Invoke-PostUpgradeCleanup {
             }
         }
 
-        # 3. Prune older unreferenced semver OSCAR-repo images ONLY (never custom/baseline/third-party images).
-        $oscarRepos = @('oscar', 'oscar-postgis', 'oscar-tunnel', 'oscar-rpm-proxy', 'oscar-academy-proxy', 'oscar-sandbox')
+        # 3. Prune older unreferenced semver OSCAR-repo images and superseded bundled base tags ONLY
+        # (never custom/baseline/third-party images; keeps active + at most $keepPrior prior version).
+        $oscarRepos = @('oscar', 'oscar-postgis', 'oscar-gateway', 'oscar-tunnel', 'oscar-rpm-proxy', 'oscar-academy-proxy', 'oscar-sandbox')
+        $bundledBaseRepos = @('nginx/nginx-unprivileged', 'postgis/postgis', 'ghcr.io/ornl/postgis')
         $imgListInv = Resolve-UpdateDockerInvocation @('images', '--format', '{{.Repository}}:{{.Tag}}')
         $imgListInvSplatArgs = @($imgListInv.Arguments)
         foreach ($imgRef in @(& $imgListInv.FilePath @imgListInvSplatArgs 2>$null)) {
@@ -1907,22 +1913,36 @@ function Invoke-PostUpgradeCleanup {
             if ($colonIdx -le 0) { continue }
             $repoName = $ref.Substring(0, $colonIdx)
             $tagName = $ref.Substring($colonIdx + 1)
-            if ($tagName -cnotmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { continue }
             $leafRepo = if ($repoName.Contains('/')) { $repoName.Substring($repoName.LastIndexOf('/') + 1) } else { $repoName }
-            if ($oscarRepos -notcontains $leafRepo) { continue }
+            $isOscarRepo = ($oscarRepos -contains $leafRepo)
+            $isBundledBase = ($bundledBaseRepos -contains $repoName.ToLowerInvariant())
+            if ($isOscarRepo) {
+                if ($tagName -cnotmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { continue }
+            } elseif (-not $isBundledBase) {
+                continue
+            }
             if ($protectedImages.Contains($ref)) { continue }
             $rmiInv = Resolve-UpdateDockerInvocation @('image', 'rm', $ref)
             $rmiInvSplatArgs = @($rmiInv.Arguments)
             & $rmiInv.FilePath @rmiInvSplatArgs *> $null
         }
 
-        # 4. Prune Docker build cache and dangling layers older than 168h (7 days).
-        $builderPruneInv = Resolve-UpdateDockerInvocation @('builder', 'prune', '--force', '--filter', 'until=168h')
-        $builderPruneInvSplatArgs = @($builderPruneInv.Arguments)
-        & $builderPruneInv.FilePath @builderPruneInvSplatArgs *> $null
-        $imgPruneInv = Resolve-UpdateDockerInvocation @('image', 'prune', '--force', '--filter', 'until=168h')
+        # 4. Prune dangling layers immediately and cap Docker BuildKit cache at 4GB (plus >24h stale layers).
+        $imgPruneInv = Resolve-UpdateDockerInvocation @('image', 'prune', '--force', '--filter', 'dangling=true')
         $imgPruneInvSplatArgs = @($imgPruneInv.Arguments)
         & $imgPruneInv.FilePath @imgPruneInvSplatArgs *> $null
+        $bcCap = if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_BUILD_CACHE_KEEP_STORAGE)) { $env:OSCAR_BUILD_CACHE_KEEP_STORAGE.Trim() } else { '4GB' }
+        $builderAgeInv = Resolve-UpdateDockerInvocation @('builder', 'prune', '--force', '--filter', 'until=24h')
+        $builderAgeArgs = @($builderAgeInv.Arguments)
+        & $builderAgeInv.FilePath @builderAgeArgs *> $null
+        $builderCapInv = Resolve-UpdateDockerInvocation @('builder', 'prune', '--force', '--reserved-space', $bcCap)
+        $builderCapArgs = @($builderCapInv.Arguments)
+        & $builderCapInv.FilePath @builderCapArgs *> $null
+        if ($LASTEXITCODE -ne 0) {
+            $builderLegacyInv = Resolve-UpdateDockerInvocation @('builder', 'prune', '--force', '--keep-storage', $bcCap)
+            $builderLegacyArgs = @($builderLegacyInv.Arguments)
+            & $builderLegacyInv.FilePath @builderLegacyArgs *> $null
+        }
 
         # 5. Sweep orphaned ephemeral USB backup staging volumes older than 24h.
         $volListInv = Resolve-UpdateDockerInvocation @('volume', 'ls', '--quiet')

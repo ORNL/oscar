@@ -427,8 +427,11 @@ case "\${1:-} \${2:-}" in
         if [[ \$* == *"volume=oscar_usb_pgstage_attached"* ]]; then
             printf 'ctr-attached-123\n'
         elif [[ \$* == *"--format {{.Image}}"* ]]; then
-            printf 'oscar:4.0.1\npostgres:custom\n'
+            printf 'oscar:4.0.1\npostgres:custom\nnginx/nginx-unprivileged:1.30.8-alpine\n'
         fi
+        ;;
+    "compose --project-name")
+        printf 'oscar:4.0.1\noscar-postgis:4.0.1\nnginx/nginx-unprivileged:1.30.8-alpine\n'
         ;;
     "image inspect")
         img=\${*: -1}
@@ -443,6 +446,7 @@ case "\${1:-} \${2:-}" in
             oscar-tunnel:4.0.0) printf 'sha256:id-tun-400\n' ;;
             oscar-academy-proxy:4.0.1) printf 'sha256:id-acad-401\n' ;;
             oscar-academy-proxy:4.0.0) printf 'sha256:id-acad-400\n' ;;
+            nginx/nginx-unprivileged:1.30.8-alpine) printf 'sha256:id-nginx-1308\n' ;;
             postgres:custom) printf 'sha256:id-thirdparty\n' ;;
             *) exit 1 ;;
         esac
@@ -453,6 +457,7 @@ oscar|4.0.1|sha256:id-oscar-401
 oscar|4.0.0|sha256:id-oscar-400
 oscar|3.12.0|sha256:id-oscar-3120
 oscar-postgis|3.12.0|sha256:id-pg-3120
+ghcr.io/ornl/oscar-postgis|3.12.0|sha256:id-ghcr-pg-3120
 oscar-gateway|3.12.0|sha256:id-gw-3120
 oscar-tunnel|4.0.1|sha256:id-tun-401
 oscar-tunnel|4.0.0|sha256:id-tun-400
@@ -462,11 +467,13 @@ oscar-academy-proxy|4.0.0|sha256:id-acad-400
 oscar-academy-proxy|3.12.0|sha256:id-acad-3120
 oscar-rpm-proxy|3.12.0|sha256:id-rpm-3120
 oscar-sandbox|3.12.0|sha256:id-sb-3120
+nginx/nginx-unprivileged|1.30.8-alpine|sha256:id-nginx-1308
+nginx/nginx-unprivileged|1.30.7-alpine|sha256:id-nginx-1307
 oscar|baseline-pre-test|sha256:id-baseline
 thirdparty/app|1.0.0|sha256:id-unrelated
 IMGS
         ;;
-    "image rm"|"image prune")
+    "image rm"|"image prune"|"builder prune"|"run --rm")
         exit 0
         ;;
     "volume ls")
@@ -516,17 +523,21 @@ PATH="$prune_bin:$PATH" \
 # Verify Docker image/dangling/orphan-volume prune calls
 grep -Fq 'docker image rm oscar:3.12.0' "$prune_log" || { echo "Expected oscar:3.12.0 to be pruned" >&2; exit 1; }
 grep -Fq 'docker image rm oscar-postgis:3.12.0' "$prune_log" || { echo "Expected oscar-postgis:3.12.0 to be pruned" >&2; exit 1; }
+grep -Fq 'docker image rm ghcr.io/ornl/oscar-postgis:3.12.0' "$prune_log" || { echo "Expected ghcr.io/ornl/oscar-postgis:3.12.0 to be pruned" >&2; exit 1; }
+grep -Fq 'docker image rm nginx/nginx-unprivileged:1.30.7-alpine' "$prune_log" || { echo "Expected stale nginx/nginx-unprivileged:1.30.7-alpine to be pruned" >&2; exit 1; }
 grep -Fq 'docker image rm oscar-gateway:3.12.0' "$prune_log" || { echo "Expected oscar-gateway:3.12.0 to be pruned" >&2; exit 1; }
 grep -Fq 'docker image rm oscar-tunnel:3.12.0' "$prune_log" || { echo "Expected oscar-tunnel:3.12.0 to be pruned" >&2; exit 1; }
 grep -Fq 'docker image rm oscar-academy-proxy:3.12.0' "$prune_log" || { echo "Expected oscar-academy-proxy:3.12.0 to be pruned" >&2; exit 1; }
 grep -Fq 'docker image rm oscar-rpm-proxy:3.12.0' "$prune_log" || { echo "Expected oscar-rpm-proxy:3.12.0 to be pruned" >&2; exit 1; }
 grep -Fq 'docker image rm oscar-sandbox:3.12.0' "$prune_log" || { echo "Expected oscar-sandbox:3.12.0 to be pruned" >&2; exit 1; }
-if grep -Eq 'docker image rm (oscar:4\.0\.1|oscar:4\.0\.0|oscar-tunnel:4\.0\.1|oscar-tunnel:4\.0\.0|oscar-academy-proxy:4\.0\.1|oscar-academy-proxy:4\.0\.0|oscar:baseline-pre-test|thirdparty/app:1\.0\.0)' "$prune_log"; then
+if grep -Eq 'docker image rm (oscar:4\.0\.1|oscar:4\.0\.0|oscar-tunnel:4\.0\.1|oscar-tunnel:4\.0\.0|oscar-academy-proxy:4\.0\.1|oscar-academy-proxy:4\.0\.0|nginx/nginx-unprivileged:1\.30\.8-alpine|oscar:baseline-pre-test|thirdparty/app:1\.0\.0)' "$prune_log"; then
     echo "Protected active/rollback/baseline/third-party image was wrongly pruned!" >&2
     cat "$prune_log" >&2
     exit 1
 fi
-grep -Fq 'docker image prune --force --filter dangling=true --filter until=168h' "$prune_log" || { echo "Missing dangling >168h image prune" >&2; exit 1; }
+grep -Fq 'docker image prune --force --filter dangling=true' "$prune_log" || { echo "Missing immediate dangling image prune" >&2; exit 1; }
+grep -Fq 'docker builder prune --force --filter until=24h' "$prune_log" || { echo "Missing >24h Docker BuildKit cache prune" >&2; exit 1; }
+grep -Fq 'docker builder prune --force --reserved-space 4GB' "$prune_log" || { echo "Missing 4GB-capped Docker BuildKit cache prune" >&2; exit 1; }
 grep -Fq 'docker volume rm oscar_usb_pgstage_old_orphan' "$prune_log" || { echo "Expected >24h orphan USB stage volume to be pruned" >&2; exit 1; }
 if grep -Eq 'docker volume rm (oscar_oscar_state|oscar_usb_pgstage_recent|oscar_usb_pgstage_attached)' "$prune_log"; then
     echo "Protected or <24h/attached volume was wrongly pruned!" >&2

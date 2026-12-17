@@ -2,6 +2,9 @@ param(
     [Parameter(Mandatory = $true)][string]$CreatorZip,
     [Parameter(Mandatory = $true)][string]$IsoPath,
     [string]$OfflineBundle = '',
+    [string]$SshKeyFile = '',
+    [string]$OscarAdminPasswordFile = '',
+    [switch]$AutoInitOscar,
     [string]$WorkDir = 'C:\Temp\oscar-usb-test',
     [ValidateSet('server', 'desktop')][string]$InstallProfile = 'server',
     [string]$TargetHostname = 'oscar-win-usb',
@@ -71,6 +74,15 @@ try {
     }
     if ($OfflineBundle) {
         $creatorArgs['OfflineBundle'] = $OfflineBundle
+    }
+    if ($SshKeyFile) {
+        $creatorArgs['SshKeyFile'] = $SshKeyFile
+    }
+    if ($OscarAdminPasswordFile) {
+        $creatorArgs['OscarAdminPasswordFile'] = $OscarAdminPasswordFile
+    }
+    if ($AutoInitOscar) {
+        $creatorArgs['AutoInitOscar'] = $true
     }
     & (Join-Path $pkgDir 'create-autoinstall-usb.ps1') @creatorArgs
     if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {

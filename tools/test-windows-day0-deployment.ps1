@@ -1,9 +1,21 @@
 param(
-    [Parameter(Mandatory = $true)][string]$ReleaseDir,
+    [string]$ReleaseDir = '',
     [string]$WslDistro = 'OSCAR-Linux'
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ([string]::IsNullOrWhiteSpace($ReleaseDir)) {
+    $foundSetup = Get-ChildItem -Path 'C:\OSCAR\*\oscar-*\oscar-setup.ps1' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+    if ($foundSetup) {
+        $ReleaseDir = $foundSetup.DirectoryName
+    }
+}
+if ([string]::IsNullOrWhiteSpace($ReleaseDir) -or -not (Test-Path -LiteralPath $ReleaseDir -PathType Container)) {
+    throw "No valid OSCAR release directory supplied or discovered under C:\OSCAR."
+}
 
 Write-Host "==> [Win11-Day0] Validating Windows 11 deployment scripts & host posture from $ReleaseDir"
 

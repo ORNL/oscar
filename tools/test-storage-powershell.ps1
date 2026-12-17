@@ -4635,6 +4635,8 @@ public static class ZeroPollMockDocker {
         $updTxtV442 = [IO.File]::ReadAllText($updateScript)
         Assert-True ($updTxtV442.Contains("'prune-after-upgrade'") -and $updTxtV442.Contains('OSCAR_UPDATE_MANAGED')) `
             'oscar-update.ps1 must expose prune-after-upgrade and set OSCAR_UPDATE_MANAGED around oscar-setup.ps1 upgrade.'
+        Assert-True ($updTxtV442.Contains("'--entrypoint', 'find'") -and (-not $updTxtV442.Contains('ROLLBACK_PRESENT')) -and $updTxtV442.Contains("'--reserved-space'") -and $updTxtV442.Contains("'until=24h'") -and $updTxtV442.Contains("'dangling=true'")) `
+            'oscar-update.ps1 must use shell-free --entrypoint find for the PostgreSQL rollback guard and enforce immediate dangling prune plus 4GB-capped BuildKit cache pruning.'
         Assert-True ((ConvertTo-UnsignedDword ([int]-1)) -eq [uint32]::MaxValue) `
             'ConvertTo-UnsignedDword must convert signed REG_DWORD -1 (0xFFFFFFFF) without throwing on Windows PowerShell 5.1.'
         Assert-True ((ConvertTo-UnsignedDword ([int]3600)) -eq [uint32]3600) `
