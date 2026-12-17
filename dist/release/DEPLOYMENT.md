@@ -307,21 +307,22 @@ For an isolated deployment, administrators may use a deployment-specific certifi
 
 ### LAN and Tailscale client trust
 
-The generated self-signed `tls/server.crt` is public and may be copied to operator workstations. An
+The generated Local Root CA certificate (`tls/local-ca.crt`, or `tls/server.crt` on legacy
+single-certificate deployments) is public and may be copied to operator workstations. An
 imported certificate already chaining to a workstation-trusted issuer needs no additional import. Verify the certificate's
 SHA-256 fingerprint against the value obtained directly from the OSCAR host before trusting it.
-Never copy `tls/server.key`. Installing the public certificate trusts only this deployment's
-self-signed identity; it does not make an unlisted hostname or IP valid.
+Never copy `tls/local-ca.key` or `tls/server.key`. Installing `tls/local-ca.crt` trusts only this deployment's
+local certificate authority (which signs the `CA:FALSE` server leaf `tls/server.crt` and survives `refresh-tls` renewals); it does not make an unlisted hostname or IP valid.
 
 - Windows client, from an elevated PowerShell window:
-  `certutil -addstore -f Root .\server.crt`
+  `certutil -addstore -f Root .\local-ca.crt`
 - Ubuntu client: copy it to `/usr/local/share/ca-certificates/oscar-site.crt`, then run
   `sudo update-ca-certificates`. For Chrome or Chromium on Linux (which reads NSS `~/.pki/nssdb`
   rather than `/etc/ssl/certs`), also import it once per desktop user:
-  `certutil -d "sql:$HOME/.pki/nssdb" -A -t "CT,C,C" -n "OSCAR Site" -i ./server.crt` (`libnss3-tools`).
+  `certutil -d "sql:$HOME/.pki/nssdb" -A -t "CT,C,C" -n "OSCAR Site" -i ./local-ca.crt` (`libnss3-tools`).
 - macOS client: run
-  `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ./server.crt`
-  (or use Keychain Access to add `server.crt` to the System keychain and mark it **Always Trust**),
+  `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ./local-ca.crt`
+  (or use Keychain Access to add `local-ca.crt` to the System keychain and mark it **Always Trust**),
   after verifying the fingerprint. Note that Apple macOS and iOS enforce a maximum `825`-day
   validity period on leaf TLS server certificates (`ERR_CERT_VALIDITY_TOO_LONG`); see the site
   Root CA snippet below whenever macOS/iOS browsers or Touch ID / Face ID Passkeys are used on a LAN.
