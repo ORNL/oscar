@@ -329,8 +329,69 @@ provision:
     [Install]
     WantedBy=cloud-init.target
     EOBOOTUNIT
+    # Install non-disruptive weekly maintenance timer inside the VM: prunes superseded
+    # OSCAR images (keeping active + 1 prior), caps Docker BuildKit cache at 4GB, vacuums
+    # systemd journal logs, and runs online fstrim on /srv/oscar & / to return freed ext4
+    # blocks back to macOS APFS sparse storage with zero OSCAR or PostgreSQL downtime.
+    cat >/usr/local/libexec/oscar-macos-maintenance.sh <<'EOMAINTSCRIPT'
+    #!/bin/sh
+    set -eu
+    lock_file=/run/lock/oscar-macos-maintenance.lock
+    exec 9>"\$lock_file"
+    if command -v flock >/dev/null 2>&1; then
+      flock -n 9 || exit 0
+    fi
+    active_rel=""
+    if [ -s /srv/oscar/.active-release ]; then
+      active_rel=\$(head -n 1 /srv/oscar/.active-release | tr -d '\r\n')
+    fi
+    if [ -n "\$active_rel" ] && [ -f "\$active_rel/oscar-update.sh" ]; then
+      bash "\$active_rel/oscar-update.sh" prune-after-upgrade >/dev/null 2>&1 </dev/null || true
+    fi
+    if command -v docker >/dev/null 2>&1 && systemctl is-active --quiet docker.service; then
+      docker image prune --force --filter "dangling=true" >/dev/null 2>&1 </dev/null || true
+      docker builder prune --force --filter "until=24h" >/dev/null 2>&1 </dev/null || true
+      docker builder prune --force --reserved-space 4GB >/dev/null 2>&1 </dev/null \
+        || docker builder prune --force --keep-storage 4GB >/dev/null 2>&1 </dev/null || true
+    fi
+    if command -v journalctl >/dev/null 2>&1; then
+      journalctl --vacuum-size=256M --vacuum-time=14d >/dev/null 2>&1 || true
+    fi
+    if command -v fstrim >/dev/null 2>&1; then
+      fstrim -v /srv/oscar >/dev/null 2>&1 || true
+      fstrim -v / >/dev/null 2>&1 || true
+    fi
+    EOMAINTSCRIPT
+    chmod 0755 /usr/local/libexec/oscar-macos-maintenance.sh
+
+    cat >/etc/systemd/system/oscar-macos-maintenance.service <<'EOMAINTUNIT'
+    [Unit]
+    Description=OSCAR macOS VM zero-downtime Docker cache prune, journal vacuum, and online APFS fstrim
+    After=oscar-vm-boot.service docker.service
+
+    [Service]
+    Type=oneshot
+    Nice=15
+    IOSchedulingClass=idle
+    ExecStart=/usr/local/libexec/oscar-macos-maintenance.sh
+    EOMAINTUNIT
+
+    cat >/etc/systemd/system/oscar-macos-maintenance.timer <<'EOMAINTTIMER'
+    [Unit]
+    Description=Weekly OSCAR macOS VM zero-downtime storage maintenance and APFS sparse trim
+
+    [Timer]
+    OnCalendar=Sun *-*-* 03:30:00
+    RandomizedDelaySec=1800
+    Persistent=true
+
+    [Install]
+    WantedBy=timers.target
+    EOMAINTTIMER
+
     systemctl daemon-reload
     systemctl enable oscar-vm-boot.service || true
+    systemctl enable --now oscar-macos-maintenance.timer || true
 
     # Tune Linux kernel limits for 50-lane OSCAR + PostgreSQL 19 workloads.
     cat >/etc/sysctl.d/99-oscar.conf <<'EOSYSCTL'
@@ -451,6 +512,67 @@ vm_active_release_dir() {
     vm_exec_root sh -c 'if [ -s /srv/oscar/.active-release ]; then head -n 1 /srv/oscar/.active-release | tr -d "\r\n"; fi' 2>/dev/null || true
 }
 
+ensure_vm_maintenance_timer() {
+    vm_exec_root sh -eu -c '
+        install -d -o root -g root -m 0755 /usr/local/libexec /etc/systemd/system
+        cat >/usr/local/libexec/oscar-macos-maintenance.sh <<'\''EOMAINTSCRIPT'\''
+#!/bin/sh
+set -eu
+lock_file=/run/lock/oscar-macos-maintenance.lock
+exec 9>"$lock_file"
+if command -v flock >/dev/null 2>&1; then
+  flock -n 9 || exit 0
+fi
+active_rel=""
+if [ -s /srv/oscar/.active-release ]; then
+  active_rel=$(head -n 1 /srv/oscar/.active-release | tr -d "\r\n")
+fi
+if [ -n "$active_rel" ] && [ -f "$active_rel/oscar-update.sh" ]; then
+  bash "$active_rel/oscar-update.sh" prune-after-upgrade >/dev/null 2>&1 </dev/null || true
+fi
+if command -v docker >/dev/null 2>&1 && systemctl is-active --quiet docker.service; then
+  docker image prune --force --filter "dangling=true" >/dev/null 2>&1 </dev/null || true
+  docker builder prune --force --filter "until=24h" >/dev/null 2>&1 </dev/null || true
+  docker builder prune --force --reserved-space 4GB >/dev/null 2>&1 </dev/null \
+    || docker builder prune --force --keep-storage 4GB >/dev/null 2>&1 </dev/null || true
+fi
+if command -v journalctl >/dev/null 2>&1; then
+  journalctl --vacuum-size=256M --vacuum-time=14d >/dev/null 2>&1 || true
+fi
+if command -v fstrim >/dev/null 2>&1; then
+  fstrim -v /srv/oscar >/dev/null 2>&1 || true
+  fstrim -v / >/dev/null 2>&1 || true
+fi
+EOMAINTSCRIPT
+        chmod 0755 /usr/local/libexec/oscar-macos-maintenance.sh
+        cat >/etc/systemd/system/oscar-macos-maintenance.service <<'\''EOMAINTUNIT'\''
+[Unit]
+Description=OSCAR macOS VM zero-downtime Docker cache prune, journal vacuum, and online APFS fstrim
+After=oscar-vm-boot.service docker.service
+
+[Service]
+Type=oneshot
+Nice=15
+IOSchedulingClass=idle
+ExecStart=/usr/local/libexec/oscar-macos-maintenance.sh
+EOMAINTUNIT
+        cat >/etc/systemd/system/oscar-macos-maintenance.timer <<'\''EOMAINTTIMER'\''
+[Unit]
+Description=Weekly OSCAR macOS VM zero-downtime storage maintenance and APFS sparse trim
+
+[Timer]
+OnCalendar=Sun *-*-* 03:30:00
+RandomizedDelaySec=1800
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOMAINTTIMER
+        systemctl daemon-reload
+        systemctl enable --now oscar-macos-maintenance.timer >/dev/null 2>&1 || true
+    ' || true
+}
+
 ensure_vm_running() {
     require_limactl
     if ! vm_exists; then
@@ -529,8 +651,18 @@ cmd_check() {
                     printf "containerd storage: VM root disk (run '\''bash oscar.sh macos compact --confirm COMPACT'\'' to reclaim BuildKit cache)\n"
                 fi
             fi
+            maint_state=$(systemctl is-active oscar-macos-maintenance.timer 2>/dev/null || echo inactive)
+            printf "Weekly auto-trim & prune timer: %s\n" "$maint_state"
             docker --version 2>/dev/null || true
         '
+        local datadisk_path="${HOME}/.lima/_disks/${disk_name}/datadisk"
+        if [ -f "$datadisk_path" ] && command -v python3 >/dev/null 2>&1; then
+            python3 - "$datadisk_path" <<'PY' 2>/dev/null || true
+import os, sys
+st = os.stat(sys.argv[1])
+print(f"Host APFS sparse disk: {st.st_blocks * 512 / (1024 ** 3):.1f} GiB allocated / {st.st_size / (1024 ** 3):.1f} GiB logical")
+PY
+        fi
     fi
     printf 'Power / UPS (pmset -g batt):\n'
     if [ -n "$pmset_mock_file" ] && [ -r "$pmset_mock_file" ]; then
@@ -1157,6 +1289,8 @@ cmd_delegate() {
             ' || true
             vm_exec_root bash "$target_dir/oscar.sh" upgrade ${@+"$@"}
             vm_exec_root sh -eu -c 'printf "%s\n" "$1" >/srv/oscar/.active-release && chmod 0644 /srv/oscar/.active-release' _ "$target_dir"
+            ensure_vm_maintenance_timer
+            vm_exec_root sh -c 'fstrim -v /srv/oscar >/dev/null 2>&1 || true; fstrim -v / >/dev/null 2>&1 || true' || true
             cmd_ups_sync || true
             ;;
         support-bundle)

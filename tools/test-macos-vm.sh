@@ -205,7 +205,7 @@ script, outdir = sys.argv[1], sys.argv[2]
 # Source functions indirectly by invoking render_launchdaemon_plists in a bash subshell
 cmd = f'''
 set -euo pipefail
-source <(sed '/^validate_identifier /,$d' "{script}")
+eval "$(sed -n '/^render_launchdaemon_plists()/,/^}}/p' "{script}")"
 render_launchdaemon_plists "testuser" "/Users/testuser/.local/bin/oscar-macos-vm.sh" "{outdir}/com.oscar.macos-vm.plist" "{outdir}/com.oscar.macos-ups.plist"
 '''
 subprocess.run(["bash", "-c", cmd], check=True)
@@ -224,6 +224,12 @@ assert_file_contains '/srv/oscar/oscar-4.4.7/oscar.sh status' "$MOCK_LIMA_LOG" '
 run_vm compact --confirm COMPACT >/dev/null
 assert_file_contains 'docker builder prune -af' "$MOCK_LIMA_LOG" 'Compact prunes stale Docker BuildKit cache before fstrim'
 assert_file_contains 'fstrim -v /srv/oscar' "$MOCK_LIMA_LOG" 'Compact runs fstrim on ext4 storage'
+assert_file_contains 'oscar-macos-maintenance.timer' "$scratch/state/oscar-linux.yaml" 'Lima YAML provisions weekly zero-downtime maintenance timer'
+assert_file_contains 'fstrim -v /srv/oscar' "$scratch/state/oscar-linux.yaml" 'Lima YAML maintenance script runs online fstrim on /srv/oscar'
+: >"$MOCK_LIMA_LOG"
+run_vm delegate upgrade >/dev/null
+assert_file_contains 'oscar-macos-maintenance.timer' "$MOCK_LIMA_LOG" 'Delegated upgrade syncs weekly auto-trim maintenance timer'
+assert_file_contains 'fstrim -v /srv/oscar' "$MOCK_LIMA_LOG" 'Delegated upgrade runs online fstrim on /srv/oscar'
 run_vm destroy --confirm DESTROY >/dev/null
 [ -f "$MOCK_LIMA_STATE_DIR/disk-present" ] || fail 'destroy without --delete-storage must preserve ext4 disk'
 run_vm destroy --confirm DESTROY --delete-storage >/dev/null

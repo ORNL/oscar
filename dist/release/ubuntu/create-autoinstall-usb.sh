@@ -1724,9 +1724,12 @@ fi
 [[ $username_val =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || fail "Invalid Linux --username: $username_val"
 
 if [[ $host_os == Darwin ]]; then
-    for req_cmd in diskutil hdiutil mount_cd9660 python3 shasum; do
+    for req_cmd in diskutil mount_cd9660 python3 shasum; do
         command -v "$req_cmd" >/dev/null 2>&1 || fail "Required macOS system tool '$req_cmd' is missing."
     done
+    if ! diskutil image attach -h >/dev/null 2>&1 && ! command -v hdiutil >/dev/null 2>&1; then
+        fail "Required macOS image-attach tool ('diskutil image attach' or 'hdiutil') is missing."
+    fi
 else
     for req_cmd in dd sgdisk mkfs.vfat python3 sha256sum; do
         command -v "$req_cmd" >/dev/null 2>&1 || fail "Required tool '$req_cmd' is missing (apt-get install -y gdisk dosfstools python3)."
@@ -2311,6 +2314,33 @@ cidata_mnt="$work_dir/mnt-cidata"
 media_mnt="$work_dir/mnt-media"
 mkdir -p "$iso_mnt" "$live_mnt" "$cidata_mnt" "$media_mnt"
 
+darwin_attach_image() {
+    local mode=$1 img_file=$2 dev_out=''
+    if diskutil image attach -h >/dev/null 2>&1; then
+        if [[ $mode == iso ]]; then
+            dev_out=$(diskutil image attach --readOnly --nobrowse --noMount "$img_file" 2>/dev/null | awk 'NR==1{print $1}' || true)
+        else
+            dev_out=$(diskutil image attach --noMount "$img_file" 2>/dev/null | awk 'NR==1{print $1}' || true)
+        fi
+    fi
+    if [[ -z $dev_out ]] && command -v hdiutil >/dev/null 2>&1; then
+        if [[ $mode == iso ]]; then
+            dev_out=$(hdiutil attach -readonly -nobrowse -noverify -nomount "$img_file" | awk 'NR==1{print $1}')
+        else
+            dev_out=$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$img_file" | awk 'NR==1{print $1}')
+        fi
+    fi
+    printf '%s' "$dev_out"
+}
+
+darwin_detach_image() {
+    local dev_path=$1
+    [[ -n $dev_path ]] || return 0
+    diskutil eject "$dev_path" >/dev/null 2>&1 \
+        || hdiutil detach -force "$dev_path" >/dev/null 2>&1 \
+        || true
+}
+
 cleanup() {
     local rc=$?
     local _os=${host_os:-$(uname -s)}
@@ -2324,8 +2354,8 @@ cleanup() {
         [[ -n ${live_mnt:-} ]] && { umount "$live_mnt" 2>/dev/null || diskutil unmount force "$live_mnt" >/dev/null 2>&1 || true; }
         [[ -n ${cidata_mnt:-} ]] && { umount "$cidata_mnt" 2>/dev/null || diskutil unmount force "$cidata_mnt" >/dev/null 2>&1 || true; }
         [[ -n ${media_mnt:-} ]] && { umount "$media_mnt" 2>/dev/null || diskutil unmount force "$media_mnt" >/dev/null 2>&1 || true; }
-        [[ -n ${darwin_iso_dev:-} ]] && hdiutil detach -force "$darwin_iso_dev" >/dev/null 2>&1 || true
-        [[ -n ${darwin_img_dev:-} ]] && hdiutil detach -force "$darwin_img_dev" >/dev/null 2>&1 || true
+        [[ -n ${darwin_iso_dev:-} ]] && darwin_detach_image "$darwin_iso_dev"
+        [[ -n ${darwin_img_dev:-} ]] && darwin_detach_image "$darwin_img_dev"
     else
         [[ -n ${iso_mnt:-} ]] && mountpoint -q "$iso_mnt" 2>/dev/null && umount "$iso_mnt"
         [[ -n ${live_mnt:-} ]] && mountpoint -q "$live_mnt" 2>/dev/null && umount "$live_mnt"
@@ -2402,8 +2432,8 @@ done
 # Validate ISO matches selected profile and keep mounted read-only for unified UEFI Secure Boot FAT32 extraction
 info "Mounting Ubuntu ISO read-only to verify UEFI Secure Boot & ${install_profile} squashfs..."
 if [[ $host_os == Darwin ]]; then
-    darwin_iso_dev=$(hdiutil attach -readonly -nobrowse -noverify -nomount "$iso_path" | awk 'NR==1{print $1}')
-    [[ -n $darwin_iso_dev ]] || fail "Failed to attach Ubuntu ISO via hdiutil: $iso_path"
+    darwin_iso_dev=$(darwin_attach_image iso "$iso_path")
+    [[ -n $darwin_iso_dev ]] || fail "Failed to attach Ubuntu ISO on macOS: $iso_path"
     mount_cd9660 -o rdonly "$darwin_iso_dev" "$iso_mnt" || fail "Failed to mount Ubuntu ISO via mount_cd9660: $iso_path"
 else
     mount -o loop,ro "$iso_path" "$iso_mnt"
@@ -2458,8 +2488,8 @@ import sys
 with open(sys.argv[1], "wb") as fh:
     fh.truncate(int(sys.argv[2]) * 1024 * 1024 * 1024)
 PY
-        darwin_img_dev=$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$output_image" | awk 'NR==1{print $1}')
-        [[ -n $darwin_img_dev ]] || fail "Failed to attach raw image via hdiutil: $output_image"
+        darwin_img_dev=$(darwin_attach_image raw "$output_image")
+        [[ -n $darwin_img_dev ]] || fail "Failed to attach raw image on macOS: $output_image"
         write_target=$darwin_img_dev
     else
         truncate -s "${output_image_size_gib}G" "$output_image"
@@ -2559,7 +2589,7 @@ PY
     sync
     diskutil unmount "$live_mnt" >/dev/null
     umount "$iso_mnt"
-    hdiutil detach -force "$darwin_iso_dev" >/dev/null 2>&1 || true
+    darwin_detach_image "$darwin_iso_dev"
     darwin_iso_dev=''
 
     info "Staging cloud-init autoinstall profile + standalone helpers to $p_cidata (FAT32 CIDATA)..."
@@ -2720,7 +2750,7 @@ if [[ $host_os == Darwin ]]; then
     sync
     diskutil unmount "$media_mnt" >/dev/null
     if [[ -n $darwin_img_dev ]]; then
-        hdiutil detach "$darwin_img_dev" >/dev/null
+        darwin_detach_image "$darwin_img_dev"
         darwin_img_dev=''
     elif [[ -n ${real_dev:-} ]]; then
         diskutil eject "$real_dev" >/dev/null 2>&1 || diskutil unmountDisk force "$real_dev" >/dev/null 2>&1 || true

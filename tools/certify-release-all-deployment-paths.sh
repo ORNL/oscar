@@ -19,6 +19,7 @@ ISO_DESKTOP=""
 ISO_2404=""
 OFFLINE_BUNDLE=""
 RELEASE_ZIP=""
+CREATOR_ZIP=""
 OSCAR_URL=""
 OSCAR_USER="admin"
 OSCAR_PASSWORD_FILE=""
@@ -39,7 +40,8 @@ Options:
   --iso-desktop PATH            Ubuntu 26.04 LTS Desktop ISO (for KVM Desktop + Firefox TLS tests)
   --iso-2404 PATH               Ubuntu 24.04 LTS Server ISO (for dual-LTS noble .deb pool test)
   --offline-bundle PATH         oscar-X.Y.Z-ubuntu-x86_64-offline-full.zip
-  --release-zip PATH            oscar-X.Y.Z.zip (for connected Day-0 macOS/Linux checks)
+  --release-zip PATH            oscar-X.Y.Z.zip (for connected Day-0 macOS/Windows/Linux checks)
+  --creator-zip PATH            oscar-X.Y.Z-autoinstall-usb-creator.zip (for native Windows/macOS USB + KVM cross-boot)
   --oscar-url URL               Live OSCAR portal URL for Wave 3 multi-detector E2E
   --oscar-user USER             OSCAR admin username for Wave 3 (default: admin)
   --oscar-password-file FILE    Admin password file for Wave 3
@@ -60,6 +62,7 @@ while (($# > 0)); do
         --iso-2404) ISO_2404=${2:?}; shift 2 ;;
         --offline-bundle) OFFLINE_BUNDLE=${2:?}; shift 2 ;;
         --release-zip) RELEASE_ZIP=${2:?}; shift 2 ;;
+        --creator-zip) CREATOR_ZIP=${2:?}; shift 2 ;;
         --oscar-url) OSCAR_URL=${2:?}; shift 2 ;;
         --oscar-user) OSCAR_USER=${2:?}; shift 2 ;;
         --oscar-password-file) OSCAR_PASSWORD_FILE=${2:?}; shift 2 ;;
@@ -74,6 +77,9 @@ done
 
 if [[ -z $VERSION && -f "$repo_root/build.gradle" ]]; then
     VERSION=$(sed -n "s/^[[:space:]]*version[[:space:]]*=[[:space:]]*['\"]\([^'\"]*\)['\"].*/\1/p" "$repo_root/build.gradle" | head -n 1 || true)
+fi
+if [[ -z $CREATOR_ZIP && -n $VERSION && -f "$repo_root/build/distributions/oscar-${VERSION}-autoinstall-usb-creator.zip" ]]; then
+    CREATOR_ZIP="$repo_root/build/distributions/oscar-${VERSION}-autoinstall-usb-creator.zip"
 fi
 if [[ -z $WORK_DIR ]]; then
     WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/oscar-deploy-cert.XXXXXX")
@@ -166,11 +172,74 @@ run_wave_2() {
 
     if [[ -n $WIN_HOST ]]; then
         launch_job "w2-windows-day0" bash -ceu '
+            ssh "$2" "powershell -NoProfile -Command \"New-Item -ItemType Directory -Force -Path C:\Temp | Out-Null\""
             scp -q "$1" "$2:C:/Temp/test-windows-day0-deployment.ps1"
             ssh "$2" "powershell -NoProfile -ExecutionPolicy Bypass -File C:\Temp\test-windows-day0-deployment.ps1"
         ' _ "$repo_root/tools/test-windows-day0-deployment.ps1" "$WIN_HOST"
     else
         record_skip "w2-windows-day0" "pass --win-host USER@HOST to run Windows 11 Day-0 validation"
+    fi
+
+    if [[ -n $WIN_HOST && -n $CREATOR_ZIP && -n $ISO_SERVER && -r /dev/kvm ]]; then
+        launch_job "w2-win-autoinstall-usb-kvm" bash -ceu '
+            repo_root=$1; win_host=$2; creator_zip=$3; iso_server=$4; job_dir=$5
+            mkdir -p "$job_dir"
+            umask 077
+            ssh_key="$job_dir/win_usb_ed25519"
+            ssh-keygen -q -t ed25519 -N "" -f "$ssh_key" -C "oscar-win-usb-kvm"
+            cleanup_remote() {
+                ssh "$win_host" "powershell -NoProfile -Command \"Remove-Item -LiteralPath C:\Temp\oscar-usb-cert -Recurse -Force -ErrorAction SilentlyContinue\"" >/dev/null 2>&1 || true
+            }
+            trap cleanup_remote EXIT
+            ssh "$win_host" "powershell -NoProfile -Command \"Remove-Item -LiteralPath C:\Temp\oscar-usb-cert -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force -Path C:\Temp\oscar-usb-cert | Out-Null\""
+            scp -q "$repo_root/tools/test-windows-autoinstall-usb-e2e.ps1" "$creator_zip" "$iso_server" "${ssh_key}.pub" "$win_host:C:/Temp/oscar-usb-cert/"
+            c_name=$(basename "$creator_zip")
+            i_name=$(basename "$iso_server")
+            k_name=$(basename "${ssh_key}.pub")
+            ssh "$win_host" "powershell -NoProfile -ExecutionPolicy Bypass -File C:\Temp\oscar-usb-cert\test-windows-autoinstall-usb-e2e.ps1 -CreatorZip C:\Temp\oscar-usb-cert\\${c_name} -IsoPath C:\Temp\oscar-usb-cert\\${i_name} -SshKeyFile C:\Temp\oscar-usb-cert\\${k_name} -WorkDir C:\Temp\oscar-usb-cert\work"
+            scp -q "$win_host:C:/Temp/oscar-usb-cert/work/win-autoinstall-server.vhdx" "$job_dir/win-autoinstall-server.vhdx"
+            cleanup_remote
+            trap - EXIT
+            bash "$repo_root/tools/test-autoinstall-kvm-e2e.sh" \
+                --profile server \
+                --usb-image "$job_dir/win-autoinstall-server.vhdx" \
+                --ssh-key-file "$ssh_key" \
+                --expect-offline-bundle false \
+                --work-dir "$job_dir/kvm"
+        ' _ "$repo_root" "$WIN_HOST" "$CREATOR_ZIP" "$ISO_SERVER" "$WORK_DIR/win-usb-kvm"
+    else
+        record_skip "w2-win-autoinstall-usb-kvm" "requires --win-host, --creator-zip, --iso-server, and /dev/kvm"
+    fi
+
+    if [[ -n $MAC_HOST && -n $CREATOR_ZIP && -n $ISO_SERVER && -r /dev/kvm ]]; then
+        launch_job "w2-mac-autoinstall-usb-kvm" bash -ceu '
+            repo_root=$1; mac_host=$2; creator_zip=$3; iso_server=$4; job_dir=$5
+            mkdir -p "$job_dir"
+            umask 077
+            ssh_key="$job_dir/mac_usb_ed25519"
+            ssh-keygen -q -t ed25519 -N "" -f "$ssh_key" -C "oscar-mac-usb-kvm"
+            cleanup_remote() {
+                ssh "$mac_host" "rm -rf /tmp/oscar-usb-cert" >/dev/null 2>&1 || true
+            }
+            trap cleanup_remote EXIT
+            ssh "$mac_host" "rm -rf /tmp/oscar-usb-cert && mkdir -p /tmp/oscar-usb-cert"
+            scp -q "$repo_root/tools/test-macos-autoinstall-usb-e2e.sh" "$creator_zip" "$iso_server" "${ssh_key}.pub" "$mac_host:/tmp/oscar-usb-cert/"
+            c_name=$(basename "$creator_zip")
+            i_name=$(basename "$iso_server")
+            k_name=$(basename "${ssh_key}.pub")
+            ssh "$mac_host" "/bin/bash /tmp/oscar-usb-cert/test-macos-autoinstall-usb-e2e.sh --creator-zip /tmp/oscar-usb-cert/${c_name} --iso /tmp/oscar-usb-cert/${i_name} --ssh-key-file /tmp/oscar-usb-cert/${k_name} --work-dir /tmp/oscar-usb-cert/work"
+            scp -q "$mac_host:/tmp/oscar-usb-cert/work/mac-autoinstall-server.img" "$job_dir/mac-autoinstall-server.img"
+            cleanup_remote
+            trap - EXIT
+            bash "$repo_root/tools/test-autoinstall-kvm-e2e.sh" \
+                --profile server \
+                --usb-image "$job_dir/mac-autoinstall-server.img" \
+                --ssh-key-file "$ssh_key" \
+                --expect-offline-bundle false \
+                --work-dir "$job_dir/kvm"
+        ' _ "$repo_root" "$MAC_HOST" "$CREATOR_ZIP" "$ISO_SERVER" "$WORK_DIR/mac-usb-kvm"
+    else
+        record_skip "w2-mac-autoinstall-usb-kvm" "requires --mac-host, --creator-zip, --iso-server, and /dev/kvm"
     fi
 
     if [[ -n $MAC_HOST && -n $RELEASE_ZIP ]]; then

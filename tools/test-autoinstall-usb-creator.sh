@@ -13,8 +13,29 @@ bash "$repo_root/tools/package-autoinstall-usb-creator.sh" "$version" "$work_dir
 zip_path="$work_dir/out/oscar-${version}-autoinstall-usb-creator.zip"
 [[ -s $zip_path ]] || { printf 'FAIL: Missing creator zip: %s\n' "$zip_path" >&2; exit 1; }
 
+file_size_bytes() {
+    python3 -c 'import os,sys; print(os.path.getsize(sys.argv[1]))' "$1"
+}
+
+file_mode_octal() {
+    python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode))[2:])' "$1"
+}
+
+file_sha256() {
+    python3 -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$1"
+}
+
+verify_sha256sums() {
+    local dir=$1
+    if command -v sha256sum >/dev/null 2>&1; then
+        (cd "$dir" && sha256sum --check --strict SHA256SUMS >/dev/null)
+    else
+        (cd "$dir" && shasum -a 256 --check SHA256SUMS >/dev/null)
+    fi
+}
+
 # Ensure compact standalone size (< 512 KiB)
-zip_bytes=$(stat -c '%s' "$zip_path")
+zip_bytes=$(file_size_bytes "$zip_path")
 (( zip_bytes < 524288 )) || { printf 'FAIL: Creator zip unexpectedly large (%d bytes)\n' "$zip_bytes" >&2; exit 1; }
 
 mkdir -p "$work_dir/unpack"
@@ -24,7 +45,7 @@ unzip -q "$zip_path" -d "$work_dir/unpack"
 pkg_root="$work_dir/unpack/oscar-${version}-autoinstall-usb-creator"
 [[ -d $pkg_root ]] || { printf 'FAIL: Expected root dir missing: %s\n' "$pkg_root" >&2; exit 1; }
 
-(cd "$pkg_root" && sha256sum --check --strict SHA256SUMS >/dev/null)
+verify_sha256sums "$pkg_root"
 
 # Verify executable bits and CRLF/LF hygiene
 for exec_script in \
@@ -137,6 +158,10 @@ for cmd in nested:
         )
 assert found_stage, "fail-soft stage-oscar.sh late-command with custom username not found"
 PY
+# Verify macOS 26+/27+ diskutil image attach preference (with hdiutil fallback on older macOS)
+grep -Fq 'diskutil image attach' "$pkg_root/create-autoinstall-usb.sh" || { printf 'FAIL: create-autoinstall-usb.sh must prefer diskutil image attach on modern macOS.\n' >&2; exit 1; }
+grep -Fq 'darwin_attach_image' "$pkg_root/create-autoinstall-usb.sh" || { printf 'FAIL: create-autoinstall-usb.sh missing darwin_attach_image helper.\n' >&2; exit 1; }
+
 # Verify create-autoinstall-usb.sh remains compatible with macOS stock Bash 3.2 (no Bash 4+ builtins)
 if grep -En '^\s*(local|declare)\s+-A\b|\b(mapfile|readarray)\b|\$\{[A-Za-z_][A-Za-z0-9_]*,,' "$pkg_root/create-autoinstall-usb.sh"; then
     printf 'FAIL: create-autoinstall-usb.sh contains Bash 4+ syntax incompatible with stock macOS Bash 3.2.\n' >&2
@@ -168,7 +193,7 @@ import base64, hashlib, subprocess, sys
 
 script = sys.argv[1]
 pw = "TurnkeyPortal!2026#Admin"
-cmd = f'source <(sed -n "/^hash_oscar_pbkdf2_password()/,/^}}/p" "{script}"); hash_oscar_pbkdf2_password "{pw}"'
+cmd = f'eval "$(sed -n "/^hash_oscar_pbkdf2_password()/,/^}}/p" "{script}")"; hash_oscar_pbkdf2_password "{pw}"'
 line = subprocess.check_output(["bash", "-c", cmd], text=True).strip()
 assert line.startswith("# PBKDF2_PREENCODED:PBKDF2WithHmacSHA256:310000:"), f"Unexpected header: {line}"
 assert pw not in line, "Plaintext password leaked!"
@@ -195,7 +220,7 @@ cp "$pkg_root/site-network.example.env" "$work_dir/pdf-seed/site-network.env"
 printf 'BackupVault(Key)\\2026!Sec\n' > "$work_dir/pdf-seed/backup-key.txt"
 printf 'mock-iso\n' > "$work_dir/ubuntu-24.04.5-live-server-amd64.iso"
 printf 'mock-bundle\n' > "$work_dir/oscar-${version}-ubuntu-x86_64-offline-full.zip"
-expected_bundle_sha=$(sha256sum --binary "$work_dir/oscar-${version}-ubuntu-x86_64-offline-full.zip" | awk '{print $1}')
+expected_bundle_sha=$(file_sha256 "$work_dir/oscar-${version}-ubuntu-x86_64-offline-full.zip")
 
 bash "$pkg_root/create-autoinstall-usb.sh" \
     --iso "$work_dir/ubuntu-24.04.5-live-server-amd64.iso" \
@@ -214,7 +239,7 @@ bash "$pkg_root/create-autoinstall-usb.sh" \
     --render-one-sheet-pdf-only "$work_dir/handover.pdf"
 
 [[ -s "$work_dir/handover.pdf" ]] || { printf 'FAIL: Missing generated Technician One-Sheet PDF.\n' >&2; exit 1; }
-pdf_mode=$(stat -c '%a' "$work_dir/handover.pdf")
+pdf_mode=$(file_mode_octal "$work_dir/handover.pdf")
 [[ $pdf_mode == "600" ]] || { printf 'FAIL: Technician One-Sheet PDF permissions must be 600 (got %s).\n' "$pdf_mode" >&2; exit 1; }
 
 python3 - "$work_dir/handover.pdf" "$expected_bundle_sha" <<'PY'
@@ -491,7 +516,7 @@ bash "$pkg_root/create-autoinstall-usb.sh" \
     --render-one-sheet-pdf-only "$work_dir/handover-desktop.pdf"
 
 [[ -s "$work_dir/handover-desktop.pdf" ]] || { printf 'FAIL: Missing generated Desktop One-Sheet PDF.\n' >&2; exit 1; }
-desktop_pdf_mode=$(stat -c '%a' "$work_dir/handover-desktop.pdf")
+desktop_pdf_mode=$(file_mode_octal "$work_dir/handover-desktop.pdf")
 [[ $desktop_pdf_mode == "600" ]] || { printf 'FAIL: Desktop One-Sheet PDF permissions must be 600 (got %s).\n' "$desktop_pdf_mode" >&2; exit 1; }
 
 python3 - "$work_dir/handover-desktop.pdf" <<'PY'
@@ -558,6 +583,7 @@ script, log_path, started_path, wd_path = sys.argv[1:5]
 child_code = r'''
 set -Eeuo pipefail
 script=$1; log=$2; started=$3; work_dir=$4
+host_os="Linux"
 saved_printk_level=""
 cidata_mnt="$work_dir/mnt-cidata"
 media_mnt="$work_dir/mnt-media"

@@ -62,13 +62,20 @@ chmod 0644 \
     "$pkg_dir/netplan/01-single-nic-static.yaml.example" \
     "$pkg_dir/netplan/02-dual-nic-operator-and-sensor-vlan.yaml.example"
 
-(
-    cd "$pkg_dir"
-    LC_ALL=C find . -type f ! -path './SHA256SUMS' -printf '%P\n' | LC_ALL=C sort | while IFS= read -r rel; do
-        sha256sum --binary "$rel"
-    done > SHA256SUMS
-    chmod 0644 SHA256SUMS
-)
+python3 - "$pkg_dir" <<'PY'
+import hashlib, pathlib, sys
+
+pkg_dir = pathlib.Path(sys.argv[1])
+lines = []
+for path in sorted(pkg_dir.rglob("*"), key=lambda p: p.relative_to(pkg_dir).as_posix()):
+    if not path.is_file() or path.name == "SHA256SUMS":
+        continue
+    rel = path.relative_to(pkg_dir).as_posix()
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    lines.append(f"{digest} *{rel}\n")
+(pkg_dir / "SHA256SUMS").write_text("".join(lines), encoding="utf-8")
+PY
+chmod 0644 "$pkg_dir/SHA256SUMS"
 
 rm -f -- "$zip_path"
 python3 - "$stage_root" "$pkg_name" "$zip_path" <<'PY'
