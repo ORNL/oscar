@@ -754,6 +754,12 @@ static bool validate_deployment_secrets_exact(const PathTable *pt) {
             return false;
         }
     }
+    if (pt_find(pt, "tls/local-ca.crt", strlen("tls/local-ca.crt")) == '-') {
+        expected_count++;
+    }
+    if (pt_find(pt, "tls/local-ca.key", strlen("tls/local-ca.key")) == '-') {
+        expected_count++;
+    }
     unsigned char ra_dir = pt_find(pt, "remote-access", strlen("remote-access"));
     if (ra_dir == 'd') {
         if (pt_find(pt, "remote-access/tunnel.env", strlen("remote-access/tunnel.env")) != '-') {
