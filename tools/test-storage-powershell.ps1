@@ -462,12 +462,12 @@ try {
     # The storage launcher has 19 bounded shell adapters after retiring both
     # the cumulative WAL-archive tar helper and its prune-intent helper, then
     # adding the authenticated CURRENT-pointer helper plus the locked legacy
-    # cleanup and config-aware journal migration. Setup retains 3 bounded
-    # read-only adapters (TLS expiry check, TLS key-pair match check, and
+    # cleanup and config-aware journal migration. Setup retains 4 bounded adapters (TLS expiry check, 2-tier Local Site
+    # Root CA + leaf certificate generation, TLS key-pair match check, and
     # support-bundle offline state extraction). Keep these exact counts so
     # every future native-shell call still receives an explicit safety review.
     foreach ($astFixture in @(
-        @{ Path = $setupScript; ExpectedShellRuns = 3 },
+        @{ Path = $setupScript; ExpectedShellRuns = 4 },
         @{ Path = $hostPrepScript; ExpectedShellRuns = 0 },
         @{ Path = $storageScript; ExpectedShellRuns = 26 })) {
         $tokens = $null
@@ -3003,6 +3003,17 @@ exit 0
             }
             if ($InputText.Contains('cmp -s /tmp/cert.pub /tmp/key.pub')) {
                 if ($script:MockFailKeyPairCheck) { throw 'Injected TLS key-pair mismatch failure.' }
+                return @()
+            }
+            if ($InputText.Contains('basicConstraints=critical,CA:FALSE')) {
+                $dashIdx = [Array]::IndexOf($Arguments, '--')
+                $cnVal = if ($dashIdx -ge 0 -and ($dashIdx + 1) -lt $Arguments.Length) { $Arguments[$dashIdx + 1] } else { 'unknown' }
+                [IO.File]::WriteAllText((Join-Path $refreshTlsDir 'server.crt'), "GENERATED-SELF-SIGNED:/CN=$cnVal`n", $Utf8NoBom)
+                [IO.File]::WriteAllText((Join-Path $refreshTlsDir 'server.key'), "GENERATED-SELF-KEY:/CN=$cnVal`n", $Utf8NoBom)
+                if (-not (Test-Path -LiteralPath (Join-Path $refreshTlsDir 'local-ca.crt'))) {
+                    [IO.File]::WriteAllText((Join-Path $refreshTlsDir 'local-ca.crt'), "GENERATED-LOCAL-CA:/CN=$cnVal`n", $Utf8NoBom)
+                    [IO.File]::WriteAllText((Join-Path $refreshTlsDir 'local-ca.key'), "GENERATED-LOCAL-CA-KEY:/CN=$cnVal`n", $Utf8NoBom)
+                }
                 return @()
             }
             throw "Unexpected Get-DockerShellInputOutput in refresh-tls test: $InputText"
