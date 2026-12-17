@@ -532,6 +532,8 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/oscar', kind: 'pr', number: 310, targetColumn: 'Done' },
     { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 182, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 176, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 311, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 137, targetColumn: 'Done' },
 ];
 
 function ghGraphql(query, variables = {}) {

@@ -567,6 +567,9 @@ public static class OscarOneSheetPdfWriter {
         double[] AMBER_BG = new double[] { 0.996, 0.953, 0.780 };
         double[] AMBER_BORDER = new double[] { 0.851, 0.467, 0.024 };
         double[] AMBER_TEXT = new double[] { 0.573, 0.251, 0.055 };
+        double[] RED_BG = new double[] { 0.996, 0.929, 0.929 };
+        double[] RED_BORDER = new double[] { 0.780, 0.145, 0.145 };
+        double[] RED_TEXT = new double[] { 0.549, 0.090, 0.090 };
         double[] ROW_ALT = new double[] { 0.969, 0.980, 0.988 };
         double[] WHITE = new double[] { 1.0, 1.0, 1.0 };
         double[] BORDER = new double[] { 0.796, 0.835, 0.882 };
@@ -744,14 +747,119 @@ public static class OscarOneSheetPdfWriter {
         c.Text(PdfCanvas.MarginL + 8, signY + 20.5, "Site / Facility: _____________________________________   Assigned IP: _________________________   Date: __________________", "F1", 8.0, TEXT_DARK);
         c.Text(PdfCanvas.MarginL + 8, signY + 7.5, "Technician: __________________________________________   Signature: ___________________________   Binder Ref: ____________", "F1", 8.0, TEXT_DARK);
 
-        c.Text(PdfCanvas.MarginL, 24.0, "OSCAR Bare-Metal Autoinstall USB Creator   |   Host: " + hostname + "   |   Page 1 of 1   |   Local workstation copy only (NOT stored on USB)", "F1", 7.0, TEXT_MUTED);
+        c.Text(PdfCanvas.MarginL, 24.0, "OSCAR Bare-Metal Autoinstall USB Creator   |   Host: " + hostname + "   |   Page 1 of 2 (Turn over for BIOS Checklist & Troubleshooting)   |   Local copy only", "F1", 7.0, TEXT_MUTED);
 
         byte[] streamBytes = Encoding.GetEncoding(28591).GetBytes(string.Join("\n", c.Cmds.ToArray()) + "\n");
+
+        // Page 2 (Back Side -- Print Double-Sided): Pre-Boot Safe BIOS Checklist & Field Troubleshooting
+        PdfCanvas p2 = new PdfCanvas();
+        double p2HeaderH = 44.0;
+        p2.Rect(PdfCanvas.MarginL, p2.CurY - p2HeaderH, PdfCanvas.ContentW, p2HeaderH, NAVY, null, 0.0);
+        p2.Text(PdfCanvas.MarginL + 12, p2.CurY - 18, "OSCAR FIELD REFERENCE -- PRE-BOOT BIOS CHECKLIST & QUICK TROUBLESHOOTING", "F2", 11.5, WHITE);
+        string p2Sub = "Target Host: " + hostname + "   |   OSCAR: " + oscarVersion + "   |   Page 2 of 2 (Back Side -- Site Binder)";
+        if (p2Sub.Length > 115) p2Sub = p2Sub.Substring(0, 115);
+        p2.Text(PdfCanvas.MarginL + 12, p2.CurY - 34, p2Sub, "F1", 8.4, SUB_COLOR);
+        p2.CurY -= (p2HeaderH + 7.0);
+
+        double redH = 44.0;
+        p2.Rect(PdfCanvas.MarginL, p2.CurY - redH, PdfCanvas.ContentW, redH, RED_BG, RED_BORDER, 1.0);
+        p2.Text(PdfCanvas.MarginL + 8, p2.CurY - 11.5, "DO NOT CHANGE THESE BIOS / UEFI SETTINGS (RISK OF MAKING COMPUTER UNBOOTABLE)", "F2", 8.0, RED_TEXT);
+        p2.Text(PdfCanvas.MarginL + 8, p2.CurY - 22.5, "1) NEVER switch Boot Mode from UEFI to Legacy / CSM.   2) NEVER clear Secure Boot Platform Keys (PK) or enter Custom Key Mode.", "F1", 7.5, RED_TEXT);
+        p2.Text(PdfCanvas.MarginL + 8, p2.CurY - 33.0, "3) NEVER clear TPM keys while Windows BitLocker is active without a recovery key.   4) NEVER change CPU voltage or RAM overclocking.", "F1", 7.5, RED_TEXT);
+        p2.CurY -= (redH + 8.0);
+
+        Action<string> drawP2Header = delegate(string title) {
+            double h = 16.5;
+            p2.Rect(PdfCanvas.MarginL, p2.CurY - h, PdfCanvas.ContentW, h, SLATE, null, 0.0);
+            p2.Text(PdfCanvas.MarginL + 8, p2.CurY - 11.5, title, "F2", 8.6, WHITE);
+            p2.CurY -= h;
+        };
+
+        drawP2Header("4. PRE-BOOT BIOS / UEFI CHECKLIST (SAFE & REVERSIBLE SETTINGS ONLY)");
+        string[] biosSteps = new string[] {
+            "UEFI Secure Boot -- Keep ENABLED: Ubuntu 26.04 / 24.04 LTS uses a Microsoft-signed UEFI shim; do not disable Secure Boot.",
+            "USB Boot & One-Time Boot Menu -- Enable USB Boot if disabled, then press the vendor Boot Menu key at power-on (Dell/Lenovo: F12, HP: F9, ASUS: F8/Esc, Supermicro/Intel: F11) and choose UEFI: <USB Drive>.",
+            "Storage Controller (ONLY if Ubuntu reports 'No disk found') -- Some Dell/HP/ASUS PCs ship set to Intel VMD or RAID On, hiding the NVMe SSD from Linux. Switch strictly to AHCI / NVMe (reversible), save, and reboot USB.",
+            "Windows Fast Startup & Existing BitLocker -- Fully shut down Windows (Shift + Shut Down) before booting USB. Existing BitLocker on an old Windows drive does not block a fresh OSCAR wipe-and-install once the SSD is visible.",
+            "Wired Ethernet for Air-Gapped Installs -- Connect wired Gigabit Ethernet (inbox Linux drivers). Avoid exotic Wi-Fi 7 or unverified USB-Ethernet dongles during air-gapped provisioning.",
+            "Unplug Extra External Drives -- Disconnect backup or data USB drives before booting the installer USB so only the internal target NVMe/SSD and installer USB are attached."
+        };
+        List<List<string>> biosWrapped = new List<List<string>>();
+        int biosLines = 0;
+        foreach (string bs in biosSteps) {
+            List<string> ws = WrapLine(bs, 120, 3);
+            biosWrapped.Add(ws);
+            biosLines += ws.Count;
+        }
+        double biosLineStep = 9.4;
+        double biosGap = 3.0;
+        double biosPanelH = 10.0 + biosLines * biosLineStep + biosWrapped.Count * biosGap + 4.0;
+        p2.Rect(PdfCanvas.MarginL, p2.CurY - biosPanelH, PdfCanvas.ContentW, biosPanelH, WHITE, BORDER, 0.6);
+        double by = p2.CurY - 12.0;
+        foreach (List<string> ws in biosWrapped) {
+            p2.Rect(PdfCanvas.MarginL + 8, by - 1.0, 6.2, 6.2, WHITE, SLATE, 0.6);
+            foreach (string sl in ws) {
+                p2.Text(PdfCanvas.MarginL + 19, by, sl, "F1", 7.8, TEXT_DARK);
+                by -= biosLineStep;
+            }
+            by -= biosGap;
+        }
+        p2.CurY -= (biosPanelH + 9.0);
+
+        drawP2Header("5. FIELD INSTALL, NETWORK/TLS, CAMERA & DETECTOR QUICK TROUBLESHOOTING");
+        RowDef[] tRows = new RowDef[] {
+            new RowDef("Installer reports 'No disk found'", "Enter BIOS -> Storage Controller -> change Intel VMD / RAID On to AHCI / NVMe (keep UEFI + Secure Boot ON), save, and reboot USB.", false, 3),
+            new RowDef("USB copy warning / slow USB stick", "Fail-soft staging still completes Ubuntu OS. After reboot, re-insert USB, sign in as admin, run 'sudo oscar-wizard', and check /var/log/oscar-media-stage.log.", false, 3),
+            new RowDef("Browser TLS warning (:443 / :8444)", "Desktop: open OSCAR Console in Firefox (auto-trusts tls/local-ca.crt). Chrome or other LAN PCs: open /health?tab=infrastructure -> Download Local Root CA and import once.", false, 3),
+            new RowDef("Server LAN IP changed (DHCP / move)", "If UI is reachable: /health?tab=infrastructure -> TLS Certificate -> enter new IP SAN -> Refresh TLS (~3s). To change the host OS NIC IP itself: sudo bash oscar.sh apply-site-network.", false, 3),
+            new RowDef("Camera blank / 'Preparing live video'", "OSCAR requires H.264 (codec_name=h264). If a camera defaults to H.265/HEVC, switch Primary Stream (and optional Substream) to H.264, 15 fps, 1-2s keyframe interval in camera UI.", false, 3),
+            new RowDef("RS-350 / Aspect / Kromek / Phone offline", "Confirm static IP & port reachability from the server (Rapiscan :1600, Aspect Modbus :502, RS-350 TCP/HTTP, OSCAR-MIKE mobile-ingest account) and inspect /admin/ + /health.", false, 3),
+            new RowDef("USB NVMe backup drive disconnects", "Power 1-4 TB M.2 NVMe enclosures through a mains-powered USB 3.2 Gen 2 hub or 15W USB-C port (avoid unpowered front USB 2.0). Verify under /usb-backups.", false, 3),
+            new RowDef("Windows WSL 2 disk / Support Bundle", "On Windows 11, reclaim WSL 2 space in-browser via /health?tab=infrastructure -> Compact WSL 2 VHDX (type COMPACT). Export a redacted Support Bundle anytime from Help (?) or /health.", false, 3)
+        };
+        double tLabelW = 152.0;
+        double tValX = PdfCanvas.MarginL + tLabelW + 6.0;
+        double tTopY = p2.CurY;
+        for (int i = 0; i < tRows.Length; i++) {
+            List<string> symLines = WrapLine(tRows[i].Label, 29, 2);
+            List<string> fixLines = WrapLine(tRows[i].Value, 84, 3);
+            int nLines = Math.Max(symLines.Count, fixLines.Count);
+            double rowH = Math.Max(16.0, 6.0 + nLines * 9.3);
+            p2.Rect(PdfCanvas.MarginL, p2.CurY - rowH, PdfCanvas.ContentW, rowH, (i % 2 == 1) ? ROW_ALT : WHITE, null, 0.0);
+            p2.Line(PdfCanvas.MarginL, p2.CurY - rowH, PdfCanvas.MarginL + PdfCanvas.ContentW, p2.CurY - rowH, BORDER, 0.45);
+            double sy = p2.CurY - 10.0;
+            foreach (string sl in symLines) {
+                p2.Text(PdfCanvas.MarginL + 7, sy, sl, "F2", 7.6, TEXT_MUTED);
+                sy -= 9.3;
+            }
+            double fy = p2.CurY - 10.0;
+            foreach (string fl in fixLines) {
+                p2.Text(tValX, fy, fl, "F1", 7.8, TEXT_DARK);
+                fy -= 9.3;
+            }
+            p2.CurY -= rowH;
+        }
+        p2.Line(PdfCanvas.MarginL + tLabelW, tTopY, PdfCanvas.MarginL + tLabelW, p2.CurY, BORDER, 0.5);
+        p2.Rect(PdfCanvas.MarginL, p2.CurY, PdfCanvas.ContentW, tTopY - p2.CurY, null, BORDER, 0.6);
+        p2.CurY -= 10.0;
+
+        drawP2Header("6. FIELD DIAGNOSTIC & RECOVERY COMMAND REFERENCE (RUN ON HOST CONSOLE / SSH)");
+        double diagBoxH = 66.0;
+        p2.Rect(PdfCanvas.MarginL, p2.CurY - diagBoxH, PdfCanvas.ContentW, diagBoxH, CODE_BG, BORDER, 0.6);
+        p2.Text(PdfCanvas.MarginL + 10, p2.CurY - 12.5, "Host & Stack Check:  sudo bash /srv/oscar/oscar-*/oscar.sh host-check   |   sudo bash /srv/oscar/oscar-*/oscar.sh status", "F3", 7.2, NAVY);
+        p2.Text(PdfCanvas.MarginL + 10, p2.CurY - 24.0, "Network & TLS:       sudo bash /srv/oscar/oscar-*/oscar.sh apply-site-network   |   oscar.sh refresh-tls --tls-san <IP>", "F3", 7.2, NAVY);
+        p2.Text(PdfCanvas.MarginL + 10, p2.CurY - 35.5, "Camera Codec Check:  ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height rtsp://<CAM_IP>/...", "F3", 7.2, NAVY);
+        p2.Text(PdfCanvas.MarginL + 10, p2.CurY - 47.0, "Install Logs:        /var/log/oscar-media-stage.log   |   /var/log/oscar-autoprovision.log   |   sudo oscar-wizard", "F3", 7.2, NAVY);
+        p2.Text(PdfCanvas.MarginL + 10, p2.CurY - 58.5, "Support Bundle:      sudo bash /srv/oscar/oscar-*/oscar.sh support-bundle   (or Help (?) / /health in browser)", "F3", 7.2, NAVY);
+
+        p2.Text(PdfCanvas.MarginL, 24.0, "OSCAR Bare-Metal Autoinstall USB Creator   |   Host: " + hostname + "   |   Page 2 of 2 (Back: BIOS & Troubleshooting)   |   In-App Help (?) & docs/TROUBLESHOOTING_GUIDE.md", "F1", 7.0, TEXT_MUTED);
+
+        byte[] p2StreamBytes = Encoding.GetEncoding(28591).GetBytes(string.Join("\n", p2.Cmds.ToArray()) + "\n");
         Encoding ascii = Encoding.ASCII;
 
         List<byte[]> objects = new List<byte[]>();
         objects.Add(ascii.GetBytes("<< /Type /Catalog /Pages 2 0 R >>"));
-        objects.Add(ascii.GetBytes("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"));
+        objects.Add(ascii.GetBytes("<< /Type /Pages /Kids [3 0 R 9 0 R] /Count 2 >>"));
         objects.Add(ascii.GetBytes("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R /F3 6 0 R /F4 7 0 R >> >> /Contents 8 0 R >>"));
         objects.Add(ascii.GetBytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"));
         objects.Add(ascii.GetBytes("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"));
@@ -765,6 +873,17 @@ public static class OscarOneSheetPdfWriter {
             stObj.Write(streamBytes, 0, streamBytes.Length);
             stObj.Write(ftr, 0, ftr.Length);
             objects.Add(stObj.ToArray());
+        }
+
+        objects.Add(ascii.GetBytes("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R /F3 6 0 R /F4 7 0 R >> >> /Contents 10 0 R >>"));
+
+        using (MemoryStream stObj2 = new MemoryStream()) {
+            byte[] hdr = ascii.GetBytes(string.Format(Inv, "<< /Length {0} >>\nstream\n", p2StreamBytes.Length));
+            byte[] ftr = ascii.GetBytes("endstream");
+            stObj2.Write(hdr, 0, hdr.Length);
+            stObj2.Write(p2StreamBytes, 0, p2StreamBytes.Length);
+            stObj2.Write(ftr, 0, ftr.Length);
+            objects.Add(stObj2.ToArray());
         }
 
         string parentDir = Path.GetDirectoryName(Path.GetFullPath(outputPath));

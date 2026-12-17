@@ -440,6 +440,7 @@ for (const relativePath of [
     'docs/DIAGNOSTICS_AND_FLIGHT_RECORDER.md',
     'docs/REGRESSION_AND_RELEASE_CERTIFICATION.md',
     'docs/UBUNTU_FIELD_SETUP_GUIDE.md',
+    'docs/TROUBLESHOOTING_GUIDE.md',
     'docs/MACOS_DEPLOYMENT_GUIDE.md',
     'docs/CONTINUAL_AND_USB_BACKUP_GUIDE.md',
     'docs/PLUGGABLE_EXTENSIONS_GUIDE.md',
@@ -467,6 +468,7 @@ const pinnedNginxTag = read('dist/release/compose.yaml').match(/nginx\/nginx-unp
 for (const relativePath of [
     'dist/release/DEPLOYMENT.md',
     'docs/UBUNTU_FIELD_SETUP_GUIDE.md',
+    'docs/TROUBLESHOOTING_GUIDE.md',
     'docs/TRAINING_SANDBOX_GUIDE.md',
     'docs/BACKUP_RESTORE.md',
 ]) {

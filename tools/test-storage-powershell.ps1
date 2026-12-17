@@ -2115,7 +2115,13 @@ public static class OscarLongPathTestHelper {
         $expectedWinSha,
         'lanes.csv',
         'NEVER written to the USB drive',
-        'FIELD DEPLOYMENT SIGN-OFF')) {
+        'FIELD DEPLOYMENT SIGN-OFF',
+        '/Count 2',
+        'DO NOT CHANGE THESE BIOS / UEFI SETTINGS',
+        'PRE-BOOT BIOS / UEFI CHECKLIST',
+        'Intel VMD',
+        'H.265/HEVC',
+        'Compact WSL 2 VHDX')) {
         Assert-True ($pdfLatin1.Contains($expectedPdfToken)) "Generated Windows One-Sheet PDF is missing expected token: $expectedPdfToken"
     }
 
@@ -2147,7 +2153,13 @@ public static class OscarLongPathTestHelper {
         'OpDesk\(Pass\)\\2026!',
         'Local Firefox auto-trusts OSCAR TLS',
         'NEVER written to the USB drive',
-        'FIELD DEPLOYMENT SIGN-OFF')) {
+        'FIELD DEPLOYMENT SIGN-OFF',
+        '/Count 2',
+        'DO NOT CHANGE THESE BIOS / UEFI SETTINGS',
+        'PRE-BOOT BIOS / UEFI CHECKLIST',
+        'Intel VMD',
+        'H.265/HEVC',
+        'Compact WSL 2 VHDX')) {
         Assert-True ($pdfDeskLatin1.Contains($expectedDeskPdfToken)) "Generated Desktop Windows One-Sheet PDF is missing expected token: $expectedDeskPdfToken"
     }
 

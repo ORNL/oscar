@@ -1172,6 +1172,9 @@ BADGE_DARK = (0.200, 0.255, 0.333)
 AMBER_BG = (0.996, 0.953, 0.780)
 AMBER_BORDER = (0.851, 0.467, 0.024)
 AMBER_TEXT = (0.573, 0.251, 0.055)
+RED_BG = (0.996, 0.929, 0.929)
+RED_BORDER = (0.780, 0.145, 0.145)
+RED_TEXT = (0.549, 0.090, 0.090)
 ROW_ALT = (0.969, 0.980, 0.988)
 WHITE = (1.0, 1.0, 1.0)
 BORDER = (0.796, 0.835, 0.882)
@@ -1341,21 +1344,114 @@ draw_text(MARGIN_L + 8, sign_y + 33.5, "FIELD DEPLOYMENT SIGN-OFF", font="F2", s
 draw_text(MARGIN_L + 8, sign_y + 20.5, "Site / Facility: _____________________________________   Assigned IP: _________________________   Date: __________________", font="F1", size=8.0, color=TEXT_DARK)
 draw_text(MARGIN_L + 8, sign_y + 7.5, "Technician: __________________________________________   Signature: ___________________________   Binder Ref: ____________", font="F1", size=8.0, color=TEXT_DARK)
 
-# Bottom Micro-Footer
-draw_text(MARGIN_L, 24.0, f"OSCAR Bare-Metal Autoinstall USB Creator   |   Host: {hostname}   |   Page 1 of 1   |   Local workstation copy only (NOT stored on USB)", font="F1", size=7.0, color=TEXT_MUTED)
+# Bottom Micro-Footer (Page 1)
+draw_text(MARGIN_L, 24.0, f"OSCAR Bare-Metal Autoinstall USB Creator   |   Host: {hostname}   |   Page 1 of 2 (Turn over for BIOS Checklist & Troubleshooting)   |   Local copy only", font="F1", size=7.0, color=TEXT_MUTED)
 
 stream_bytes = ("\n".join(cmds) + "\n").encode("latin-1")
 
-# Assemble valid PDF 1.4 with exact xref offsets
+# Page 2 (Back Side -- Print Double-Sided): Pre-Boot Safe BIOS Checklist & Field Troubleshooting
+cmds = []
+cur_y = 758.0
+p2_header_h = 44.0
+rect(MARGIN_L, cur_y - p2_header_h, CONTENT_W, p2_header_h, fill=NAVY)
+draw_text(MARGIN_L + 12, cur_y - 18, "OSCAR FIELD REFERENCE -- PRE-BOOT BIOS CHECKLIST & QUICK TROUBLESHOOTING", font="F2", size=11.5, color=WHITE)
+p2_sub = f"Target Host: {hostname}   |   OSCAR: {oscar_version}   |   Page 2 of 2 (Back Side -- Site Binder)"
+draw_text(MARGIN_L + 12, cur_y - 34, p2_sub[:115], font="F1", size=8.4, color=(0.82, 0.87, 0.93))
+cur_y -= (p2_header_h + 7.0)
+
+# Red Safety Guardrail Strip: Settings NOT to Change
+red_h = 44.0
+rect(MARGIN_L, cur_y - red_h, CONTENT_W, red_h, fill=RED_BG, stroke=RED_BORDER, lw=1.0)
+draw_text(MARGIN_L + 8, cur_y - 11.5, "DO NOT CHANGE THESE BIOS / UEFI SETTINGS (RISK OF MAKING COMPUTER UNBOOTABLE)", font="F2", size=8.0, color=RED_TEXT)
+draw_text(MARGIN_L + 8, cur_y - 22.5, "1) NEVER switch Boot Mode from UEFI to Legacy / CSM.   2) NEVER clear Secure Boot Platform Keys (PK) or enter Custom Key Mode.", font="F1", size=7.5, color=RED_TEXT)
+draw_text(MARGIN_L + 8, cur_y - 33.0, "3) NEVER clear TPM keys while Windows BitLocker is active without a recovery key.   4) NEVER change CPU voltage or RAM overclocking.", font="F1", size=7.5, color=RED_TEXT)
+cur_y -= (red_h + 8.0)
+
+draw_section_header("4. PRE-BOOT BIOS / UEFI CHECKLIST (SAFE & REVERSIBLE SETTINGS ONLY)")
+bios_steps = [
+    "UEFI Secure Boot -- Keep ENABLED: Ubuntu 26.04 / 24.04 LTS uses a Microsoft-signed UEFI shim; do not disable Secure Boot.",
+    "USB Boot & One-Time Boot Menu -- Enable USB Boot if disabled, then press the vendor Boot Menu key at power-on (Dell/Lenovo: F12, HP: F9, ASUS: F8/Esc, Supermicro/Intel: F11) and choose UEFI: <USB Drive>.",
+    "Storage Controller (ONLY if Ubuntu reports 'No disk found') -- Some Dell/HP/ASUS PCs ship set to Intel VMD or RAID On, hiding the NVMe SSD from Linux. Switch strictly to AHCI / NVMe (reversible), save, and reboot USB.",
+    "Windows Fast Startup & Existing BitLocker -- Fully shut down Windows (Shift + Shut Down) before booting USB. Existing BitLocker on an old Windows drive does not block a fresh OSCAR wipe-and-install once the SSD is visible.",
+    "Wired Ethernet for Air-Gapped Installs -- Connect wired Gigabit Ethernet (inbox Linux drivers). Avoid exotic Wi-Fi 7 or unverified USB-Ethernet dongles during air-gapped provisioning.",
+    "Unplug Extra External Drives -- Disconnect backup or data USB drives before booting the installer USB so only the internal target NVMe/SSD and installer USB are attached.",
+]
+bios_wrapped = [wrap_line(s, max_chars=120, max_lines=3) for s in bios_steps]
+bios_lines = sum(len(ws) for ws in bios_wrapped)
+bios_line_step = 9.4
+bios_gap = 3.0
+bios_panel_h = 10.0 + bios_lines * bios_line_step + len(bios_wrapped) * bios_gap + 4.0
+rect(MARGIN_L, cur_y - bios_panel_h, CONTENT_W, bios_panel_h, fill=WHITE, stroke=BORDER, lw=0.6)
+by = cur_y - 12.0
+for ws in bios_wrapped:
+    rect(MARGIN_L + 8, by - 1.0, 6.2, 6.2, fill=WHITE, stroke=SLATE, lw=0.6)
+    for sl in ws:
+        draw_text(MARGIN_L + 19, by, sl, font="F1", size=7.8, color=TEXT_DARK)
+        by -= bios_line_step
+    by -= bios_gap
+cur_y -= (bios_panel_h + 9.0)
+
+draw_section_header("5. FIELD INSTALL, NETWORK/TLS, CAMERA & DETECTOR QUICK TROUBLESHOOTING")
+t_rows = [
+    ("Installer reports 'No disk found'", "Enter BIOS -> Storage Controller -> change Intel VMD / RAID On to AHCI / NVMe (keep UEFI + Secure Boot ON), save, and reboot USB."),
+    ("USB copy warning / slow USB stick", "Fail-soft staging still completes Ubuntu OS. After reboot, re-insert USB, sign in as admin, run 'sudo oscar-wizard', and check /var/log/oscar-media-stage.log."),
+    ("Browser TLS warning (:443 / :8444)", "Desktop: open OSCAR Console in Firefox (auto-trusts tls/local-ca.crt). Chrome or other LAN PCs: open /health?tab=infrastructure -> Download Local Root CA and import once."),
+    ("Server LAN IP changed (DHCP / move)", "If UI is reachable: /health?tab=infrastructure -> TLS Certificate -> enter new IP SAN -> Refresh TLS (~3s). To change the host OS NIC IP itself: sudo bash oscar.sh apply-site-network."),
+    ("Camera blank / 'Preparing live video'", "OSCAR requires H.264 (codec_name=h264). If a camera defaults to H.265/HEVC, switch Primary Stream (and optional Substream) to H.264, 15 fps, 1-2s keyframe interval in camera UI."),
+    ("RS-350 / Aspect / Kromek / Phone offline", "Confirm static IP & port reachability from the server (Rapiscan :1600, Aspect Modbus :502, RS-350 TCP/HTTP, OSCAR-MIKE mobile-ingest account) and inspect /admin/ + /health."),
+    ("USB NVMe backup drive disconnects", "Power 1-4 TB M.2 NVMe enclosures through a mains-powered USB 3.2 Gen 2 hub or 15W USB-C port (avoid unpowered front USB 2.0). Verify under /usb-backups."),
+    ("Windows WSL 2 disk / Support Bundle", "On Windows 11, reclaim WSL 2 space in-browser via /health?tab=infrastructure -> Compact WSL 2 VHDX (type COMPACT). Export a redacted Support Bundle anytime from Help (?) or /health."),
+]
+t_label_w = 152.0
+t_val_x = MARGIN_L + t_label_w + 6.0
+t_top_y = cur_y
+for idx, (sym, fix) in enumerate(t_rows):
+    sym_lines = wrap_line(sym, max_chars=29, max_lines=2)
+    fix_lines = wrap_line(fix, max_chars=84, max_lines=3)
+    n_lines = max(len(sym_lines), len(fix_lines))
+    row_h = max(16.0, 6.0 + n_lines * 9.3)
+    bg = ROW_ALT if (idx % 2 == 1) else WHITE
+    rect(MARGIN_L, cur_y - row_h, CONTENT_W, row_h, fill=bg)
+    line(MARGIN_L, cur_y - row_h, MARGIN_L + CONTENT_W, cur_y - row_h, stroke=BORDER, lw=0.45)
+    sy = cur_y - 10.0
+    for sl in sym_lines:
+        draw_text(MARGIN_L + 7, sy, sl, font="F2", size=7.6, color=TEXT_MUTED)
+        sy -= 9.3
+    fy = cur_y - 10.0
+    for fl in fix_lines:
+        draw_text(t_val_x, fy, fl, font="F1", size=7.8, color=TEXT_DARK)
+        fy -= 9.3
+    cur_y -= row_h
+line(MARGIN_L + t_label_w, t_top_y, MARGIN_L + t_label_w, cur_y, stroke=BORDER, lw=0.5)
+rect(MARGIN_L, cur_y, CONTENT_W, t_top_y - cur_y, fill=None, stroke=BORDER, lw=0.6)
+cur_y -= 10.0
+
+draw_section_header("6. FIELD DIAGNOSTIC & RECOVERY COMMAND REFERENCE (RUN ON HOST CONSOLE / SSH)")
+diag_box_h = 66.0
+rect(MARGIN_L, cur_y - diag_box_h, CONTENT_W, diag_box_h, fill=CODE_BG, stroke=BORDER, lw=0.6)
+draw_text(MARGIN_L + 10, cur_y - 12.5, "Host & Stack Check:  sudo bash /srv/oscar/oscar-*/oscar.sh host-check   |   sudo bash /srv/oscar/oscar-*/oscar.sh status", font="F3", size=7.2, color=NAVY)
+draw_text(MARGIN_L + 10, cur_y - 24.0, "Network & TLS:       sudo bash /srv/oscar/oscar-*/oscar.sh apply-site-network   |   oscar.sh refresh-tls --tls-san <IP>", font="F3", size=7.2, color=NAVY)
+draw_text(MARGIN_L + 10, cur_y - 35.5, "Camera Codec Check:  ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height rtsp://<CAM_IP>/...", font="F3", size=7.2, color=NAVY)
+draw_text(MARGIN_L + 10, cur_y - 47.0, "Install Logs:        /var/log/oscar-media-stage.log   |   /var/log/oscar-autoprovision.log   |   sudo oscar-wizard", font="F3", size=7.2, color=NAVY)
+draw_text(MARGIN_L + 10, cur_y - 58.5, "Support Bundle:      sudo bash /srv/oscar/oscar-*/oscar.sh support-bundle   (or Help (?) / /health in browser)", font="F3", size=7.2, color=NAVY)
+
+# Page 2 Bottom Micro-Footer
+draw_text(MARGIN_L, 24.0, f"OSCAR Bare-Metal Autoinstall USB Creator   |   Host: {hostname}   |   Page 2 of 2 (Back: BIOS & Troubleshooting)   |   In-App Help (?) & docs/TROUBLESHOOTING_GUIDE.md", font="F1", size=7.0, color=TEXT_MUTED)
+
+p2_stream_bytes = ("\n".join(cmds) + "\n").encode("latin-1")
+
+# Assemble valid 2-page PDF 1.4 with exact xref offsets
 objects = [
     b"<< /Type /Catalog /Pages 2 0 R >>",
-    b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    b"<< /Type /Pages /Kids [3 0 R 9 0 R] /Count 2 >>",
     f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {PAGE_W:.0f} {PAGE_H:.0f}] /Resources << /Font << /F1 4 0 R /F2 5 0 R /F3 6 0 R /F4 7 0 R >> >> /Contents 8 0 R >>".encode("ascii"),
     b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
     b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
     b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>",
     b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>",
     f"<< /Length {len(stream_bytes)} >>\nstream\n".encode("ascii") + stream_bytes + b"endstream",
+    f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {PAGE_W:.0f} {PAGE_H:.0f}] /Resources << /Font << /F1 4 0 R /F2 5 0 R /F3 6 0 R /F4 7 0 R >> >> /Contents 10 0 R >>".encode("ascii"),
+    f"<< /Length {len(p2_stream_bytes)} >>\nstream\n".encode("ascii") + p2_stream_bytes + b"endstream",
 ]
 
 out = bytearray()
