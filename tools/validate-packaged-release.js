@@ -146,6 +146,7 @@ const expected = [
     'documentation/STORAGE_OPERATIONS.md', 'documentation/DIAGNOSTICS_AND_FLIGHT_RECORDER.md',
     'documentation/REGRESSION_AND_RELEASE_CERTIFICATION.md',
     'documentation/UBUNTU_FIELD_SETUP_GUIDE.md',
+    'documentation/TROUBLESHOOTING_GUIDE.md',
     'documentation/MACOS_DEPLOYMENT_GUIDE.md',
     'documentation/CONTINUAL_AND_USB_BACKUP_GUIDE.md',
     'documentation/PLUGGABLE_EXTENSIONS_GUIDE.md',

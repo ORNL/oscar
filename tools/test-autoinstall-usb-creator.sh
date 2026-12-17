@@ -265,6 +265,12 @@ for needle in [
     "pdf-lanes.csv",
     "NEVER written to the USB drive",
     "FIELD DEPLOYMENT SIGN-OFF",
+    "/Count 2",
+    "DO NOT CHANGE THESE BIOS / UEFI SETTINGS",
+    "PRE-BOOT BIOS / UEFI CHECKLIST",
+    "Intel VMD",
+    "H.265/HEVC",
+    "Compact WSL 2 VHDX",
 ]:
     assert needle in text, f"Missing expected One-Sheet PDF token: {needle}"
 PY

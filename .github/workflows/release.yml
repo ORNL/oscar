@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.5.13'
+  RELEASE_VERSION: '4.5.14'
   RELEASE_CODENAME: 'Gelato'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
@@ -462,6 +462,7 @@ jobs:
             documentation/BACKUP_RESTORE.md \
             documentation/STORAGE_OPERATIONS.md \
             documentation/UBUNTU_FIELD_SETUP_GUIDE.md \
+            documentation/TROUBLESHOOTING_GUIDE.md \
             documentation/MACOS_DEPLOYMENT_GUIDE.md \
             documentation/CONTINUAL_AND_USB_BACKUP_GUIDE.md \
             documentation/PLUGGABLE_EXTENSIONS_GUIDE.md \
@@ -669,6 +670,7 @@ jobs:
               documentation/BACKUP_RESTORE.md
               documentation/STORAGE_OPERATIONS.md
               documentation/UBUNTU_FIELD_SETUP_GUIDE.md
+              documentation/TROUBLESHOOTING_GUIDE.md
               documentation/MACOS_DEPLOYMENT_GUIDE.md
               documentation/CONTINUAL_AND_USB_BACKUP_GUIDE.md
               documentation/PLUGGABLE_EXTENSIONS_GUIDE.md
