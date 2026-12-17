@@ -1975,6 +1975,20 @@ function Invoke-PostUpgradeCleanup {
             Remove-Item -LiteralPath $staleVhdxMarker -Force -ErrorAction SilentlyContinue
         }
 
+        # 6b. Re-compact WSL 2 Normal-zone contiguous memory after post-upgrade Docker image/BuildKit
+        # pruning so heavy build/prune page cache never leaves order>=7 headroom depleted.
+        if ($env:OSCAR_UPDATE_DRY_RUN_UPGRADE -ne '1') {
+            $wslMemInv = Resolve-UpdateDockerInvocation @('info')
+            if ($wslMemInv -and $wslMemInv.IsWslNative) {
+                $wslDistroName = if ($wslMemInv.Runtime -and -not [string]::IsNullOrWhiteSpace([string]$wslMemInv.Runtime.WslDistro)) {
+                    [string]$wslMemInv.Runtime.WslDistro
+                } else {
+                    'OSCAR-Linux'
+                }
+                & $wslMemInv.FilePath -d $wslDistroName -u root -- sh -c 'if [ -x /usr/local/sbin/oscar-wsl-mem-maintenance ]; then /usr/local/sbin/oscar-wsl-mem-maintenance; fi' *> $null
+            }
+        }
+
         # 7. Refresh host-health telemetry immediately so /health?tab=infrastructure reflects
         # post-prune disk headroom, active ext4 usage, and reclaimable VHDX slack.
         if ($env:OSCAR_UPDATE_DRY_RUN_UPGRADE -ne '1') {
