@@ -6763,6 +6763,15 @@ EOF
     # 13d. Static guard confirming Windows PowerShell parity uses -CleanupMetadataOnly
     assert_contains '\[switch\]\$CleanupMetadataOnly' "$powershell_script"
     assert_contains 'Confirm-Backup \$Id -ReadOnly -RequireAcceptance -CleanupMetadataOnly' "$powershell_script"
+
+    # 13e. Post-upgrade zero-downtime housekeeping & opt-in CLI -CompactVhdx guards
+    assert_contains 'journalctl --vacuum-size=256M --vacuum-time=14d' "$repo_root/dist/release/oscar-update.sh"
+    assert_contains "grep -qx 'macos-vz-lima' /var/lib/oscar-host/runtime-mode" "$repo_root/dist/release/oscar-update.sh"
+    assert_contains 'fstrim -v /srv/oscar' "$repo_root/dist/release/oscar-update.sh"
+    assert_contains 'oscar-host-health.sh" snapshot --quiet' "$repo_root/dist/release/oscar-update.sh"
+    assert_contains '\[switch\]\$CompactVhdx' "$repo_root/dist/release/oscar-update.ps1"
+    assert_contains '\$CompactVhdx = \$false' "$repo_root/dist/release/oscar-update.ps1"
+    assert_contains 'oscar-host-health.ps1' "$repo_root/dist/release/oscar-update.ps1"
 )
 
 printf 'OSCAR storage script safety tests passed.\n'

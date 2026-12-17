@@ -4940,6 +4940,12 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
         }
     }
 
+    # Post-upgrade zero-downtime host-health refresh & opt-in CLI -CompactVhdx guards
+    $updatePs1Txt = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-update.ps1'))
+    foreach ($tok in @('[switch]$CompactVhdx', '--compact-vhdx', '$CompactVhdx = $false', 'oscar-host-health.ps1', '-Mode compact -Confirm COMPACT -WaitForIdleSeconds 600')) {
+        Assert-True ($updatePs1Txt.Contains($tok)) "oscar-update.ps1 missing post-upgrade housekeeping/CompactVhdx token: $tok"
+    }
+
     Write-Host 'OSCAR Windows PowerShell 5.1 storage safety tests passed.' -ForegroundColor Green
 } finally {
     if ($null -eq $savedRuntimeManifestEnv) { Remove-Item Env:OSCAR_RUNTIME_MANIFEST_PATH -ErrorAction SilentlyContinue } else { $env:OSCAR_RUNTIME_MANIFEST_PATH = $savedRuntimeManifestEnv }
