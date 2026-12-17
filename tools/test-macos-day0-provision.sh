@@ -16,10 +16,11 @@ export OSCAR_MACOS_VM_NAME=${OSCAR_MACOS_VM_NAME:-oscar-linux-day0}
 export OSCAR_MACOS_DISK_NAME=${OSCAR_MACOS_DISK_NAME:-oscar-data-day0}
 export OSCAR_MACOS_STATE_DIR=${OSCAR_MACOS_STATE_DIR:-/tmp/oscar-mac-day0-state}
 export OSCAR_MACOS_SANDBOX_PORT=${OSCAR_MACOS_SANDBOX_PORT:-18444}
-export OSCAR_MACOS_CPUS=${OSCAR_MACOS_CPUS:-4}
-export OSCAR_MACOS_MEMORY=${OSCAR_MACOS_MEMORY:-6GiB}
-export OSCAR_MACOS_DISK=${OSCAR_MACOS_DISK:-30GiB}
+OSCAR_MACOS_CPUS=${OSCAR_MACOS_CPUS:-4}
+OSCAR_MACOS_MEMORY_GIB=${OSCAR_MACOS_MEMORY_GIB:-6}
+OSCAR_MACOS_DISK_GIB=${OSCAR_MACOS_DISK_GIB:-40}
 DAY0_PORT=${OSCAR_DAY0_HTTPS_PORT:-18443}
+DAY0_ADMIN_PASSWORD=${OSCAR_DAY0_ADMIN_PASSWORD:-MacDay0Test!Pass2026}
 WORK_COPY="/tmp/oscar-mac-day0-release.$$"
 
 cleanup() {
@@ -54,21 +55,22 @@ limactl delete --force "$OSCAR_MACOS_VM_NAME" >/dev/null 2>&1 || true
 limactl disk delete "$OSCAR_MACOS_DISK_NAME" >/dev/null 2>&1 || true
 
 cd "$WORK_COPY"
-echo "==> [macOS-Day0] Step 1: Provisioning isolated Lima VM ($OSCAR_MACOS_VM_NAME, ext4 disk $OSCAR_MACOS_DISK_NAME, port $DAY0_PORT)..."
-bash ./oscar-macos-vm.sh provision --port "$DAY0_PORT"
+echo "==> [macOS-Day0] Step 1: Provisioning isolated Lima VM ($OSCAR_MACOS_VM_NAME, ${OSCAR_MACOS_CPUS} vCPU, ${OSCAR_MACOS_MEMORY_GIB}GiB RAM, ext4 disk $OSCAR_MACOS_DISK_NAME ${OSCAR_MACOS_DISK_GIB}GiB, port $DAY0_PORT)..."
+bash ./oscar-macos-vm.sh provision \
+    --cpus "$OSCAR_MACOS_CPUS" \
+    --memory "$OSCAR_MACOS_MEMORY_GIB" \
+    --disk-size "$OSCAR_MACOS_DISK_GIB" \
+    --port "$DAY0_PORT"
 
 echo "==> [macOS-Day0] Step 2: Verifying isolated VM check (dedicated ext4 /srv/oscar + /var/lib/docker + /var/lib/containerd)..."
 bash ./oscar-macos-vm.sh check
 
-echo "==> [macOS-Day0] Step 3: Initializing fresh OSCAR appliance inside Day-0 VM..."
-ver=$(cat "$WORK_COPY/VERSION" 2>/dev/null || echo "4.5.12")
-limactl shell "$OSCAR_MACOS_VM_NAME" -- sudo sh -eu -c "
-    mkdir -p '/srv/oscar/oscar-${ver}/secrets'
-    chmod 0700 '/srv/oscar/oscar-${ver}/secrets'
-    printf '%s' 'MacDay0Test!Pass2026' > '/srv/oscar/oscar-${ver}/secrets/oscar-admin-password.txt'
-    chmod 0600 '/srv/oscar/oscar-${ver}/secrets/oscar-admin-password.txt'
-"
-bash ./oscar.sh init --hostname oscar-mac-day0.local --port "$DAY0_PORT" --timezone America/New_York --skip-hosts-entry
+echo "==> [macOS-Day0] Step 3: Initializing fresh OSCAR appliance non-interactively inside Day-0 VM..."
+OSCAR_SETUP_ADMIN_PASSWORD="$DAY0_ADMIN_PASSWORD" \
+    bash ./oscar.sh init --non-interactive --hostname oscar-mac-day0.local --port "$DAY0_PORT" --timezone America/New_York --skip-hosts-entry
+
+echo "==> [macOS-Day0] Step 3b: Verifying automated weekly online fstrim timer inside Day-0 VM..."
+limactl shell "$OSCAR_MACOS_VM_NAME" -- sudo systemctl is-active oscar-macos-maintenance.timer
 
 echo "==> [macOS-Day0] Step 4: Verifying HTTPS login & 2-tier Local Root CA certificate..."
 for _i in $(seq 1 30); do

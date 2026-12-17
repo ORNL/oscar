@@ -748,8 +748,10 @@ read_admin_password() {
     $non_interactive && fail 'Set OSCAR_SETUP_ADMIN_PASSWORD for non-interactive initialization.'
     local first second
     while true; do
-        read -r -s -p 'Initial OSCAR administrator password: ' first; printf '\n' >&2
-        read -r -s -p 'Confirm administrator password: ' second; printf '\n' >&2
+        read -r -s -p 'Initial OSCAR administrator password: ' first || fail 'Aborted while reading administrator password (EOF). Pass --non-interactive with OSCAR_SETUP_ADMIN_PASSWORD for automated setup.'
+        printf '\n' >&2
+        read -r -s -p 'Confirm administrator password: ' second || fail 'Aborted while reading administrator password confirmation (EOF). Pass --non-interactive with OSCAR_SETUP_ADMIN_PASSWORD for automated setup.'
+        printf '\n' >&2
         ((${#first} >= 14)) || { printf 'Use at least 14 characters.\n' >&2; continue; }
         [[ $first == "$second" ]] || { printf 'Passwords do not match.\n' >&2; continue; }
         printf '%s' "$first"
