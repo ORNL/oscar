@@ -6014,10 +6014,11 @@ assert_not_contains 'java -classpath "/opt/oscar/lib/\*"' "$repo_root/dist/relea
 # 10) Cross-release single-backup CURRENT handover (e.g. 4.1.3 -> 4.2.0)
 # An authenticated, accepted schema-v2 CURRENT snapshot from a prior OSCAR
 # release must return status 13, allow pre-backup recovery to proceed while
-# preserving the prior-release snapshot untouched, and remain preserved with a
-# warning after the new release's CURRENT commits (while stale same-release
-# snapshots are cleaned up). Tampered, unaccepted, or forged "prior-release"
-# snapshots and prior-release restores must still fail closed.
+# preserving the prior-release snapshot untouched, and be cleanly removed once
+# the new current-release CURRENT commits (so OSCAR_BACKUP_MODE=single never
+# leaks unbounded prior-release snapshots across upgrades). Tampered,
+# unaccepted, or forged "prior-release" snapshots, prior-release snapshots when
+# CURRENT is missing, and prior-release restores must still preserve/fail closed.
 (
     cross_dir="$test_root/cross-release-handover"
     mkdir -p "$cross_dir/backups"
@@ -6124,7 +6125,8 @@ EOF
     # 10a. Authenticated prior-release CURRENT returns status 13, allows pre-backup
     # recovery with a notice while preserving snapshots untouched, cleans abandoned
     # staging temps, and after a new current-release CURRENT commits, cleanup
-    # deletes stale same-release snapshots while preserving the prior-release snapshot.
+    # removes BOTH stale same-release snapshots AND superseded authenticated
+    # prior-release snapshots (honoring OSCAR_BACKUP_MODE=single).
     handover_output=$(bash -c '
         storage_script=$1; bdir=$2; key_file=$3; prior_id=$4; stale_id=$5; new_id=$6; cur_ver=$7
         set -- help; source "$storage_script" >/dev/null
@@ -6212,13 +6214,51 @@ EOF
         cleanup_noncurrent_backup_snapshots "$new_id" "oscar:$cur_ver"
     ' _ "$shell_script" "$cross_dir/backups" "$cross_key" "$new_current_id" "$current_ver" 2>&1)
     [[ -d $cross_dir/backups/$new_current_id &&
-       -d $cross_dir/backups/$prior_id &&
+       ! -e $cross_dir/backups/$prior_id &&
        ! -e $cross_dir/backups/$stale_current_id ]] || {
-        printf 'Post-commit cleanup failed to preserve prior-release snapshot while deleting stale same-release snapshot.\n' >&2
+        printf 'Post-commit cleanup failed to remove superseded prior-release and stale same-release snapshots while preserving CURRENT.\n' >&2
         exit 1
     }
-    grep -Fq "WARNING: preserving authenticated prior-release ($prior_ver) schema-version-2 recovery point for operator review/archival: $cross_dir/backups/$prior_id" <<<"$post_commit_output" || {
-        printf 'Post-commit cleanup did not emit expected prior-release preservation warning: %s\n' "$post_commit_output" >&2
+    grep -Fq "Removed superseded authenticated prior-release ($prior_ver) schema-version-2 backup: $prior_id" <<<"$post_commit_output" || {
+        printf 'Post-commit cleanup did not emit expected superseded prior-release removal notice: %s\n' "$post_commit_output" >&2
+        exit 1
+    }
+
+    # Verify missing-CURRENT recovery still preserves an authenticated prior-release snapshot untouched
+    no_cur_dir="$cross_dir/missing-current-prior"
+    mkdir -p "$no_cur_dir"
+    chmod 0700 "$no_cur_dir"
+    build_signed_v2_snapshot "$no_cur_dir" "$prior_id" "$prior_ver"
+    no_cur_output=$(bash -c '
+        storage_script=$1; bdir=$2; key_file=$3; cur_ver=$4
+        set -- help; source "$storage_script" >/dev/null
+        backup_dir=$bdir; backup_key_file=$key_file
+        require_admin() { :; }; require_configured() { :; }; require_backup_key() { :; }
+        oscar_image() { printf "oscar:%s" "$cur_ver"; }
+        postgres_image() { printf "oscar-postgis:%s" "$cur_ver"; }
+        require_local_image() { :; }; fsync_path() { :; }
+        docker() { :; }
+        validate_release_config_archive() { :; }; validate_backup_archive_members() { :; }
+        verify_checksum_hmac() {
+            local root=$1 key expected actual
+            [[ -f $root/SHA256SUMS && ! -L $root/SHA256SUMS && -s $root/SHA256SUMS.hmac && ! -L $root/SHA256SUMS.hmac ]] || fail "missing checksum/hmac"
+            key=$(cat "$backup_key_file")
+            expected=$(tr -d "\r\n" <"$root/SHA256SUMS.hmac")
+            actual=$(openssl dgst -sha256 -hmac "$key" -binary "$root/SHA256SUMS" | openssl base64 -A)
+            [[ $actual == "$expected" ]] || fail "checksum hmac mismatch"
+        }
+        calculate_journal_confirmation_hmac() {
+            local key; key=$(cat "$backup_key_file")
+            head -n 4 "$1" | openssl dgst -sha256 -hmac "$key" -binary | openssl base64 -A
+        }
+        cleanup_uncommitted_schema_v2_snapshots "oscar:$cur_ver"
+    ' _ "$shell_script" "$no_cur_dir" "$cross_key" "$current_ver" 2>&1)
+    [[ -d $no_cur_dir/$prior_id ]] || {
+        printf 'Missing-CURRENT recovery unexpectedly deleted authenticated prior-release snapshot.\n' >&2
+        exit 1
+    }
+    grep -Fq "WARNING: preserving authenticated prior-release ($prior_ver) schema-version-2 recovery point for operator review/archival: $no_cur_dir/$prior_id" <<<"$no_cur_output" || {
+        printf 'Missing-CURRENT recovery did not emit expected prior-release preservation warning: %s\n' "$no_cur_output" >&2
         exit 1
     }
 
@@ -6723,6 +6763,15 @@ EOF
     # 13d. Static guard confirming Windows PowerShell parity uses -CleanupMetadataOnly
     assert_contains '\[switch\]\$CleanupMetadataOnly' "$powershell_script"
     assert_contains 'Confirm-Backup \$Id -ReadOnly -RequireAcceptance -CleanupMetadataOnly' "$powershell_script"
+
+    # 13e. Post-upgrade zero-downtime housekeeping & opt-in CLI -CompactVhdx guards
+    assert_contains 'journalctl --vacuum-size=256M --vacuum-time=14d' "$repo_root/dist/release/oscar-update.sh"
+    assert_contains "grep -qx 'macos-vz-lima' /var/lib/oscar-host/runtime-mode" "$repo_root/dist/release/oscar-update.sh"
+    assert_contains 'fstrim -v /srv/oscar' "$repo_root/dist/release/oscar-update.sh"
+    assert_contains 'oscar-host-health.sh" snapshot --quiet' "$repo_root/dist/release/oscar-update.sh"
+    assert_contains '\[switch\]\$CompactVhdx' "$repo_root/dist/release/oscar-update.ps1"
+    assert_contains '\$CompactVhdx = \$false' "$repo_root/dist/release/oscar-update.ps1"
+    assert_contains 'oscar-host-health.ps1' "$repo_root/dist/release/oscar-update.ps1"
 )
 
 printf 'OSCAR storage script safety tests passed.\n'

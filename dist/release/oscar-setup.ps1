@@ -3508,6 +3508,7 @@ try {
                 Invoke-RemoteAccessSubcommand @('sync', '-Rebuild')
             }
             Invoke-RpmProxySubcommand @('build-image-only') $true
+            Invoke-SetupDefragmentWslKernel -AllowPageCacheFallback $true
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
             if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) { [void](Remove-StaleVhdxPendingMarker) }
             if (Get-Command Install-OscarMaintenanceWorkerTask -ErrorAction SilentlyContinue) { try { [void](Install-OscarMaintenanceWorkerTask -ReleaseDir $ScriptRoot) } catch {} }

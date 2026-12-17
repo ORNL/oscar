@@ -1329,7 +1329,7 @@ cleanup_snapshot_sidecar_temps() (
 
 cleanup_noncurrent_backup_snapshots() (
     local current_id=$1 image=$2 allow_prior_release_current=${3:-false}
-    local path name deleting owner mode backup_id cleanup_status current_status=0 prior_version scratch entries
+    local path name deleting owner mode backup_id cleanup_status current_status=0 prior_version superseded_prior_version scratch entries
     [[ $(validate_current_backup_pointer "$image") == "$current_id" ]] ||
         fail 'Refusing snapshot cleanup without an authenticated CURRENT pointer.'
     if accepted_schema_v2_backup_for_cleanup "$current_id"; then
@@ -1391,7 +1391,18 @@ cleanup_noncurrent_backup_snapshots() (
                 fsync_path "$backup_dir"
             else
                 cleanup_status=$?
-                warn_preserved_backup_cleanup_candidate "$path" "$cleanup_status"
+                if ((cleanup_status == 13)); then
+                    prior_version=$(backup_epoch_version "$path" 2>/dev/null || true)
+                    rm -rf -- "$path"
+                    fsync_path "$backup_dir"
+                    if valid_release_version "$prior_version"; then
+                        printf 'Removed superseded authenticated prior-release (%s) schema-version-2 backup tombstone: %s\n' "$prior_version" "$backup_id"
+                    else
+                        printf 'Removed superseded authenticated prior-release schema-version-2 backup tombstone: %s\n' "$backup_id"
+                    fi
+                else
+                    warn_preserved_backup_cleanup_candidate "$path" "$cleanup_status"
+                fi
             fi
             continue
         fi
@@ -1406,12 +1417,17 @@ cleanup_noncurrent_backup_snapshots() (
         fi
         valid_backup_id "$name" || continue
         [[ $name != "$current_id" ]] || continue
+        superseded_prior_version=''
         if accepted_schema_v2_backup_for_cleanup "$name"; then
             :
         else
             cleanup_status=$?
-            warn_preserved_backup_cleanup_candidate "$path" "$cleanup_status"
-            continue
+            if ((cleanup_status == 13)); then
+                superseded_prior_version=$(backup_epoch_version "$path" 2>/dev/null || true)
+            else
+                warn_preserved_backup_cleanup_candidate "$path" "$cleanup_status"
+                continue
+            fi
         fi
         deleting="$backup_dir/.deleting-$name"
         [[ ! -e $deleting && ! -L $deleting ]] || fail "Backup deletion staging path already exists: $deleting"
@@ -1419,6 +1435,13 @@ cleanup_noncurrent_backup_snapshots() (
         fsync_path "$backup_dir"
         rm -rf -- "$deleting"
         fsync_path "$backup_dir"
+        if [[ -n $superseded_prior_version ]]; then
+            if valid_release_version "$superseded_prior_version"; then
+                printf 'Removed superseded authenticated prior-release (%s) schema-version-2 backup: %s\n' "$superseded_prior_version" "$name"
+            else
+                printf 'Removed superseded authenticated prior-release schema-version-2 backup: %s\n' "$name"
+            fi
+        fi
     done <"$entries"
 )
 

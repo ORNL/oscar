@@ -538,6 +538,12 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 183, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 177, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 312, targetColumn: 'Done' },
+    // Incorporated (v4.5.15 — Mutated-IDs Cache, DAILY/24h Defrag, Post-Crash Auto-ANALYZE, Single-Backup Pruning & Zero-Downtime Upgrade Housekeeping)
+    { repo: 'ORNL/oscar', kind: 'pr', number: 313, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-addons', kind: 'pr', number: 53, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 184, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 178, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 314, targetColumn: 'Done' },
 ];
 
 function ghGraphql(query, variables = {}) {

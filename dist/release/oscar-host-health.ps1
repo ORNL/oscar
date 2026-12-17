@@ -789,6 +789,44 @@ function Collect-HostHealthSnapshot {
             if ($vmmemSum -gt 0) { $snapshot.vmmemWslBytes = $vmmemSum }
         }
     } catch {}
+    # Carry forward recent (<60 min) WSL ext4/inode telemetry if wsl.exe timed out
+    # transiently while vmmemWSL is confirmed running, preventing null slack flickers.
+    if ($null -eq $snapshot.wslVhdxExt4UsedBytes -and
+        $null -ne $snapshot.vmmemWslBytes -and [int64]$snapshot.vmmemWslBytes -gt 0 -and
+        (Test-Path -LiteralPath $StatusFile -PathType Leaf)) {
+        try {
+            $prevItem = Get-Item -LiteralPath $StatusFile -Force -ErrorAction Stop
+            if ((-not $prevItem.PSIsContainer) -and (($prevItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                $prevSnap = ([System.IO.File]::ReadAllText($StatusFile, $Utf8NoBom)) | ConvertFrom-Json
+                $prevTsRaw = [string](Get-SafePropValue $prevSnap 'updatedAt')
+                $prevDto = [DateTimeOffset]::MinValue
+                if (-not [string]::IsNullOrWhiteSpace($prevTsRaw) -and
+                    [DateTimeOffset]::TryParse($prevTsRaw, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$prevDto) -and
+                    ([DateTimeOffset]::UtcNow - $prevDto.ToUniversalTime()).TotalMinutes -ge -5 -and
+                    ([DateTimeOffset]::UtcNow - $prevDto.ToUniversalTime()).TotalMinutes -le 60) {
+                    $prevExt4 = Get-SafePropValue $prevSnap 'wslVhdxExt4UsedBytes'
+                    if ($null -ne $prevExt4 -and [int64]$prevExt4 -gt 0) {
+                        $snapshot.wslVhdxExt4UsedBytes = [int64]$prevExt4
+                        if ($null -ne $snapshot.wslVhdxBytes) {
+                            $snapshot.wslVhdxSlackBytes = [Math]::Max([int64]0, [int64]$snapshot.wslVhdxBytes - [int64]$snapshot.wslVhdxExt4UsedBytes)
+                        }
+                    }
+                    if ($null -eq $snapshot.inodeUsedPct) {
+                        $prevInodePct = Get-SafePropValue $prevSnap 'inodeUsedPct'
+                        if ($null -ne $prevInodePct) { $snapshot.inodeUsedPct = $prevInodePct }
+                    }
+                    if ($null -eq $snapshot.inodeUsedCount) {
+                        $prevInodeUsed = Get-SafePropValue $prevSnap 'inodeUsedCount'
+                        if ($null -ne $prevInodeUsed) { $snapshot.inodeUsedCount = [int64]$prevInodeUsed }
+                    }
+                    if ($null -eq $snapshot.inodeTotalCount) {
+                        $prevInodeTot = Get-SafePropValue $prevSnap 'inodeTotalCount'
+                        if ($null -ne $prevInodeTot) { $snapshot.inodeTotalCount = [int64]$prevInodeTot }
+                    }
+                }
+            }
+        } catch {}
+    }
     if ($rtInfo.Runtime -cne 'wsl-native') {
         try {
             $backendProcs = @(Get-Process -Name 'com.docker.backend' -ErrorAction SilentlyContinue)

@@ -1185,7 +1185,13 @@ function Get-OscarWslInodeStats {
         if (-not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { return $empty }
 
         # Never cold-start WSL during a health snapshot; query only if already running.
-        $runningRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('--list', '--running', '--quiet') -TimeoutMs 3000
+        # Retry once on transient wsl.exe timeout under heavy disk or container I/O so
+        # ext4/slack telemetry does not flicker to null in status.json.
+        $runningRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('--list', '--running', '--quiet') -TimeoutMs 8000
+        if ($runningRes.TimedOut) {
+            Start-Sleep -Milliseconds 500
+            $runningRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('--list', '--running', '--quiet') -TimeoutMs 8000
+        }
         if ($runningRes.TimedOut -or $runningRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($runningRes.StdOut)) {
             return $empty
         }
@@ -1207,7 +1213,11 @@ function Get-OscarWslInodeStats {
         } else {
             'echo INODE; df -P -i /; echo BLOCK; df -P -k /'
         }
-        $dfRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $targetDistro, '-u', 'root', '--', 'sh', '-c', $shCmd) -TimeoutMs 5000
+        $dfRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $targetDistro, '-u', 'root', '--', 'sh', '-c', $shCmd) -TimeoutMs 12000
+        if ($dfRes.TimedOut) {
+            Start-Sleep -Milliseconds 750
+            $dfRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $targetDistro, '-u', 'root', '--', 'sh', '-c', $shCmd) -TimeoutMs 12000
+        }
         if ($dfRes.TimedOut -or $dfRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($dfRes.StdOut)) {
             return $empty
         }

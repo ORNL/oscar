@@ -1463,6 +1463,25 @@ prune_superseded_releases_and_artifacts() {
         fi
         cleanup_orphaned_usb_stage_volumes "$log_file"
     fi
+
+    # Zero-downtime post-upgrade housekeeping (skipped during dry-run tests):
+    # cap systemd journal logs, trim macOS Lima sparse APFS blocks immediately
+    # after image/release pruning, and refresh host-health telemetry so
+    # /health?tab=infrastructure immediately reflects reclaimed disk headroom.
+    if [[ ${OSCAR_UPDATE_DRY_RUN_UPGRADE:-0} != 1 ]]; then
+        if command -v journalctl >/dev/null 2>&1; then
+            journalctl --vacuum-size=256M --vacuum-time=14d >>"$log_file" 2>&1 </dev/null || true
+        fi
+        if [[ -f /var/lib/oscar-host/runtime-mode && ! -L /var/lib/oscar-host/runtime-mode ]] &&
+           grep -qx 'macos-vz-lima' /var/lib/oscar-host/runtime-mode 2>/dev/null &&
+           command -v fstrim >/dev/null 2>&1; then
+            fstrim -v /srv/oscar >>"$log_file" 2>&1 </dev/null || true
+            fstrim -v / >>"$log_file" 2>&1 </dev/null || true
+        fi
+        if [[ -f "$active_dir/oscar-host-health.sh" && ! -L "$active_dir/oscar-host-health.sh" ]]; then
+            bash "$active_dir/oscar-host-health.sh" snapshot --quiet >>"$log_file" 2>&1 </dev/null || true
+        fi
+    fi
 }
 
 perform_upgrade() {
