@@ -1985,7 +1985,18 @@ function Invoke-PostUpgradeCleanup {
                 } else {
                     'OSCAR-Linux'
                 }
-                & $wslMemInv.FilePath -d $wslDistroName -u root -- sh -c 'if [ -x /usr/local/sbin/oscar-wsl-mem-maintenance ]; then /usr/local/sbin/oscar-wsl-mem-maintenance; fi' *> $null
+                $wslCompactScript = (@'
+sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true
+sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true
+[ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
+[ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+hi_order=$(awk '$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
+if [ "${hi_order:-16}" -lt 16 ]; then
+    [ -w /proc/sys/vm/drop_caches ] && echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true
+    [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+fi
+'@).Replace("`r`n", "`n") + "`n"
+                $wslCompactScript | & $wslMemInv.FilePath -d $wslDistroName -u root -- sh -s *> $null
             }
         }
 
