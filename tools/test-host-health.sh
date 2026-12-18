@@ -187,6 +187,11 @@ expected_keys = {
     # v4.5.0 additive non-secret Site Architecture & Network Reference metadata fields
     "hostOsPrettyName", "hostArchitecture", "hostCpuModel", "hostCpuCores",
     "hostMemoryTotalBytes", "hostShmBytes", "usbBackupMode", "usbBackupTargetLabel",
+    # v4.5.17 additive Linux OS patch & /boot capacity telemetry fields
+    "hostBootFreeBytes", "hostBootUsedPct", "hostOsRebootRequired",
+    "hostOsPendingSecurityUpdates", "hostOsPendingTotalUpdates", "hostOsPendingDockerUpdates",
+    "hostOsLastPatchedAt", "hostOsAptCacheAgeDays", "hostOsLtsEolDate",
+    "hostOsDockerHeld", "hostOsTpm2LuksActive",
 }
 assert set(d.keys()) == expected_keys, f"Schema key mismatch: extra={set(d.keys()) - expected_keys}, missing={expected_keys - set(d.keys())}"
 assert d["schemaVersion"] == 1, d["schemaVersion"]

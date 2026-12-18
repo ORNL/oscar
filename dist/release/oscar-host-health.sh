@@ -240,6 +240,17 @@ val_host_mem_total_bytes=''
 val_host_shm_bytes=''
 val_usb_backup_mode=''
 val_usb_backup_target_label=''
+val_host_boot_free_bytes=''
+val_host_boot_used_pct=''
+val_host_os_reboot_required=''
+val_host_os_pending_sec=''
+val_host_os_pending_total=''
+val_host_os_pending_docker=''
+val_host_os_last_patched_at=''
+val_host_os_apt_cache_age_days=''
+val_host_os_lts_eol_date=''
+val_host_os_docker_held=''
+val_host_os_tpm2_luks_active=''
 
 reset_metrics() {
     val_os_family=''
@@ -279,6 +290,17 @@ reset_metrics() {
     val_host_shm_bytes=''
     val_usb_backup_mode=''
     val_usb_backup_target_label=''
+    val_host_boot_free_bytes=''
+    val_host_boot_used_pct=''
+    val_host_os_reboot_required=''
+    val_host_os_pending_sec=''
+    val_host_os_pending_total=''
+    val_host_os_pending_docker=''
+    val_host_os_last_patched_at=''
+    val_host_os_apt_cache_age_days=''
+    val_host_os_lts_eol_date=''
+    val_host_os_docker_held=''
+    val_host_os_tpm2_luks_active=''
 }
 
 collect_host_hardware() {
@@ -1177,6 +1199,62 @@ collect_ntp_sync() {
     fi
 }
 
+collect_linux_os_patch_health() {
+    # Strictly read-only, zero-network local inspection of /boot space, pending
+    # local APT security updates, /var/run/reboot-required, Docker package holds,
+    # APT cache age (catches air-gapped staleness), LTS EOL, and TPM2/LUKS2.
+    local patch_script="$script_dir/oscar-os-patch.sh"
+    [[ -f $patch_script ]] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    local raw_json=''
+    raw_json=$(run_with_timeout 12 bash "$patch_script" status --json 2>/dev/null || true)
+    [[ -n $raw_json ]] || return 0
+    local parsed=''
+    parsed=$(python3 - "$raw_json" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    d = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(0)
+def fmt(v):
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return str(v).replace("\n", " ").replace("\t", " ").replace("|", "/")
+boot = d.get("boot") or {}
+tpm2 = d.get("tpm2Luks") or {}
+vals = [
+    fmt(boot.get("freeBytes")),
+    fmt(boot.get("usedPct")),
+    fmt(d.get("rebootRequired")),
+    fmt(d.get("pendingSecurityCount")),
+    fmt(d.get("pendingTotalCount")),
+    fmt(d.get("pendingDockerCount")),
+    fmt(d.get("lastPatchedAt")),
+    fmt(d.get("aptCacheAgeDays")),
+    fmt(d.get("ltsEolDate")),
+    fmt(d.get("dockerPackagesHeld")),
+    fmt(tpm2.get("tpm2Active")),
+]
+print("|".join(vals))
+PY
+)
+    [[ -n $parsed ]] || return 0
+    IFS='|' read -r \
+        val_host_boot_free_bytes \
+        val_host_boot_used_pct \
+        val_host_os_reboot_required \
+        val_host_os_pending_sec \
+        val_host_os_pending_total \
+        val_host_os_pending_docker \
+        val_host_os_last_patched_at \
+        val_host_os_apt_cache_age_days \
+        val_host_os_lts_eol_date \
+        val_host_os_docker_held \
+        val_host_os_tpm2_luks_active <<<"$parsed"
+}
+
 write_snapshot_json() {
     local updated_at tmp_json
     updated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -1230,7 +1308,18 @@ write_snapshot_json() {
   "hostMemoryTotalBytes": $(json_int_or_null "$val_host_mem_total_bytes"),
   "hostShmBytes": $(json_int_or_null "$val_host_shm_bytes"),
   "usbBackupMode": $(json_string_or_null "$val_usb_backup_mode"),
-  "usbBackupTargetLabel": $(json_string_or_null "$val_usb_backup_target_label")
+  "usbBackupTargetLabel": $(json_string_or_null "$val_usb_backup_target_label"),
+  "hostBootFreeBytes": $(json_int_or_null "$val_host_boot_free_bytes"),
+  "hostBootUsedPct": $(json_float_or_null "$val_host_boot_used_pct" 1),
+  "hostOsRebootRequired": $(json_bool_or_null "$val_host_os_reboot_required"),
+  "hostOsPendingSecurityUpdates": $(json_int_or_null "$val_host_os_pending_sec"),
+  "hostOsPendingTotalUpdates": $(json_int_or_null "$val_host_os_pending_total"),
+  "hostOsPendingDockerUpdates": $(json_int_or_null "$val_host_os_pending_docker"),
+  "hostOsLastPatchedAt": $(json_string_or_null "$val_host_os_last_patched_at"),
+  "hostOsAptCacheAgeDays": $(json_int_or_null "$val_host_os_apt_cache_age_days"),
+  "hostOsLtsEolDate": $(json_string_or_null "$val_host_os_lts_eol_date"),
+  "hostOsDockerHeld": $(json_bool_or_null "$val_host_os_docker_held"),
+  "hostOsTpm2LuksActive": $(json_bool_or_null "$val_host_os_tpm2_luks_active")
 }
 EOF
     chmod 0644 "$tmp_json"
@@ -1292,6 +1381,7 @@ cmd_snapshot() {
     collect_nic_stats
     collect_ntp_sync
     collect_watchdog_status
+    collect_linux_os_patch_health
     write_snapshot_json
 
     if [[ $print_json == true ]]; then

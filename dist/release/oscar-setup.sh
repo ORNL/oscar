@@ -38,6 +38,9 @@ case "$command_name" in
     host-admin)
         exec bash "$script_dir/oscar-host-admin.sh" "$@"
         ;;
+    os-patch)
+        exec bash "$script_dir/oscar-os-patch.sh" "$@"
+        ;;
     wizard|firstboot-wizard)
         exec bash "$script_dir/ubuntu/oscar-firstboot-wizard.sh" "$@"
         ;;
@@ -85,6 +88,7 @@ OSCAR deployment administration
   sudo ./oscar.sh wizard [--scan-only]
   sudo ./oscar.sh create-autoinstall-usb [--list-drives] [--iso FILE] [--offline-bundle ZIP] [--device /dev/sdX]
   sudo ./oscar.sh host-check [--strict] [--json] [--allow-dhcp]
+  sudo ./oscar.sh os-patch status|check|apply|export-manifest|build-bundle|verify-bundle [OPTIONS]
   sudo ./oscar.sh prepare-host [--expand-lvm] [--configure-ufw] [--offline] [--hold-docker]
   sudo ./oscar.sh identify-nics [--watch [SECONDS]] [--blink NIC]
   sudo ./oscar.sh stage-site-network [--config FILE | --from-netplan YAML]
@@ -281,6 +285,13 @@ install_bundled_prerequisites() {
             ((${#packages[@]})) || fail "Docker is unavailable. Place the official Ubuntu ${host_os_ver} x86-64 Docker .deb bundle in $installer_dir and run setup again."
             printf 'Installing bundled official Docker packages...\n'
             dpkg -i "${packages[@]}"
+            if [[ -f "$script_dir/docker-archive-keyring.asc" && ! -f /etc/apt/keyrings/docker.asc ]]; then
+                install -m 0755 -d /etc/apt/keyrings
+                install -m 0644 "$script_dir/docker-archive-keyring.asc" /etc/apt/keyrings/docker.asc
+            fi
+            if command -v apt-mark >/dev/null 2>&1; then
+                apt-mark hold docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin >/dev/null 2>&1 || true
+            fi
             systemctl enable --now docker
             ;;
         *) fail "Unsupported setup host: $(uname -s)" ;;

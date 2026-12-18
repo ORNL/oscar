@@ -402,7 +402,7 @@ PY
     elif [[ -z $host_root ]] && command -v apt-mark >/dev/null 2>&1 && command -v dpkg-query >/dev/null 2>&1; then
         held_list=" $(apt-mark showhold 2>/dev/null | tr '\n' ' ') "
         for pkg in docker-ce containerd.io; do
-            if [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true) == "install ok installed" ]]; then
+            if [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true) == *" ok installed" ]]; then
                 checked_docker_holds=true
                 if [[ $held_list != *" $pkg "* ]]; then
                     unheld_docker_pkgs+=("$pkg")
@@ -452,6 +452,62 @@ PY
         record_check "unattended-reboot-guard" "PASS" "Unattended-upgrades automatic reboots are disabled (52oscar-unattended-upgrades)."
     else
         record_check "unattended-reboot-guard" "WARN" "Unattended-upgrades auto-reboot guard not present; run 'sudo bash oscar.sh prepare-host'."
+    fi
+
+    # 7b. Live Ubuntu OS patch, /boot capacity, reboot-required & LTS EOL audits (skipped on synthetic host_root)
+    if [[ -z $host_root && -f "$script_dir/oscar-os-patch.sh" ]] && command -v python3 >/dev/null 2>&1; then
+        local os_patch_json=''
+        os_patch_json=$(bash "$script_dir/oscar-os-patch.sh" status --json 2>/dev/null || true)
+        if [[ -n $os_patch_json ]]; then
+            local boot_mib boot_pct rr_flag sec_cnt dock_cnt cache_age eol_date eol_days
+            IFS=$'\t' read -r boot_mib boot_pct rr_flag sec_cnt dock_cnt cache_age eol_date eol_days < <(
+                python3 - "$os_patch_json" <<'PY' 2>/dev/null || true
+import json, sys
+d = json.loads(sys.argv[1])
+b = d.get("boot") or {}
+print("\t".join(str(x if x is not None else "") for x in [
+    b.get("freeMiB", ""),
+    b.get("usedPct", ""),
+    "true" if d.get("rebootRequired") else "false",
+    d.get("pendingSecurityCount", 0),
+    d.get("pendingDockerCount", 0),
+    d.get("aptCacheAgeDays", ""),
+    d.get("ltsEolDate", ""),
+    d.get("ltsEolDaysRemaining", ""),
+]))
+PY
+            )
+            if [[ $boot_mib =~ ^[0-9]+$ ]]; then
+                if ((boot_mib < 150)); then
+                    record_check "boot-partition-space" "FAIL" "/boot has only ${boot_mib} MiB free (${boot_pct}% used); kernel updates risk initramfs failure. Run 'sudo bash oscar.sh os-patch apply' to safely prune obsolete kernels."
+                elif ((boot_mib < 350)); then
+                    record_check "boot-partition-space" "WARN" "/boot free space is getting tight (${boot_mib} MiB free, ${boot_pct}% used; 350+ MiB recommended)."
+                else
+                    record_check "boot-partition-space" "PASS" "/boot free space healthy (${boot_mib} MiB free, ${boot_pct}% used)."
+                fi
+            fi
+            if [[ $rr_flag == true ]]; then
+                record_check "os-reboot-required" "WARN" "Ubuntu kernel/system update requires a planned reboot (/var/run/reboot-required). Schedule 'sudo bash oscar.sh os-patch apply --reboot' during a maintenance window."
+            else
+                record_check "os-reboot-required" "PASS" "No pending Ubuntu kernel/system reboot required."
+            fi
+            if [[ $sec_cnt =~ ^[0-9]+$ ]] && ((sec_cnt > 0)); then
+                record_check "os-security-updates" "WARN" "${sec_cnt} Ubuntu security update(s) and ${dock_cnt:-0} Docker runtime update(s) pending. Run 'sudo bash oscar.sh os-patch check' and apply during a planned maintenance window."
+            elif [[ $cache_age =~ ^[0-9]+$ ]] && ((cache_age >= 90)); then
+                record_check "os-security-updates" "WARN" "Local APT metadata is ${cache_age} days old (typical on air-gapped sites). Export a patch manifest ('sudo bash oscar.sh os-patch export-manifest') to apply an offline security bundle."
+            else
+                record_check "os-security-updates" "PASS" "Ubuntu local APT cache reports 0 pending security updates (cache age: ${cache_age:-0} day(s))."
+            fi
+            if [[ -n $eol_date && $eol_days =~ ^-?[0-9]+$ ]]; then
+                if ((eol_days <= 0)); then
+                    record_check "os-lts-support" "FAIL" "Ubuntu LTS standard security support ended on ${eol_date}. Plan a clean OSCAR Autoinstall USB migration + usb-backup restore to a supported LTS."
+                elif ((eol_days <= 180)); then
+                    record_check "os-lts-support" "WARN" "Ubuntu LTS standard security support ends in ${eol_days} days (${eol_date}). Plan a clean Autoinstall USB + usb-backup restore upgrade."
+                else
+                    record_check "os-lts-support" "PASS" "Ubuntu LTS standard security support active through ${eol_date} (${eol_days} days remaining)."
+                fi
+            fi
+        fi
     fi
 
     # 8. Kernel network & inotify sysctl tuning

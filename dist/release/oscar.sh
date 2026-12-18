@@ -76,7 +76,7 @@ run_menu_command() {
         esac
     fi
     case "$command_name" in
-        init|verify|start|stop|restart|upgrade|update|self-update|refresh-tls|reset-admin-password|prepare-host|stage-site-network|apply-site-network|rollback-network|discover-devices|backup|backup-verify|restore|archive|usb-backup|continual-backup|sandbox|training-sandbox|academy|support-bundle|site-reference|remote-access|rpm-proxy|ups|host-health|host-admin|wizard|firstboot-wizard|create-autoinstall-usb)
+        init|verify|start|stop|restart|upgrade|update|self-update|refresh-tls|reset-admin-password|prepare-host|stage-site-network|apply-site-network|rollback-network|discover-devices|backup|backup-verify|restore|archive|usb-backup|continual-backup|sandbox|training-sandbox|academy|support-bundle|site-reference|remote-access|rpm-proxy|ups|host-health|host-admin|os-patch|wizard|firstboot-wizard|create-autoinstall-usb)
             if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
                 bash "$setup_script" "$command_name" ${@+"$@"}
             else
@@ -104,6 +104,10 @@ Enter a command and any options. Examples:
   wizard
   create-autoinstall-usb
   host-check
+  os-patch status
+  os-patch check --refresh-apt
+  os-patch apply --reboot
+  os-patch export-manifest
   prepare-host --expand-lvm --configure-ufw
   identify-nics --watch
   stage-site-network

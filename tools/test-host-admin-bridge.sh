@@ -383,7 +383,10 @@ assert d["lastHeartbeatUtc"].endswith("Z")
 assert d["busy"] is False
 assert d["activeRequestId"] is None
 assert d["activeAction"] is None
-assert len(d["supportedActions"]) == 19
+assert len(d["supportedActions"]) == 22
+assert "os-patch-check" in d["supportedActions"]
+assert "os-patch-apply" in d["supportedActions"]
+assert "os-patch-export-manifest" in d["supportedActions"]
 assert isinstance(d["recentTasks"], list)
 assert isinstance(d["latestByAction"], dict)
 PY
@@ -391,7 +394,7 @@ pass "install-agent creates 5s systemd timer/service and publishes valid status.
 
 # Check oscar.sh host-admin dispatch
 status_cli=$(PATH="$mock_bin:$PATH" OSCAR_HOST_ADMIN_CONTROL_DIR="$ctrl_dir" bash "$rel_dir/oscar.sh" host-admin status --json)
-python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["agentActive"] is True and len(d["supportedActions"]) == 19' "$status_cli" \
+python3 -c 'import json, sys; d = json.loads(sys.argv[1]); assert d["agentActive"] is True and len(d["supportedActions"]) == 22' "$status_cli" \
     || fail "oscar.sh host-admin status --json dispatch failed"
 pass "oscar.sh host-admin status --json CLI dispatch verified"
 
@@ -647,7 +650,7 @@ pass "results/ pruning (50 newest) and status.json recentTasks (20 newest) + lat
 # 7b. Verify CLI `status` renders status.json cleanly without Python syntax errors
 status_cli_out=$(run_ha status)
 grep -Fq "Agent Active:    True" <<<"$status_cli_out" || fail "CLI status missing Agent Active line: $status_cli_out"
-grep -Fq "Allowlisted Ops: 19" <<<"$status_cli_out" || fail "CLI status missing Allowlisted Ops line: $status_cli_out"
+grep -Fq "Allowlisted Ops: 22" <<<"$status_cli_out" || fail "CLI status missing Allowlisted Ops line: $status_cli_out"
 grep -Fq "Recent Tasks:    20" <<<"$status_cli_out" || fail "CLI status missing Recent Tasks line: $status_cli_out"
 grep -Fq "req-prune-35" <<<"$status_cli_out" || fail "CLI status missing latest recent task entry: $status_cli_out"
 pass "CLI status formatted status.json and recent tasks cleanly"

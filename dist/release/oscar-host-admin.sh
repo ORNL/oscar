@@ -163,6 +163,9 @@ SUPPORTED_ACTIONS = [
     "rpm-proxy-status",
     "rpm-proxy-restart",
     "rpm-proxy-stop",
+    "os-patch-check",
+    "os-patch-apply",
+    "os-patch-export-manifest",
 ]
 SUPPORTED_ACTION_SET = frozenset(SUPPORTED_ACTIONS)
 
@@ -990,6 +993,82 @@ def validate_action_params(action: str, params: dict, requested_by: str):
             return None, None, err
         return [("script", "oscar-rpm-proxy.sh", ["stop"])], {}, None
 
+    if action == "os-patch-check":
+        err = check_allowed_keys(params, {"refreshApt"})
+        if err:
+            return None, None, err
+        refresh_apt, err = require_bool(params, "refreshApt", default=True)
+        if err:
+            return None, None, err
+        args = ["check", "--json"]
+        if refresh_apt:
+            args.append("--refresh-apt")
+        return [("script", "oscar-os-patch.sh", args)], {"refreshApt": refresh_apt}, None
+
+    if action == "os-patch-export-manifest":
+        err = check_allowed_keys(params, set())
+        if err:
+            return None, None, err
+        return [("script", "oscar-os-patch.sh", ["export-manifest", "--json"])], {}, None
+
+    if action == "os-patch-apply":
+        err = check_allowed_keys(
+            params,
+            {
+                "confirm",
+                "includeDocker",
+                "includeDockerMajor",
+                "rebootIfRequired",
+                "ackTpm2RecoveryKey",
+                "waitForIdleSeconds",
+            },
+        )
+        if err:
+            return None, None, err
+        confirm_val = params.get("confirm")
+        if confirm_val != "PATCH":
+            return None, None, "Parameter 'confirm' must equal 'PATCH'."
+        include_docker, err = require_bool(params, "includeDocker", default=True)
+        if err:
+            return None, None, err
+        include_docker_major, err = require_bool(params, "includeDockerMajor", default=False)
+        if err:
+            return None, None, err
+        reboot_if_req, err = require_bool(params, "rebootIfRequired", default=False)
+        if err:
+            return None, None, err
+        ack_tpm2, err = require_bool(params, "ackTpm2RecoveryKey", default=False)
+        if err:
+            return None, None, err
+        wait_secs, err = require_int_range(params, "waitForIdleSeconds", 0, 3600, default=600)
+        if err:
+            return None, None, err
+        args = [
+            "apply",
+            "--yes",
+            "--json",
+            "--wait-for-idle-seconds",
+            str(wait_secs),
+        ]
+        if include_docker:
+            args.append("--include-docker")
+            if include_docker_major:
+                args.append("--include-docker-major")
+        else:
+            args.append("--no-docker")
+        if reboot_if_req:
+            args.append("--reboot")
+        if ack_tpm2:
+            args.append("--ack-tpm2-recovery-key")
+        meta = {
+            "includeDocker": include_docker,
+            "includeDockerMajor": include_docker_major,
+            "rebootIfRequired": reboot_if_req,
+            "ackTpm2RecoveryKey": ack_tpm2,
+            "waitForIdleSeconds": wait_secs,
+        }
+        return [("script", "oscar-os-patch.sh", args)], meta, None
+
     return None, None, f"Unsupported action: {action}"
 
 
@@ -997,9 +1076,11 @@ def action_timeout_seconds(action: str) -> int:
     override = os.environ.get("OSCAR_HOST_ADMIN_CMD_TIMEOUT_SEC", "")
     if override.isdigit() and int(override) > 0:
         return int(override)
+    if action == "os-patch-apply":
+        return 4200
     if action == "archive-verify":
         return 1800
-    if action in ("archive-status", "tls-refresh", "discover-devices", "remote-access-enroll"):
+    if action in ("archive-status", "tls-refresh", "discover-devices", "remote-access-enroll", "os-patch-check"):
         return 300
     return 120
 
@@ -1234,11 +1315,14 @@ def enrich_result_data(action: str, meta: dict, redacted_output: str):
         m = HOLD_CREATED_UUID_RE.search(redacted_output)
         if m:
             data["holdId"] = m.group(1)
-    elif action in ("ups-status", "host-health-refresh"):
+    elif action in ("ups-status", "host-health-refresh", "os-patch-check", "os-patch-apply", "os-patch-export-manifest"):
         stripped = redacted_output.strip()
-        if stripped.startswith("{") and stripped.endswith("}"):
+        # Extract the trailing JSON object cleanly even if log lines preceded it
+        json_start = stripped.rfind("\n{")
+        candidate = stripped[json_start + 1:] if json_start >= 0 else stripped
+        if candidate.startswith("{") and candidate.endswith("}"):
             try:
-                parsed = json.loads(stripped)
+                parsed = json.loads(candidate)
                 if isinstance(parsed, dict):
                     data.update(parsed)
             except json.JSONDecodeError:
@@ -1501,6 +1585,12 @@ def main():
         refresh_busy_heartbeat = lambda: write_status(
             ctrl_dfd, results_dfd, AGENT_ACTIVE, True, safe_req_id, raw_action
         )
+        cancel_flag_path = os.path.join(CTRL_DIR, f"cancel-{safe_req_id}.flag")
+        if raw_action == "os-patch-apply":
+            steps = [
+                (kind, target, list(args) + ["--cancel-file", cancel_flag_path])
+                for (kind, target, args) in steps
+            ]
         try:
             for step in steps:
                 rc, chunk = run_step(
@@ -1535,10 +1625,20 @@ def main():
             extra_secrets = [ephemeral_secret] if ephemeral_secret else None
             ephemeral_secret = None
             shred_and_unlink(secrets_dfd, f"{safe_req_id}.key")
+            try:
+                os.unlink(cancel_flag_path)
+            except OSError:
+                pass
 
         raw_combined = "\n".join(c.rstrip("\n") for c in combined_chunks if c)
         redacted = redact_output(raw_combined, extra_secrets=extra_secrets)
-        final_state = "SUCCEEDED" if exit_code == 0 else "FAILED"
+        if exit_code == 0:
+            final_state = "SUCCEEDED"
+        elif exit_code == 130 and raw_action == "os-patch-apply":
+            final_state = "CANCELLED"
+            fallback_summary = "OS patching was cancelled before stopping OSCAR."
+        else:
+            final_state = "FAILED"
         completed_at = now_utc()
         data = enrich_result_data(raw_action, meta, redacted)
         summary = summarize_result(raw_action, final_state, exit_code, redacted, fallback_summary)
