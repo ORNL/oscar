@@ -2,7 +2,7 @@ apply from: gradle.oshCoreDir + '/common.gradle'
 description = ''
 
 allprojects {
-    version = "4.5.15"
+    version = "4.5.16"
 }
 
 subprojects {
@@ -367,6 +367,15 @@ distributions{
                 include 'ubuntu/README.md'
                 include 'ubuntu/site-network.example.env'
                 include 'ubuntu/ansible-site-hosts.yml'
+                include 'ubuntu/Install-OSCAR.bat'
+                include 'ubuntu/Install-OSCAR.command'
+                include 'ubuntu/Install-OSCAR.sh'
+                include 'ubuntu/oscar-installer-lib.py'
+                include 'ubuntu/oscar-installer-server.py'
+                include 'ubuntu/oscar-installer-win.ps1'
+                include 'ubuntu/oscar-installer-win-lib.ps1'
+                include 'ubuntu/installer-ui/index.html'
+                include 'ubuntu/locales/*.json'
                 include 'ubuntu/create-autoinstall-usb.bat'
                 include 'ubuntu/create-autoinstall-usb.sh'
                 include 'ubuntu/create-autoinstall-usb.ps1'
@@ -376,6 +385,8 @@ distributions{
                 include 'ubuntu/autoinstall/stage-oscar.sh'
                 include 'ubuntu/autoinstall/oscar-unpack-bundle.py'
                 include 'ubuntu/autoinstall/oscar-wizard'
+                include 'ubuntu/autoinstall/oscar-appliance-console.py'
+                include 'ubuntu/autoinstall/oscar-capture-install-failure.sh'
                 include 'ubuntu/netplan/01-single-nic-static.yaml.example'
                 include 'ubuntu/netplan/02-dual-nic-operator-and-sensor-vlan.yaml.example'
                 include 'validate-storage-archive.sh'
@@ -391,7 +402,7 @@ distributions{
                 filesMatching(['DEPLOYMENT.md', 'QUICKSTART.md']) {
                     filter { line -> line.replace('../../docs/', 'documentation/') }
                 }
-                filesMatching(['**/*.sh', 'oscar-academy-agent.py', 'ubuntu/autoinstall/oscar-unpack-bundle.py', 'ubuntu/autoinstall/oscar-wizard']) {
+                filesMatching(['**/*.sh', '**/*.command', 'oscar-academy-agent.py', 'ubuntu/oscar-installer-lib.py', 'ubuntu/oscar-installer-server.py', 'ubuntu/autoinstall/oscar-unpack-bundle.py', 'ubuntu/autoinstall/oscar-appliance-console.py', 'ubuntu/autoinstall/oscar-wizard']) {
                     // Preserve desktop/terminal launchability in the release ZIP,
                     // even when the archive is assembled on Windows.
                     permissions {

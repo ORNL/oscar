@@ -33,161 +33,52 @@ param(
     [string]$OperatorPasswordFile = '',
     [string]$OperatorPasswordHash = '',
     [string]$PatchGrubCfgOnly = '',
-    [switch]$AllowVirtualDisk
+    [switch]$AllowVirtualDisk,
+    [switch]$Download,
+    [ValidateSet('26.04', '24.04')][string]$UbuntuVersion = '26.04',
+    [ValidateSet('en', 'es', 'fr', 'el', 'zh', 'hi', 'ar', 'bn', 'pt', 'ru', 'ur')][string]$TargetLanguage = 'en',
+    [string]$KeyboardLayout = 'us',
+    [string]$Timezone = 'UTC',
+    [string]$HandoverHtmlPath = '',
+    [switch]$NoHandoverHtml,
+    [switch]$LegacyGui,
+    [string]$ProgressLogPath = ''
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
-if (-not ('OscarSha512Crypt' -as [type])) {
-    Add-Type -TypeDefinition @'
-using System;
-using System.Security.Cryptography;
-using System.Text;
-
-public static class OscarSha512Crypt {
-    private const string B64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
-    private static byte[] HashConcat(params byte[][] parts) {
-        int len = 0;
-        for (int i = 0; i < parts.Length; i++) len += parts[i].Length;
-        byte[] buf = new byte[len];
-        int off = 0;
-        for (int i = 0; i < parts.Length; i++) {
-            if (parts[i].Length > 0) {
-                Buffer.BlockCopy(parts[i], 0, buf, off, parts[i].Length);
-                off += parts[i].Length;
-            }
-        }
-        using (SHA512 sha = SHA512.Create()) {
-            return sha.ComputeHash(buf);
-        }
-    }
-
-    private static void B64From24Bit(StringBuilder sb, int b2, int b1, int b0, int n) {
-        int w = (b2 << 16) | (b1 << 8) | b0;
-        for (int i = 0; i < n; i++) {
-            sb.Append(B64[w & 0x3f]);
-            w >>= 6;
-        }
-    }
-
-    public static string Crypt(string password, string salt) {
-        if (string.IsNullOrEmpty(salt)) {
-            byte[] rnd = new byte[16];
-            using (RandomNumberGenerator rng = RandomNumberGenerator.Create()) {
-                rng.GetBytes(rnd);
-            }
-            StringBuilder ssb = new StringBuilder(16);
-            for (int i = 0; i < 16; i++) ssb.Append(B64[rnd[i] & 0x3f]);
-            salt = ssb.ToString();
-        }
-        if (salt.Length > 16) salt = salt.Substring(0, 16);
-        byte[] key = Encoding.UTF8.GetBytes(password);
-        byte[] slt = Encoding.ASCII.GetBytes(salt);
-        int keyLen = key.Length;
-        int saltLen = slt.Length;
-
-        byte[] alt = HashConcat(key, slt, key);
-        using (SHA512 shaA = SHA512.Create()) {
-            shaA.TransformBlock(key, 0, keyLen, null, 0);
-            shaA.TransformBlock(slt, 0, saltLen, null, 0);
-            int cnt = keyLen;
-            while (cnt > 64) { shaA.TransformBlock(alt, 0, 64, null, 0); cnt -= 64; }
-            if (cnt > 0) shaA.TransformBlock(alt, 0, cnt, null, 0);
-            cnt = keyLen;
-            while (cnt > 0) {
-                if ((cnt & 1) != 0) shaA.TransformBlock(alt, 0, 64, null, 0);
-                else shaA.TransformBlock(key, 0, keyLen, null, 0);
-                cnt >>= 1;
-            }
-            shaA.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-            alt = shaA.Hash;
-        }
-
-        byte[] dp;
-        using (SHA512 shaDP = SHA512.Create()) {
-            for (int i = 0; i < keyLen; i++) shaDP.TransformBlock(key, 0, keyLen, null, 0);
-            shaDP.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-            dp = shaDP.Hash;
-        }
-        byte[] pBytes = new byte[keyLen];
-        int pOff = 0;
-        while (keyLen - pOff >= 64) { Buffer.BlockCopy(dp, 0, pBytes, pOff, 64); pOff += 64; }
-        if (keyLen - pOff > 0) Buffer.BlockCopy(dp, 0, pBytes, pOff, keyLen - pOff);
-
-        byte[] ds;
-        using (SHA512 shaDS = SHA512.Create()) {
-            int dsCnt = 16 + alt[0];
-            for (int i = 0; i < dsCnt; i++) shaDS.TransformBlock(slt, 0, saltLen, null, 0);
-            shaDS.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-            ds = shaDS.Hash;
-        }
-        byte[] sBytes = new byte[saltLen];
-        int sOff = 0;
-        while (saltLen - sOff >= 64) { Buffer.BlockCopy(ds, 0, sBytes, sOff, 64); sOff += 64; }
-        if (saltLen - sOff > 0) Buffer.BlockCopy(ds, 0, sBytes, sOff, saltLen - sOff);
-
-        byte[] cur = alt;
-        for (int r = 0; r < 5000; r++) {
-            using (SHA512 shaC = SHA512.Create()) {
-                if ((r & 1) != 0) shaC.TransformBlock(pBytes, 0, keyLen, null, 0);
-                else shaC.TransformBlock(cur, 0, 64, null, 0);
-                if (r % 3 != 0) shaC.TransformBlock(sBytes, 0, saltLen, null, 0);
-                if (r % 7 != 0) shaC.TransformBlock(pBytes, 0, keyLen, null, 0);
-                if ((r & 1) != 0) shaC.TransformBlock(cur, 0, 64, null, 0);
-                else shaC.TransformBlock(pBytes, 0, keyLen, null, 0);
-                shaC.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-                cur = shaC.Hash;
-            }
-        }
-
-        StringBuilder outSb = new StringBuilder(120);
-        outSb.Append("$6$").Append(salt).Append("$");
-        B64From24Bit(outSb, cur[0], cur[21], cur[42], 4);
-        B64From24Bit(outSb, cur[22], cur[43], cur[1], 4);
-        B64From24Bit(outSb, cur[44], cur[2], cur[23], 4);
-        B64From24Bit(outSb, cur[3], cur[24], cur[45], 4);
-        B64From24Bit(outSb, cur[25], cur[46], cur[4], 4);
-        B64From24Bit(outSb, cur[47], cur[5], cur[26], 4);
-        B64From24Bit(outSb, cur[6], cur[27], cur[48], 4);
-        B64From24Bit(outSb, cur[28], cur[49], cur[7], 4);
-        B64From24Bit(outSb, cur[50], cur[8], cur[29], 4);
-        B64From24Bit(outSb, cur[9], cur[30], cur[51], 4);
-        B64From24Bit(outSb, cur[31], cur[52], cur[10], 4);
-        B64From24Bit(outSb, cur[53], cur[11], cur[32], 4);
-        B64From24Bit(outSb, cur[12], cur[33], cur[54], 4);
-        B64From24Bit(outSb, cur[34], cur[55], cur[13], 4);
-        B64From24Bit(outSb, cur[56], cur[14], cur[35], 4);
-        B64From24Bit(outSb, cur[15], cur[36], cur[57], 4);
-        B64From24Bit(outSb, cur[37], cur[58], cur[16], 4);
-        B64From24Bit(outSb, cur[59], cur[17], cur[38], 4);
-        B64From24Bit(outSb, cur[18], cur[39], cur[60], 4);
-        B64From24Bit(outSb, cur[40], cur[61], cur[19], 4);
-        B64From24Bit(outSb, cur[62], cur[20], cur[41], 4);
-        B64From24Bit(outSb, 0, 0, cur[63], 2);
-        return outSb.ToString();
-    }
-
-    public static string Pbkdf2Credential(string password) {
-        byte[] salt = new byte[16];
-        using (RandomNumberGenerator rng = RandomNumberGenerator.Create()) {
-            rng.GetBytes(salt);
-        }
-        byte[] pwBytes = Encoding.UTF8.GetBytes(password);
-        byte[] dk;
-        using (Rfc2898DeriveBytes kdf = new Rfc2898DeriveBytes(pwBytes, salt, 310000, HashAlgorithmName.SHA256)) {
-            dk = kdf.GetBytes(32);
-        }
-        return "# PBKDF2_PREENCODED:PBKDF2WithHmacSHA256:310000:" + Convert.ToBase64String(salt) + ":" + Convert.ToBase64String(dk);
-    }
-}
-'@
+$WinLibHelperPath = Join-Path $PSScriptRoot 'oscar-installer-win-lib.ps1'
+if (Test-Path -LiteralPath $WinLibHelperPath -PathType Leaf) {
+    . $WinLibHelperPath
+    Enable-OscarEnterpriseNetworking
 }
 
-if (-not ('OscarOneSheetPdfWriter' -as [type])) {
-    Add-Type -TypeDefinition @'
+function Invoke-OscarSha512Crypt([string]$Password, [string]$Salt = '') {
+    if (Get-Command ConvertTo-OscarSha512CryptPure -ErrorAction SilentlyContinue) {
+        return (ConvertTo-OscarSha512CryptPure -Password $Password -Salt $Salt)
+    }
+    throw 'oscar-installer-win-lib.ps1 is required for pure-PowerShell SHA-512 password hashing.'
+}
+
+function Invoke-OscarPbkdf2Credential([string]$Password) {
+    if ([string]::IsNullOrEmpty($Password) -or $Password.Length -lt 14) {
+        throw 'Initial OSCAR Web administrator password must contain at least 14 characters.'
+    }
+    $salt = New-Object byte[] 16
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($salt) } finally { $rng.Dispose() }
+    $pwBytes = $Utf8NoBom.GetBytes($Password)
+    $kdf = New-Object System.Security.Cryptography.Rfc2898DeriveBytes($pwBytes, $salt, 310000, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+    try { $dk = $kdf.GetBytes(32) } finally { $kdf.Dispose() }
+    return ('# PBKDF2_PREENCODED:PBKDF2WithHmacSHA256:310000:' + [Convert]::ToBase64String($salt) + ':' + [Convert]::ToBase64String($dk))
+}
+
+function Initialize-OscarOneSheetPdfWriter {
+    if ('OscarOneSheetPdfWriter' -as [type]) { return $true }
+    try {
+        Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -919,6 +810,11 @@ public static class OscarOneSheetPdfWriter {
     }
 }
 '@
+        return $true
+    } catch {
+        Write-Warning "Local PDF writer unavailable under endpoint policy ($($_.Exception.Message)); use the 11-language Interactive Handover HTML (Print -> Save as PDF) instead."
+        return $false
+    }
 }
 
 function Assert-NoReparsePoint([string]$CandidatePath) {
@@ -945,6 +841,10 @@ $TemplateMetaData = Join-Path (Join-Path $UbuntuDir 'autoinstall') 'meta-data'
 $TemplateStageOscar = Join-Path (Join-Path $UbuntuDir 'autoinstall') 'stage-oscar.sh'
 $TemplateUnpackBundle = Join-Path (Join-Path $UbuntuDir 'autoinstall') 'oscar-unpack-bundle.py'
 $TemplateOscarWizard = Join-Path (Join-Path $UbuntuDir 'autoinstall') 'oscar-wizard'
+$TemplateApplianceConsole = Join-Path (Join-Path $UbuntuDir 'autoinstall') 'oscar-appliance-console.py'
+$TemplateCaptureFailure = Join-Path (Join-Path $UbuntuDir 'autoinstall') 'oscar-capture-install-failure.sh'
+$TemplateInstallerLib = Join-Path $UbuntuDir 'oscar-installer-lib.py'
+$TemplateLocalesDir = Join-Path $UbuntuDir 'locales'
 
 function Show-Usage {
     Write-Host @'
@@ -1098,7 +998,10 @@ function Build-CustomUserData(
     [string[]]$AuthorizedKeys,
     [string]$Profile = 'server',
     [string]$OpUser = 'oscarop',
-    [string]$OpPassHash = ''
+    [string]$OpPassHash = '',
+    [string]$TargetLang = 'en',
+    [string]$KbLayout = 'us',
+    [string]$TzVal = 'UTC'
 ) {
     if (-not (Test-Path -LiteralPath $TemplatePath -PathType Leaf)) {
         throw "Missing autoinstall template: $TemplatePath"
@@ -1165,12 +1068,36 @@ function Build-CustomUserData(
     }
     $lines = $raw -split "`n"
     $outLines = New-Object System.Collections.Generic.List[string]
+    $localeMap = @{
+        'en' = 'en_US.UTF-8'; 'es' = 'es_ES.UTF-8'; 'fr' = 'fr_FR.UTF-8'; 'el' = 'el_GR.UTF-8'
+        'zh' = 'zh_CN.UTF-8'; 'hi' = 'hi_IN.UTF-8'; 'ar' = 'ar_EG.UTF-8'; 'bn' = 'bn_BD.UTF-8'
+        'pt' = 'pt_BR.UTF-8'; 'ru' = 'ru_RU.UTF-8'; 'ur' = 'ur_PK.UTF-8'
+    }
+    $targetLoc = if ($localeMap.ContainsKey($TargetLang)) { $localeMap[$TargetLang] } else { 'en_US.UTF-8' }
+    $replacedLocale = $false
+    $replacedTz = $false
+    $replacedKb = $false
     $replacedHost = $false
     $replacedUser = $false
     $replacedPass = $false
     $replacedKeys = $false
 
     foreach ($line in $lines) {
+        if (-not $replacedLocale -and $line -match '^(\s*locale:\s*).*$') {
+            $outLines.Add("$($Matches[1])$targetLoc")
+            $replacedLocale = $true
+            continue
+        }
+        if (-not $replacedTz -and $line -match '^(\s*timezone:\s*).*$') {
+            $outLines.Add("$($Matches[1])$TzVal")
+            $replacedTz = $true
+            continue
+        }
+        if (-not $replacedKb -and $line -match '^(\s*layout:\s*).*$') {
+            $outLines.Add("$($Matches[1])$KbLayout")
+            $replacedKb = $true
+            continue
+        }
         if (-not $replacedHost -and $line -match '^(\s*hostname:\s*).*$') {
             $outLines.Add("$($Matches[1])$HostVal")
             $replacedHost = $true
@@ -1244,7 +1171,8 @@ function Build-CustomUserData(
       set -Eeuo pipefail
       mkdir -p /etc/oscar
       printf 'desktop\n' >/etc/oscar/install-profile
-      chmod 0644 /etc/oscar/install-profile
+      touch /etc/oscar/desktop-profile
+      chmod 0644 /etc/oscar/install-profile /etc/oscar/desktop-profile
 __AUTH_KEYS_BLOCK__
       if ! id -u "__OP_USER__" >/dev/null 2>&1; then
         useradd -m -s /bin/bash -c "OSCAR Local Operator" "__OP_USER__"
@@ -1594,6 +1522,7 @@ function New-TechnicianOneSheetPdf(
     [bool]$OperatorPasswordHashedOnly = $false
 ) {
     $fullOut = [IO.Path]::GetFullPath($OutputPath)
+    if (-not (Initialize-OscarOneSheetPdfWriter)) { return '' }
     $spec = New-Object OscarOneSheetSpec
     $spec.Hostname = $HostVal
     $spec.Username = $UserVal
@@ -1650,7 +1579,12 @@ function Invoke-BuildAutoinstallUsb(
     [string]$InstallProfile = 'server',
     [string]$OperatorUser = 'oscarop',
     [string]$OperatorPassHash = '',
-    [string]$OperatorPasswordPlain = ''
+    [string]$OperatorPasswordPlain = '',
+    [string]$TargetLang = 'en',
+    [string]$KbLayout = 'us',
+    [string]$TzVal = 'UTC',
+    [string]$HandoverHtmlOutPath = '',
+    [bool]$SkipHandoverHtml = $false
 ) {
     $emit = {
         param([string]$Msg, [int]$Pct)
@@ -1677,14 +1611,14 @@ function Invoke-BuildAutoinstallUsb(
     }
     if (-not $PassHash) {
         $generatedLinuxPw = New-RandomUsbPassword 20
-        $PassHash = [OscarSha512Crypt]::Crypt($generatedLinuxPw, '')
+        $PassHash = Invoke-OscarSha512Crypt $generatedLinuxPw ''
         if (-not $SkipOneSheetPdf) { $LinuxPasswordPlain = $generatedLinuxPw }
         & $emit "No Linux password provided; generated a unique random per-USB initial password for '$UserVal'." 3
         $generatedLinuxPw = ''
     }
     if ($InstallProfile -eq 'desktop' -and -not $OperatorPassHash) {
         $generatedOpPw = New-RandomUsbPassword 20
-        $OperatorPassHash = [OscarSha512Crypt]::Crypt($generatedOpPw, '')
+        $OperatorPassHash = Invoke-OscarSha512Crypt $generatedOpPw ''
         if (-not $SkipOneSheetPdf) { $OperatorPasswordPlain = $generatedOpPw }
         & $emit "No local operator password provided; generated a unique random per-USB initial password for '$OperatorUser'." 4
         $generatedOpPw = ''
@@ -1745,8 +1679,8 @@ function Invoke-BuildAutoinstallUsb(
         }
     }
 
-    & $emit "Rendering cloud-init autoinstall profile '$InstallProfile' for '$HostVal' (admin '$UserVal')..." 5
-    $userDataContent = Build-CustomUserData $TemplateUserData $HostVal $UserVal $PassHash $LuksPass $ReqSudoPw $KeysOnly $AuthorizedKeys $InstallProfile $OperatorUser $OperatorPassHash
+    & $emit "Rendering cloud-init autoinstall profile '$InstallProfile' for '$HostVal' (admin '$UserVal', lang '$TargetLang', kb '$KbLayout')..." 5
+    $userDataContent = Build-CustomUserData $TemplateUserData $HostVal $UserVal $PassHash $LuksPass $ReqSudoPw $KeysOnly $AuthorizedKeys $InstallProfile $OperatorUser $OperatorPassHash $TargetLang $KbLayout $TzVal
     $metaDataContent = [IO.File]::ReadAllText($TemplateMetaData, $Utf8NoBom) -replace "`r`n", "`n"
     foreach ($helperPath in @($TemplateStageOscar, $TemplateUnpackBundle, $TemplateOscarWizard)) {
         if (-not (Test-Path -LiteralPath $helperPath -PathType Leaf)) {
@@ -1772,6 +1706,10 @@ function Invoke-BuildAutoinstallUsb(
         Test-IsoMatchesInstallProfile $isoRoot $InstallProfile $UbuntuIso
 
         & $emit "Clearing and initializing USB Disk $TargetDiskNumber ($($selectedCandidate.SizeGiB) GiB $($selectedCandidate.FriendlyName)) as GPT..." 18
+        $preDiskObj = Get-Disk -Number $TargetDiskNumber
+        if ($preDiskObj.IsReadOnly) {
+            throw "USB Disk $TargetDiskNumber is read-only (likely blocked by a hardware write-protect switch or corporate USB DLP policy). Use an approved staging PC or unlock the drive."
+        }
         Clear-Disk -Number $TargetDiskNumber -RemoveData -RemoveOEM -Confirm:$false -ErrorAction SilentlyContinue
         $diskObj = Get-Disk -Number $TargetDiskNumber
         if ($diskObj.PartitionStyle -eq 'RAW') {
@@ -1813,6 +1751,25 @@ function Invoke-BuildAutoinstallUsb(
         [IO.File]::WriteAllText((Join-Path $cidataDrive 'stage-oscar.sh'), $stageOscarContent, $Utf8NoBom)
         [IO.File]::WriteAllText((Join-Path $cidataDrive 'oscar-unpack-bundle.py'), $unpackBundleContent, $Utf8NoBom)
         [IO.File]::WriteAllText((Join-Path $cidataDrive 'oscar-wizard'), $oscarWizardContent, $Utf8NoBom)
+        foreach ($extraTuple in @(
+            @($TemplateApplianceConsole, 'oscar-appliance-console.py'),
+            @($TemplateCaptureFailure, 'oscar-capture-install-failure.sh'),
+            @($TemplateInstallerLib, 'oscar-installer-lib.py')
+        )) {
+            if (Test-Path -LiteralPath $extraTuple[0] -PathType Leaf) {
+                $txt = ([IO.File]::ReadAllText($extraTuple[0], $Utf8NoBom)) -replace "`r`n", "`n"
+                [IO.File]::WriteAllText((Join-Path $cidataDrive $extraTuple[1]), $txt, $Utf8NoBom)
+            }
+        }
+        if (Test-Path -LiteralPath $TemplateLocalesDir -PathType Container) {
+            $ciLocDir = Join-Path $cidataDrive 'locales'
+            New-Item -ItemType Directory -Force -Path $ciLocDir | Out-Null
+            Get-ChildItem -LiteralPath $TemplateLocalesDir -Filter '*.json' -File | ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $ciLocDir $_.Name) -Force
+            }
+        }
+        [IO.File]::WriteAllText((Join-Path $cidataDrive 'site-language'), "$TargetLang`n", $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $cidataDrive 'site-keyboard'), "$KbLayout`n", $Utf8NoBom)
 
         $seedOutDir = Join-Path $mediaDrive 'seed'
         New-Item -ItemType Directory -Force -Path $seedOutDir | Out-Null
@@ -1824,7 +1781,11 @@ function Invoke-BuildAutoinstallUsb(
             $destBundle = Join-Path $mediaDrive $bundleLeaf
             $destShaFile = "$destBundle.sha256"
             & $emit "Copying $bundleLeaf to $mediaDrive (OSCAR_MEDIA) and verifying SHA-256..." 78
-            Copy-Item -LiteralPath $BundleZip -Destination $destBundle -Force
+            if (Get-Command Invoke-OscarRetryIo -ErrorAction SilentlyContinue) {
+                Invoke-OscarRetryIo -OperationName "copy $bundleLeaf" -Action { Copy-Item -LiteralPath $BundleZip -Destination $destBundle -Force }
+            } else {
+                Copy-Item -LiteralPath $BundleZip -Destination $destBundle -Force
+            }
             $expectedSha = ''
             if (Test-Path -LiteralPath "$BundleZip.sha256" -PathType Leaf) {
                 $shaLine = (Get-Content -LiteralPath "$BundleZip.sha256" | Select-Object -First 1).Trim()
@@ -1931,6 +1892,31 @@ Hardware Power Tip for 1-4 TB M.2 NVMe USB Backup Enclosures:
         }
         [IO.File]::WriteAllText((Join-Path $mediaDrive 'README-BARE-METAL-INSTALL.txt'), ($readmeText -replace "`r`n", "`n"), $Utf8NoBom)
 
+        $handoverData = @{
+            hostname = $HostVal
+            installProfile = $InstallProfile
+            username = $UserVal
+            operatorUser = $OperatorUser
+            oscarVersion = (if (Get-Command Get-OscarBundledVersion -ErrorAction SilentlyContinue) { Get-OscarBundledVersion $UbuntuDir } else { '4.5' })
+            ubuntuVersion = $UbuntuVersion
+            targetLanguage = $TargetLang
+            keyboardLayout = $KbLayout
+            timezone = $TzVal
+            autoInitOscar = [bool]$AutoInitFirstBoot
+            bundleName = (if ($BundleZip) { Split-Path -Leaf $BundleZip } else { '' })
+            bundleSha256 = $verifiedBundleSha
+            isoName = (if ($UbuntuIso) { Split-Path -Leaf $UbuntuIso } else { '' })
+            lanesFile = (if ($PreconfiguredLanesFile) { Split-Path -Leaf $PreconfiguredLanesFile } else { '' })
+            staticNetwork = ''
+            linuxPasswordPlain = $LinuxPasswordPlain
+            oscarWebPasswordPlain = $OscarWebPasswordPlain
+            operatorPasswordPlain = $OperatorPasswordPlain
+            luksPassphrase = $LuksPass
+        }
+        if (-not $SkipHandoverHtml -and (Get-Command Write-OscarHandoverHtml -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $TemplateLocalesDir -PathType Container)) {
+            [void](Write-OscarHandoverHtml -OutputPath (Join-Path $mediaDrive 'OSCAR-Handover-Guide.html') -LocalesDir $TemplateLocalesDir -Data $handoverData)
+        }
+
         & $emit 'Flushing volume caches to USB media...' 96
         foreach ($dl in @($liveDrive[0], $cidataDrive[0], $mediaDrive[0])) {
             Write-VolumeCache -DriveLetter $dl -ErrorAction SilentlyContinue
@@ -1967,6 +1953,13 @@ Hardware Power Tip for 1-4 TB M.2 NVMe USB Backup Enclosures:
                 -OperatorPasswordPlain $OperatorPasswordPlain `
                 -OperatorPasswordHashedOnly ([bool]($OperatorPassHash -and -not $OperatorPasswordPlain))
             & $emit "TECHNICIAN ONE-SHEET PDF (local only, NEVER stored on USB): $savedPdfPath" 99
+        }
+        if (-not $SkipHandoverHtml -and (Get-Command Write-OscarHandoverHtml -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $TemplateLocalesDir -PathType Container)) {
+            $htmlTarget = if ($HandoverHtmlOutPath) { $HandoverHtmlOutPath } elseif ($savedPdfPath) { [IO.Path]::ChangeExtension($savedPdfPath, '.html') } else { '' }
+            if ($htmlTarget) {
+                [void](Write-OscarHandoverHtml -OutputPath $htmlTarget -LocalesDir $TemplateLocalesDir -Data $handoverData -IncludeSecrets)
+                & $emit "11-LANGUAGE HANDOVER GUIDE HTML (local only, NEVER stored on USB): $htmlTarget" 99
+            }
         }
 
         & $emit "SUCCESS: OSCAR Bare-Metal Autoinstall USB ready on Disk $TargetDiskNumber ($($selectedCandidate.FriendlyName)). Safe to eject and boot!" 100
@@ -2530,7 +2523,7 @@ function Show-AutoinstallUsbGui(
                 return
             }
             if ($txtOpPw1.Text) {
-                $opPwHashVal = [OscarSha512Crypt]::Crypt($txtOpPw1.Text, '')
+                $opPwHashVal = Invoke-OscarSha512Crypt $txtOpPw1.Text ''
                 $opPwPlainVal = $txtOpPw1.Text
             }
         }
@@ -2554,11 +2547,11 @@ function Show-AutoinstallUsbGui(
                 return
             }
         }
-        $oscarWebHashVal = if ($txtOPw1.Text) { [OscarSha512Crypt]::Pbkdf2Credential($txtOPw1.Text) } else { '' }
+        $oscarWebHashVal = if ($txtOPw1.Text) { Invoke-OscarPbkdf2Credential $txtOPw1.Text } else { '' }
         $pwHashVal = ''
         $reqSudo = [bool]$chkSudo.Checked
         if ($txtPw1.Text) {
-            $pwHashVal = [OscarSha512Crypt]::Crypt($txtPw1.Text, '')
+            $pwHashVal = Invoke-OscarSha512Crypt $txtPw1.Text ''
         } else {
             $reqSudo = $false
         }
@@ -2646,7 +2639,7 @@ if ($TestOscarPbkdf2Only) {
     if ($TestOscarPbkdf2Only.Length -lt 14) {
         throw 'Initial OSCAR Web administrator password must contain at least 14 characters.'
     }
-    Write-Output ([OscarSha512Crypt]::Pbkdf2Credential($TestOscarPbkdf2Only))
+    Write-Output (Invoke-OscarPbkdf2Credential $TestOscarPbkdf2Only)
     exit 0
 }
 
@@ -2685,7 +2678,7 @@ if ($PasswordFile) {
     if (-not $plainFromFile) {
         throw "Password file is empty: $PasswordFile"
     }
-    $PasswordHash = [OscarSha512Crypt]::Crypt($plainFromFile, '')
+    $PasswordHash = Invoke-OscarSha512Crypt $plainFromFile ''
     if (-not $NoOneSheetPdf) { $linuxPwForSheet = $plainFromFile }
     $plainFromFile = ''
 }
@@ -2699,7 +2692,7 @@ if ($OperatorPasswordFile) {
     if (-not $opPlainFromFile) {
         throw "Operator password file is empty: $OperatorPasswordFile"
     }
-    $OperatorPasswordHash = [OscarSha512Crypt]::Crypt($opPlainFromFile, '')
+    $OperatorPasswordHash = Invoke-OscarSha512Crypt $opPlainFromFile ''
     if (-not $NoOneSheetPdf) { $operatorPwForSheet = $opPlainFromFile }
     $opPlainFromFile = ''
 }
@@ -2732,7 +2725,7 @@ if ($OscarAdminPasswordFile) {
         if ($opwFromFile.Length -lt 14) {
             throw 'Initial OSCAR Web administrator password must contain at least 14 characters.'
         }
-        $OscarAdminPasswordHash = [OscarSha512Crypt]::Pbkdf2Credential($opwFromFile)
+        $OscarAdminPasswordHash = Invoke-OscarPbkdf2Credential $opwFromFile
         if (-not $NoOneSheetPdf) { $oscarWebPwForSheet = $opwFromFile }
     }
     $opwFromFile = ''
@@ -2741,7 +2734,7 @@ if ($OscarAdminPasswordFile) {
     if ($OscarAdminPassword.Length -lt 14) {
         throw 'Initial OSCAR Web administrator password must contain at least 14 characters.'
     }
-    $OscarAdminPasswordHash = [OscarSha512Crypt]::Pbkdf2Credential($OscarAdminPassword)
+    $OscarAdminPasswordHash = Invoke-OscarPbkdf2Credential $OscarAdminPassword
     if (-not $NoOneSheetPdf) { $oscarWebPwForSheet = $OscarAdminPassword }
     $OscarAdminPassword = ''
 } elseif ($OscarAdminPasswordHash -and -not $OscarAdminPasswordHash.StartsWith('# PBKDF2_PREENCODED:')) {
@@ -2794,15 +2787,15 @@ if ($RenderUserDataOnly) {
     }
     if (-not $PasswordHash) {
         $generatedRenderPw = New-RandomUsbPassword 20
-        $PasswordHash = [OscarSha512Crypt]::Crypt($generatedRenderPw, '')
+        $PasswordHash = Invoke-OscarSha512Crypt $generatedRenderPw ''
         $generatedRenderPw = ''
     }
     if ($InstallProfile -eq 'desktop' -and -not $OperatorPasswordHash) {
         $generatedRenderOpPw = New-RandomUsbPassword 20
-        $OperatorPasswordHash = [OscarSha512Crypt]::Crypt($generatedRenderOpPw, '')
+        $OperatorPasswordHash = Invoke-OscarSha512Crypt $generatedRenderOpPw ''
         $generatedRenderOpPw = ''
     }
-    $rendered = Build-CustomUserData $TemplateUserData $Hostname $Username $PasswordHash $luksPassphrase ([bool]$RequireSudoPassword) ([bool]$SshKeysOnly) $resolvedSshKeys.ToArray() $InstallProfile $OperatorUser $OperatorPasswordHash
+    $rendered = Build-CustomUserData $TemplateUserData $Hostname $Username $PasswordHash $luksPassphrase ([bool]$RequireSudoPassword) ([bool]$SshKeysOnly) $resolvedSshKeys.ToArray() $InstallProfile $OperatorUser $OperatorPasswordHash $TargetLanguage $KeyboardLayout $Timezone
     [IO.File]::WriteAllText([IO.Path]::GetFullPath($RenderUserDataOnly), $rendered, $Utf8NoBom)
     Write-Host "Rendered cloud-init autoinstall user-data to $RenderUserDataOnly"
     exit 0
@@ -2911,7 +2904,7 @@ if ($isInteractiveWizard) {
             if ($plainPw1 -cne $plainPw2) {
                 throw 'Linux admin passwords did not match.'
             }
-            $PasswordHash = [OscarSha512Crypt]::Crypt($plainPw1, '')
+            $PasswordHash = Invoke-OscarSha512Crypt $plainPw1 ''
             if (-not $NoOneSheetPdf) { $linuxPwForSheet = $plainPw1 }
             $plainPw1 = ''; $plainPw2 = ''
             if (-not $PSBoundParameters.ContainsKey('RequireSudoPassword')) {
@@ -2942,7 +2935,7 @@ if ($isInteractiveWizard) {
                 if ($plainOp1 -cne $plainOp2) {
                     throw 'Local operator passwords did not match.'
                 }
-                $OperatorPasswordHash = [OscarSha512Crypt]::Crypt($plainOp1, '')
+                $OperatorPasswordHash = Invoke-OscarSha512Crypt $plainOp1 ''
                 if (-not $NoOneSheetPdf) { $operatorPwForSheet = $plainOp1 }
                 $plainOp1 = ''; $plainOp2 = ''
             }
@@ -2998,7 +2991,7 @@ if ($isInteractiveWizard -and $OfflineBundlePath) {
             if ($plainOPw1 -cne $plainOPw2) {
                 throw 'OSCAR Web administrator passwords did not match.'
             }
-            $OscarAdminPasswordHash = [OscarSha512Crypt]::Pbkdf2Credential($plainOPw1)
+            $OscarAdminPasswordHash = Invoke-OscarPbkdf2Credential $plainOPw1
             if (-not $NoOneSheetPdf) { $oscarWebPwForSheet = $plainOPw1 }
             $plainOPw1 = ''; $plainOPw2 = ''
         }
@@ -3028,46 +3021,81 @@ if ($ConfirmToken -cne 'ERASE-USB') {
     }
 }
 
+if ($Download -and (Get-Command Find-OscarLatestUbuntuIso -ErrorAction SilentlyContinue)) {
+    $dlCache = Get-OscarCacheDir
+    if (-not $IsoPath) {
+        Write-Host "==> Auto-downloading and verifying Ubuntu $UbuntuVersion LTS ($InstallProfile) ISO..." -ForegroundColor Cyan
+        $uInfo = Find-OscarLatestUbuntuIso -Series $UbuntuVersion -Profile $InstallProfile
+        $IsoPath = Invoke-OscarResumableDownload -Url $uInfo.url -DestPath (Join-Path $dlCache $uInfo.filename) -ExpectedSha256 $uInfo.sha256
+    }
+    if (-not $OfflineBundlePath) {
+        Write-Host '==> Auto-downloading and verifying signed OSCAR offline bundle (Ed25519 + SHA-256)...' -ForegroundColor Cyan
+        $oInfo = Get-OscarVerifiedAsset -BaseDir $UbuntuDir -AssetKind 'offline-full' -CacheDir $dlCache
+        $OfflineBundlePath = $oInfo.path
+    }
+}
+
 if (-not $PasswordHash) {
     $generatedCliPw = New-RandomUsbPassword 20
-    $PasswordHash = [OscarSha512Crypt]::Crypt($generatedCliPw, '')
+    $PasswordHash = Invoke-OscarSha512Crypt $generatedCliPw ''
     if (-not $NoOneSheetPdf) { $linuxPwForSheet = $generatedCliPw }
     Write-Warning "No custom password supplied for '$Username'; generated a unique random per-USB initial password (recorded on the Technician Handover One-Sheet PDF). Rotate it via 'passwd $Username' after first boot."
     $generatedCliPw = ''
 }
 if ($InstallProfile -eq 'desktop' -and -not $OperatorPasswordHash) {
     $generatedCliOpPw = New-RandomUsbPassword 20
-    $OperatorPasswordHash = [OscarSha512Crypt]::Crypt($generatedCliOpPw, '')
+    $OperatorPasswordHash = Invoke-OscarSha512Crypt $generatedCliOpPw ''
     if (-not $NoOneSheetPdf) { $operatorPwForSheet = $generatedCliOpPw }
     Write-Warning "No custom password supplied for local operator '$OperatorUser'; generated a unique random per-USB initial password (recorded on the Technician Handover One-Sheet PDF)."
     $generatedCliOpPw = ''
 }
 
-$savedCliPdf = Invoke-BuildAutoinstallUsb `
-    -TargetDiskNumber $DiskNumber `
-    -UbuntuIso $IsoPath `
-    -BundleZip $OfflineBundlePath `
-    -HostVal $Hostname `
-    -UserVal $Username `
-    -PassHash $PasswordHash `
-    -LinuxPasswordPlain $linuxPwForSheet `
-    -LuksPass $luksPassphrase `
-    -ReqSudoPw ([bool]$RequireSudoPassword) `
-    -KeysOnly ([bool]$SshKeysOnly) `
-    -AuthorizedKeys $resolvedSshKeys.ToArray() `
-    -OscarWebPassHash $OscarAdminPasswordHash `
-    -OscarWebPasswordPlain $oscarWebPwForSheet `
-    -PreconfiguredLanesFile $LanesFile `
-    -AutoInitFirstBoot ([bool]$AutoInitOscar) `
-    -SeedDir $SeedDirectory `
-    -ExtraSeedFiles $SeedFile `
-    -OneSheetPdfOutPath $OneSheetPdfPath `
-    -SkipOneSheetPdf ([bool]$NoOneSheetPdf) `
-    -Logger $null `
-    -InstallProfile $InstallProfile `
-    -OperatorUser $OperatorUser `
-    -OperatorPassHash $OperatorPasswordHash `
-    -OperatorPasswordPlain $operatorPwForSheet
+$progressLogger = $null
+if (-not [string]::IsNullOrWhiteSpace($ProgressLogPath)) {
+    $progressLogger = {
+        param([string]$msg)
+        Write-Host $msg
+        try { [IO.File]::AppendAllText($ProgressLogPath, "$msg`n", $Utf8NoBom) } catch {}
+    }
+}
+
+try {
+    $savedCliPdf = Invoke-BuildAutoinstallUsb `
+        -TargetDiskNumber $DiskNumber `
+        -UbuntuIso $IsoPath `
+        -BundleZip $OfflineBundlePath `
+        -HostVal $Hostname `
+        -UserVal $Username `
+        -PassHash $PasswordHash `
+        -LinuxPasswordPlain $linuxPwForSheet `
+        -LuksPass $luksPassphrase `
+        -ReqSudoPw ([bool]$RequireSudoPassword) `
+        -KeysOnly ([bool]$SshKeysOnly) `
+        -AuthorizedKeys $resolvedSshKeys.ToArray() `
+        -OscarWebPassHash $OscarAdminPasswordHash `
+        -OscarWebPasswordPlain $oscarWebPwForSheet `
+        -PreconfiguredLanesFile $LanesFile `
+        -AutoInitFirstBoot ([bool]$AutoInitOscar) `
+        -SeedDir $SeedDirectory `
+        -ExtraSeedFiles $SeedFile `
+        -OneSheetPdfOutPath $OneSheetPdfPath `
+        -SkipOneSheetPdf ([bool]$NoOneSheetPdf) `
+        -Logger $progressLogger `
+        -InstallProfile $InstallProfile `
+        -OperatorUser $OperatorUser `
+        -OperatorPassHash $OperatorPasswordHash `
+        -OperatorPasswordPlain $operatorPwForSheet `
+        -TargetLang $TargetLanguage `
+        -KbLayout $KeyboardLayout `
+        -TzVal $Timezone `
+        -HandoverHtmlOutPath $HandoverHtmlPath `
+        -SkipHandoverHtml ([bool]$NoHandoverHtml)
+} catch {
+    if (-not [string]::IsNullOrWhiteSpace($ProgressLogPath)) {
+        try { [IO.File]::AppendAllText($ProgressLogPath, "ERROR: $($_.Exception.Message)`n", $Utf8NoBom) } catch {}
+    }
+    throw
+}
 $linuxPwForSheet = ''; $operatorPwForSheet = ''; $oscarWebPwForSheet = ''; $luksPassphrase = ''
 if ($savedCliPdf -and (Test-Path -LiteralPath $savedCliPdf -PathType Leaf)) {
     Write-Host "Print this Technician Handover One-Sheet PDF for site handover and securely delete the digital copy afterwards: $savedCliPdf" -ForegroundColor Yellow

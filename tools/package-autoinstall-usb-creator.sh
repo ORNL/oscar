@@ -24,9 +24,20 @@ stage_root=$(mktemp -d "${TMPDIR:-/tmp}/oscar-usb-creator-pkg.XXXXXX")
 trap 'rm -rf -- "$stage_root"' EXIT HUP INT TERM
 
 pkg_dir="$stage_root/$pkg_name"
-mkdir -p "$pkg_dir/autoinstall" "$pkg_dir/netplan"
+mkdir -p "$pkg_dir/autoinstall" "$pkg_dir/netplan" "$pkg_dir/installer-ui" "$pkg_dir/locales"
 
 src_ubuntu="$repo_root/dist/release/ubuntu"
+cp -f -- "$src_ubuntu/Install-OSCAR.bat" "$pkg_dir/Install-OSCAR.bat"
+cp -f -- "$src_ubuntu/Install-OSCAR.command" "$pkg_dir/Install-OSCAR.command"
+cp -f -- "$src_ubuntu/Install-OSCAR.sh" "$pkg_dir/Install-OSCAR.sh"
+cp -f -- "$src_ubuntu/oscar-installer-lib.py" "$pkg_dir/oscar-installer-lib.py"
+cp -f -- "$src_ubuntu/oscar-installer-server.py" "$pkg_dir/oscar-installer-server.py"
+cp -f -- "$src_ubuntu/oscar-installer-win.ps1" "$pkg_dir/oscar-installer-win.ps1"
+cp -f -- "$src_ubuntu/oscar-installer-win-lib.ps1" "$pkg_dir/oscar-installer-win-lib.ps1"
+cp -f -- "$src_ubuntu/installer-ui/index.html" "$pkg_dir/installer-ui/index.html"
+cp -f -- "$src_ubuntu/locales/"*.json "$pkg_dir/locales/"
+cp -f -- "$repo_root/dist/release/release-signing-pubkey.pem" "$pkg_dir/release-signing-pubkey.pem"
+printf '%s\n' "$version" > "$pkg_dir/VERSION"
 cp -f -- "$src_ubuntu/create-autoinstall-usb.bat" "$pkg_dir/create-autoinstall-usb.bat"
 cp -f -- "$src_ubuntu/create-autoinstall-usb.ps1" "$pkg_dir/create-autoinstall-usb.ps1"
 cp -f -- "$src_ubuntu/create-autoinstall-usb.sh" "$pkg_dir/create-autoinstall-usb.sh"
@@ -38,6 +49,8 @@ cp -f -- "$src_ubuntu/autoinstall/meta-data" "$pkg_dir/autoinstall/meta-data"
 cp -f -- "$src_ubuntu/autoinstall/stage-oscar.sh" "$pkg_dir/autoinstall/stage-oscar.sh"
 cp -f -- "$src_ubuntu/autoinstall/oscar-unpack-bundle.py" "$pkg_dir/autoinstall/oscar-unpack-bundle.py"
 cp -f -- "$src_ubuntu/autoinstall/oscar-wizard" "$pkg_dir/autoinstall/oscar-wizard"
+cp -f -- "$src_ubuntu/autoinstall/oscar-appliance-console.py" "$pkg_dir/autoinstall/oscar-appliance-console.py"
+cp -f -- "$src_ubuntu/autoinstall/oscar-capture-install-failure.sh" "$pkg_dir/autoinstall/oscar-capture-install-failure.sh"
 cp -f -- "$src_ubuntu/netplan/01-single-nic-static.yaml.example" "$pkg_dir/netplan/01-single-nic-static.yaml.example"
 cp -f -- "$src_ubuntu/netplan/02-dual-nic-operator-and-sensor-vlan.yaml.example" "$pkg_dir/netplan/02-dual-nic-operator-and-sensor-vlan.yaml.example"
 
@@ -46,12 +59,25 @@ sed "s|(../../../docs/UBUNTU_FIELD_SETUP_GUIDE.md)|(https://github.com/ORNL/osca
     "$src_ubuntu/README.md" > "$pkg_dir/README.md"
 
 chmod 0755 \
+    "$pkg_dir/Install-OSCAR.command" \
+    "$pkg_dir/Install-OSCAR.sh" \
+    "$pkg_dir/oscar-installer-lib.py" \
+    "$pkg_dir/oscar-installer-server.py" \
     "$pkg_dir/create-autoinstall-usb.sh" \
     "$pkg_dir/oscar-firstboot-wizard.sh" \
     "$pkg_dir/autoinstall/stage-oscar.sh" \
     "$pkg_dir/autoinstall/oscar-unpack-bundle.py" \
-    "$pkg_dir/autoinstall/oscar-wizard"
+    "$pkg_dir/autoinstall/oscar-wizard" \
+    "$pkg_dir/autoinstall/oscar-appliance-console.py" \
+    "$pkg_dir/autoinstall/oscar-capture-install-failure.sh"
 chmod 0644 \
+    "$pkg_dir/Install-OSCAR.bat" \
+    "$pkg_dir/oscar-installer-win.ps1" \
+    "$pkg_dir/oscar-installer-win-lib.ps1" \
+    "$pkg_dir/installer-ui/index.html" \
+    "$pkg_dir/locales/"*.json \
+    "$pkg_dir/release-signing-pubkey.pem" \
+    "$pkg_dir/VERSION" \
     "$pkg_dir/create-autoinstall-usb.bat" \
     "$pkg_dir/create-autoinstall-usb.ps1" \
     "$pkg_dir/README.md" \
@@ -94,7 +120,7 @@ with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compressle
         zi = zipfile.ZipInfo(rel)
         zi.date_time = (2026, 1, 1, 0, 0, 0)
         zi.compress_type = zipfile.ZIP_DEFLATED
-        mode = 0o755 if (path.suffix in (".sh", ".py") or path.name == "oscar-wizard") else 0o644
+        mode = 0o755 if (path.suffix in (".sh", ".py", ".command") or path.name == "oscar-wizard") else 0o644
         zi.external_attr = (stat.S_IFREG | mode) << 16
         zf.writestr(zi, path.read_bytes())
 

@@ -73,8 +73,9 @@ chmod 0600 "$PW_FILE"
 
 IMG_PATH="$WORK_DIR/mac-autoinstall-${INSTALL_PROFILE}.img"
 PDF_PATH="$WORK_DIR/mac-onesheet-${INSTALL_PROFILE}.pdf"
+HTML_PATH="$WORK_DIR/mac-handover-${INSTALL_PROFILE}.html"
 CREATOR_LOG="$WORK_DIR/creator.log"
-rm -f "$IMG_PATH" "$PDF_PATH" "$CREATOR_LOG"
+rm -f "$IMG_PATH" "$PDF_PATH" "$HTML_PATH" "$CREATOR_LOG"
 
 CREATOR_ARGS=(
     --profile "$INSTALL_PROFILE"
@@ -84,7 +85,9 @@ CREATOR_ARGS=(
     --hostname "$TARGET_HOSTNAME"
     --username oscaradmin
     --password-file "$PW_FILE"
+    --target-lang es
     --one-sheet-pdf "$PDF_PATH"
+    --handover-html "$HTML_PATH"
     --confirm ERASE-USB
 )
 if [ -n "$OFFLINE_BUNDLE" ]; then
@@ -113,10 +116,54 @@ fi
 
 [ -s "$IMG_PATH" ] || { echo "ERROR: Built image missing or empty: $IMG_PATH" >&2; exit 1; }
 [ -s "$PDF_PATH" ] || { echo "ERROR: Technician One-Sheet PDF missing or empty: $PDF_PATH" >&2; exit 1; }
-python3 - "$PDF_PATH" <<'PY'
-import pathlib, sys
+[ -s "$HTML_PATH" ] || { echo "ERROR: 11-Language Interactive Handover HTML missing or empty: $HTML_PATH" >&2; exit 1; }
+python3 - "$PDF_PATH" "$HTML_PATH" "$PKG_DIR" <<'PY'
+import json, pathlib, subprocess, sys, time, urllib.error, urllib.request
 raw = pathlib.Path(sys.argv[1]).read_bytes()
 assert raw.startswith(b"%PDF-"), "Technician One-Sheet is not a valid PDF"
+html_txt = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+assert '"es"' in html_txt and '"ar"' in html_txt and '"ur"' in html_txt, "Handover HTML missing 11-language bundle"
+assert "OscarMacUsb!2026" in html_txt, "Local confidential Handover HTML missing recorded password"
+
+pkg_dir = pathlib.Path(sys.argv[3])
+if (pkg_dir / "oscar-installer-server.py").is_file():
+    url_file = pathlib.Path(sys.argv[2]).parent / "mac-server-url.txt"
+    url_file.unlink(missing_ok=True)
+    proc = subprocess.Popen(
+        [sys.executable, str(pkg_dir / "oscar-installer-server.py"), "--no-browser", "--print-url-file", str(url_file)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        url = ""
+        for _ in range(40):
+            time.sleep(0.2)
+            if url_file.is_file():
+                url = url_file.read_text(encoding="utf-8").strip()
+                if url:
+                    break
+        assert url.startswith("http://127.0.0.1:"), f"Unexpected macOS loopback URL: {url!r}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        page = opener.open(url, timeout=5).read().decode("utf-8")
+        import re
+        m = re.search(r'name="oscar-token"\s+content="([^"]+)"', page)
+        assert m, "macOS installer HTML missing session token"
+        tok = m.group(1)
+        try:
+            opener.open(url + "api/bootstrap", timeout=5)
+            raise SystemExit("macOS /api/bootstrap did not reject missing token!")
+        except urllib.error.HTTPError as he:
+            assert he.code == 403, f"Expected 403 without token, got {he.code}"
+        req = urllib.request.Request(url + "api/bootstrap", headers={"X-OSCAR-Installer-Token": tok})
+        boot = json.loads(opener.open(req, timeout=5).read().decode("utf-8"))
+        assert boot["hostOs"] == "darwin", f"Expected darwin, got {boot['hostOs']}"
+        assert len(boot["locales"]["index"]["languages"]) == 11, "Expected 11 languages on macOS server"
+        print("==> [macOS-USB] Verified native macOS 11-language loopback server + token security!")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
 PY
 
 # Verify GPT partition labels inside the built raw image without leaving anything attached
@@ -155,5 +202,5 @@ PY
 
 cleanup_verify
 trap - EXIT
-sudo chown "$(id -u):$(id -g)" "$IMG_PATH" "$PDF_PATH" 2>/dev/null || true
-echo "MACOS_AUTOINSTALL_USB_E2E_PASS IMG=$IMG_PATH PDF=$PDF_PATH"
+sudo chown "$(id -u):$(id -g)" "$IMG_PATH" "$PDF_PATH" "$HTML_PATH" 2>/dev/null || true
+echo "MACOS_AUTOINSTALL_USB_E2E_PASS IMG=$IMG_PATH PDF=$PDF_PATH HTML=$HTML_PATH"

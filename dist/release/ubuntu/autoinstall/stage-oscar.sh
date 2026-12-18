@@ -53,6 +53,33 @@ if [ -f "${CIDATA_DIR}/oscar-wizard" ]; then
         record_soft_error "Failed installing /usr/local/bin/oscar-wizard"
     fi
 fi
+if [ -f "${CIDATA_DIR}/oscar-appliance-console.py" ]; then
+    if install -m 0755 "${CIDATA_DIR}/oscar-appliance-console.py" "${TARGET_ROOT}/usr/local/bin/oscar-appliance-console.py"; then
+        log "Installed /usr/local/bin/oscar-appliance-console.py"
+    fi
+fi
+if [ -f "${CIDATA_DIR}/oscar-installer-lib.py" ]; then
+    if install -m 0755 "${CIDATA_DIR}/oscar-installer-lib.py" "${TARGET_ROOT}/usr/local/libexec/oscar-installer-lib.py"; then
+        log "Installed /usr/local/libexec/oscar-installer-lib.py"
+    fi
+fi
+if [ -f "${CIDATA_DIR}/oscar-capture-install-failure.sh" ]; then
+    if install -m 0755 "${CIDATA_DIR}/oscar-capture-install-failure.sh" "${TARGET_ROOT}/usr/local/libexec/oscar-capture-install-failure.sh"; then
+        log "Installed /usr/local/libexec/oscar-capture-install-failure.sh"
+    fi
+fi
+if [ -d "${CIDATA_DIR}/locales" ]; then
+    mkdir -p "${ETC_OSCAR}/locales"
+    if cp -f "${CIDATA_DIR}/locales/"*.json "${ETC_OSCAR}/locales/" 2>>"$LOG_FILE"; then
+        chmod 0644 "${ETC_OSCAR}/locales/"*.json 2>/dev/null || true
+        log "Installed 11-language locale catalogs into /etc/oscar/locales/"
+    fi
+fi
+for _meta_f in site-language site-keyboard; do
+    if [ -f "${CIDATA_DIR}/${_meta_f}" ]; then
+        install -m 0644 "${CIDATA_DIR}/${_meta_f}" "${ETC_OSCAR}/${_meta_f}" 2>/dev/null || true
+    fi
+done
 
 DEV=$(blkid -L OSCAR_MEDIA 2>/dev/null || true)
 if [ -z "$DEV" ]; then
@@ -108,6 +135,7 @@ for f in \
     "${MEDIA_MNT}"/*SHA256SUMS* \
     "${MEDIA_MNT}"/*.sig \
     "${MEDIA_MNT}"/*.pdf \
+    "${MEDIA_MNT}"/OSCAR-Handover-Guide*.html \
     "${MEDIA_MNT}"/README*.txt; do
     [ -f "$f" ] || continue
     base=$(basename "$f")
