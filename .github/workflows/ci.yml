@@ -132,6 +132,7 @@ jobs:
             dist/release/oscar-host-admin.sh \
             dist/release/oscar-host-health.sh \
             dist/release/oscar-os-patch.sh \
+            dist/release/oscar-common.sh \
             dist/release/oscar-macos-vm.sh \
             dist/release/oscar-setup.sh \
             dist/release/oscar-sandbox.sh \

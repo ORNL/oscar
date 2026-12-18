@@ -5061,6 +5061,90 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
         }
     }
 
+    # Verify Invoke-OscarWslCommand isolates benign cold-boot stderr under $ErrorActionPreference = 'Stop' (v4.5.18)
+    . $windowsRuntimeScript
+    $psExe = Join-Path $PSHOME 'powershell.exe'
+    $wslChildDir = Join-Path $temporaryRoot 'wsl-guard-test'
+    New-Item -ItemType Directory -Path $wslChildDir -Force | Out-Null
+    $childOkScript = Join-Path $wslChildDir 'emit-benign-stderr.ps1'
+    $childFailScript = Join-Path $wslChildDir 'emit-fail-stderr.ps1'
+    $childStdinScript = Join-Path $wslChildDir 'echo-stdin.ps1'
+    $utf8NBGuard = New-Object Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($childOkScript, "[Console]::Error.WriteLine('wsl: Failed to translate C:\Windows\System32')`r`n[Console]::Error.WriteLine('System has not been booted with systemd as init system')`r`n[Console]::Out.WriteLine('stdout-ready-ok')`r`nexit 0`r`n", $utf8NBGuard)
+    [IO.File]::WriteAllText($childFailScript, "[Console]::Error.WriteLine('fatal: docker daemon unavailable')`r`nexit 42`r`n", $utf8NBGuard)
+    [IO.File]::WriteAllText($childStdinScript, "[Console]::Error.WriteLine('wsl: benign warning')`r`n`$in = [Console]::In.ReadToEnd()`r`n[Console]::Out.WriteLine('ECHO:' + `$in.Trim())`r`nexit 0`r`n", $utf8NBGuard)
+
+    $ErrorActionPreference = 'Stop'
+    $resOk = Invoke-OscarWslCommand -WslExe $psExe -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $childOkScript)
+    Assert-True ($ErrorActionPreference -ceq 'Stop') 'Invoke-OscarWslCommand did not restore ErrorActionPreference=Stop after benign stderr.'
+    Assert-True ($resOk.ExitCode -eq 0) "Expected ExitCode=0 for benign stderr, got $($resOk.ExitCode)."
+    Assert-True (($resOk.Output -join "`n").Contains('stdout-ready-ok')) 'Invoke-OscarWslCommand did not capture stdout when stderr was emitted.'
+
+    $resQuiet = Invoke-OscarWslCommand -WslExe $psExe -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $childOkScript) -Quiet
+    Assert-True ($ErrorActionPreference -ceq 'Stop') 'Invoke-OscarWslCommand -Quiet did not restore ErrorActionPreference=Stop.'
+    Assert-True ($resQuiet.ExitCode -eq 0) "Expected ExitCode=0 for -Quiet benign stderr, got $($resQuiet.ExitCode)."
+
+    $resMerged = Invoke-OscarWslCommand -WslExe $psExe -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $childOkScript) -MergeStderr
+    Assert-True ($ErrorActionPreference -ceq 'Stop') 'Invoke-OscarWslCommand -MergeStderr did not restore ErrorActionPreference=Stop.'
+    Assert-True ($resMerged.ExitCode -eq 0) "Expected ExitCode=0 for -MergeStderr benign stderr, got $($resMerged.ExitCode)."
+    $mergedText = ($resMerged.Output -join "`n")
+    Assert-True ($mergedText.Contains('stdout-ready-ok') -and $mergedText.Contains('Failed to translate')) 'Invoke-OscarWslCommand -MergeStderr did not capture both stdout and stderr.'
+
+    $resFail = Invoke-OscarWslCommand -WslExe $psExe -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $childFailScript) -MergeStderr
+    Assert-True ($ErrorActionPreference -ceq 'Stop') 'Invoke-OscarWslCommand did not restore ErrorActionPreference=Stop on non-zero exit.'
+    Assert-True ($resFail.ExitCode -eq 42) "Expected ExitCode=42 on failing command, got $($resFail.ExitCode)."
+
+    $resPassThru = Invoke-OscarWslCommand -WslExe $psExe -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $childOkScript) -PassThruOutput
+    Assert-True ($ErrorActionPreference -ceq 'Stop') 'Invoke-OscarWslCommand -PassThruOutput did not restore ErrorActionPreference=Stop.'
+    Assert-True ($resPassThru -isnot [Array] -and $resPassThru.ExitCode -eq 0) "Expected scalar result with ExitCode=0 for -PassThruOutput, got $($resPassThru.GetType().FullName)."
+    Assert-True (($resPassThru.Output -join "`n").Contains('stdout-ready-ok')) 'Invoke-OscarWslCommand -PassThruOutput did not capture stdout alongside host pass-through.'
+
+    $threwOnNonZero = $false
+    try {
+        [void](Invoke-OscarWslCommand -WslExe $psExe -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $childFailScript) -ThrowOnNonZero -ErrorMessagePrefix 'Simulated WSL failure')
+    } catch {
+        if ($_.Exception.Message -like '*Simulated WSL failure*' -and $_.Exception.Message -like '*42*') {
+            $threwOnNonZero = $true
+        }
+    }
+    Assert-True $threwOnNonZero 'Invoke-OscarWslCommand -ThrowOnNonZero did not throw with ErrorMessagePrefix and exit code.'
+    Assert-True ($ErrorActionPreference -ceq 'Stop') 'Invoke-OscarWslCommand -ThrowOnNonZero did not restore ErrorActionPreference=Stop.'
+
+    $resStdin = Invoke-OscarWslCommand -WslExe $psExe -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $childStdinScript) -StdinText "hello-from-stdin`n"
+    Assert-True ($ErrorActionPreference -ceq 'Stop') 'Invoke-OscarWslCommand -StdinText did not restore ErrorActionPreference=Stop.'
+    Assert-True ($resStdin.ExitCode -eq 0) "Expected ExitCode=0 for -StdinText with benign stderr, got $($resStdin.ExitCode)."
+    Assert-True (($resStdin.Output -join "`n").Contains('ECHO:hello-from-stdin')) "Invoke-OscarWslCommand -StdinText output unexpected: $($resStdin.Output -join '; ')"
+
+    # Static regression guard across all release PowerShell scripts:
+    # 1. Zero cat /run/secrets or cmd.exe /c regressions
+    # 2. Zero unguarded bare & $wslExe / & wsl.exe / & $...FilePath invocations outside a Continue/SilentlyContinue guard
+    $releasePsDir = Join-Path $repoRoot 'dist\release'
+    foreach ($psFile in @(Get-ChildItem -LiteralPath $releasePsDir -Filter '*.ps1' -File)) {
+        $psText = [IO.File]::ReadAllText($psFile.FullName)
+        Assert-True (-not $psText.Contains('cat /run/secrets')) "$($psFile.Name) must never invoke 'cat /run/secrets'."
+        Assert-True (-not $psText.Contains('cmd.exe /c')) "$($psFile.Name) must never invoke 'cmd.exe /c'."
+        $psLines = $psText -split "`r?`n"
+        for ($li = 0; $li -lt $psLines.Count; $li++) {
+            $ln = $psLines[$li]
+            if ($ln -match '&\s+(\$wsl\w*|wsl\.exe|\$\w+\.FilePath)\b') {
+                # Walk back to the enclosing function header (at most 180 lines) to confirm an ErrorActionPreference guard.
+                $winStart = [Math]::Max(0, $li - 180)
+                for ($bj = $li - 1; $bj -ge $winStart; $bj--) {
+                    if ($psLines[$bj] -match '^function\s+') {
+                        $winStart = $bj
+                        break
+                    }
+                }
+                $ctxText = ($psLines[$winStart..$li] -join "`n")
+                $isGuarded = ($ctxText -match "ErrorActionPreference\s*=\s*'(Continue|SilentlyContinue)'") -or
+                             ($ctxText -match 'ErrorActionPreference\s*=\s*"(Continue|SilentlyContinue)"') -or
+                             ($ln.Contains('$runCapture')) -or
+                             ($ln.Contains('Invoke-ExternalProbe'))
+                Assert-True $isGuarded "$($psFile.Name):$($li + 1) invokes wsl.exe or resolved Docker FilePath without an ErrorActionPreference Continue/SilentlyContinue guard: $($ln.Trim())"
+            }
+        }
+    }
+
     Write-Host 'OSCAR Windows PowerShell 5.1 storage safety tests passed.' -ForegroundColor Green
 } finally {
     if ($null -eq $savedRuntimeManifestEnv) { Remove-Item Env:OSCAR_RUNTIME_MANIFEST_PATH -ErrorAction SilentlyContinue } else { $env:OSCAR_RUNTIME_MANIFEST_PATH = $savedRuntimeManifestEnv }

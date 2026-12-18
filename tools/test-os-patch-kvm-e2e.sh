@@ -144,6 +144,7 @@ rel_dir=$(ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 'ls -d /srv/oscar/oscar-* 2>
 [[ -n $rel_dir ]] || { printf 'ERROR: Could not find /srv/oscar/oscar-* inside VM\n' >&2; exit 1; }
 log "Step 3: Staging v4.5.17 OS-patch scripts into air-gapped VM ($rel_dir)..."
 scp "${scp_opts[@]}" \
+    "$repo_root/dist/release/oscar-common.sh" \
     "$repo_root/dist/release/oscar-os-patch.sh" \
     "$repo_root/dist/release/docker-archive-keyring.asc" \
     "$repo_root/dist/release/oscar-host-health.sh" \
@@ -157,7 +158,7 @@ scp "${scp_opts[@]}" \
 ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 sudo bash -s -- "$rel_dir" <<'REMOTE'
 set -euo pipefail
 REL="$1"
-for f in oscar-os-patch.sh oscar-host-health.sh oscar-host-admin.sh configure-ubuntu-host.sh oscar.sh oscar-setup.sh; do
+for f in oscar-common.sh oscar-os-patch.sh oscar-host-health.sh oscar-host-admin.sh configure-ubuntu-host.sh oscar.sh oscar-setup.sh; do
     cp -f "/tmp/$f" "$REL/$f"
     chmod 0755 "$REL/$f"
 done

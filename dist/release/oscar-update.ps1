@@ -1996,7 +1996,17 @@ if [ "${hi_order:-16}" -lt 16 ]; then
     [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
 fi
 '@).Replace("`r`n", "`n") + "`n"
-                $wslCompactScript | & $wslMemInv.FilePath -d $wslDistroName -u root -- sh -s *> $null
+                if (Get-Command Invoke-OscarWslCommand -ErrorAction SilentlyContinue) {
+                    [void](Invoke-OscarWslCommand -WslExe ([string]$wslMemInv.FilePath) -Arguments @('-d', $wslDistroName, '-u', 'root', '--', 'sh', '-s') -StdinText $wslCompactScript -Quiet)
+                } else {
+                    $prevMemEap = $ErrorActionPreference
+                    $ErrorActionPreference = 'Continue'
+                    try {
+                        $wslCompactScript | & $wslMemInv.FilePath -d $wslDistroName -u root -- sh -s *> $null
+                    } finally {
+                        $ErrorActionPreference = $prevMemEap
+                    }
+                }
             }
         }
 
@@ -2545,6 +2555,7 @@ function Invoke-PollBridge {
                             $copiedLocally = $true
                         }
                     }
+                    $copyExitCode = 0
                     if (-not $copiedLocally) {
                         $ver = Get-OscarVersion
                         $copyScript = @'
@@ -2564,10 +2575,10 @@ done
                             '-v', 'oscar_oscar_state:/var/lib/oscar:ro', '-v', "${stagedTmpDir}:/hosttmp",
                             '--entrypoint', 'sh', "oscar:$ver", '-c', $copyScript, '--', $bundleLeaf
                         )
-                        $copyInvSplatArgs = @($copyInv.Arguments)
-                        & $copyInv.FilePath @copyInvSplatArgs
+                        $copyRes = Invoke-OscarResolvedDockerCommand -ResolvedCommand $copyInv -PassThruOutput
+                        $copyExitCode = $copyRes.ExitCode
                     }
-                    if ((-not $copiedLocally -and $LASTEXITCODE -ne 0) -or (-not (Test-Path -LiteralPath $tmpStaged))) {
+                    if ((-not $copiedLocally -and $copyExitCode -ne 0) -or (-not (Test-Path -LiteralPath $tmpStaged))) {
                         $statusWritten = $true
                         Write-BridgeStatusJson -State 'FAILED' -Stage 'FAILED' -Pct 0 -TargetVer $targetVer -ReqId $reqId -JobAction $reqAction -Message "Staged bundle not found: $bundleLeaf"
                         throw "Staged bundle not found: $bundleLeaf"

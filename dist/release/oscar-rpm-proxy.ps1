@@ -409,9 +409,8 @@ small 1..12 lane sites.)
                 foreach ($c in $allowedClients) { $dkArgs += @('--allowed-client', $c) }
                 foreach ($w in $primaryWriters) { $dkArgs += @('--primary-write-client', $w) }
                 $genCmd = Resolve-RpmProxyDockerCommand $dkArgs
-                $genSplat = @($genCmd.Arguments)
-                & $genCmd.FilePath @genSplat
-                if ($LASTEXITCODE -ne 0) { Fail "Failed to generate RPM proxy configuration ($LASTEXITCODE)." }
+                $genRes = Invoke-OscarResolvedDockerCommand -ResolvedCommand $genCmd -PassThruOutput
+                if ($genRes.ExitCode -ne 0) { Fail "Failed to generate RPM proxy configuration ($($genRes.ExitCode))." }
             }
             Write-Host "Generated proxy configuration: $configOut"
             Write-Host "Generated 20-column OSCAR import CSV: $emitOscarCsv"
@@ -444,9 +443,8 @@ small 1..12 lane sites.)
         Ensure-ProxyImage $false
         $ver = Get-OscarVersion
         $valCmd = Resolve-RpmProxyDockerCommand @('run', '--rm', '-v', "$($configFile -replace '\\','/'):/config/config.json:ro", "oscar-rpm-proxy:$ver", '--config', '/config/config.json', '--validate')
-        $valSplat = @($valCmd.Arguments)
-        & $valCmd.FilePath @valSplat
-        exit $LASTEXITCODE
+        $valRes = Invoke-OscarResolvedDockerCommand -ResolvedCommand $valCmd -PassThruOutput
+        exit $valRes.ExitCode
     }
     { $_ -in @('start', 'enable') } {
         $rpDir = Get-RpmProxyDir

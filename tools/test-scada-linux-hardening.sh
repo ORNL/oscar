@@ -287,6 +287,7 @@ printf 'pg\n' >"$eng_deploy/secrets/postgres-bootstrap-password.txt"
 openssl rand -base64 48 | tr -d '\n' >"$eng_key"; printf '\n' >>"$eng_key"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=gelato.local" \
     -keyout "$eng_deploy/tls/server.key" -out "$eng_deploy/tls/server.crt" >/dev/null 2>&1
+cp "$repo_root/dist/release/oscar-common.sh" "$eng_deploy/"
 cp "$repo_root/dist/release/oscar-usb-backup.sh" "$eng_deploy/"
 cp "$repo_root/dist/release/oscar-usb-backup-engine.sh" "$eng_deploy/"
 
@@ -576,5 +577,190 @@ OSCAR_UBUNTU_HOST_TEST_ROOT="$ub_nowd" \
     bash "$ub_deploy/configure-ubuntu-host.sh" prepare-host >/dev/null
 [[ ! -e "$ub_nowd/etc/systemd/system.conf.d/oscar-watchdog.conf" ]] || fail "oscar-watchdog.conf created even without /dev/watchdog"
 pass "Ubuntu SCADA hardening (journald, watchdog, live-restore merge, APT hold check, updatedb PRUNEPATHS, chrony makestep guardrail) verified"
+
+# ------------------------------------------------------------------------------
+# 6. Continual-backup timer self-healing & shared maintenance pause marker (v4.5.18)
+# ------------------------------------------------------------------------------
+echo "--- [6/6] Continual-backup timer self-healing & shared maintenance helper (v4.5.18) ---"
+cb_root="$work_dir/cb-selfheal"
+cb_rel="$cb_root/release"
+cb_ctrl="$cb_root/ctrl"
+cb_locks="$cb_root/locks"
+cb_sd="$cb_root/systemd"
+cb_udev="$cb_root/udev"
+cb_sd_run="$cb_root/run-systemd"
+cb_bin="$cb_root/mock-bin"
+cb_etc="$cb_root/etc-oscar"
+cb_marker="$cb_root/run-oscar/continual-backup-paused-by-maintenance"
+cb_state="$cb_root/systemctl-state"
+cb_log="$cb_root/systemctl.log"
+mkdir -p "$cb_rel" "$cb_ctrl" "$cb_locks" "$cb_sd" "$cb_udev" "$cb_sd_run" "$cb_bin" "$cb_etc" "$cb_root/usb-mount/OSCAR-Backup"
+cp "$repo_root/dist/release/oscar-common.sh" "$cb_rel/"
+cp "$repo_root/dist/release/oscar-usb-backup.sh" "$cb_rel/"
+cp "$repo_root/dist/release/oscar-usb-backup-engine.sh" "$cb_rel/"
+chmod 0755 "$cb_rel/oscar-common.sh" "$cb_rel/oscar-usb-backup.sh" "$cb_rel/oscar-usb-backup-engine.sh"
+printf 'OSCAR_VERSION=4.5.18\nOSCAR_DEPLOYMENT_ID=44444444-5555-4666-8777-888888888888\n' >"$cb_rel/.env"
+cat >"$cb_etc/usb-backup.env" <<EOF
+USB_BACKUP_MOUNT=$cb_root/usb-mount
+USB_BACKUP_MODE=continual
+USB_BACKUP_INTERVAL_MINUTES=15
+USB_BACKUP_FS_UUID=
+USB_BACKUP_FILESYSTEM=directory
+RELEASE_SCRIPT_DIR=$cb_rel
+EOF
+touch "$cb_sd/oscar-continual-backup.timer"
+
+cat >"$cb_bin/systemctl" <<EOF
+#!/usr/bin/env bash
+state_file="$cb_state"
+log_file="$cb_log"
+printf '%s\n' "\$*" >>"\$log_file"
+enabled=\$(awk -F= '\$1=="enabled"{print \$2}' "\$state_file" 2>/dev/null || printf '0')
+active=\$(awk -F= '\$1=="active"{print \$2}' "\$state_file" 2>/dev/null || printf '0')
+# Strip leading flags like --no-ask-password or --quiet
+args=()
+for a in "\$@"; do
+    case "\$a" in
+        --no-ask-password|--quiet) ;;
+        *) args+=("\$a") ;;
+    esac
+done
+cmd="\${args[0]:-}"
+case "\$cmd" in
+    is-enabled)
+        [[ \${args[1]:-} == "oscar-continual-backup.timer" && \$enabled == 1 ]] && exit 0 || exit 1
+        ;;
+    is-active)
+        [[ \${args[1]:-} == "oscar-continual-backup.timer" && \$active == 1 ]] && exit 0 || exit 3
+        ;;
+    start)
+        if [[ " \${args[*]} " == *" oscar-continual-backup.timer "* ]]; then
+            printf 'enabled=%s\nactive=1\n' "\$enabled" >"\$state_file"
+        fi
+        exit 0
+        ;;
+    stop)
+        if [[ " \${args[*]} " == *" oscar-continual-backup.timer "* ]]; then
+            printf 'enabled=%s\nactive=0\n' "\$enabled" >"\$state_file"
+        fi
+        exit 0
+        ;;
+    enable)
+        if [[ " \${args[*]} " == *" oscar-continual-backup.timer "* ]]; then
+            if [[ " \${args[*]} " == *" --now "* ]]; then
+                printf 'enabled=1\nactive=1\n' >"\$state_file"
+            else
+                printf 'enabled=1\nactive=%s\n' "\$active" >"\$state_file"
+            fi
+        fi
+        exit 0
+        ;;
+    disable)
+        if [[ " \${args[*]} " == *" oscar-continual-backup.timer "* ]]; then
+            if [[ " \${args[*]} " == *" --now "* ]]; then
+                printf 'enabled=0\nactive=0\n' >"\$state_file"
+            else
+                printf 'enabled=0\nactive=%s\n' "\$active" >"\$state_file"
+            fi
+        fi
+        exit 0
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+EOF
+chmod 0755 "$cb_bin/systemctl"
+
+run_cb_usb() {
+    PATH="$cb_bin:$PATH" \
+    OSCAR_MAINTENANCE_PAUSE_MARKER="$cb_marker" \
+    OSCAR_USB_BACKUP_ALLOW_NONROOT=1 \
+    OSCAR_USB_BACKUP_SKIP_SYSTEMD=0 \
+    OSCAR_USB_BACKUP_CONFIG="$cb_etc/usb-backup.env" \
+    OSCAR_USB_CONTROL_DIR="$cb_ctrl" \
+    OSCAR_STORAGE_LOCK_DIR="$cb_locks" \
+    OSCAR_USB_SYSTEMD_DIR="$cb_sd" \
+    OSCAR_USB_UDEV_DIR="$cb_udev" \
+    bash "$cb_rel/oscar-usb-backup.sh" "$@"
+}
+
+# 6a. Dead-PID maintenance pause marker is self-healed by `agent-tick --status-only`
+printf 'enabled=1\nactive=0\n' >"$cb_state"
+: >"$cb_log"
+sleep 0.1 &
+dead_pid=$!
+wait "$dead_pid" || true
+mkdir -p "$(dirname "$cb_marker")"
+printf 'pid=%s\nstarttime=1\nreason=crashed-upgrade\npaused_at=2026-12-18T00:00:00Z\n' "$dead_pid" >"$cb_marker"
+run_cb_usb agent-tick --status-only
+[[ ! -e "$cb_marker" ]] || fail "Stale dead-PID pause marker was not removed by agent-tick --status-only"
+[[ $(awk -F= '$1=="active"{print $2}' "$cb_state") == "1" ]] || fail "agent-tick --status-only did not restart oscar-continual-backup.timer after dead-PID crash"
+
+# 6b. Live-PID maintenance pause marker is preserved by BOTH `agent-tick --status-only` AND `install-agent`
+printf 'enabled=1\nactive=0\n' >"$cb_state"
+: >"$cb_log"
+sleep 60 &
+live_pid=$!
+(
+    export OSCAR_MAINTENANCE_PAUSE_MARKER="$cb_marker"
+    source "$cb_rel/oscar-common.sh"
+    oscar_maintenance_write_pause_marker "live-upgrade" "$live_pid"
+)
+run_cb_usb agent-tick --status-only
+[[ -f "$cb_marker" ]] || fail "agent-tick --status-only removed a LIVE maintenance pause marker!"
+[[ $(awk -F= '$1=="active"{print $2}' "$cb_state") == "0" ]] || fail "agent-tick --status-only prematurely restarted timer while maintenance PID was alive!"
+
+inst_live_out=$(run_cb_usb install-agent)
+[[ -f "$cb_marker" ]] || fail "install-agent removed a LIVE maintenance pause marker!"
+[[ $(awk -F= '$1=="active"{print $2}' "$cb_state") == "0" ]] || fail "install-agent prematurely restarted timer during live maintenance window!"
+[[ $inst_live_out == *"active maintenance window"* ]] || fail "install-agent did not report preserving maintenance pause: $inst_live_out"
+
+kill "$live_pid" 2>/dev/null || true
+wait "$live_pid" 2>/dev/null || true
+
+# 6c. `install-agent` heals `enabled`+`inactive` timer when no live maintenance marker exists (even after stale marker or legacy stop)
+printf 'enabled=1\nactive=0\n' >"$cb_state"
+run_cb_usb install-agent >/dev/null
+[[ ! -e "$cb_marker" ]] || fail "install-agent did not clear stale dead-PID pause marker"
+[[ $(awk -F= '$1=="active"{print $2}' "$cb_state") == "1" ]] || fail "install-agent did not heal enabled+inactive oscar-continual-backup.timer!"
+
+# 6d. `install-agent` respects intentional `systemctl disable` (`enabled=0`, `active=0`)
+printf 'enabled=0\nactive=0\n' >"$cb_state"
+inst_dis_out=$(run_cb_usb install-agent)
+[[ $(awk -F= '$1=="active"{print $2}' "$cb_state") == "0" ]] || fail "install-agent overrode intentionally disabled timer!"
+[[ $inst_dis_out == *"disabled/stopped"* ]] || fail "Expected disabled/stopped message from install-agent, got: $inst_dis_out"
+
+# 6e. Dead-PID self-heal respects `USB_BACKUP_MODE=occasional` (clears stale marker without starting timer)
+sed -i 's/^USB_BACKUP_MODE=.*/USB_BACKUP_MODE=occasional/' "$cb_etc/usb-backup.env"
+printf 'enabled=1\nactive=0\n' >"$cb_state"
+printf 'pid=%s\nstarttime=1\nreason=old-patch\npaused_at=2026-12-18T00:00:00Z\n' "$dead_pid" >"$cb_marker"
+run_cb_usb agent-tick --status-only
+[[ ! -e "$cb_marker" ]] || fail "Stale marker not cleared in occasional mode"
+[[ $(awk -F= '$1=="active"{print $2}' "$cb_state") == "0" ]] || fail "Self-heal started continual timer even though USB_BACKUP_MODE=occasional!"
+
+# 6f. `oscar-common.sh` pause/resume lifecycle: active pause -> marker written -> clean resume -> reboot skip_start=true
+sed -i 's/^USB_BACKUP_MODE=.*/USB_BACKUP_MODE=continual/' "$cb_etc/usb-backup.env"
+printf 'enabled=1\nactive=1\n' >"$cb_state"
+(
+    export PATH="$cb_bin:$PATH"
+    export OSCAR_MAINTENANCE_PAUSE_MARKER="$cb_marker"
+    export OSCAR_USB_BACKUP_CONFIG="$cb_etc/usb-backup.env"
+    export OSCAR_UPDATE_SYSTEMD_RUNTIME_DIR="$cb_sd_run"
+    source "$cb_rel/oscar-common.sh"
+    oscar_maintenance_pause_backup_timer "unit-test" "$$" "$cb_sd_run"
+    [[ -f "$cb_marker" ]] || exit 11
+    oscar_maintenance_timer_pause_is_active || exit 12
+    [[ $(awk -F= '$1=="active"{print $2}' "$cb_state") == "0" ]] || exit 13
+    oscar_maintenance_resume_backup_timer "$$" false
+    [[ ! -e "$cb_marker" ]] || exit 14
+    [[ $(awk -F= '$1=="active"{print $2}' "$cb_state") == "1" ]] || exit 15
+    # Verify skip_start=true clears marker without calling start (reboot path)
+    oscar_maintenance_pause_backup_timer "unit-test-reboot" "$$" "$cb_sd_run"
+    oscar_maintenance_resume_backup_timer "$$" true
+    [[ ! -e "$cb_marker" ]] || exit 16
+    [[ $(awk -F= '$1=="active"{print $2}' "$cb_state") == "0" ]] || exit 17
+) || fail "oscar-common.sh pause/resume lifecycle check failed (rc=$?)"
+pass "Continual-backup timer self-healing, live/stale marker handling, disable preservation, and oscar-common.sh lifecycle verified"
 
 echo "PASS: All OSCAR v4.4.0 (Gelato) Linux, Compose, Gateway, Backup & Storage tests succeeded."

@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.5.17'
+  RELEASE_VERSION: '4.5.18'
   RELEASE_CODENAME: 'Gelato'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
@@ -491,6 +491,7 @@ jobs:
             oscar-host-admin.sh \
             oscar-host-admin.ps1 \
             oscar-os-patch.sh \
+            oscar-common.sh \
             docker-archive-keyring.asc \
             oscar-macos-vm.sh \
             oscar-migrate-wsl.ps1 \
@@ -645,6 +646,7 @@ jobs:
               oscar-host-admin.ps1
               oscar-host-admin.sh
               oscar-os-patch.sh
+              oscar-common.sh
               oscar-macos-vm.sh
               oscar-migrate-wsl.ps1
               oscar-maintenance-gui.ps1
@@ -779,6 +781,7 @@ jobs:
                 oscar-host-admin.ps1 \
                 oscar-host-admin.sh \
                 oscar-os-patch.sh \
+                oscar-common.sh \
                 oscar-macos-vm.sh \
                 oscar-migrate-wsl.ps1 \
                 oscar-maintenance-gui.ps1 \

@@ -9,6 +9,10 @@ script_path=${BASH_SOURCE[0]}
 [[ ! -L $script_path ]] || { printf 'ERROR: Refusing to execute symlinked script: %s\n' "$script_path" >&2; exit 1; }
 case $script_path in */*) script_parent=${script_path%/*} ;; *) script_parent=. ;; esac
 script_dir=$(CDPATH= cd -P -- "$script_parent" && pwd -P)
+if [[ -f "$script_dir/oscar-common.sh" && ! -L "$script_dir/oscar-common.sh" ]]; then
+    # shellcheck source=oscar-common.sh
+    source "$script_dir/oscar-common.sh"
+fi
 
 prod_state_volume=${OSCAR_STATE_VOLUME:-oscar_oscar_state}
 systemd_dir=${OSCAR_UPDATE_SYSTEMD_DIR:-/etc/systemd/system}
@@ -1505,18 +1509,34 @@ perform_upgrade() {
     log_file="$work_tmp/update.log"
     : >"$log_file"
 
-    local paused_continual_timer=0
+    _oscar_update_paused_cb_timer=0
+    _oscar_update_log_file=$log_file
     resume_continual_backup_timer() {
-        if ((paused_continual_timer == 1)); then
-            paused_continual_timer=0
-            systemctl --no-ask-password start oscar-continual-backup.timer >>"$log_file" 2>&1 </dev/null || true
+        local rc=$?
+        set +e
+        trap '' HUP INT TERM
+        if declare -F oscar_maintenance_resume_backup_timer >/dev/null 2>&1; then
+            oscar_maintenance_resume_backup_timer "$$" false "${_oscar_update_log_file:-}" || true
+        elif (( ${_oscar_update_paused_cb_timer:-0} == 1 )); then
+            _oscar_update_paused_cb_timer=0
+            if [[ -n ${_oscar_update_log_file:-} ]]; then
+                systemctl --no-ask-password start oscar-continual-backup.timer >>"$_oscar_update_log_file" 2>&1 </dev/null || true
+            else
+                systemctl --no-ask-password start oscar-continual-backup.timer >/dev/null 2>&1 </dev/null || true
+            fi
         fi
+        return "$rc"
     }
-    trap 'resume_continual_backup_timer' EXIT
-    if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d $systemd_runtime_dir ]]; then
+    trap resume_continual_backup_timer EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if declare -F oscar_maintenance_pause_backup_timer >/dev/null 2>&1; then
+        oscar_maintenance_pause_backup_timer "system-update" "$$" "$systemd_runtime_dir" "$log_file"
+    elif [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d $systemd_runtime_dir ]]; then
         if systemctl --no-ask-password is-active --quiet oscar-continual-backup.timer 2>/dev/null; then
             systemctl --no-ask-password stop oscar-continual-backup.timer >>"$log_file" 2>&1 </dev/null || true
-            paused_continual_timer=1
+            _oscar_update_paused_cb_timer=1
         fi
     fi
 
@@ -1531,7 +1551,7 @@ perform_upgrade() {
     while true; do
         if check_cancel_wait_requested "$req_id"; then
             resume_continual_backup_timer
-            trap - EXIT
+            trap - EXIT HUP INT TERM
             printf 'Queued upgrade wait cancelled by administrator before modifying containers.\n' >>"$log_file"
             write_bridge_status "CANCELLED" "CANCELLED" 0 "$target_ver" "$req_id" "$action_name" "Queued upgrade wait was cancelled before modifying containers." "$log_file" "false"
             rm -rf -- "$work_tmp"
@@ -1544,7 +1564,7 @@ perform_upgrade() {
         wait_elapsed=$(( $(date +%s) - wait_start_epoch ))
         if (( wait_budget_sec == 0 || wait_elapsed >= wait_budget_sec )); then
             resume_continual_backup_timer
-            trap - EXIT
+            trap - EXIT HUP INT TERM
             local timeout_msg="Timed out after ${wait_elapsed}s waiting for active backup (${busy_reason}) to finish before starting upgrade."
             printf '%s\n' "$timeout_msg" >>"$log_file"
             write_bridge_status "FAILED" "FAILED" 0 "$target_ver" "$req_id" "$action_name" "$timeout_msg" "$log_file" "false" "$wait_elapsed" "$wait_budget_sec" "$busy_reason"
@@ -1568,7 +1588,7 @@ perform_upgrade() {
         printf 'Queued upgrade wait cancelled by administrator right before starting upgrade.\n' >>"$log_file"
         write_bridge_status "CANCELLED" "CANCELLED" 0 "$target_ver" "$req_id" "$action_name" "Queued upgrade wait was cancelled before modifying containers." "$log_file" "false"
         rm -rf -- "$work_tmp"
-        trap - EXIT
+        trap - EXIT HUP INT TERM
         return 0
     fi
 
@@ -1802,7 +1822,7 @@ perform_upgrade() {
             fi
         fi
         rm -rf -- "$work_tmp"
-        trap - EXIT
+        trap - EXIT HUP INT TERM
         return 0
     fi
 

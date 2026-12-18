@@ -40,11 +40,17 @@ function Resolve-UsbDockerSpec([string[]]$DockerArgs) {
 
 function Invoke-UsbDocker([string[]]$DockerArgs) {
     $spec = Resolve-UsbDockerSpec $DockerArgs
-    if ($spec.IsWslNative) {
-        $specSplatArgs = @($spec.Arguments)
-        & $spec.FilePath @specSplatArgs
-    } else {
-        & docker @DockerArgs
+    $prevUsbPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if ($spec.IsWslNative) {
+            $specSplatArgs = @($spec.Arguments)
+            & $spec.FilePath @specSplatArgs
+        } else {
+            & docker @DockerArgs
+        }
+    } finally {
+        $ErrorActionPreference = $prevUsbPref
     }
 }
 
@@ -2528,13 +2534,18 @@ function Test-UsbSnapshotPayload {
     try {
         $volCreateArgs = @('volume', 'create', '--label', 'com.oscar.ephemeral=usb-stage', $pgVerifyVol)
         $volCreateCmd = if ($hasDockerResolver) { Resolve-OscarDockerCommand -DockerArgs $volCreateArgs } else { $null }
-        if ($null -ne $volCreateCmd -and $volCreateCmd.IsWslNative) {
-            $volCreateCmdSplatArgs = @($volCreateCmd.Arguments)
-            & $volCreateCmd.FilePath @volCreateCmdSplatArgs | Out-Null
-        } else {
-            & docker @volCreateArgs | Out-Null
-        }
-        if ($LASTEXITCODE -ne 0) { Fail "Failed creating PostgreSQL verification volume $pgVerifyVol (exit $LASTEXITCODE)." }
+        $prevVc = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            if ($null -ne $volCreateCmd -and $volCreateCmd.IsWslNative) {
+                $volCreateCmdSplatArgs = @($volCreateCmd.Arguments)
+                & $volCreateCmd.FilePath @volCreateCmdSplatArgs | Out-Null
+            } else {
+                & docker @volCreateArgs | Out-Null
+            }
+            $vcRc = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $prevVc }
+        if ($vcRc -ne 0) { Fail "Failed creating PostgreSQL verification volume $pgVerifyVol (exit $vcRc)." }
         $pgStageRes = Invoke-FileToProcess $pgTar 'docker' @(
             'run', '--rm',
             '--label', 'com.docker.compose.project=oscar-usb-backup',
@@ -2557,22 +2568,31 @@ function Test-UsbSnapshotPayload {
             "oscar-postgis:$ver", '--quiet', '/pgbackup'
         )
         $verifyRunCmd = if ($hasDockerResolver) { Resolve-OscarDockerCommand -DockerArgs $verifyRunArgs } else { $null }
-        if ($null -ne $verifyRunCmd -and $verifyRunCmd.IsWslNative) {
-            $verifyRunCmdSplatArgs = @($verifyRunCmd.Arguments)
-            & $verifyRunCmd.FilePath @verifyRunCmdSplatArgs
-        } else {
-            & docker @verifyRunArgs
-        }
-        if ($LASTEXITCODE -ne 0) { Fail 'pg_verifybackup check failed.' }
+        $prevVrf = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            if ($null -ne $verifyRunCmd -and $verifyRunCmd.IsWslNative) {
+                $verifyRunCmdSplatArgs = @($verifyRunCmd.Arguments)
+                & $verifyRunCmd.FilePath @verifyRunCmdSplatArgs
+            } else {
+                & docker @verifyRunArgs
+            }
+            $vrfRc = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $prevVrf }
+        if ($vrfRc -ne 0) { Fail 'pg_verifybackup check failed.' }
     } finally {
         $volRmArgs = @('volume', 'rm', '-f', $pgVerifyVol)
         $volRmCmd = if ($hasDockerResolver) { Resolve-OscarDockerCommand -DockerArgs $volRmArgs } else { $null }
-        if ($null -ne $volRmCmd -and $volRmCmd.IsWslNative) {
-            $volRmCmdSplatArgs = @($volRmCmd.Arguments)
-            & $volRmCmd.FilePath @volRmCmdSplatArgs 2>$null | Out-Null
-        } else {
-            & docker @volRmArgs 2>$null | Out-Null
-        }
+        $prevVr = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            if ($null -ne $volRmCmd -and $volRmCmd.IsWslNative) {
+                $volRmCmdSplatArgs = @($volRmCmd.Arguments)
+                & $volRmCmd.FilePath @volRmCmdSplatArgs *> $null
+            } else {
+                & docker @volRmArgs *> $null
+            }
+        } catch {} finally { $ErrorActionPreference = $prevVr }
     }
 }
 

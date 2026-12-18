@@ -26,8 +26,9 @@ c4_deploy="$c4_dir/deploy/oscar-4.0.0"
 c4_bridge="$c4_dir/bridge"
 c4_lock="$c4_dir/lock"
 mkdir -p "$c4_deploy/secrets" "$c4_bridge/staged" "$c4_lock"
+cp "$repo_root/dist/release/oscar-common.sh" "$c4_deploy/oscar-common.sh"
 cp "$repo_root/dist/release/oscar-update.sh" "$c4_deploy/oscar-update.sh"
-chmod +x "$c4_deploy/oscar-update.sh"
+chmod +x "$c4_deploy/oscar-common.sh" "$c4_deploy/oscar-update.sh"
 printf 'OSCAR_VERSION=4.0.0\n' >"$c4_deploy/.env"
 printf 'OSCAR_VERSION=4.0.0\n' >"$c4_deploy/.env.example"
 
@@ -710,6 +711,7 @@ tls_bin="$tls_root/bin"
 tls_docker_log="$tls_root/docker-runs.log"
 mkdir -p "$tls_deploy/secrets" "$tls_deploy/tls" "$tls_deploy/ups" "$tls_ca" "$tls_bin"
 
+cp "$repo_root/dist/release/oscar-common.sh" "$tls_deploy/oscar-common.sh"
 cp "$repo_root/dist/release/oscar-setup.sh" "$tls_deploy/oscar-setup.sh"
 # Allow non-root execution inside unit test fixture only (leaving production logic intact).
 sed -i 's/require_admin() {/require_admin() { return 0;/' "$tls_deploy/oscar-setup.sh"

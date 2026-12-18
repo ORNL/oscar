@@ -491,12 +491,16 @@ function Assert-Docker {
         $distroName = if ($null -ne $cmdInfo.Runtime) { $cmdInfo.Runtime.WslDistro } else { 'OSCAR-Linux' }
         $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
         if (Test-Path -LiteralPath $wslExe -PathType Leaf) {
-            $prevPref = $ErrorActionPreference
-            try {
-                $ErrorActionPreference = 'Continue'
-                & $wslExe -d $distroName -u root -- systemctl start docker *> $null
-            } catch {} finally {
-                $ErrorActionPreference = $prevPref
+            if (Get-Command Invoke-OscarWslCommand -ErrorAction SilentlyContinue) {
+                try { [void](Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $distroName, '-u', 'root', '--', 'systemctl', 'start', 'docker') -Quiet) } catch {}
+            } else {
+                $prevPref = $ErrorActionPreference
+                try {
+                    $ErrorActionPreference = 'Continue'
+                    & $wslExe -d $distroName -u root -- systemctl start docker *> $null
+                } catch {} finally {
+                    $ErrorActionPreference = $prevPref
+                }
             }
             $deadline = [DateTime]::UtcNow.AddSeconds(45)
             while ([DateTime]::UtcNow -lt $deadline) {
@@ -1793,10 +1797,8 @@ function Get-ComposeOutput([string[]]$Arguments) {
             'compose', '--project-name', 'oscar', '--env-file', (Join-Path $ScriptRoot '.env'),
             '--file', (Join-Path $ScriptRoot 'compose.yaml')) + $Arguments
         $cmd = Resolve-SetupDockerCommand $pinned
-        $cmdSplatArgs = @($cmd.Arguments)
-        $output = @(& $cmd.FilePath @cmdSplatArgs)
-        if ($LASTEXITCODE -ne 0) { throw "docker compose exited with code $LASTEXITCODE." }
-        return $output
+        $composeRes = Invoke-OscarResolvedDockerCommand -ResolvedCommand $cmd -ThrowOnNonZero -ErrorMessagePrefix 'docker compose exited'
+        return @($composeRes.Output)
     } finally {
         Restore-ComposeOverrideEnvironment $saved
         Pop-Location

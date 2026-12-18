@@ -1,9 +1,9 @@
-# OSCAR 4.5.17 macOS Deployment Guide (Apple Silicon & Intel via Headless `OSCAR-Linux` `vz` VM)
+# OSCAR 4.5.18 macOS Deployment Guide (Apple Silicon & Intel via Headless `OSCAR-Linux` `vz` VM)
 
 > [!IMPORTANT]
 > **Active Development Notice:** OSCAR is an open-source research and development project from Oak Ridge National Laboratory (ORNL) that is **still under active development**. Features, APIs, workflows, and configuration defaults may evolve between releases, and sites should evaluate releases in a non-operational test environment and validate them against local operational requirements before field use. Please report bugs or share feedback via [GitHub Issues](https://github.com/ORNL/oscar/issues).
 
-OSCAR 4.5.17 supports first-class deployment on **Apple Silicon (`arm64`: M1, M2, M3, M4)** and **Intel (`x86_64`)** macOS hosts using a dedicated, headless Ubuntu LTS Linux virtual machine (`oscar-linux`) powered by **Apple `Virtualization.framework` (`vz`)** and open-source **Lima (`limactl`)**, backed by a dedicated native Linux **`ext4`** virtual disk (`/srv/oscar`).
+OSCAR 4.5.18 supports first-class deployment on **Apple Silicon (`arm64`: M1, M2, M3, M4)** and **Intel (`x86_64`)** macOS hosts using a dedicated, headless Ubuntu LTS Linux virtual machine (`oscar-linux`) powered by **Apple `Virtualization.framework` (`vz`)** and open-source **Lima (`limactl`)**, backed by a dedicated native Linux **`ext4`** virtual disk (`/srv/oscar`).
 
 ---
 
@@ -47,7 +47,7 @@ bash oscar.sh macos check
 #    (Optional flags: --cpus 4 --memory 8 --disk-size 100 --https-port 443 --ubuntu 24.04)
 bash oscar.sh macos provision
 
-# 3. Initialize OSCAR 4.5.17 natively inside the ext4 VM
+# 3. Initialize OSCAR 4.5.18 natively inside the ext4 VM
 #    Standard oscar.sh commands automatically delegate into the OSCAR Linux VM on macOS.
 bash oscar.sh init --hostname oscar-portal.local --timezone America/New_York
 

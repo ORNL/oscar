@@ -1164,8 +1164,14 @@ function Get-ComposeOutput([string[]]$Arguments) {
             '--file', (Join-Path $ScriptRoot 'compose.yaml')) + $Arguments
         $cmd = Resolve-StorageDockerCommand $pinned
         $cmdSplatArgs = @($cmd.Arguments)
-        $output = & $cmd.FilePath @cmdSplatArgs
-        if ($LASTEXITCODE -ne 0) { Fail "docker compose exited with code $LASTEXITCODE." }
+        $previousErrorPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $output = & $cmd.FilePath @cmdSplatArgs
+            if ($LASTEXITCODE -ne 0) { Fail "docker compose exited with code $LASTEXITCODE." }
+        } finally {
+            $ErrorActionPreference = $previousErrorPreference
+        }
         return @($output)
     } finally {
         Restore-ComposeOverrideEnvironment $saved
@@ -1460,8 +1466,15 @@ function Assert-LocalImage([string]$Image) {
     if (-not $Image) { Fail 'Compose resolved an empty container image name.' }
     $cmd = Resolve-StorageDockerCommand @('image', 'inspect', $Image)
     $cmdSplatArgs = @($cmd.Arguments)
-    & $cmd.FilePath @cmdSplatArgs *> $null
-    if ($LASTEXITCODE -ne 0) { Fail "Required local container image is unavailable: $Image" }
+    $previousErrorPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $cmd.FilePath @cmdSplatArgs *> $null
+        $imgRc = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorPreference
+    }
+    if ($imgRc -ne 0) { Fail "Required local container image is unavailable: $Image" }
 }
 
 function Get-PostgresImage {
@@ -2387,12 +2400,25 @@ function Initialize-StorageDirectories {
 function Invoke-StorageDockerCmd([string[]]$DockerArgs) {
     $cmd = Resolve-StorageDockerCommand $DockerArgs
     $cmdSplatArgs = @($cmd.Arguments)
-    & $cmd.FilePath @cmdSplatArgs
+    $previousErrorPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $cmd.FilePath @cmdSplatArgs
+    } finally {
+        $ErrorActionPreference = $previousErrorPreference
+    }
 }
 
 function Get-PostgresImageMajorVersion([string]$Image) {
-    $envLines = @(Invoke-StorageDockerCmd @('image', 'inspect', $Image, '--format', '{{range .Config.Env}}{{println .}}{{end}}') 2>$null)
-    if ($LASTEXITCODE -ne 0) { return '' }
+    $previousErrorPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $envLines = @(Invoke-StorageDockerCmd @('image', 'inspect', $Image, '--format', '{{range .Config.Env}}{{println .}}{{end}}') 2>$null)
+        $rc = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorPreference
+    }
+    if ($rc -ne 0) { return '' }
     foreach ($line in $envLines) {
         $text = ([string]$line).Trim()
         if ($text -match '^PG_MAJOR=([1-9][0-9]*)$') { return $Matches[1] }

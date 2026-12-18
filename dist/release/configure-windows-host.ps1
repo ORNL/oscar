@@ -1045,8 +1045,13 @@ exit 0
 function Ensure-WslGuestMemoryTimer([string]$WslDistro = 'OSCAR-Linux') {
     $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
     if (-not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { return $false }
-    $runningRaw = @(& $wslExe --list --running --quiet 2>$null)
-    if ($LASTEXITCODE -ne 0) { return $false }
+    $prevList = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $runningRaw = @(& $wslExe --list --running --quiet 2>$null)
+        $listRc = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $prevList }
+    if ($listRc -ne 0) { return $false }
     $runningNames = @($runningRaw | ForEach-Object { ([string]$_).Replace([string][char]0, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     if ($runningNames -notcontains $WslDistro) { return $false }
 
@@ -2388,7 +2393,9 @@ function Get-WindowsHostReadinessReport {
     }
 
     if ($dockerEngineOk -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'compose.yaml')) -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot '.env'))) {
+        $prevXid = $ErrorActionPreference
         try {
+            $ErrorActionPreference = 'Continue'
             $pgCid = if ($rtInfo.Runtime -ceq 'wsl-native' -and (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue)) {
                 $psCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $PSScriptRoot, '--env-file', (Join-Path $PSScriptRoot '.env'), '--file', (Join-Path $PSScriptRoot 'compose.yaml'), 'ps', '--status', 'running', '--quiet', 'postgres')
                 $psCmdSplatArgs = @($psCmd.Arguments)
@@ -2416,7 +2423,7 @@ function Get-WindowsHostReadinessReport {
                     }
                 }
             }
-        } catch {}
+        } catch {} finally { $ErrorActionPreference = $prevXid }
     }
 
     $failCount = @($checks | Where-Object { $_.Status -eq 'FAIL' }).Count

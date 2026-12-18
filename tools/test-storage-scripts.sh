@@ -6466,7 +6466,7 @@ EOF
     wait_ipc="$wait_rel/host-ipc/update-control"
     busy_marker="$wait_dir/active-backup.busy"
     mkdir -p "$wait_rel" "$wait_ipc"
-    cp "$repo_root/dist/release/oscar-update.sh" "$repo_root/dist/release/oscar-setup.sh" "$wait_rel/"
+    cp "$repo_root/dist/release/oscar-common.sh" "$repo_root/dist/release/oscar-update.sh" "$repo_root/dist/release/oscar-setup.sh" "$wait_rel/"
     cat >"$wait_rel/.env" <<EOF
 OSCAR_VERSION=4.4.4
 OSCAR_DEPLOYMENT_ID=test-wait-dep-01

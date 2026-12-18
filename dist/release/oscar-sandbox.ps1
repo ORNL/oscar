@@ -238,11 +238,7 @@ function Invoke-SandboxCompose {
     $env:OSCAR_SANDBOX_TLS_KEY_FILE = $tlsFiles.Key
     $env:OSCAR_WEBAUTHN_RP_ID = $ra.Domain
     $inv = Resolve-SandboxDockerInvocation (@('compose', '--project-name', $SandboxProject, '--project-directory', $ScriptRoot, '--file', (Join-Path $ScriptRoot 'compose.sandbox.yaml')) + $ComposeArgs)
-    $invSplatArgs = @($inv.Arguments)
-    & $inv.FilePath @invSplatArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "docker compose ($SandboxProject) exited with code $LASTEXITCODE"
-    }
+    [void](Invoke-OscarResolvedDockerCommand -ResolvedCommand $inv -PassThruOutput -ThrowOnNonZero -ErrorMessagePrefix "docker compose ($SandboxProject) exited")
 }
 
 function New-RandomHex {
@@ -1124,8 +1120,7 @@ switch ($Action.ToLowerInvariant()) {
                 Write-Host "Remote Sandbox URL: $($ra.Url)" -ForegroundColor Cyan
             }
             $psInv = Resolve-SandboxDockerInvocation @('ps', '--filter', "label=com.docker.compose.project=$SandboxProject", '--format', "table {{.Names}}`t{{.Status}}`t{{.Ports}}")
-            $psInvSplatArgs = @($psInv.Arguments)
-            & $psInv.FilePath @psInvSplatArgs
+            [void](Invoke-OscarResolvedDockerCommand -ResolvedCommand $psInv -PassThruOutput)
         } else {
             Write-Host 'Training Sandbox: STOPPED (0 sandbox containers, 0 sandbox volumes)'
         }

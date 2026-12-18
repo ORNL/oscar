@@ -1630,3 +1630,127 @@ function Install-OscarMaintenanceShortcut {
     }
     return $lnkPath
 }
+
+function Get-OscarWslExecutable {
+    $p = Join-Path $env:SystemRoot 'System32\wsl.exe'
+    if (Test-Path -LiteralPath $p -PathType Leaf) { return $p }
+    return 'wsl.exe'
+}
+
+function Invoke-OscarWslCommand {
+    <#
+    .SYNOPSIS
+    Safely invokes native wsl.exe under Windows PowerShell 5.1 without allowing
+    benign cold-boot stderr warnings (such as systemd user-session notices after
+    VHDX compaction or wsl --shutdown) to trigger a terminating WriteErrorException
+    under $ErrorActionPreference = 'Stop'. Strictly inspects $LASTEXITCODE.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [string]$WslExe = '',
+        [string]$StdinText = $null,
+        [switch]$Quiet,
+        [switch]$MergeStderr,
+        [switch]$PassThruOutput,
+        [switch]$ThrowOnNonZero,
+        [string]$ErrorMessagePrefix = 'wsl.exe command failed'
+    )
+    $exe = if (-not [string]::IsNullOrWhiteSpace($WslExe)) { $WslExe } else { Get-OscarWslExecutable }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $captured = New-Object 'System.Collections.Generic.List[string]'
+    $exitCode = 0
+    try {
+        $rawOut = @()
+        if ($null -ne $StdinText) {
+            if ($Quiet) {
+                $StdinText | & $exe @Arguments *> $null
+            } elseif ($MergeStderr) {
+                $rawOut = @($StdinText | & $exe @Arguments 2>&1)
+            } elseif ($PassThruOutput) {
+                $StdinText | & $exe @Arguments 2>&1 | ForEach-Object {
+                    if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                        $m = if ($null -ne $_.Exception) { [string]$_.Exception.Message } else { [string]$_ }
+                        [void]$captured.Add($m)
+                        Write-Host $m
+                    } elseif ($null -ne $_) {
+                        $s = [string]$_
+                        [void]$captured.Add($s)
+                        Write-Host $s
+                    }
+                }
+            } else {
+                $rawOut = @($StdinText | & $exe @Arguments 2>$null)
+            }
+        } else {
+            if ($Quiet) {
+                & $exe @Arguments *> $null
+            } elseif ($MergeStderr) {
+                $rawOut = @(& $exe @Arguments 2>&1)
+            } elseif ($PassThruOutput) {
+                & $exe @Arguments 2>&1 | ForEach-Object {
+                    if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                        $m = if ($null -ne $_.Exception) { [string]$_.Exception.Message } else { [string]$_ }
+                        [void]$captured.Add($m)
+                        Write-Host $m
+                    } elseif ($null -ne $_) {
+                        $s = [string]$_
+                        [void]$captured.Add($s)
+                        Write-Host $s
+                    }
+                }
+            } else {
+                $rawOut = @(& $exe @Arguments 2>$null)
+            }
+        }
+        $exitCode = if (Test-Path Variable:LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+        foreach ($entry in $rawOut) {
+            if ($entry -is [System.Management.Automation.ErrorRecord]) {
+                $msg = if ($null -ne $entry.Exception) { [string]$entry.Exception.Message } else { [string]$entry }
+                [void]$captured.Add($msg)
+            } elseif ($null -ne $entry) {
+                [void]$captured.Add([string]$entry)
+            }
+        }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    $outArray = @($captured.ToArray())
+    if ($ThrowOnNonZero -and $exitCode -ne 0) {
+        $tail = if ($outArray.Count -gt 0) { ' :: ' + (($outArray | Select-Object -Last 5) -join ' | ') } else { '' }
+        throw "${ErrorMessagePrefix} (exit ${exitCode})${tail}"
+    }
+    return [pscustomobject]@{
+        ExitCode = $exitCode
+        Output   = $outArray
+        Text     = ($outArray -join "`n").Trim()
+    }
+}
+
+function Invoke-OscarResolvedDockerCommand {
+    <#
+    .SYNOPSIS
+    Executes a command object returned by Resolve-OscarDockerCommand with PowerShell 5.1
+    native stderr isolation so wsl.exe cold-boot warnings never abort valid docker/compose
+    invocations under $ErrorActionPreference = 'Stop'.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$ResolvedCommand,
+        [string]$StdinText = $null,
+        [switch]$Quiet,
+        [switch]$MergeStderr,
+        [switch]$PassThruOutput,
+        [switch]$ThrowOnNonZero,
+        [string]$ErrorMessagePrefix = 'Docker command failed'
+    )
+    $splatArgs = @($ResolvedCommand.Arguments)
+    return (Invoke-OscarWslCommand `
+        -WslExe ([string]$ResolvedCommand.FilePath) `
+        -Arguments $splatArgs `
+        -StdinText $StdinText `
+        -Quiet:$Quiet `
+        -MergeStderr:$MergeStderr `
+        -PassThruOutput:$PassThruOutput `
+        -ThrowOnNonZero:$ThrowOnNonZero `
+        -ErrorMessagePrefix $ErrorMessagePrefix)
+}

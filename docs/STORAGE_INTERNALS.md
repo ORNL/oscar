@@ -36,7 +36,7 @@ flowchart TD
 
     subgraph CompactPath["3. Event-Only Multi-Tier Compaction"]
         RawEvt --> DailyEvt["ArchiveCompactionManager.compactUtcDay()<br/>RAW_EVENTS + settled overlays (>=2h) -> DAILY_EVENTS<br/>(Day-1, chunk-spilled ScratchDirectory)"]
-        DailyEvt --> MonthlyEvt["consolidateUtcMonth() / defragmentMonthlyGeneration()<br/>DAILY_EVENTS -> MONTHLY_EVENTS (Month+15d)<br/>Defrag when >=64 settled overlays (>=7d)"]
+        DailyEvt --> MonthlyEvt["consolidateUtcMonth() / defragmentMonthlyGeneration()<br/>DAILY_EVENTS -> MONTHLY_EVENTS (Month+15d)<br/>Defrag when >=256 settled overlays (>=7d)"]
         MonthlyEvt --> Swap["ArchiveCatalog.activateCompactionSwap()<br/>Atomic swap + 15m DELETING unlink grace<br/>drainDeletingGenerations()"]
     end
 
@@ -180,6 +180,10 @@ Before editing any class in `sensorhub-datastore-postgis`, verify every invarian
    - OpenSensorHub's `ModuleRegistry.loadAllModules` enforces a hard `60 s` startup timeout. Never execute unbounded full-table `UPDATE oscar_archive_schema` or synchronous multi-file DuckDB backfills inside `ArchiveCatalog.migrate()` — cap inline migration work to `<= 64` generations and drain larger upgrades newest-first in bounded batches via `backfillPendingSchemaUpgradeColumnsBatch(128)` + `oscar-base-summary-backfill` (`summary_backfill_flags`).
    - **Never** add B-tree or GIN indexes over unbounded historical observations (`obs` / JSONB), and **never** use raw `?` JSONB operators inside JDBC `PreparedStatement` SQL (pgJDBC interprets `?` as a bind parameter; use `jsonb_typeof(col->'key')`).
    - **Never** remove `PinnedGenerations` around Parquet reads or shorten the `15 m` `DELETING` file-unlink grace window.
+5. **Autovacuum & Monthly Defragmentation Non-Goals (Permanent Write-Amplification Guards, `v4.5.18`):**
+   - **Never** apply tightened autovacuum reloptions (`autovacuum_vacuum_scale_factor = 0.02` or `0.05`) to `oscar_event_locator`: at 10-year 50-lane scale (`~20M+` append-mostly rows), aggressive autovacuum on `oscar_event_locator` triggers sustained unnecessary vacuum I/O storms with zero steady-state query-plan benefit. `ArchiveCatalog.ensureAutovacuumReloptions()` must only tighten the 3 small/hot churn tables (`oscar_archive_overlay`, `oscar_archive_tombstone`, `oscar_archive_generation`) while leaving `oscar_event_locator` on PostgreSQL defaults (enforced by `TestYear10ScaleHardeningUnit.monthlyDefragAndAutovacuumReloptionsEnforceWriteAmplificationInvariants`).
+   - **Never** lower `ArchiveCompactionManager.MONTHLY_DEFRAG_OVERLAY_THRESHOLD` below `256` or `MONTHLY_DEFRAG_OVERLAY_SETTLED_AGE` below `72h` (set to `Duration.ofDays(7)` vs. `DAILY_DEFRAG_OVERLAY_SETTLED_AGE = Duration.ofHours(24)`): rewriting a ~30-day multi-million-row `MONTHLY_EVENTS` Parquet file (~`44 MiB`) to absorb a handful of late ~`16 KiB` adjudication overlays incurs up to `~2,750×` write amplification (`64` overlays @ `24h` rewrites monthly archives prematurely).
+   - **Never** rewrite `ArchiveCatalog.findEligibleGenerationsForDefrag` to gate on `MAX(ov.updated_at) <= settledCutoff`: a steady trickle of late adjudications would starve defragmentation forever, whereas checking `g0.activated_at <= settledCutoff` is clock-skew-safe and guarantees bounded eventual convergence.
 
 ---
 

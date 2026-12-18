@@ -2,7 +2,7 @@ apply from: gradle.oshCoreDir + '/common.gradle'
 description = ''
 
 allprojects {
-    version = "4.5.17"
+    version = "4.5.18"
 }
 
 subprojects {
@@ -348,6 +348,7 @@ distributions{
                 include 'oscar-host-admin.ps1'
                 include 'oscar-host-admin.sh'
                 include 'oscar-os-patch.sh'
+                include 'oscar-common.sh'
                 include 'oscar-macos-vm.sh'
                 include 'oscar-setup.ps1'
                 include 'oscar-setup.sh'

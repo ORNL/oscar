@@ -20,8 +20,9 @@ trap cleanup EXIT
 # 1. Build a mock v4.0.1 release zip and mock v4.0.0 active installation
 pkg_stage="$tmp_root/pkg-build/oscar-4.0.1"
 mkdir -p "$pkg_stage"
+cp -f "$repo_root/dist/release/oscar-common.sh" "$pkg_stage/oscar-common.sh"
 cp -f "$repo_root/dist/release/oscar-update.sh" "$pkg_stage/oscar-update.sh"
-chmod +x "$pkg_stage/oscar-update.sh"
+chmod +x "$pkg_stage/oscar-common.sh" "$pkg_stage/oscar-update.sh"
 cat >"$pkg_stage/.env.example" <<'EOF'
 OSCAR_VERSION=4.0.1
 OSCAR_BACKUP_MODE=disabled
@@ -137,8 +138,9 @@ port=$(cat "$port_file")
 active_dir="$tmp_root/deploy/oscar-4.0.0"
 ctrl_dir="$tmp_root/control"
 mkdir -p "$active_dir/secrets" "$active_dir/tls" "$ctrl_dir/staged"
+cp -f "$repo_root/dist/release/oscar-common.sh" "$active_dir/oscar-common.sh"
 cp -f "$repo_root/dist/release/oscar-update.sh" "$active_dir/oscar-update.sh"
-chmod +x "$active_dir/oscar-update.sh"
+chmod +x "$active_dir/oscar-common.sh" "$active_dir/oscar-update.sh"
 cat >"$active_dir/.env" <<'EOF'
 OSCAR_VERSION=4.0.0
 OSCAR_BACKUP_MODE=disabled

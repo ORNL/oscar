@@ -4,6 +4,10 @@ set -Eeuo pipefail
 script_path=${BASH_SOURCE[0]}
 case $script_path in */*) script_parent=${script_path%/*} ;; *) script_parent=. ;; esac
 script_dir=$(CDPATH= cd -- "$script_parent" && pwd -P)
+if [[ -f "$script_dir/oscar-common.sh" && ! -L "$script_dir/oscar-common.sh" ]]; then
+    # shellcheck source=oscar-common.sh
+    source "$script_dir/oscar-common.sh"
+fi
 command_name=${1:-help}
 if (($#)); then shift; fi
 
@@ -2721,19 +2725,30 @@ case "$command_name" in
         if [[ ! $upgrade_wait_budget =~ ^[0-9]+$ ]] || (( upgrade_wait_budget < 0 || upgrade_wait_budget > 3600 )); then
             fail "--wait-for-backup-seconds must be an integer between 0 and 3600 (received: $upgrade_wait_budget)."
         fi
-        upgrade_paused_cb_timer=0
+        _oscar_setup_upgrade_paused_cb=0
         restore_upgrade_cb_timer() {
-            if (( upgrade_paused_cb_timer == 1 )); then
-                upgrade_paused_cb_timer=0
-                systemctl --no-ask-password start oscar-continual-backup.timer >/dev/null 2>&1 || true
+            local rc=$?
+            set +e
+            trap '' HUP INT TERM
+            if declare -F oscar_maintenance_resume_backup_timer >/dev/null 2>&1; then
+                oscar_maintenance_resume_backup_timer "$$" false || true
+            elif (( ${_oscar_setup_upgrade_paused_cb:-0} == 1 )); then
+                _oscar_setup_upgrade_paused_cb=0
+                systemctl --no-ask-password start oscar-continual-backup.timer >/dev/null 2>&1 </dev/null || true
             fi
+            return "$rc"
         }
         if [[ ${OSCAR_UPDATE_MANAGED:-0} != 1 ]]; then
-            trap restore_upgrade_cb_timer EXIT INT TERM
-            if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+            trap restore_upgrade_cb_timer EXIT
+            trap 'exit 129' HUP
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            if declare -F oscar_maintenance_pause_backup_timer >/dev/null 2>&1; then
+                oscar_maintenance_pause_backup_timer "upgrade" "$$" "${OSCAR_UPDATE_SYSTEMD_RUNTIME_DIR:-/run/systemd/system}"
+            elif [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != 1 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
                 if systemctl --no-ask-password is-active --quiet oscar-continual-backup.timer 2>/dev/null; then
-                    systemctl --no-ask-password stop oscar-continual-backup.timer >/dev/null 2>&1 || true
-                    upgrade_paused_cb_timer=1
+                    systemctl --no-ask-password stop oscar-continual-backup.timer >/dev/null 2>&1 </dev/null || true
+                    _oscar_setup_upgrade_paused_cb=1
                 fi
             fi
             upgrade_wait_start=$(date +%s)
@@ -2780,7 +2795,7 @@ case "$command_name" in
         # force-recreated restart. Persistent named volumes are retained throughout.
         bash "$script_dir/oscar-storage.sh" upgrade-state
         restore_upgrade_cb_timer
-        trap - EXIT INT TERM
+        trap - EXIT HUP INT TERM
         ensure_storage_database_features
         finalize_pending_fresh_init
         harden_runtime_config_permissions

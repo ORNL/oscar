@@ -10,6 +10,10 @@ script_path=${BASH_SOURCE[0]}
 case $script_path in */*) script_parent=${script_path%/*} ;; *) script_parent=. ;; esac
 script_dir=$(CDPATH= cd -P -- "$script_parent" && pwd -P)
 engine_script="$script_dir/oscar-usb-backup-engine.sh"
+if [[ -f "$script_dir/oscar-common.sh" && ! -L "$script_dir/oscar-common.sh" ]]; then
+    # shellcheck source=oscar-common.sh
+    source "$script_dir/oscar-common.sh"
+fi
 config_file=${OSCAR_USB_BACKUP_CONFIG:-/etc/oscar/usb-backup.env}
 systemd_dir=${OSCAR_USB_SYSTEMD_DIR:-/etc/systemd/system}
 udev_dir=${OSCAR_USB_UDEV_DIR:-/etc/udev/rules.d}
@@ -401,9 +405,18 @@ configure_systemd_and_udev() {
     if [[ $mode == continual ]]; then
         local timer_existed=false
         local timer_was_running_or_enabled=false
+        local active_maint_pause=false
+        if declare -F oscar_maintenance_timer_pause_is_active >/dev/null 2>&1 && \
+           oscar_maintenance_timer_pause_is_active; then
+            active_maint_pause=true
+        elif declare -F oscar_maintenance_clear_pause_marker >/dev/null 2>&1; then
+            # Clean up any dead-PID pause marker before deciding timer restoration.
+            oscar_maintenance_clear_pause_marker '' || true
+        fi
         if [[ -f $tmr ]]; then
             timer_existed=true
-            if systemctl is-active --quiet oscar-continual-backup.timer 2>/dev/null; then
+            if systemctl is-active --quiet oscar-continual-backup.timer 2>/dev/null || \
+               systemctl is-enabled --quiet oscar-continual-backup.timer 2>/dev/null; then
                 timer_was_running_or_enabled=true
             fi
         fi
@@ -457,8 +470,10 @@ EOF
             udevadm control --reload-rules >/dev/null 2>&1 || true
         fi
         systemctl daemon-reload
-        if [[ $preserve_existing_timer == true && $timer_existed == true && $timer_was_running_or_enabled == false ]]; then
-            printf 'Preserving paused/stopped state of oscar-continual-backup.timer (unit files refreshed).\n'
+        if [[ $preserve_existing_timer == true && $active_maint_pause == true ]]; then
+            printf 'Preserving paused state of oscar-continual-backup.timer during active maintenance window (unit files refreshed).\n'
+        elif [[ $preserve_existing_timer == true && $timer_existed == true && $timer_was_running_or_enabled == false ]]; then
+            printf 'Preserving disabled/stopped state of oscar-continual-backup.timer (unit files refreshed).\n'
         else
             systemctl enable --now oscar-continual-backup.timer >/dev/null
         fi
@@ -474,7 +489,7 @@ disable_usb_autosuspend() {
     [[ $skip_systemd == 1 ]] && return 0
     # Prevent UAS multi-tag / UNMAP / U1-U2 LPM firmware lockups on Realtek RTL9210 (0bda:9210),
     # JMicron JMS583/562/578 (152d:0583/0562/0578), and ASMedia ASM2362 (174c:2362) USB 3.2 NVMe enclosures
-    if [[ -d /etc/modprobe.d ]]; then
+    if [[ -d /etc/modprobe.d && -w /etc/modprobe.d ]]; then
         cat >/etc/modprobe.d/oscar-usb-nvme-quirks.conf <<'EOF'
 # Use rock-solid Bulk-Only Transport (BOT) and disable USB3 U1/U2 LPM on USB-to-NVMe
 # bridge chips known to lock up under Linux UAS NCQ / UNMAP / LPM bursts
@@ -575,7 +590,7 @@ cmd_prepare_drive() {
         install -d -m 0700 "$mount_path"
         printf 'OSCAR_UNMOUNTED_GUARD\n' >"$mount_path/.oscar-unmounted-guard"
         chmod 0400 "$mount_path/.oscar-unmounted-guard"
-        sed -i "\|[[:space:]]$mount_path[[:space:]]|d" /etc/fstab
+        sed -i "\|[[:space:]]${mount_path}[[:space:]]|d" /etc/fstab
         sed -i "/UUID=$fs_uuid/d" /etc/fstab
         if [[ $fs_type == ntfs ]]; then
             local ntfs_driver=ntfs3
@@ -681,7 +696,7 @@ cmd_prepare_drive() {
         chmod 0400 "$mount_path/.oscar-unmounted-guard"
 
         # Register /etc/fstab with nofail so rebooting with USB unplugged NEVER hangs Ubuntu boot
-        sed -i "\|[[:space:]]$mount_path[[:space:]]|d" /etc/fstab
+        sed -i "\|[[:space:]]${mount_path}[[:space:]]|d" /etc/fstab
         sed -i "/UUID=$fs_uuid/d" /etc/fstab
         if [[ $fs_type == ntfs ]]; then
             local ntfs_driver=ntfs3
@@ -2244,6 +2259,13 @@ cmd_agent_tick() {
     fi
     [[ -n $ctrl_dir ]] || return 0
     usb_bridge_helper ensure-dir "$ctrl_dir"
+
+    # Self-heal oscar-continual-backup.timer within 15s if a prior maintenance
+    # process (upgrade, system update, or OS patch) exited abnormally without
+    # running its EXIT trap.
+    if declare -F oscar_maintenance_heal_stale_backup_timer >/dev/null 2>&1; then
+        oscar_maintenance_heal_stale_backup_timer "$config_file" || true
+    fi
 
     # Sweep any stale one-time escrow files older than 60 seconds without following symlinks
     usb_bridge_helper sweep-escrow "$ctrl_dir" 60 2>/dev/null || true
