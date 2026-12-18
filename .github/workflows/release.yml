@@ -490,6 +490,8 @@ jobs:
             oscar-host-health.ps1 \
             oscar-host-admin.sh \
             oscar-host-admin.ps1 \
+            oscar-os-patch.sh \
+            docker-archive-keyring.asc \
             oscar-macos-vm.sh \
             oscar-migrate-wsl.ps1 \
             oscar-maintenance-gui.ps1 \
@@ -624,6 +626,7 @@ jobs:
               compose.yaml
               configure-ubuntu-host.sh
               configure-windows-host.ps1
+              docker-archive-keyring.asc
               offline-images.tar
               oscar-academy.sh
               oscar-academy-agent.py
@@ -641,6 +644,7 @@ jobs:
               oscar-host-health.sh
               oscar-host-admin.ps1
               oscar-host-admin.sh
+              oscar-os-patch.sh
               oscar-macos-vm.sh
               oscar-migrate-wsl.ps1
               oscar-maintenance-gui.ps1
@@ -755,6 +759,7 @@ jobs:
                 configure-ubuntu-host.sh \
                 configure-windows-host.ps1 \
                 docker \
+                docker-archive-keyring.asc \
                 documentation \
                 offline-images.tar \
                 oscar-academy.sh \
@@ -773,6 +778,7 @@ jobs:
                 oscar-host-health.sh \
                 oscar-host-admin.ps1 \
                 oscar-host-admin.sh \
+                oscar-os-patch.sh \
                 oscar-macos-vm.sh \
                 oscar-migrate-wsl.ps1 \
                 oscar-maintenance-gui.ps1 \
