@@ -816,6 +816,19 @@ for _gis_user in {username} {operator_user}; do
     chmod 0644 "/home/$_gis_user/.config/gnome-initial-setup-done" "/home/$_gis_user/.config/gnome-initial-setup/upgrade-26.04-done"
   fi
 done
+# Suppress GNOME Software Updater popups for non-admin desktop operator user (OS updates managed in OSCAR /health)
+if id -u {operator_user} >/dev/null 2>&1; then
+  install -d -m 0755 -o {operator_user} -g {operator_user} /home/{operator_user}/.config/autostart
+  cat >/home/{operator_user}/.config/autostart/update-notifier.desktop <<\\OSCAR_NO_UPDATENOTIFIER_EOF
+[Desktop Entry]
+Type=Application
+Name=Update Notifier
+Hidden=true
+X-GNOME-Autostart-enabled=false
+OSCAR_NO_UPDATENOTIFIER_EOF
+  chown {operator_user}:{operator_user} /home/{operator_user}/.config/autostart/update-notifier.desktop
+  chmod 0644 /home/{operator_user}/.config/autostart/update-notifier.desktop
+fi
 cat >/etc/firefox/policies/policies.json <<\\OSCAR_FIREFOX_POLICIES_EOF
 {firefox_policies_str}
 OSCAR_FIREFOX_POLICIES_EOF
@@ -831,7 +844,7 @@ chmod 0644 /etc/firefox/policies/policies.json
         "      curtin in-target --target=/target -- bash -euc \x27\n"
         f"{indented_body}\n"
         "      \x27\n"
-        "    - curtin in-target --target=/target -- sh -c \"mkdir -p /etc/dconf/profile /etc/dconf/db/local.d && printf \x27user-db:user\\nsystem-db:local\\n\x27 > /etc/dconf/profile/user && printf \\\"[org/gnome/settings-daemon/plugins/power]\\nsleep-inactive-ac-type=\x27nothing\x27\\nsleep-inactive-ac-timeout=0\\n\\\" > /etc/dconf/db/local.d/00-oscar-workstation && chmod 0644 /etc/dconf/profile/user /etc/dconf/db/local.d/00-oscar-workstation && dconf update || true\"\n"
+        "    - curtin in-target --target=/target -- sh -c \"mkdir -p /etc/dconf/profile /etc/dconf/db/local.d && printf \x27user-db:user\\nsystem-db:local\\n\x27 > /etc/dconf/profile/user && printf \\\"[org/gnome/settings-daemon/plugins/power]\\nsleep-inactive-ac-type=\x27nothing\x27\\nsleep-inactive-ac-timeout=0\\n\\n[com/ubuntu/update-notifier]\\nno-show-notifications=true\\n\\\" > /etc/dconf/db/local.d/00-oscar-workstation && chmod 0644 /etc/dconf/profile/user /etc/dconf/db/local.d/00-oscar-workstation && dconf update || true\"\n"
     )
     if not text.endswith("\n"):
         text += "\n"

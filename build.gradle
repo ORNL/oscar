@@ -2,7 +2,7 @@ apply from: gradle.oshCoreDir + '/common.gradle'
 description = ''
 
 allprojects {
-    version = "4.5.16"
+    version = "4.5.17"
 }
 
 subprojects {
@@ -347,6 +347,7 @@ distributions{
                 include 'oscar-host-health.sh'
                 include 'oscar-host-admin.ps1'
                 include 'oscar-host-admin.sh'
+                include 'oscar-os-patch.sh'
                 include 'oscar-macos-vm.sh'
                 include 'oscar-setup.ps1'
                 include 'oscar-setup.sh'
@@ -390,6 +391,7 @@ distributions{
                 include 'ubuntu/netplan/01-single-nic-static.yaml.example'
                 include 'ubuntu/netplan/02-dual-nic-operator-and-sensor-vlan.yaml.example'
                 include 'validate-storage-archive.sh'
+                include 'docker-archive-keyring.asc'
                 include 'release-signing-pubkey.pem'
                 include 'verify-bundle.ps1'
                 include 'verify-bundle.sh'

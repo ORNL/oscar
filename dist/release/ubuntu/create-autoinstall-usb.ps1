@@ -1298,6 +1298,18 @@ __OP_PW_BLOCK__
           chmod 0644 "/home/$_gis_user/.config/gnome-initial-setup-done" "/home/$_gis_user/.config/gnome-initial-setup/upgrade-26.04-done"
         fi
       done
+      if id -u "__OP_USER__" >/dev/null 2>&1; then
+        install -d -m 0755 -o "__OP_USER__" -g "__OP_USER__" "/home/__OP_USER__/.config/autostart"
+        cat >"/home/__OP_USER__/.config/autostart/update-notifier.desktop" <<'OSCAR_NO_UPDATENOTIFIER_EOF'
+      [Desktop Entry]
+      Type=Application
+      Name=Update Notifier
+      Hidden=true
+      X-GNOME-Autostart-enabled=false
+      OSCAR_NO_UPDATENOTIFIER_EOF
+        chown "__OP_USER__:__OP_USER__" "/home/__OP_USER__/.config/autostart/update-notifier.desktop"
+        chmod 0644 "/home/__OP_USER__/.config/autostart/update-notifier.desktop"
+      fi
       mkdir -p /etc/dconf/profile /etc/dconf/db/local.d
       cat >/etc/dconf/profile/user <<'OSCAR_DCONF_PROFILE_EOF'
       user-db:user
@@ -1312,6 +1324,9 @@ __OP_PW_BLOCK__
 
       [org/gnome/desktop/session]
       idle-delay=uint32 0
+
+      [com/ubuntu/update-notifier]
+      no-show-notifications=true
       OSCAR_DCONF_WORKSTATION_EOF
       chmod 0644 /etc/dconf/db/local.d/00-oscar-workstation
       dconf update || true

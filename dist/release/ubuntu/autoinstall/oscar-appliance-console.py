@@ -236,6 +236,43 @@ def get_container_health() -> str:
         return "starting"
 
 
+def get_os_patch_summary(rel_dir: Optional[pathlib.Path]) -> str:
+    """Best-effort, non-blocking read-only summary of host OS patch & reboot state."""
+    reboot_req = pathlib.Path("/var/run/reboot-required").is_file()
+    pending_sec = None
+    last_patched = None
+    cache_age = None
+    if rel_dir:
+        hh = rel_dir / "host-health" / "status.json"
+        if hh.is_file():
+            try:
+                doc = json.loads(hh.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(doc.get("hostOsRebootRequired"), bool):
+                    reboot_req = reboot_req or doc["hostOsRebootRequired"]
+                if isinstance(doc.get("hostOsPendingSecurityUpdates"), int):
+                    pending_sec = doc["hostOsPendingSecurityUpdates"]
+                if isinstance(doc.get("hostOsLastPatchedAt"), str) and doc["hostOsLastPatchedAt"]:
+                    last_patched = doc["hostOsLastPatchedAt"][:10]
+                if isinstance(doc.get("hostOsAptCacheAgeDays"), int):
+                    cache_age = doc["hostOsAptCacheAgeDays"]
+            except OSError:
+                pass
+            except Exception:
+                pass
+    parts = []
+    if reboot_req:
+        parts.append("REBOOT REQUIRED (planned maintenance)")
+    elif pending_sec is not None and pending_sec > 0:
+        parts.append(f"{pending_sec} security update(s) pending")
+    elif cache_age is not None and cache_age >= 90:
+        parts.append(f"Offline/cache {cache_age}d old (patch check recommended)")
+    else:
+        parts.append("Up to date")
+    if last_patched:
+        parts.append(f"last patched {last_patched}")
+    return " | ".join(parts)
+
+
 def render_screen(loc_dir: pathlib.Path, lang: str, ascii_qr: bool = False) -> str:
     pack = load_locale_pack(loc_dir, lang)
     c = pack["console"]
@@ -274,6 +311,7 @@ def render_screen(loc_dir: pathlib.Path, lang: str, ascii_qr: bool = False) -> s
     lines.append(f"  {c['hostname']}:   {host}")
     lines.append(f"  {c['ipAddress']}: {(', '.join(ips) if ips else '(DHCP pending -- connect Ethernet)')}")
     lines.append(f"  {c['status']}:     {health_str}")
+    lines.append(f"  OS Updates: {get_os_patch_summary(rel_dir)}")
     lines.append("")
     lines.append(f"  {c['openBrowser']}")
     lines.append(f"      {url}")
@@ -293,6 +331,7 @@ def render_screen(loc_dir: pathlib.Path, lang: str, ascii_qr: bool = False) -> s
     lines.append(f"    {c['menu1']}")
     lines.append(f"    {c['menu2']}")
     lines.append(f"    {c['menu3']}")
+    lines.append("    [P] Apply Ubuntu OS & Docker security updates (admin login)")
     lines.append(f"    {c['menuL']}")
     lines.append(f"    {c['menu4']}")
     lines.append(f"    {c['menuR']}")
@@ -391,6 +430,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             run_authenticated_admin_action(hint)
         elif ch == "3":
             run_authenticated_admin_action("sudo oscar-wizard")
+        elif ch == "p":
+            rel = find_oscar_release_dir()
+            hint = f"sudo bash {rel}/oscar.sh os-patch check --refresh-apt && sudo bash {rel}/oscar.sh os-patch apply --reboot" if rel else "sudo bash oscar.sh os-patch check"
+            run_authenticated_admin_action(hint)
         elif ch == "4":
             run_authenticated_admin_action("")
         elif ch in ("r", ""):

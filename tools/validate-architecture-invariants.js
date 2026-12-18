@@ -524,6 +524,7 @@ const LINUX_ONLY_SUBCOMMANDS = new Set([
     'firstboot-wizard',    // Ubuntu Server bare-metal first-boot TUI wizard
     'identify-nics',       // Linux ethtool physical NIC identification
     'macos',               // macOS Apple vz/Lima headless ext4 VM runtime (oscar-macos-vm.sh)
+    'os-patch',            // Ubuntu Linux SCADA host OS & Docker security patching (connected + air-gapped)
     'rollback-network',    // Ubuntu netplan rollback helper
     'stage-site-network',  // Ubuntu netplan staging helper
     'wizard',              // Alias for firstboot-wizard
