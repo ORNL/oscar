@@ -688,41 +688,106 @@ if $scan_only; then
 fi
 
 # Interactive mode selection if --mode was not given
+wizard_locale_str() {
+    local key=$1 fallback=$2 lang_code='en' loc_file=''
+    if [[ -f /etc/oscar/site-language ]]; then
+        lang_code=$(tr -d '\r\n ' </etc/oscar/site-language 2>/dev/null || echo en)
+    fi
+    for _ld in /etc/oscar/locales "$ubuntu_dir/locales"; do
+        if [[ -f "$_ld/${lang_code}.json" ]]; then
+            loc_file="$_ld/${lang_code}.json"
+            break
+        elif [[ -f "$_ld/en.json" ]]; then
+            loc_file="$_ld/en.json"
+        fi
+    done
+    if [[ -n $loc_file ]] && command -v python3 >/dev/null 2>&1; then
+        python3 - "$loc_file" "$key" "$fallback" <<'PY' 2>/dev/null || printf '%s' "$fallback"
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    val = d.get("wizard", {}).get(sys.argv[2], sys.argv[3])
+    sys.stdout.write(str(val or sys.argv[3]))
+except Exception:
+    sys.stdout.write(sys.argv[3])
+PY
+    else
+        printf '%s' "$fallback"
+    fi
+}
+
+switch_wizard_language() {
+    local idx_file=''
+    for _ld in /etc/oscar/locales "$ubuntu_dir/locales"; do
+        [[ -f "$_ld/index.json" ]] && idx_file="$_ld/index.json" && break
+    done
+    [[ -n $idx_file ]] || return 0
+    local chosen=''
+    if $has_tui; then
+        local -a l_items=()
+        while IFS=$'\t' read -r l_code l_label; do
+            [[ -n $l_code ]] && l_items+=("$l_code" "$l_label")
+        done < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); [print(f"{x[\"code\"]}\t{x[\"nativeName\"]} ({x[\"englishName\"]})") for x in d.get("languages",[])]' "$idx_file")
+        chosen=$(whiptail --title "Language / Keyboard (11 Languages)" \
+            --menu "Select display language:" 20 68 11 "${l_items[@]}" 3>&1 1>&2 2>&3) || return 0
+    else
+        python3 -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); [print(f"  [{i}] {x[\"nativeName\"]} ({x[\"englishName\"]}) [{x[\"code\"]}]") for i,x in enumerate(d.get("languages",[]),1)]' "$idx_file"
+        printf 'Select [1-11]: '
+        IFS= read -r l_idx
+        chosen=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); ls=d.get("languages",[]); i=int(sys.argv[2])-1; print(ls[i]["code"] if 0<=i<len(ls) else "")' "$idx_file" "${l_idx:-0}" 2>/dev/null || true)
+    fi
+    if [[ -n $chosen ]]; then
+        mkdir -p /etc/oscar
+        printf '%s\n' "$chosen" >/etc/oscar/site-language
+        chmod 0644 /etc/oscar/site-language 2>/dev/null || true
+    fi
+}
+
 if [[ -z $mode_val ]]; then
     $non_interactive && fail "Specify --mode usb-restore|single-restore|import-config|clean-init when using --non-interactive."
     ensure_host_prepared "$skip_prepare_host"
 
-    if $has_tui; then
-        mode_val=$(whiptail --title "OSCAR First-Boot Provisioning & Recovery Wizard" \
-            --menu "Host optimization & USB-NVMe stability quirks are active.\nChoose how you want to set up this OSCAR server:" \
-            19 80 6 \
-            "usb-restore"    "Restore from Continual / Occasional USB NVMe Backup" \
-            "single-restore" "Restore from Single-Snapshot Backup Folder" \
-            "import-config"  "Fresh Install + Import config.json / lanes.csv / .pmtiles" \
-            "clean-init"     "Clean Fresh Site Installation (oscar init)" \
-            "shell"          "Exit Wizard to Linux Shell (run 'sudo oscar-wizard' anytime)" \
-            3>&1 1>&2 2>&3) || exit 0
-    else
-        cat <<'EOF'
+    while [[ -z $mode_val ]]; do
+        w_title=$(wizard_locale_str title "OSCAR First-Boot Provisioning & Recovery Wizard")
+        w_prompt=$(wizard_locale_str menuPrompt "Choose how you want to set up this OSCAR server:")
+        w_clean=$(wizard_locale_str optClean "Clean Fresh Site Installation (oscar init)")
+        w_usb=$(wizard_locale_str optUsbRestore "Restore from Continual / Occasional USB NVMe Backup")
+        w_single=$(wizard_locale_str optSingleRestore "Restore from Single-Snapshot Backup Folder")
+        w_import=$(wizard_locale_str optImport "Fresh Install + Import config.json / lanes.csv / .pmtiles")
+        w_lang=$(wizard_locale_str optLanguage "Switch Language (11 Languages)")
+        w_exit=$(wizard_locale_str optDismiss "Exit Wizard to Linux Shell")
 
-OSCAR First-Boot Provisioning & Recovery Wizard
-===============================================
-  [1] Restore from Continual / Occasional USB NVMe Backup (usb-backup restore)
-  [2] Restore from Single-Snapshot Backup Folder (oscar restore)
-  [3] Fresh Install + Import config.json / lanes.csv / .pmtiles
-  [4] Clean Fresh Site Installation (oscar init)
-  [5] Exit to Linux Shell
-EOF
-        printf 'Select [1-5]: '
-        IFS= read -r m_choice
-        case $m_choice in
-            1) mode_val=usb-restore ;;
-            2) mode_val=single-restore ;;
-            3) mode_val=import-config ;;
-            4) mode_val=clean-init ;;
-            *) exit 0 ;;
-        esac
-    fi
+        if $has_tui; then
+            mode_val=$(whiptail --title "$w_title" \
+                --menu "$w_prompt" \
+                20 80 6 \
+                "clean-init"     "$w_clean" \
+                "usb-restore"    "$w_usb" \
+                "single-restore" "$w_single" \
+                "import-config"  "$w_import" \
+                "language"       "$w_lang" \
+                "shell"          "$w_exit" \
+                3>&1 1>&2 2>&3) || exit 0
+        else
+            printf '\n%s\n===============================================\n' "$w_title"
+            printf '  [1] %s\n  [2] %s\n  [3] %s\n  [4] %s\n  [L] %s\n  [5] %s\n' \
+                "$w_clean" "$w_usb" "$w_single" "$w_import" "$w_lang" "$w_exit"
+            printf 'Select [1-5/L]: '
+            IFS= read -r m_choice
+            case $m_choice in
+                1) mode_val=clean-init ;;
+                2) mode_val=usb-restore ;;
+                3) mode_val=single-restore ;;
+                4) mode_val=import-config ;;
+                L|l) mode_val=language ;;
+                *) exit 0 ;;
+            esac
+        fi
+        if [[ $mode_val == language ]]; then
+            switch_wizard_language
+            mode_val=''
+        fi
+    done
 else
     ensure_host_prepared "$skip_prepare_host"
 fi

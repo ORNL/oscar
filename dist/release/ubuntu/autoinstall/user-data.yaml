@@ -103,6 +103,14 @@ autoinstall:
           sys.stderr.write(
               f"FATAL: No internal non-USB target disk >=32GiB found (excluded={sorted(excluded_disks)})! Refusing to touch USB media.\n"
           )
+          subprocess.run(
+              [
+                  "bash",
+                  "-c",
+                  'DEV=$(blkid -L CIDATA 2>/dev/null || true); MNT=$([ -n "$DEV" ] && findmnt -rn -o TARGET "$DEV" 2>/dev/null | head -n 1 || true); if [ -n "$DEV" ] && [ -z "$MNT" ]; then mkdir -p /mnt/oscar-cidata && mount -o ro "$DEV" /mnt/oscar-cidata 2>/dev/null && MNT=/mnt/oscar-cidata; fi; if [ -n "$MNT" ] && [ -f "$MNT/oscar-capture-install-failure.sh" ]; then bash "$MNT/oscar-capture-install-failure.sh" no-disk "$MNT" || true; fi',
+              ],
+              check=False,
+          )
           sys.exit(1)
 
       candidates.sort(reverse=True)
@@ -150,6 +158,32 @@ autoinstall:
   # `sudo bash oscar.sh prepare-host --offline` installs Docker CE, chrony, ethtool, jq, etc.).
   snaps: []
   packages: []
+
+  # Self-healing failure diagnostics: on any Subiquity error, save a zero-secret redacted
+  # diagnostic ZIP directly to USB OSCAR_MEDIA and display localized recovery instructions.
+  error-commands:
+    - |
+      bash -c '
+      DEV=$(blkid -L CIDATA 2>/dev/null || true)
+      MNT=""
+      MOUNTED=0
+      if [ -n "$DEV" ]; then
+        MNT=$(findmnt -rn -o TARGET "$DEV" 2>/dev/null | head -n 1 || true)
+        if [ -z "$MNT" ]; then
+          mkdir -p /mnt/oscar-cidata-err
+          if mount -o ro "$DEV" /mnt/oscar-cidata-err 2>/dev/null; then
+            MNT="/mnt/oscar-cidata-err"
+            MOUNTED=1
+          fi
+        fi
+        if [ -n "$MNT" ] && [ -f "$MNT/oscar-capture-install-failure.sh" ]; then
+          bash "$MNT/oscar-capture-install-failure.sh" subiquity-error "$MNT" || true
+        fi
+        if [ "$MOUNTED" -eq 1 ]; then
+          umount /mnt/oscar-cidata-err 2>/dev/null || true
+        fi
+      fi
+      '
 
   late-commands:
     # Passwordless sudo for administrative convenience if desired (remove if site policy requires password prompt)
@@ -221,6 +255,30 @@ autoinstall:
       EOF
       mkdir -p /etc/systemd/system/multi-user.target.wants
       ln -sf /etc/systemd/system/oscar-autoprovision.service /etc/systemd/system/multi-user.target.wants/oscar-autoprovision.service
+      cat >/etc/systemd/system/oscar-appliance-console.service <<\EOF
+      [Unit]
+      Description=OSCAR 11-Language Headless Appliance Console on tty1
+      After=systemd-user-sessions.service plymouth-quit-wait.service network-online.target
+      Conflicts=getty@tty1.service
+      ConditionPathExists=/usr/local/bin/oscar-appliance-console.py
+      ConditionPathExists=!/etc/oscar/desktop-profile
+
+      [Service]
+      Type=simple
+      ExecStart=/usr/bin/python3 /usr/local/bin/oscar-appliance-console.py
+      StandardInput=tty
+      StandardOutput=tty
+      StandardError=tty
+      TTYPath=/dev/tty1
+      TTYReset=yes
+      TTYVHangup=yes
+      Restart=always
+      RestartSec=2
+
+      [Install]
+      WantedBy=multi-user.target
+      EOF
+      ln -sf /etc/systemd/system/oscar-appliance-console.service /etc/systemd/system/multi-user.target.wants/oscar-appliance-console.service
       cat >/etc/profile.d/99-oscar-firstboot-wizard.sh <<\EOF
       # Launch OSCAR First-Boot Provisioning Wizard on interactive login until initialized or dismissed
       if [ -t 0 ] && [ -t 1 ] && [ -x /usr/local/bin/oscar-wizard ] && [ -z "${OSCAR_WIZARD_ACTIVE:-}" ] && [ ! -f /etc/oscar/wizard-completed ] && [ ! -f /etc/oscar/wizard-dismissed ]; then

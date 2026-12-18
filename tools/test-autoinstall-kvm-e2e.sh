@@ -409,6 +409,19 @@ run_server_certification() {
             echo "--- Firewall ---"
             sudo ufw status | head -n 8
             test -f /etc/oscar/wizard-completed
+            echo "--- v4.5.16 Multilingual Appliance Console & Self-Healing Helpers ---"
+            test -x /usr/local/bin/oscar-appliance-console.py
+            test -x /usr/local/libexec/oscar-capture-install-failure.sh
+            test -x /usr/local/libexec/oscar-installer-lib.py
+            test -f /etc/oscar/locales/index.json
+            loc_cnt=$(ls -1 /etc/oscar/locales/*.json | wc -l)
+            test "$loc_cnt" -ge 12
+            test -f /srv/oscar/OSCAR-Handover-Guide.html
+            ! grep -Fq "KvmTestAdmin" /srv/oscar/OSCAR-Handover-Guide.html
+            python3 /usr/local/bin/oscar-appliance-console.py --render-once --lang en | grep -Fq "OSCAR APPLIANCE CONSOLE"
+            python3 /usr/local/bin/oscar-appliance-console.py --render-once --lang ar | grep -Fq "[L]"
+            systemctl is-active --quiet oscar-appliance-console.service
+            echo "APPLIANCE_CONSOLE_SERVICE=active"
         '\'''
     else
         info "[Server] Phase 2 SSH online; verifying installed Ubuntu OS, CIDATA staging, and oscar-wizard (no embedded offline bundle)..."

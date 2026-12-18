@@ -49,20 +49,28 @@ verify_sha256sums "$pkg_root"
 
 # Verify executable bits and CRLF/LF hygiene
 for exec_script in \
+    "$pkg_root/Install-OSCAR.command" \
+    "$pkg_root/Install-OSCAR.sh" \
+    "$pkg_root/oscar-installer-lib.py" \
+    "$pkg_root/oscar-installer-server.py" \
     "$pkg_root/create-autoinstall-usb.sh" \
     "$pkg_root/oscar-firstboot-wizard.sh" \
     "$pkg_root/autoinstall/stage-oscar.sh" \
     "$pkg_root/autoinstall/oscar-unpack-bundle.py" \
-    "$pkg_root/autoinstall/oscar-wizard"; do
+    "$pkg_root/autoinstall/oscar-wizard" \
+    "$pkg_root/autoinstall/oscar-appliance-console.py" \
+    "$pkg_root/autoinstall/oscar-capture-install-failure.sh"; do
     [[ -x "$exec_script" ]] || { printf 'FAIL: %s must be executable.\n' "$exec_script" >&2; exit 1; }
     if grep -q $'\r$' "$exec_script"; then
         printf 'FAIL: %s must have LF line endings.\n' "$exec_script" >&2
         exit 1
     fi
 done
-bash -n "$pkg_root/autoinstall/stage-oscar.sh" "$pkg_root/autoinstall/oscar-wizard"
-python3 -m py_compile "$pkg_root/autoinstall/oscar-unpack-bundle.py"
+bash -n "$pkg_root/Install-OSCAR.sh" "$pkg_root/Install-OSCAR.command" "$pkg_root/autoinstall/stage-oscar.sh" "$pkg_root/autoinstall/oscar-wizard" "$pkg_root/autoinstall/oscar-capture-install-failure.sh"
+python3 -m py_compile "$pkg_root/oscar-installer-lib.py" "$pkg_root/oscar-installer-server.py" "$pkg_root/autoinstall/oscar-unpack-bundle.py" "$pkg_root/autoinstall/oscar-appliance-console.py"
 grep -q $'\r$' "$pkg_root/create-autoinstall-usb.bat" || { printf 'FAIL: create-autoinstall-usb.bat must have CRLF line endings.\n' >&2; exit 1; }
+grep -q $'\r$' "$pkg_root/Install-OSCAR.bat" || { printf 'FAIL: Install-OSCAR.bat must have CRLF line endings.\n' >&2; exit 1; }
+[[ -f "$pkg_root/release-signing-pubkey.pem" && -f "$pkg_root/VERSION" && -f "$pkg_root/installer-ui/index.html" ]] || { printf 'FAIL: Missing release-signing-pubkey.pem, VERSION, or installer-ui/index.html.\n' >&2; exit 1; }
 
 # Verify --help and --list-drives work from the standalone extracted folder (outside full OSCAR tree)
 help_out=$(bash "$pkg_root/create-autoinstall-usb.sh" --help)
@@ -654,5 +662,226 @@ for helper in ("stage-oscar.sh", "oscar-unpack-bundle.py", "oscar-wizard"):
     assert helper in sh_txt, f"Linux creator missing CIDATA helper copy: {helper}"
     assert helper in ps1_txt, f"Windows creator missing CIDATA helper copy: {helper}"
 PY
+
+# Verify v4.5.16 11-language catalogs, EDR/ASCII PS1 hygiene, pure-Python Ed25519 + mock-HTTP downloader,
+# loopback web wizard security/API, 11-language Handover HTML, Appliance Console, failure diagnostics, and i18n user-data
+python3 - "$pkg_root" "$work_dir" "$version" <<'PY'
+import hashlib, http.server, importlib.util, json, os, pathlib, re, socketserver, stat, subprocess, sys, threading, time, urllib.error, urllib.request, zipfile
+
+pkg = pathlib.Path(sys.argv[1])
+wd = pathlib.Path(sys.argv[2])
+ver = sys.argv[3]
+
+# 1. 11-language locale catalog parity + RTL invariants
+loc_dir = pkg / "locales"
+idx = json.loads((loc_dir / "index.json").read_text(encoding="utf-8"))
+codes = [l["code"] for l in idx["languages"]]
+assert len(codes) == 11 and set(codes) == {"en","es","fr","el","zh","hi","ar","bn","pt","ru","ur"}, codes
+def flatten(obj, prefix=""):
+    out = {}
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            out.update(flatten(v, f"{prefix}.{k}" if prefix else k))
+    else:
+        out[prefix] = obj
+    return out
+en_flat = flatten(json.loads((loc_dir / "en.json").read_text(encoding="utf-8")))
+for c in codes:
+    d = json.loads((loc_dir / f"{c}.json").read_text(encoding="utf-8"))
+    fl = flatten(d)
+    assert set(fl) == set(en_flat), f"Locale {c} key drift"
+    assert d["meta"]["dir"] == ("rtl" if c in ("ar", "ur") else "ltr")
+    assert all(v not in ("", None, []) for v in fl.values()), f"Locale {c} has empty value"
+
+# 2. Strict 7-bit ASCII + zero EDR-flagged patterns in all Windows .ps1 scripts
+for ps1 in sorted(pkg.glob("*.ps1")):
+    raw = ps1.read_bytes()
+    assert all(b <= 127 for b in raw), f"{ps1.name}: contains non-ASCII bytes!"
+    txt = raw.decode("ascii")
+    for banned in ("Invoke-Expression", "EncodedCommand", "WindowStyle Hidden", "DownloadString"):
+        assert banned not in txt, f"{ps1.name}: contains EDR-flagged pattern {banned!r}"
+    if ps1.name != "create-autoinstall-usb.ps1":
+        assert "Add-Type -TypeDefinition" not in txt, f"{ps1.name}: must not compile C# via Add-Type -TypeDefinition"
+
+# 3. Pure-Python RFC 8032 Ed25519 + Mock HTTP verified downloader + tamper rejection
+spec = importlib.util.spec_from_file_location("lib", str(pkg / "oscar-installer-lib.py"))
+lib = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lib)
+
+mock_root = wd / "mock-http"
+(mock_root / "26.04").mkdir(parents=True)
+(mock_root / "releases" / "download" / f"v{ver}").mkdir(parents=True)
+
+priv_pem = wd / "test-ed25519-priv.pem"
+pub_pem = wd / "test-ed25519-pub.pem"
+subprocess.check_call(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(priv_pem)], stderr=subprocess.DEVNULL)
+subprocess.check_call(["openssl", "pkey", "-in", str(priv_pem), "-pubout", "-out", str(pub_pem)], stderr=subprocess.DEVNULL)
+
+iso_bytes = b"MOCK-UBUNTU-26.04.2-SERVER-ISO-" * 1024
+iso_file = mock_root / "26.04" / "ubuntu-26.04.2-live-server-amd64.iso"
+iso_file.write_bytes(iso_bytes)
+iso_sha = hashlib.sha256(iso_bytes).hexdigest()
+(mock_root / "26.04" / "SHA256SUMS").write_text(
+    f"{'0'*64} *ubuntu-26.04.1-live-server-amd64.iso\n{iso_sha} *ubuntu-26.04.2-live-server-amd64.iso\n",
+    encoding="utf-8",
+)
+
+bundle_name = f"oscar-{ver}-ubuntu-x86_64-offline-full.zip"
+bundle_path = mock_root / "releases" / "download" / f"v{ver}" / bundle_name
+with zipfile.ZipFile(bundle_path, "w") as zf:
+    zf.writestr(f"oscar-{ver}/oscar.sh", "#!/bin/sh\necho ok\n")
+bundle_sha = hashlib.sha256(bundle_path.read_bytes()).hexdigest()
+sums_path = mock_root / "releases" / "download" / f"v{ver}" / f"OSCAR-{ver}-SHA256SUMS.txt"
+sums_path.write_text(f"{bundle_sha} *{bundle_name}\n", encoding="utf-8")
+
+for target in (sums_path, bundle_path):
+    subprocess.check_call(
+        ["openssl", "pkeyutl", "-sign", "-inkey", str(priv_pem), "-rawin", "-in", str(target), "-out", f"{target}.sig"],
+        stderr=subprocess.DEVNULL,
+    )
+
+assert lib.verify_ed25519_file(sums_path, pathlib.Path(f"{sums_path}.sig"), pub_pem)
+tampered = wd / "tampered.bin"
+tampered.write_bytes(sums_path.read_bytes() + b"X")
+assert not lib.verify_ed25519_file(tampered, pathlib.Path(f"{sums_path}.sig"), pub_pem)
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=str(mock_root), **kw)
+    def log_message(self, *a): pass
+
+httpd = socketserver.TCPServer(("127.0.0.1", 0), QuietHandler)
+mock_port = httpd.server_address[1]
+t = threading.Thread(target=httpd.serve_forever, daemon=True)
+t.start()
+try:
+    os.environ["OSCAR_INSTALLER_ALLOW_CUSTOM_URLS"] = "1"
+    base_url = f"http://127.0.0.1:{mock_port}"
+    u_info = lib.discover_ubuntu_iso("26.04", "server", ubuntu_base=base_url)
+    assert u_info["filename"] == "ubuntu-26.04.2-live-server-amd64.iso" and u_info["sha256"] == iso_sha
+    dl_cache = wd / "dl-cache"
+    lib.download_file_resumable(u_info["url"], dl_cache / u_info["filename"], expected_sha256=iso_sha)
+    o_info = lib.download_and_verify_oscar_asset(
+        asset_kind="offline-full", version=ver, cache_dir=dl_cache, github_base=base_url, pubkey_path=pub_pem
+    )
+    assert o_info["verified"] == "ed25519+sha256" and pathlib.Path(o_info["path"]).is_file()
+    cache_check = lib.inspect_local_cache(profile="server", ubuntu_series="26.04", version=ver, cache_dir=dl_cache)
+    assert cache_check["readyForUsb"] is True
+finally:
+    httpd.shutdown()
+    httpd.server_close()
+
+# 4. Loopback Web Wizard Server security + API tests
+url_file = wd / "srv-url.txt"
+srv_proc = subprocess.Popen(
+    ["python3", str(pkg / "oscar-installer-server.py"), "--no-browser", "--print-url-file", str(url_file)],
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+try:
+    for _ in range(100):
+        if url_file.is_file() and url_file.read_text().strip():
+            break
+        time.sleep(0.05)
+    srv_url = url_file.read_text().strip()
+    assert srv_url.startswith("http://127.0.0.1:")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(srv_url, timeout=5) as r:
+        assert r.status == 200
+        assert "frame-ancestors 'none'" in (r.headers.get("Content-Security-Policy") or "")
+        html = r.read().decode("utf-8")
+    tok_m = re.search(r'<meta name="oscar-token" content="([^"]+)"', html)
+    assert tok_m and len(tok_m.group(1)) >= 32
+    tok = tok_m.group(1)
+
+    # Reject unauthenticated /api/bootstrap (403)
+    try:
+        opener.open(srv_url + "api/bootstrap", timeout=5)
+        raise AssertionError("Unauthenticated /api/bootstrap was not rejected!")
+    except urllib.error.HTTPError as e:
+        assert e.code == 403
+
+    # Reject cross-origin Origin header (403)
+    try:
+        req = urllib.request.Request(srv_url + "api/bootstrap", headers={"X-OSCAR-Installer-Token": tok, "Origin": "https://evil.example"})
+        opener.open(req, timeout=5)
+        raise AssertionError("Cross-origin request was not rejected!")
+    except urllib.error.HTTPError as e:
+        assert e.code == 403
+
+    # Accept valid token
+    req = urllib.request.Request(srv_url + "api/bootstrap", headers={"X-OSCAR-Installer-Token": tok})
+    with opener.open(req, timeout=5) as r:
+        boot = json.loads(r.read().decode("utf-8"))
+        assert len(boot["locales"]["index"]["languages"]) == 11
+        assert boot["version"] == ver
+finally:
+    srv_proc.terminate()
+    srv_proc.wait(timeout=5)
+
+# 5. Handover HTML (zero-secret public + 0600 local RTL)
+pub_h = wd / "usb-handover.html"
+sec_h = wd / "local-handover.html"
+sample_payload = {
+    "hostname": "oscar-cairo-01", "installProfile": "server", "targetLanguage": "ar",
+    "keyboardLayout": "ara", "timezone": "Africa/Cairo",
+    "linuxPasswordPlain": "LinSecret!2026", "oscarWebPasswordPlain": "WebAdminSecret!2026",
+}
+lib.generate_handover_html(pub_h, sample_payload, include_secrets=False)
+lib.generate_handover_html(sec_h, sample_payload, include_secrets=True)
+assert "LinSecret!2026" not in pub_h.read_text(encoding="utf-8")
+assert "WebAdminSecret!2026" not in pub_h.read_text(encoding="utf-8")
+assert "WebAdminSecret!2026" in sec_h.read_text(encoding="utf-8")
+assert stat.S_IMODE(sec_h.stat().st_mode) == 0o600
+
+# 6. Appliance Console rendering across multiple languages + QR
+for code, expect in [("en", "OSCAR APPLIANCE CONSOLE"), ("es", "CONSOLA DEL EQUIPO OSCAR"), ("ar", "وحدة تحكم جهاز OSCAR"), ("zh", "OSCAR 设备控制台")]:
+    out = subprocess.check_output(
+        ["python3", str(pkg / "autoinstall/oscar-appliance-console.py"), "--render-once", "--lang", code, "--locales-dir", str(loc_dir)],
+        text=True,
+    )
+    assert expect in out and "[L]" in out, f"Appliance console missing expected text for {code}"
+
+# 7. Self-healing failure diagnostic bundle capture (localized + zero-secret)
+fail_dir = wd / "fail-out"
+fail_dir.mkdir()
+env = dict(os.environ, OSCAR_FAILURE_OUT_DIR=str(fail_dir), OSCAR_FAILURE_LOCALES_DIR=str(loc_dir), OSCAR_FAILURE_LANG="es")
+fail_out = subprocess.check_output(["bash", str(pkg / "autoinstall/oscar-capture-install-failure.sh"), "no-disk"], env=env, text=True)
+assert "Intel VMD" in fail_out and "OSCAR_MEDIA" in fail_out
+zips = list(fail_dir.glob("oscar-install-failure-*.zip"))
+assert len(zips) == 1
+with zipfile.ZipFile(zips[0], "r") as zf:
+    names = set(zf.namelist())
+    assert {"00-summary.txt", "01-lsblk.txt", "02-lspci.txt", "03-df.txt"}.issubset(names)
+PY
+
+# 8. Verify target language, keyboard, timezone, error-commands, and Appliance Console in rendered user-data
+bash "$pkg_root/create-autoinstall-usb.sh" \
+    --hostname portal-athens-01 \
+    --username siteadmin \
+    --password-file "$work_dir/pw.txt" \
+    --target-lang el \
+    --keyboard gr \
+    --timezone Europe/Athens \
+    --render-user-data-only "$work_dir/rendered-el.yaml"
+grep -Fq 'locale: el_GR.UTF-8' "$work_dir/rendered-el.yaml"
+grep -Fq 'timezone: Europe/Athens' "$work_dir/rendered-el.yaml"
+grep -Fq 'layout: gr' "$work_dir/rendered-el.yaml"
+grep -Fq 'oscar-capture-install-failure.sh' "$work_dir/rendered-el.yaml"
+grep -Fq 'oscar-appliance-console.service' "$work_dir/rendered-el.yaml"
+
+bash "$pkg_root/create-autoinstall-usb.sh" \
+    --profile desktop \
+    --hostname desktop-cairo-01 \
+    --username siteadmin \
+    --password-file "$work_dir/pw.txt" \
+    --operator-user oscarop \
+    --operator-password-file "$work_dir/op-pw.txt" \
+    --target-lang ar \
+    --keyboard ara \
+    --timezone Africa/Cairo \
+    --render-user-data-only "$work_dir/rendered-ar-desktop.yaml"
+grep -Fq 'locale: ar_EG.UTF-8' "$work_dir/rendered-ar-desktop.yaml"
+grep -Fq '/etc/oscar/desktop-profile' "$work_dir/rendered-ar-desktop.yaml"
+grep -Fq '"RequestedLocales"' "$work_dir/rendered-ar-desktop.yaml"
 
 printf 'PASS: Standalone oscar-%s-autoinstall-usb-creator.zip validated (%d bytes).\n' "$version" "$zip_bytes"

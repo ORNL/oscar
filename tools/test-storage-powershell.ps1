@@ -25,11 +25,13 @@ $windowsRuntimeScript = Join-Path $repoRoot 'dist\release\oscar-windows-runtime.
 $migrateWslScript = Join-Path $repoRoot 'dist\release\oscar-migrate-wsl.ps1'
 $maintenanceGuiScript = Join-Path $repoRoot 'dist\release\oscar-maintenance-gui.ps1'
 $autoinstallUsbScript = Join-Path $repoRoot 'dist\release\ubuntu\create-autoinstall-usb.ps1'
+$installerWinLibScript = Join-Path $repoRoot 'dist\release\ubuntu\oscar-installer-win-lib.ps1'
+$installerWinScript = Join-Path $repoRoot 'dist\release\ubuntu\oscar-installer-win.ps1'
 $offlineBuilderScript = Join-Path $repoRoot 'tools\offline\build-offline-bundle.ps1'
 $composeFile = Join-Path $repoRoot 'dist\release\compose.yaml'
 $oscarDockerfile = Join-Path $repoRoot 'dist\release\docker\oscar\Dockerfile'
 $oscarEntrypoint = Join-Path $repoRoot 'dist\release\docker\oscar\entrypoint.sh'
-$releasePowerShellScripts = @($storageScript, $usbBackupScript, $sandboxScript, $updateScript, $remoteAccessScript, $rpmProxyScript, $upsScript, $hostHealthScript, $hostAdminScript, $setupScript, $hostPrepScript, $verifyScript, $windowsRuntimeScript, $migrateWslScript, $maintenanceGuiScript, $autoinstallUsbScript, $offlineBuilderScript)
+$releasePowerShellScripts = @($storageScript, $usbBackupScript, $sandboxScript, $updateScript, $remoteAccessScript, $rpmProxyScript, $upsScript, $hostHealthScript, $hostAdminScript, $setupScript, $hostPrepScript, $verifyScript, $windowsRuntimeScript, $migrateWslScript, $maintenanceGuiScript, $autoinstallUsbScript, $installerWinLibScript, $installerWinScript, $offlineBuilderScript)
 $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ('oscar-storage-ps5-' + [Guid]::NewGuid().ToString('N'))
 $createdDockerGroup = $false
 $savedRuntimeManifestEnv = $env:OSCAR_RUNTIME_MANIFEST_PATH
@@ -4944,6 +4946,119 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
     $updatePs1Txt = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-update.ps1'))
     foreach ($tok in @('[switch]$CompactVhdx', '--compact-vhdx', '$CompactVhdx = $false', 'oscar-host-health.ps1', '-Mode compact -Confirm COMPACT -WaitForIdleSeconds 600')) {
         Assert-True ($updatePs1Txt.Contains($tok)) "oscar-update.ps1 missing post-upgrade housekeeping/CompactVhdx token: $tok"
+    }
+
+    # v4.5.16 11-Language Guided Installer + Enterprise Security-Software Hardening tests (zero csc.exe)
+    & {
+        foreach ($psPath in @($autoinstallUsbScript, $installerWinLibScript, $installerWinScript)) {
+            $rawBytes = [IO.File]::ReadAllBytes($psPath)
+            foreach ($b in $rawBytes) {
+                Assert-True ($b -le 127) "Non-ASCII byte ($b) found in $psPath; Windows PowerShell 5.1 scripts must stay strict 7-bit ASCII."
+            }
+        }
+        foreach ($edrPath in @($installerWinLibScript, $installerWinScript)) {
+            $edrTxt = [IO.File]::ReadAllText($edrPath)
+            foreach ($badPat in @('Add-Type -TypeDefinition', 'Invoke-Expression', 'EncodedCommand', 'WindowStyle Hidden', 'DownloadString', 'run-usb.ps1')) {
+                Assert-True (-not $edrTxt.Contains($badPat)) "EDR-hostile pattern '$badPat' found in $edrPath."
+            }
+        }
+        $usbRawTxt = [IO.File]::ReadAllText($autoinstallUsbScript)
+        Assert-True (-not $usbRawTxt.Contains('class OscarSha512Crypt')) 'create-autoinstall-usb.ps1 must use pure-PowerShell SHA-512 crypt instead of inline C# OscarSha512Crypt.'
+
+        # Load pure-PowerShell installer library and verify exact RFC/glibc cryptographic parity
+        . $installerWinLibScript
+        $shaVec = ConvertTo-OscarSha512CryptPure -Password 'OscarTest!2026' -Salt 'saltsalt12345678'
+        $shaExpected = '$6$saltsalt12345678$Hl3UO7AaykAjCegnrlz7Al2prrmXuZgbCEXElQX3Jk/iG4bEbOZjafhc7.CJsylBx3oRgQwxd42XUa1fXhGuI0'
+        Assert-True ($shaVec -ceq $shaExpected) "Pure-PowerShell SHA-512 crypt vector mismatch: got '$shaVec'."
+
+        $edDir = Join-Path $temporaryRoot 'ed25519-test'
+        New-Item -ItemType Directory -Path $edDir -Force | Out-Null
+        $edMsg = Join-Path $edDir 'msg.txt'
+        $edPub = Join-Path $edDir 'pub.pem'
+        $edSig = Join-Path $edDir 'msg.sig'
+        $utf8NB = New-Object System.Text.UTF8Encoding($false)
+        [IO.File]::WriteAllText($edMsg, "OSCAR-RFC8032-WINDOWS-TEST-VECTOR`n", $utf8NB)
+        [IO.File]::WriteAllText($edPub, "-----BEGIN PUBLIC KEY-----`nMCowBQYDK2VwAyEAVwJ7YBHL5WjkTdmX2/cI+oQ4h7CvWxyz8bkUA81oOxM=`n-----END PUBLIC KEY-----`n", $utf8NB)
+        [IO.File]::WriteAllBytes($edSig, [Convert]::FromBase64String('c0Eh9AhkkOZy/4b786iLVv4kNQ+5noov7AwzSkZqEfluZMGt1iQuzfL2keiNJBRmqmAjTYOaKVKjPrfRjVqKBQ=='))
+
+        $edPass = Test-OscarEd25519File -FilePath $edMsg -SigPath $edSig -PubKeyPemPath $edPub
+        Assert-True $edPass 'Pure-PowerShell RFC 8032 Ed25519 verification failed on valid signature vector.'
+        & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+            -File $installerWinScript -SelfTestCrypto -VerifyFile $edMsg -VerifySig $edSig -VerifyPubKey $edPub | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) 'oscar-installer-win.ps1 -SelfTestCrypto failed on valid signature.'
+
+        # Tamper rejection check
+        [IO.File]::WriteAllText($edMsg, "OSCAR-RFC8032-WINDOWS-TEST-TAMPER`n", $utf8NB)
+        $edTamper = Test-OscarEd25519File -FilePath $edMsg -SigPath $edSig -PubKeyPemPath $edPub
+        Assert-True (-not $edTamper) 'Pure-PowerShell RFC 8032 Ed25519 verifier accepted a tampered message!'
+
+        # Offline 11-language Interactive Handover HTML generation (public zero-secret + confidential)
+        $pubHtml = Join-Path $edDir 'handover-public.html'
+        $privHtml = Join-Path $edDir 'handover-private.html'
+        $locDirWin = Join-Path $repoRoot 'dist\release\ubuntu\locales'
+        $handoverTestData = @{
+            hostname = 'site-win-01'; installProfile = 'desktop'; targetLanguage = 'ar';
+            username = 'oscaradmin'; operatorUser = 'oscarop';
+            oscarVersion = '4.5.16'; ubuntuVersion = '26.04';
+            linuxPasswordPlain = 'SuperSecretLinux!2026'; oscarWebPasswordPlain = 'SuperSecretOscar!2026'
+        }
+        [void](Write-OscarHandoverHtml -OutputPath $pubHtml -LocalesDir $locDirWin -Data $handoverTestData)
+        [void](Write-OscarHandoverHtml -OutputPath $privHtml -LocalesDir $locDirWin -Data $handoverTestData -IncludeSecrets)
+        $pubTxt = [IO.File]::ReadAllText($pubHtml, $utf8NB)
+        $privTxt = [IO.File]::ReadAllText($privHtml, $utf8NB)
+        Assert-True (-not $pubTxt.Contains('SuperSecretLinux!2026') -and -not $pubTxt.Contains('SuperSecretOscar!2026')) 'Public USB Handover HTML leaked secrets!'
+        Assert-True ($privTxt.Contains('SuperSecretLinux!2026') -and $privTxt.Contains('SuperSecretOscar!2026') -and $pubTxt.Contains('"ar"') -and $pubTxt.Contains('"ur"')) 'Handover HTML missing expected secrets or 11-language bundle.'
+
+        # Live Windows loopback TcpListener security & 11-language /api/bootstrap verification
+        $urlOutFile = Join-Path $edDir 'loopback-url.txt'
+        $srvProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+            '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+            '-File', $installerWinScript, '-NoBrowser', '-PrintUrlFile', $urlOutFile
+        ) -PassThru -WindowStyle Hidden
+        try {
+            $srvUrl = ''
+            for ($wi = 0; $wi -lt 40; $wi++) {
+                Start-Sleep -Milliseconds 250
+                if (Test-Path -LiteralPath $urlOutFile -PathType Leaf) {
+                    $srvUrl = ([IO.File]::ReadAllText($urlOutFile, $utf8NB)).Trim()
+                    if ($srvUrl) { break }
+                }
+            }
+            Assert-True ($srvUrl -match '^http://127\.0\.0\.1:\d+/$') "oscar-installer-win.ps1 did not bind strictly to 127.0.0.1 ephemeral port (got '$srvUrl')."
+
+            $wc = New-Object System.Net.WebClient
+            $wc.Proxy = $null
+            $htmlPage = $wc.DownloadString($srvUrl)
+            Assert-True ($htmlPage -match 'name="oscar-token"\s+content="([^"]+)"') 'Loopback installer HTML did not inject session token.'
+            $sessTok = $Matches[1]
+            Assert-True ($sessTok.Length -ge 32) 'Loopback session token too short.'
+
+            # Unauthenticated /api/bootstrap MUST return 403
+            $unauthRejected = $false
+            try {
+                $wcBad = New-Object System.Net.WebClient
+                $wcBad.Proxy = $null
+                [void]$wcBad.DownloadString($srvUrl + 'api/bootstrap')
+            } catch [System.Net.WebException] {
+                if ($null -ne $_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 403) {
+                    $unauthRejected = $true
+                }
+            }
+            Assert-True $unauthRejected 'oscar-installer-win.ps1 /api/bootstrap did not reject request without X-OSCAR-Installer-Token!'
+
+            # Authenticated /api/bootstrap MUST return 200 with all 11 languages
+            $wcGood = New-Object System.Net.WebClient
+            $wcGood.Proxy = $null
+            $wcGood.Encoding = $utf8NB
+            $wcGood.Headers.Add('X-OSCAR-Installer-Token', $sessTok)
+            $bootJson = $wcGood.DownloadString($srvUrl + 'api/bootstrap') | ConvertFrom-Json
+            Assert-True ($bootJson.hostOs -eq 'win32') "Expected hostOs=win32, got $($bootJson.hostOs)."
+            Assert-True ($bootJson.locales.index.languages.Count -eq 11) "Expected 11 languages in /api/bootstrap, got $($bootJson.locales.index.languages.Count)."
+        } finally {
+            if ($null -ne $srvProc -and -not $srvProc.HasExited) {
+                try { $srvProc.Kill() } catch {}
+            }
+        }
     }
 
     Write-Host 'OSCAR Windows PowerShell 5.1 storage safety tests passed.' -ForegroundColor Green

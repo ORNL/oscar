@@ -48,7 +48,11 @@ exit /b %errorlevel%
 
 :autoinstall_usb
 if "%~2"=="" (
-    powershell.exe -NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0ubuntu\create-autoinstall-usb.ps1"
+    if exist "%~dp0ubuntu\oscar-installer-win.ps1" (
+        powershell.exe -NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0ubuntu\oscar-installer-win.ps1"
+    ) else (
+        powershell.exe -NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0ubuntu\create-autoinstall-usb.ps1"
+    )
     exit /b %errorlevel%
 )
 set "OSCAR_SUBARGS=%*"

@@ -1,0 +1,119 @@
+{
+  "languages": [
+    {
+      "code": "en",
+      "nativeName": "English",
+      "englishName": "English",
+      "dir": "ltr",
+      "defaultKeyboard": "us",
+      "defaultLocale": "en_US.UTF-8",
+      "defaultTimezone": "UTC"
+    },
+    {
+      "code": "es",
+      "nativeName": "Español",
+      "englishName": "Spanish",
+      "dir": "ltr",
+      "defaultKeyboard": "es",
+      "defaultLocale": "es_ES.UTF-8",
+      "defaultTimezone": "UTC"
+    },
+    {
+      "code": "fr",
+      "nativeName": "Français",
+      "englishName": "French",
+      "dir": "ltr",
+      "defaultKeyboard": "fr",
+      "defaultLocale": "fr_FR.UTF-8",
+      "defaultTimezone": "UTC"
+    },
+    {
+      "code": "el",
+      "nativeName": "Ελληνικά",
+      "englishName": "Greek",
+      "dir": "ltr",
+      "defaultKeyboard": "gr",
+      "defaultLocale": "el_GR.UTF-8",
+      "defaultTimezone": "UTC"
+    },
+    {
+      "code": "zh",
+      "nativeName": "简体中文",
+      "englishName": "Chinese (Simplified)",
+      "dir": "ltr",
+      "defaultKeyboard": "us",
+      "defaultLocale": "zh_CN.UTF-8",
+      "defaultTimezone": "UTC"
+    },
+    {
+      "code": "hi",
+      "nativeName": "हिन्दी",
+      "englishName": "Hindi",
+      "dir": "ltr",
+      "defaultKeyboard": "in",
+      "defaultLocale": "hi_IN.UTF-8",
+      "defaultTimezone": "UTC"
+    },
+    {
+      "code": "ar",
+      "nativeName": "العربية",
+      "englishName": "Arabic",
+      "dir": "rtl",
+      "defaultKeyboard": "ara",
+      "defaultLocale": "ar_EG.UTF-8",
+      "defaultTimezone": "UTC"
+    },
+    {
+      "code": "bn",
+      "nativeName": "বাংলা",
+      "englishName": "Bengali",
+      "dir": "ltr",
+      "defaultKeyboard": "bd",
+      "defaultLocale": "bn_BD.UTF-8",
+      "defaultTimezone": "UTC"
+    },
+    {
+      "code": "pt",
+      "nativeName": "Português",
+      "englishName": "Portuguese",
+      "dir": "ltr",
+      "defaultKeyboard": "br",
+      "defaultLocale": "pt_BR.UTF-8",
+      "defaultTimezone": "UTC"
+    },
+    {
+      "code": "ru",
+      "nativeName": "Русский",
+      "englishName": "Russian",
+      "dir": "ltr",
+      "defaultKeyboard": "ru",
+      "defaultLocale": "ru_RU.UTF-8",
+      "defaultTimezone": "UTC"
+    },
+    {
+      "code": "ur",
+      "nativeName": "اردو",
+      "englishName": "Urdu",
+      "dir": "rtl",
+      "defaultKeyboard": "pk",
+      "defaultLocale": "ur_PK.UTF-8",
+      "defaultTimezone": "UTC"
+    }
+  ],
+  "keyboards": [
+    { "code": "us", "label": "US English (QWERTY) — us" },
+    { "code": "gb", "label": "UK English (QWERTY) — gb" },
+    { "code": "es", "label": "Spanish (QWERTY) — es" },
+    { "code": "latam", "label": "Latin American Spanish — latam" },
+    { "code": "fr", "label": "French (AZERTY) — fr" },
+    { "code": "de", "label": "German (QWERTZ) — de" },
+    { "code": "gr", "label": "Greek — gr" },
+    { "code": "pt", "label": "Portuguese (Portugal) — pt" },
+    { "code": "br", "label": "Portuguese (Brazil ABNT2) — br" },
+    { "code": "ru", "label": "Russian (Cyrillic) — ru" },
+    { "code": "ara", "label": "Arabic — ara" },
+    { "code": "in", "label": "Hindi / India — in" },
+    { "code": "bd", "label": "Bengali / Bangladesh — bd" },
+    { "code": "pk", "label": "Urdu / Pakistan — pk" }
+  ]
+}

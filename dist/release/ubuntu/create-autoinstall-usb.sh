@@ -25,6 +25,10 @@ template_meta_data="$ubuntu_dir/autoinstall/meta-data"
 template_stage_oscar="$ubuntu_dir/autoinstall/stage-oscar.sh"
 template_unpack_bundle="$ubuntu_dir/autoinstall/oscar-unpack-bundle.py"
 template_oscar_wizard="$ubuntu_dir/autoinstall/oscar-wizard"
+template_appliance_console="$ubuntu_dir/autoinstall/oscar-appliance-console.py"
+template_capture_failure="$ubuntu_dir/autoinstall/oscar-capture-install-failure.sh"
+template_installer_lib="$ubuntu_dir/oscar-installer-lib.py"
+template_locales_dir="$ubuntu_dir/locales"
 
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 info() { printf '==> %s\n' "$*"; }
@@ -78,6 +82,11 @@ Usage:
   sudo bash create-autoinstall-usb.sh --list-drives               (List candidate removable USB drives)
   sudo bash create-autoinstall-usb.sh \
       [--profile server|desktop] \
+      [--download [--ubuntu-version 26.04|24.04]] \
+      [--target-lang en|es|fr|el|zh|hi|ar|bn|pt|ru|ur] \
+      [--keyboard us|es|fr|gr|ara|in|bd|br|ru|pk|...] \
+      [--timezone UTC|America/New_York|...] \
+      [--handover-html /path/to/OSCAR-Handover-Guide.html | --no-handover-html] \
       --iso /path/to/ubuntu-26.04.1-live-server-amd64.iso \
       [--offline-bundle /path/to/oscar-4.5.12-ubuntu-x86_64-offline-full.zip] \
       (--device /dev/sdX | --output-image /path/to/autoinstall.img) \
@@ -514,6 +523,9 @@ render_custom_user_data() {
         "installProfile" "$inst_profile"
         "operatorUser" "$op_user"
         "operatorPassHash" "$op_pass_hash"
+        "targetLang" "${target_lang_val:-en}"
+        "keyboardLayout" "${keyboard_layout_val:-us}"
+        "timezoneVal" "${timezone_val:-UTC}"
     )
     local item
     for item in "${ssh_keys[@]+"${ssh_keys[@]}"}"; do
@@ -549,9 +561,22 @@ ssh_keys_only_flag = kv.get("sshKeysOnly", "false")
 install_profile = kv.get("installProfile", "server")
 operator_user = kv.get("operatorUser", "oscarop")
 operator_pass_hash = kv.get("operatorPassHash", "")
+target_lang = kv.get("targetLang", "en") or "en"
+keyboard_layout = kv.get("keyboardLayout", "us") or "us"
+timezone_val = kv.get("timezoneVal", "UTC") or "UTC"
+
+locale_map = {
+    "en": "en_US.UTF-8", "es": "es_ES.UTF-8", "fr": "fr_FR.UTF-8", "el": "el_GR.UTF-8",
+    "zh": "zh_CN.UTF-8", "hi": "hi_IN.UTF-8", "ar": "ar_EG.UTF-8", "bn": "bn_BD.UTF-8",
+    "pt": "pt_BR.UTF-8", "ru": "ru_RU.UTF-8", "ur": "ur_PK.UTF-8",
+}
+target_locale = locale_map.get(target_lang, "en_US.UTF-8")
 
 text = pathlib.Path(tpl_path).read_text(encoding="utf-8")
 
+text = re.sub(r"(^\s*locale:\s*).*$", rf"\g<1>{target_locale}", text, count=1, flags=re.M)
+text = re.sub(r"(^\s*timezone:\s*).*$", rf"\g<1>{timezone_val}", text, count=1, flags=re.M)
+text = re.sub(r"(^\s*layout:\s*).*$", rf"\g<1>{keyboard_layout}", text, count=1, flags=re.M)
 text = re.sub(r"(^\s*hostname:\s*).*$", rf"\g<1>{hostname}", text, count=1, flags=re.M)
 text = re.sub(r"(^\s*username:\s*).*$", rf"\g<1>{username}", text, count=1, flags=re.M)
 if pass_hash:
@@ -621,6 +646,8 @@ if install_profile == "desktop":
             ],
         }
     }
+    if target_lang and target_lang != "en":
+        firefox_policies["policies"]["RequestedLocales"] = [target_lang, "en-US"]
     firefox_policies_str = json.dumps(firefox_policies, indent=2)
 
     ssh_keys_block = ""
@@ -639,7 +666,8 @@ if install_profile == "desktop":
 
     desktop_inner = f"""mkdir -p /etc/oscar /etc/firefox/policies /usr/share/applications /etc/skel/Desktop
 printf "%s\\n" "desktop" > /etc/oscar/install-profile
-chmod 0644 /etc/oscar/install-profile
+touch /etc/oscar/desktop-profile
+chmod 0644 /etc/oscar/install-profile /etc/oscar/desktop-profile
 {ssh_keys_block}if ! id -u {operator_user} >/dev/null 2>&1; then
   useradd -m -s /bin/bash -c "OSCAR Local Operator" {operator_user}
 fi
@@ -1576,7 +1604,15 @@ sys.stdout.write(json.dumps(obj))
 }
 
 want_gui=false
+want_legacy_gui=false
 want_tui=false
+want_download=false
+ubuntu_version_val='26.04'
+target_lang_val='en'
+keyboard_layout_val='us'
+timezone_val='UTC'
+handover_html_path=''
+no_handover_html=false
 list_only=false
 install_profile='server'
 profile_explicit=false
@@ -1624,7 +1660,15 @@ declare -a seed_files=()
 while (($# > 0)); do
     case "$1" in
         --gui) want_gui=true; shift ;;
+        --legacy-gui) want_gui=true; want_legacy_gui=true; shift ;;
         --tui) want_tui=true; shift ;;
+        --download) want_download=true; shift ;;
+        --ubuntu-version) ubuntu_version_val=${2:?missing --ubuntu-version}; shift 2 ;;
+        --target-lang|--lang) target_lang_val=${2:?missing --target-lang}; shift 2 ;;
+        --keyboard) keyboard_layout_val=${2:?missing --keyboard}; shift 2 ;;
+        --timezone) timezone_val=${2:?missing --timezone}; shift 2 ;;
+        --handover-html) handover_html_path=${2:?missing --handover-html}; shift 2 ;;
+        --no-handover-html) no_handover_html=true; shift ;;
         --list-drives) list_only=true; shift ;;
         --profile) install_profile=${2:?missing --profile}; profile_explicit=true; shift 2 ;;
         --iso) iso_path=${2:?missing --iso}; shift 2 ;;
@@ -1662,6 +1706,29 @@ while (($# > 0)); do
 done
 
 [[ $install_profile == server || $install_profile == desktop ]] || fail "Invalid --profile: '$install_profile' (must be 'server' or 'desktop')."
+[[ $ubuntu_version_val == 26.04 || $ubuntu_version_val == 24.04 ]] || fail "Invalid --ubuntu-version: '$ubuntu_version_val' (must be '26.04' or '24.04')."
+[[ $target_lang_val =~ ^(en|es|fr|el|zh|hi|ar|bn|pt|ru|ur)$ ]] || fail "Invalid --target-lang: '$target_lang_val'."
+[[ $keyboard_layout_val =~ ^[a-z0-9_-]{1,16}$ ]] || fail "Invalid --keyboard layout: '$keyboard_layout_val'."
+[[ $timezone_val =~ ^[A-Za-z0-9_/+.-]{1,64}$ ]] || fail "Invalid --timezone: '$timezone_val'."
+
+if $want_gui && ! $want_legacy_gui && ! $want_tui && [[ -f "$ubuntu_dir/oscar-installer-server.py" && -f "$ubuntu_dir/installer-ui/index.html" ]]; then
+    if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; assert sys.version_info >= (3, 8)' >/dev/null 2>&1; then
+        exec python3 "$ubuntu_dir/oscar-installer-server.py"
+    fi
+fi
+
+if $want_download && [[ -f "$template_installer_lib" ]]; then
+    if [[ -z $iso_path ]]; then
+        info "Auto-downloading and verifying Ubuntu ${ubuntu_version_val} LTS (${install_profile}) ISO..."
+        iso_json=$(python3 "$template_installer_lib" download-ubuntu --series "$ubuntu_version_val" --profile "$install_profile")
+        iso_path=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["path"])' "$iso_json")
+    fi
+    if [[ -z $offline_bundle ]]; then
+        info "Auto-downloading and verifying signed OSCAR offline bundle (Ed25519 + SHA-256)..."
+        osc_json=$(python3 "$template_installer_lib" download-oscar --kind offline-full)
+        offline_bundle=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["path"])' "$osc_json")
+    fi
+fi
 
 validate_desktop_operator_user() {
     valid_linux_username "$operator_user_val" || fail "Invalid --operator-user: $operator_user_val"
@@ -2695,6 +2762,15 @@ PY
     cp -f -- "$template_stage_oscar" "$cidata_mnt/stage-oscar.sh"
     cp -f -- "$template_unpack_bundle" "$cidata_mnt/oscar-unpack-bundle.py"
     cp -f -- "$template_oscar_wizard" "$cidata_mnt/oscar-wizard"
+    [[ -f $template_appliance_console ]] && cp -f -- "$template_appliance_console" "$cidata_mnt/oscar-appliance-console.py"
+    [[ -f $template_capture_failure ]] && cp -f -- "$template_capture_failure" "$cidata_mnt/oscar-capture-install-failure.sh"
+    [[ -f $template_installer_lib ]] && cp -f -- "$template_installer_lib" "$cidata_mnt/oscar-installer-lib.py"
+    if [[ -d $template_locales_dir ]]; then
+        mkdir -p "$cidata_mnt/locales"
+        cp -f -- "$template_locales_dir"/*.json "$cidata_mnt/locales/"
+    fi
+    printf '%s\n' "$target_lang_val" >"$cidata_mnt/site-language"
+    printf '%s\n' "$keyboard_layout_val" >"$cidata_mnt/site-keyboard"
     rm -rf "$cidata_mnt/.Spotlight-V100" "$cidata_mnt/.fseventsd" "$cidata_mnt/.Trashes" 2>/dev/null || true
     sync
     diskutil unmount "$cidata_mnt" >/dev/null
@@ -2725,6 +2801,15 @@ else
     cp -f -- "$template_stage_oscar" "$cidata_mnt/stage-oscar.sh"
     cp -f -- "$template_unpack_bundle" "$cidata_mnt/oscar-unpack-bundle.py"
     cp -f -- "$template_oscar_wizard" "$cidata_mnt/oscar-wizard"
+    [[ -f $template_appliance_console ]] && cp -f -- "$template_appliance_console" "$cidata_mnt/oscar-appliance-console.py"
+    [[ -f $template_capture_failure ]] && cp -f -- "$template_capture_failure" "$cidata_mnt/oscar-capture-install-failure.sh"
+    [[ -f $template_installer_lib ]] && cp -f -- "$template_installer_lib" "$cidata_mnt/oscar-installer-lib.py"
+    if [[ -d $template_locales_dir ]]; then
+        mkdir -p "$cidata_mnt/locales"
+        cp -f -- "$template_locales_dir"/*.json "$cidata_mnt/locales/"
+    fi
+    printf '%s\n' "$target_lang_val" >"$cidata_mnt/site-language"
+    printf '%s\n' "$keyboard_layout_val" >"$cidata_mnt/site-keyboard"
     sync
     umount "$cidata_mnt"
 
@@ -2824,8 +2909,13 @@ Generated UTC:   $(date -u +%Y-%m-%dT%H:%M:%SZ)
 Install Profile: $readme_profile_label
 Target Hostname: $hostname_val
 Admin Username:  $username_val
+Target Language: $target_lang_val (keyboard: $keyboard_layout_val, timezone: $timezone_val)
 ${readme_desktop_account_line:+$readme_desktop_account_line
 }
+Interactive 11-Language Handover Guide (Offline, Zero Passwords):
+  Open OSCAR-Handover-Guide.html on this USB drive in any browser to read
+  all setup and BIOS steps in any of OSCAR's 11 supported languages.
+
 How to Install on Bare-Metal Server / Workstation:
   1. Insert this USB drive into the target x86-64 machine (no internet needed).
   2. Power on and select this USB drive from the UEFI/BIOS One-Time Boot Menu.
@@ -2839,6 +2929,13 @@ Hardware Power Tip for 1-4 TB M.2 NVMe USB Backup Enclosures:
   rather than a 4.5W laptop USB-A port or a shared dual USB-C port next to another
   USB-C dongle.
 EOF
+
+# Write zero-password 11-language Interactive Handover Guide HTML onto USB OSCAR_MEDIA
+if ! $no_handover_html && [[ -f $template_installer_lib && -d $template_locales_dir ]]; then
+    python3 -c 'import json,sys; print(json.dumps({"hostname":sys.argv[1],"installProfile":sys.argv[2],"username":sys.argv[3],"operatorUser":sys.argv[4],"targetLanguage":sys.argv[5],"keyboardLayout":sys.argv[6],"timezone":sys.argv[7],"autoInitOscar":(sys.argv[8]=="true"),"bundleName":sys.argv[9],"bundleSha256":sys.argv[10],"isoName":sys.argv[11],"lanesFile":sys.argv[12]}))' \
+        "$hostname_val" "$install_profile" "$username_val" "$operator_user_val" "$target_lang_val" "$keyboard_layout_val" "$timezone_val" "$auto_init_oscar" "$(basename -- "${offline_bundle:-}")" "$verified_bundle_sha" "$(basename -- "${iso_path:-}")" "$(basename -- "${lanes_file:-}")" \
+        | python3 "$template_installer_lib" render-handover-html --output "$media_mnt/OSCAR-Handover-Guide.html" >/dev/null || warn "Could not emit USB 11-language Handover Guide HTML"
+fi
 
 sync
 if [[ $host_os == Darwin ]]; then
@@ -2866,11 +2963,39 @@ fi
 sync
 
 saved_one_sheet_pdf=''
+saved_handover_html=''
 if ! $no_one_sheet_pdf; then
     saved_one_sheet_pdf=${one_sheet_pdf_path:-$(resolve_default_one_sheet_pdf_path "$hostname_val")}
     target_sheet_desc="${output_image:-${real_dev:-$write_target}${dev_desc:+ ($dev_desc)}}"
     info "Generating printable Technician Handover One-Sheet PDF on local workstation (0600, never stored on USB)..."
     emit_one_sheet_pdf_from_state "$saved_one_sheet_pdf" "$target_sheet_desc" "$verified_bundle_sha" "${bundled_manuals_copied[@]+"${bundled_manuals_copied[@]}"}"
+fi
+if ! $no_handover_html && [[ -f $template_installer_lib && -d $template_locales_dir ]]; then
+    if [[ -n $handover_html_path ]]; then
+        saved_handover_html=$handover_html_path
+    elif [[ -n $saved_one_sheet_pdf ]]; then
+        saved_handover_html="${saved_one_sheet_pdf%.pdf}.html"
+    fi
+    if [[ -n $saved_handover_html ]]; then
+        info "Generating 11-language Interactive Handover Guide HTML on local workstation (0600, never stored on USB)..."
+        printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0' \
+            "$hostname_val" "$install_profile" "$username_val" "$operator_user_val" \
+            "$target_lang_val" "$keyboard_layout_val" "$timezone_val" "$auto_init_oscar" \
+            "$(basename -- "${offline_bundle:-}")" "$verified_bundle_sha" "$(basename -- "${iso_path:-}")" \
+            "$(basename -- "${lanes_file:-}")" "$linux_pw_for_sheet" "$oscar_web_pw_for_sheet" \
+            "$operator_pw_for_sheet" "$luks_passphrase" \
+            | python3 -c '
+import json, sys
+p = [x.decode("utf-8", "replace") for x in sys.stdin.buffer.read().split(b"\x00")]
+keys = ["hostname","installProfile","username","operatorUser","targetLanguage","keyboardLayout","timezone","autoInitOscar","bundleName","bundleSha256","isoName","lanesFile","linuxPasswordPlain","oscarWebPasswordPlain","operatorPasswordPlain","luksPassphrase"]
+obj = {k: (p[i] if i < len(p) else "") for i, k in enumerate(keys)}
+obj["autoInitOscar"] = (obj["autoInitOscar"] == "true")
+sys.stdout.write(json.dumps(obj))
+' | python3 "$template_installer_lib" render-handover-html --output "$saved_handover_html" --include-secrets >/dev/null || warn "Could not emit local 11-language Handover Guide HTML"
+        if [[ -n ${SUDO_USER:-} && ${SUDO_USER} != root && -f $saved_handover_html ]]; then
+            chown "${SUDO_USER}:" "$saved_handover_html" 2>/dev/null || true
+        fi
+    fi
 fi
 unset linux_pw_for_sheet operator_pw_for_sheet oscar_web_pw_for_sheet luks_passphrase
 
