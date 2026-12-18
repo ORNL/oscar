@@ -24,6 +24,10 @@ set -Eeuo pipefail
 script_path=${BASH_SOURCE[0]}
 case $script_path in */*) script_parent=${script_path%/*} ;; *) script_parent=. ;; esac
 script_dir=$(CDPATH= cd -- "$script_parent" && pwd -P)
+if [[ -f "$script_dir/oscar-common.sh" && ! -L "$script_dir/oscar-common.sh" ]]; then
+    # shellcheck source=oscar-common.sh
+    source "$script_dir/oscar-common.sh"
+fi
 
 STATE_DIR=${OSCAR_OS_PATCH_STATE_DIR:-/var/lib/oscar}
 STATE_FILE="$STATE_DIR/os-patch-state.json"
@@ -1835,6 +1839,8 @@ cmd_apply() {
 
     cleanup_apply() {
         local rc=$?
+        set +e
+        trap '' HUP INT TERM
         # ALWAYS restore Docker holds even on failure or interruption!
         rehold_docker_packages
         if [[ ${_OS_PATCH_OSCAR_STOPPED:-false} == true && ${_OS_PATCH_REBOOT_SCHEDULED:-false} == false ]]; then
@@ -1843,11 +1849,13 @@ cmd_apply() {
                 bash "$script_dir/oscar-setup.sh" start >/dev/null 2>&1 </dev/null || true
             fi
         fi
-        if [[ ${_OS_PATCH_BACKUP_TIMER_ACTIVE:-0} -eq 1 ]]; then
-            systemctl start oscar-continual-backup.timer >/dev/null 2>&1 || true
+        if declare -F oscar_maintenance_resume_backup_timer >/dev/null 2>&1; then
+            oscar_maintenance_resume_backup_timer "$$" "${_OS_PATCH_REBOOT_SCHEDULED:-false}" || true
+        elif [[ ${_OS_PATCH_BACKUP_TIMER_ACTIVE:-0} -eq 1 && ${_OS_PATCH_REBOOT_SCHEDULED:-false} == false ]]; then
+            systemctl start oscar-continual-backup.timer >/dev/null 2>&1 </dev/null || true
         fi
-        if [[ ${_OS_PATCH_UPDATE_TIMER_ACTIVE:-0} -eq 1 ]]; then
-            systemctl start oscar-update-agent.timer >/dev/null 2>&1 || true
+        if [[ ${_OS_PATCH_UPDATE_TIMER_ACTIVE:-0} -eq 1 && ${_OS_PATCH_REBOOT_SCHEDULED:-false} == false ]]; then
+            systemctl start oscar-update-agent.timer >/dev/null 2>&1 </dev/null || true
         fi
         [[ -n ${_OS_PATCH_BUNDLE_DIR:-} && -d ${_OS_PATCH_BUNDLE_DIR} ]] && rm -rf "${_OS_PATCH_BUNDLE_DIR}" || true
         if [[ $rc -ne 0 && ${_OS_PATCH_REBOOT_SCHEDULED:-false} == false ]]; then
@@ -1856,6 +1864,9 @@ cmd_apply() {
         return "$rc"
     }
     trap cleanup_apply EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     # 2. Hard UPS on-battery refusal gate
     local pre_status
@@ -1953,15 +1964,19 @@ PY
         [[ $ans =~ ^[Yy]$ ]] || die "Aborted by administrator."
     fi
 
-    # 7. Pause background timers during maintenance window (restored by trap)
-    if command -v systemctl >/dev/null 2>&1; then
+    # 7. Pause background timers during maintenance window (restored by trap + PID marker self-heal)
+    if declare -F oscar_maintenance_pause_backup_timer >/dev/null 2>&1; then
+        oscar_maintenance_pause_backup_timer "os-patch" "$$" "${OSCAR_UPDATE_SYSTEMD_RUNTIME_DIR:-/run/systemd/system}"
+    elif command -v systemctl >/dev/null 2>&1; then
         if systemctl is-active --quiet oscar-continual-backup.timer 2>/dev/null; then
             _OS_PATCH_BACKUP_TIMER_ACTIVE=1
-            systemctl stop oscar-continual-backup.timer || true
+            systemctl stop oscar-continual-backup.timer </dev/null || true
         fi
+    fi
+    if command -v systemctl >/dev/null 2>&1; then
         if systemctl is-active --quiet oscar-update-agent.timer 2>/dev/null; then
             _OS_PATCH_UPDATE_TIMER_ACTIVE=1
-            systemctl stop oscar-update-agent.timer || true
+            systemctl stop oscar-update-agent.timer </dev/null || true
         fi
     fi
 

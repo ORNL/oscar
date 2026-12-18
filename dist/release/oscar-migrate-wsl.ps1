@@ -864,9 +864,9 @@ function Invoke-ProvisionWslDistro([bool]$WriteRuntimeManifest = $true) {
         $rootfsTar = Resolve-UbuntuRootfsTarball -ExplicitPath $RootfsTarPath -ExpectedSha256 $RootfsSha256 -OwnerSid $ownerSid
         Protect-AdminOnlyPath -TargetPath $resolvedDir -IsDirectory $true -OwnerSid $ownerSid
         Write-Host "Importing WSL 2 distro '$WslDistro' into $resolvedDir ..." -ForegroundColor Cyan
-        & $wslExe --import $WslDistro $resolvedDir $rootfsTar --version 2
-        if ($LASTEXITCODE -ne 0) {
-            throw "wsl --import $WslDistro failed with exit code $LASTEXITCODE."
+        $importRes = Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('--import', $WslDistro, $resolvedDir, $rootfsTar, '--version', '2') -PassThruOutput
+        if ($importRes.ExitCode -ne 0) {
+            throw "wsl --import $WslDistro failed with exit code $($importRes.ExitCode)."
         }
         Protect-AdminOnlyPath -TargetPath $resolvedDir -IsDirectory $true -OwnerSid $ownerSid
         if (Test-Path -LiteralPath $vhdxPath -PathType Leaf) {
@@ -1043,18 +1043,15 @@ systemctl enable apt-daily.timer apt-daily-upgrade.timer oscar-wsl-mem-maintenan
     }
 
     # Restart distro once so systemd activates /etc/wsl.conf cleanly.
-    & $wslExe --terminate $WslDistro *> $null
+    [void](Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('--terminate', $WslDistro) -Quiet)
     Start-Sleep -Seconds 2
-    & $wslExe -d $WslDistro -u root -- systemctl start docker *> $null
+    [void](Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'systemctl', 'start', 'docker') -Quiet)
 
     $ready = $false
     $deadline = [DateTime]::UtcNow.AddSeconds(90)
     while ([DateTime]::UtcNow -lt $deadline) {
-        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        try {
-            & $wslExe -d $WslDistro -u root -- docker info *> $null
-            if ($LASTEXITCODE -eq 0) { $ready = $true; break }
-        } finally { $ErrorActionPreference = $prev }
+        $infoRes = Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'docker', 'info') -Quiet
+        if ($infoRes.ExitCode -eq 0) { $ready = $true; break }
         Start-Sleep -Seconds 2
     }
     if (-not $ready) {
@@ -1273,8 +1270,8 @@ function Invoke-MigrateFromDockerDesktop {
     if (Test-Path -LiteralPath $offlineTar -PathType Leaf) {
         Write-Host "Loading bundled offline-images.tar into $WslDistro ..." -ForegroundColor Cyan
         $wslOfflineTar = Convert-WindowsPathToWslPath $offlineTar
-        & $wslExe -d $WslDistro -u root -- docker load --input $wslOfflineTar
-        if ($LASTEXITCODE -ne 0) { throw "Failed loading offline-images.tar inside $WslDistro (exit $LASTEXITCODE)." }
+        $loadRes = Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'docker', 'load', '--input', $wslOfflineTar) -PassThruOutput
+        if ($loadRes.ExitCode -ne 0) { throw "Failed loading offline-images.tar inside $WslDistro (exit $($loadRes.ExitCode))." }
     } else {
         Write-Host "Streaming local OSCAR images from Docker Desktop to $WslDistro ..." -ForegroundColor Cyan
         $imgList = New-Object 'System.Collections.Generic.List[string]'
@@ -1327,10 +1324,9 @@ function Invoke-MigrateFromDockerDesktop {
     foreach ($volName in @('oscar_postgres_data', 'oscar_oscar_state')) {
         Invoke-DefragmentRunningWslKernel -DropFileCache $true
         Write-Host "Migrating Docker volume $volName -> $WslDistro ..." -ForegroundColor Cyan
-        $prevV = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        try { & $wslExe -d $WslDistro -u root -- docker volume rm -f $volName *> $null } finally { $ErrorActionPreference = $prevV }
-        & $wslExe -d $WslDistro -u root -- docker volume create --label "com.botts.oscar.deployment-id=$depId" $volName | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Failed creating volume $volName in $WslDistro." }
+        [void](Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'docker', 'volume', 'rm', '-f', $volName) -Quiet)
+        $volCreateRes = Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'docker', 'volume', 'create', '--label', "com.botts.oscar.deployment-id=$depId", $volName) -Quiet
+        if ($volCreateRes.ExitCode -ne 0) { throw "Failed creating volume $volName in $WslDistro." }
 
         $streamRes = Invoke-BinaryStreamTransfer `
             -SrcFileName 'docker' -SrcArguments "run --rm --network none --memory=512m --pids-limit=256 --user 0:0 -v ${volName}:/src:ro --entrypoint tar oscar:$ver -C /src --numeric-owner -cf - ." `
@@ -1366,10 +1362,9 @@ function Invoke-MigrateFromDockerDesktop {
     }
     Wait-WslDockerEngineReady -DistroName $WslDistro -TimeoutSeconds 60
     $upCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300')
-    $upCmdSplatArgs = @($upCmd.Arguments)
-    & $upCmd.FilePath @upCmdSplatArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed starting OSCAR Compose stack inside $WslDistro (exit $LASTEXITCODE). Run '.\oscar-migrate-wsl.ps1 -Mode rollback' to revert to Docker Desktop."
+    $upCutoverRes = Invoke-OscarResolvedDockerCommand -ResolvedCommand $upCmd -PassThruOutput
+    if ($upCutoverRes.ExitCode -ne 0) {
+        throw "Failed starting OSCAR Compose stack inside $WslDistro (exit $($upCutoverRes.ExitCode)). Run '.\oscar-migrate-wsl.ps1 -Mode rollback' to revert to Docker Desktop."
     }
 
     $targetParity = Get-PostgresParitySnapshot 'wsl-native' $WslDistro
@@ -1777,10 +1772,9 @@ function Invoke-CompactWslVhdx {
             try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $remoteStopScript stop-if-enabled *> $null } catch {}
         }
         $stopCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'stop')
-        $stopArgs = @($stopCmd.Arguments)
-        & $stopCmd.FilePath @stopArgs
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed stopping OSCAR Compose stack prior to compaction (exit $LASTEXITCODE)."
+        $stopRes = Invoke-OscarResolvedDockerCommand -ResolvedCommand $stopCmd -PassThruOutput
+        if ($stopRes.ExitCode -ne 0) {
+            throw "Failed stopping OSCAR Compose stack prior to compaction (exit $($stopRes.ExitCode))."
         }
         $stackStopped = $true
 
@@ -1872,15 +1866,12 @@ function Invoke-CompactWslVhdx {
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) {
                 [void](Start-OscarWslKeepalive -ClearPause $true)
             }
-            & $wslExe -d $rt.WslDistro -u root -- systemctl start docker *> $null
+            [void](Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $rt.WslDistro, '-u', 'root', '--', 'systemctl', 'start', 'docker') -Quiet)
             $dkDeadline = [DateTime]::UtcNow.AddSeconds(90)
             $dkReady = $false
             while ([DateTime]::UtcNow -lt $dkDeadline) {
-                $prevD = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-                try {
-                    & $wslExe -d $rt.WslDistro -u root -- docker info *> $null
-                    if ($LASTEXITCODE -eq 0) { $dkReady = $true; break }
-                } finally { $ErrorActionPreference = $prevD }
+                $dkInfoRes = Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $rt.WslDistro, '-u', 'root', '--', 'docker', 'info') -Quiet
+                if ($dkInfoRes.ExitCode -eq 0) { $dkReady = $true; break }
                 Start-Sleep -Seconds 2
             }
             if (-not $dkReady) { throw "Docker Engine inside $($rt.WslDistro) did not come back online after compaction." }
@@ -1894,10 +1885,9 @@ function Invoke-CompactWslVhdx {
         }
 
         $upCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300')
-        $upArgs = @($upCmd.Arguments)
-        & $upCmd.FilePath @upArgs
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed starting OSCAR Compose stack after VHDX compaction (exit $LASTEXITCODE)."
+        $upRes = Invoke-OscarResolvedDockerCommand -ResolvedCommand $upCmd -PassThruOutput
+        if ($upRes.ExitCode -ne 0) {
+            throw "Failed starting OSCAR Compose stack after VHDX compaction (exit $($upRes.ExitCode))."
         }
         $stackStopped = $false
 
@@ -1956,12 +1946,11 @@ VHDX COMPACTION COMPLETE AND VERIFIED:
                     if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) {
                         [void](Start-OscarWslKeepalive -ClearPause $true)
                     }
-                    & $wslExe -d $rt.WslDistro -u root -- systemctl start docker *> $null
+                    [void](Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $rt.WslDistro, '-u', 'root', '--', 'systemctl', 'start', 'docker') -Quiet)
                     Wait-WslDockerEngineReady -DistroName $rt.WslDistro -TimeoutSeconds 60
                 }
                 $recoverCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300')
-                $recoverArgs = @($recoverCmd.Arguments)
-                & $recoverCmd.FilePath @recoverArgs *> $null
+                [void](Invoke-OscarResolvedDockerCommand -ResolvedCommand $recoverCmd -Quiet)
                 $remoteRecoverScript = Join-Path $ScriptRoot 'oscar-remote-access.ps1'
                 if (Test-Path -LiteralPath $remoteRecoverScript -PathType Leaf) {
                     try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $remoteRecoverScript sync *> $null } catch {}
@@ -2190,21 +2179,19 @@ function Invoke-RestartOscarLinuxGuest {
         $wslExe = Get-WslBinaryPath
         Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'RUNNING' -Cancellable $false -Summary "Terminating and rebooting $WslDistro..."
         Write-Host "Terminating $WslDistro..." -ForegroundColor Cyan
-        & $wslExe --terminate $WslDistro
+        [void](Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('--terminate', $WslDistro) -Quiet)
         Start-Sleep -Seconds 3
 
         Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'RUNNING' -Cancellable $false -Summary "Starting $WslDistro and waiting for Docker Engine..."
         if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) {
             [void](Start-OscarWslKeepalive -ClearPause $true -ForceRestart $true)
         }
+        [void](Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'systemctl', 'start', 'docker') -Quiet)
         $dockerReady = $false
         $dockerDeadline = [DateTime]::UtcNow.AddSeconds(90)
         while ([DateTime]::UtcNow -lt $dockerDeadline) {
-            $prevD = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-            try {
-                & $wslExe -d $WslDistro -u root -- docker info *> $null
-                if ($LASTEXITCODE -eq 0) { $dockerReady = $true; break }
-            } finally { $ErrorActionPreference = $prevD }
+            $dkInfoRes = Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'docker', 'info') -Quiet
+            if ($dkInfoRes.ExitCode -eq 0) { $dockerReady = $true; break }
             Start-Sleep -Seconds 2
         }
         if (-not $dockerReady) {
@@ -2279,10 +2266,10 @@ function Invoke-ReclaimDockerDesktop {
     $inv = Get-WslDistroInventory
     foreach ($ddDistro in $inv.DockerDesktopDistros) {
         Write-Host "Unregistering retired Docker Desktop WSL distro '$ddDistro'..." -ForegroundColor Yellow
-        & $wslExe --terminate $ddDistro *> $null
-        & $wslExe --unregister $ddDistro
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed unregistering '$ddDistro' (exit $LASTEXITCODE)."
+        [void](Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('--terminate', $ddDistro) -Quiet)
+        $unregRes = Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('--unregister', $ddDistro) -PassThruOutput
+        if ($unregRes.ExitCode -ne 0) {
+            throw "Failed unregistering '$ddDistro' (exit $($unregRes.ExitCode))."
         }
     }
     $state.reclaimedAtUtc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)

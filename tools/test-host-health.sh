@@ -22,6 +22,7 @@ pass() { printf '  [OK] %s\n' "$*"; }
 echo "=== OSCAR Read-Only Host Health Telemetry Agent Test Suite ==="
 
 # 1. Syntax checks & zero container daemon socket references
+bash -n "$repo_root/dist/release/oscar-common.sh"
 bash -n "$repo_root/dist/release/oscar-host-health.sh"
 bash -n "$repo_root/dist/release/oscar.sh"
 bash -n "$repo_root/dist/release/oscar-setup.sh"
@@ -69,10 +70,11 @@ EOF
 for i in $(seq 1 7); do : >"$state_dir/files/dailyfiles/lane-01_${i}.csv"; done
 for i in $(seq 1 12); do : >"$state_dir/files/videos/retained-media/v2/events/ev-${i}.json"; done
 
+cp "$repo_root/dist/release/oscar-common.sh" "$rel_dir/oscar-common.sh"
 cp "$repo_root/dist/release/oscar-host-health.sh" "$rel_dir/oscar-host-health.sh"
 cp "$repo_root/dist/release/oscar.sh" "$rel_dir/oscar.sh"
 cp "$repo_root/dist/release/oscar-setup.sh" "$rel_dir/oscar-setup.sh"
-chmod 0755 "$rel_dir/oscar-host-health.sh" "$rel_dir/oscar.sh" "$rel_dir/oscar-setup.sh"
+chmod 0755 "$rel_dir/oscar-common.sh" "$rel_dir/oscar-host-health.sh" "$rel_dir/oscar.sh" "$rel_dir/oscar-setup.sh"
 
 cat >"$os_rel" <<'EOF'
 NAME="Ubuntu"
@@ -192,6 +194,9 @@ expected_keys = {
     "hostOsPendingSecurityUpdates", "hostOsPendingTotalUpdates", "hostOsPendingDockerUpdates",
     "hostOsLastPatchedAt", "hostOsAptCacheAgeDays", "hostOsLtsEolDate",
     "hostOsDockerHeld", "hostOsTpm2LuksActive",
+    # v4.5.18 additive continual-backup timer health telemetry fields
+    "usbBackupTimerEnabled", "usbBackupTimerActive",
+    "usbBackupTimerPausedByMaintenance", "usbBackupTimerWarning",
 }
 assert set(d.keys()) == expected_keys, f"Schema key mismatch: extra={set(d.keys()) - expected_keys}, missing={expected_keys - set(d.keys())}"
 assert d["schemaVersion"] == 1, d["schemaVersion"]
@@ -254,6 +259,113 @@ assert d["backupVerifyMessage"] == "HMAC verification mismatch", d["backupVerify
 PY
 printf '{"schemaVersion":1,"verifiedAt":"%s","passed":true,"snapshotId":"snap-20261203T013000Z","message":"Snapshot snap-20261203T013000Z verified"}\n' "$recent_iso" >"$usb_mount/OSCAR-Backup/last-verify.json"
 pass "oscar-host-health.sh surfaces failed last-verify.json receipts with backupVerifyPassed=false"
+
+# 2c. Verify continual-backup timer stalled warning & active maintenance pause suppression (v4.5.18)
+mock_bin_timer="$work_dir/mock-bin-timer"
+timer_marker="$work_dir/run-oscar/continual-backup-paused-by-maintenance"
+timer_state_file="$work_dir/mock-timer-state"
+mkdir -p "$mock_bin_timer"
+cp "$mock_bin/nvme" "$mock_bin/chronyc" "$mock_bin_timer/"
+cat >"$mock_bin_timer/systemctl" <<EOF
+#!/usr/bin/env bash
+state_file="$timer_state_file"
+enabled=\$(awk -F= '\$1=="enabled"{print \$2}' "\$state_file" 2>/dev/null || printf '0')
+active=\$(awk -F= '\$1=="active"{print \$2}' "\$state_file" 2>/dev/null || printf '0')
+args="\$*"
+if [[ \$args == *"is-enabled"* && \$args == *"oscar-continual-backup.timer"* ]]; then
+    [[ \$enabled == 1 ]] && exit 0 || exit 1
+fi
+if [[ \$args == *"is-active"* && \$args == *"oscar-continual-backup.timer"* ]]; then
+    [[ \$active == 1 ]] && exit 0 || exit 3
+fi
+exit 0
+EOF
+chmod 0755 "$mock_bin_timer/systemctl"
+
+run_hh_timer() {
+    PATH="$mock_bin_timer:$PATH" \
+    OSCAR_MAINTENANCE_PAUSE_MARKER="$timer_marker" \
+    OSCAR_STORAGE_LOCK_DIR="$work_dir/empty-locks" \
+    OSCAR_HOST_HEALTH_SYSTEMD_DIR="$systemd_dir" \
+    OSCAR_HOST_HEALTH_SKIP_SYSTEMD=0 \
+    OSCAR_HOST_HEALTH_ALLOW_NONROOT=1 \
+    OSCAR_HOST_HEALTH_SYSFS_THERMAL="$sysfs_thermal" \
+    OSCAR_HOST_HEALTH_SYSFS_HWMON="$sysfs_hwmon" \
+    OSCAR_HOST_HEALTH_SYSFS_CPU="$sysfs_cpu" \
+    OSCAR_HOST_HEALTH_SYSFS_NET="$sysfs_net" \
+    OSCAR_HOST_HEALTH_NIC="eth0" \
+    OSCAR_HOST_HEALTH_OS_RELEASE="$os_rel" \
+    OSCAR_HOST_HEALTH_USB_BACKUP_CONFIG="$etc_dir/usb-backup.env" \
+    OSCAR_HOST_HEALTH_DISK_PATH="$work_dir" \
+    OSCAR_HOST_HEALTH_INODE_PATHS="$work_dir" \
+    OSCAR_HOST_HEALTH_STATE_DIR="$state_dir" \
+    OSCAR_HOST_HEALTH_WATCHDOG_DEV="$watchdog_dev" \
+    OSCAR_HOST_HEALTH_SYSTEMD_CONF_DIR="$sysconf_dir" \
+    OSCAR_HOST_HEALTH_NVME_DEVICE="/dev/mock-nvme0n1" \
+    OSCAR_HOST_HEALTH_USB_DEVICE="/dev/mock-usb0" \
+    bash "$rel_dir/oscar-host-health.sh" "$@"
+}
+
+# Stalled timer (enabled=1, active=0, no marker) -> warning emitted in JSON + stderr + status CLI
+printf 'enabled=1\nactive=0\n' >"$timer_state_file"
+warn_err=$(run_hh_timer snapshot 2>&1 >/dev/null || true)
+[[ $warn_err == *"oscar-continual-backup.timer"* ]] || fail "Expected stderr warning for stalled continual-backup timer, got: $warn_err"
+python3 - "$rel_dir/host-health/status.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["usbBackupTimerEnabled"] is True, d
+assert d["usbBackupTimerActive"] is False, d
+assert d["usbBackupTimerPausedByMaintenance"] is False, d
+assert isinstance(d["usbBackupTimerWarning"], str) and "oscar-continual-backup.timer" in d["usbBackupTimerWarning"], d
+PY
+status_warn_out=$(bash "$rel_dir/oscar.sh" host-health status)
+[[ $status_warn_out == *"WARNING (Backup):"* && $status_warn_out == *"oscar-continual-backup.timer"* ]] || \
+    fail "oscar.sh host-health status did not surface continual-backup timer warning: $status_warn_out"
+
+# Active maintenance pause marker (live PID) -> warning suppressed cleanly
+sleep 60 &
+live_maint_pid=$!
+(
+    export OSCAR_MAINTENANCE_PAUSE_MARKER="$timer_marker"
+    source "$rel_dir/oscar-common.sh"
+    oscar_maintenance_write_pause_marker "test-upgrade" "$live_maint_pid"
+)
+maint_err=$(run_hh_timer snapshot 2>&1 >/dev/null || true)
+[[ -z $maint_err ]] || fail "Expected zero stderr warning during active maintenance pause, got: $maint_err"
+python3 - "$rel_dir/host-health/status.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["usbBackupTimerEnabled"] is True, d
+assert d["usbBackupTimerActive"] is False, d
+assert d["usbBackupTimerPausedByMaintenance"] is True, d
+assert d["usbBackupTimerWarning"] is None, d
+PY
+
+# Dead-PID stale marker -> warning resurfaces immediately
+kill "$live_maint_pid" 2>/dev/null || true
+wait "$live_maint_pid" 2>/dev/null || true
+stale_err=$(run_hh_timer snapshot 2>&1 >/dev/null || true)
+[[ $stale_err == *"oscar-continual-backup.timer"* ]] || fail "Expected stderr warning for dead-PID stale marker, got: $stale_err"
+python3 - "$rel_dir/host-health/status.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["usbBackupTimerPausedByMaintenance"] is False, d
+assert isinstance(d["usbBackupTimerWarning"], str) and "oscar-continual-backup.timer" in d["usbBackupTimerWarning"], d
+PY
+
+# Healthy active timer -> warning cleared
+rm -f "$timer_marker"
+printf 'enabled=1\nactive=1\n' >"$timer_state_file"
+ok_err=$(run_hh_timer snapshot 2>&1 >/dev/null || true)
+[[ -z $ok_err ]] || fail "Expected zero stderr warning when timer is active, got: $ok_err"
+python3 - "$rel_dir/host-health/status.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["usbBackupTimerEnabled"] is True, d
+assert d["usbBackupTimerActive"] is True, d
+assert d["usbBackupTimerWarning"] is None, d
+PY
+pass "oscar-host-health.sh continual-backup timer warning & maintenance-pause suppression verified"
 
 # 3. smartctl + timedatectl fallback path (nvme & chronyc unavailable/failing)
 mock_bin2="$work_dir/mock-bin-fallback"
@@ -416,12 +528,17 @@ grep -Fq '/run/oscar-host-health' "$repo_root/dist/release/docker/oscar/Dockerfi
     fail "Dockerfile missing /run/oscar-host-health mountpoint"
 grep -Fq '/run/oscar-host-ipc' "$repo_root/dist/release/docker/oscar/Dockerfile" || \
     fail "Dockerfile missing /run/oscar-host-ipc mountpoint"
+grep -Fq "include 'oscar-common.sh'" "$repo_root/build.gradle" || fail "build.gradle missing oscar-common.sh"
 grep -Fq "include 'oscar-host-health.sh'" "$repo_root/build.gradle" || fail "build.gradle missing oscar-host-health.sh"
 grep -Fq "include 'oscar-host-health.ps1'" "$repo_root/build.gradle" || fail "build.gradle missing oscar-host-health.ps1"
+[ "$(grep -Fc 'oscar-common.sh' "$repo_root/.github/workflows/release.yml")" -ge 3 ] || \
+    fail "release.yml missing oscar-common.sh in connected/offline allowlists"
 [ "$(grep -Fc 'oscar-host-health.sh' "$repo_root/.github/workflows/release.yml")" -ge 3 ] || \
     fail "release.yml missing oscar-host-health.sh in connected/offline allowlists"
 [ "$(grep -Fc 'oscar-host-health.ps1' "$repo_root/.github/workflows/release.yml")" -ge 3 ] || \
     fail "release.yml missing oscar-host-health.ps1 in connected/offline allowlists"
+grep -Fq "'oscar-common.sh'" "$repo_root/tools/validate-packaged-release.js" || \
+    fail "validate-packaged-release.js missing oscar-common.sh"
 grep -Fq "'oscar-host-health.sh', 'oscar-host-health.ps1'" "$repo_root/tools/validate-packaged-release.js" || \
     fail "validate-packaged-release.js missing oscar-host-health scripts"
 grep -Fq 'host-health)' "$repo_root/dist/release/oscar-setup.sh" || fail "oscar-setup.sh missing host-health dispatch"

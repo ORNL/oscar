@@ -17,6 +17,10 @@ set -Eeuo pipefail
 script_path=${BASH_SOURCE[0]}
 case $script_path in */*) script_parent=${script_path%/*} ;; *) script_parent=. ;; esac
 script_dir=$(CDPATH= cd -- "$script_parent" && pwd -P)
+if [[ -f "$script_dir/oscar-common.sh" && ! -L "$script_dir/oscar-common.sh" ]]; then
+    # shellcheck source=oscar-common.sh
+    source "$script_dir/oscar-common.sh"
+fi
 
 host_health_dir="$script_dir/host-health"
 status_file="$host_health_dir/status.json"
@@ -240,6 +244,10 @@ val_host_mem_total_bytes=''
 val_host_shm_bytes=''
 val_usb_backup_mode=''
 val_usb_backup_target_label=''
+val_usb_backup_timer_enabled=''
+val_usb_backup_timer_active=''
+val_usb_backup_timer_paused_maint=''
+val_usb_backup_timer_warning=''
 val_host_boot_free_bytes=''
 val_host_boot_used_pct=''
 val_host_os_reboot_required=''
@@ -290,6 +298,10 @@ reset_metrics() {
     val_host_shm_bytes=''
     val_usb_backup_mode=''
     val_usb_backup_target_label=''
+    val_usb_backup_timer_enabled=''
+    val_usb_backup_timer_active=''
+    val_usb_backup_timer_paused_maint=''
+    val_usb_backup_timer_warning=''
     val_host_boot_free_bytes=''
     val_host_boot_used_pct=''
     val_host_os_reboot_required=''
@@ -919,6 +931,42 @@ collect_usb_backup_health() {
         if [[ -n $snap_ts ]]; then
             val_hours_since_backup=$(compute_hours_since_iso "$snap_ts" 2>/dev/null || true)
         fi
+
+        # Check continual-backup systemd timer liveness (read-only) so a stuck
+        # enabled-but-inactive timer outside an active maintenance window surfaces immediately.
+        if [[ $val_usb_backup_mode == continual && $skip_systemd != 1 ]] && command -v systemctl >/dev/null 2>&1; then
+            if systemctl --no-ask-password is-enabled --quiet oscar-continual-backup.timer 2>/dev/null; then
+                val_usb_backup_timer_enabled=true
+            else
+                val_usb_backup_timer_enabled=false
+            fi
+            if systemctl --no-ask-password is-active --quiet oscar-continual-backup.timer 2>/dev/null; then
+                val_usb_backup_timer_active=true
+            else
+                val_usb_backup_timer_active=false
+            fi
+            local maint_active=false
+            if declare -F oscar_maintenance_timer_pause_is_active >/dev/null 2>&1 && \
+               oscar_maintenance_timer_pause_is_active; then
+                maint_active=true
+            fi
+            if [[ $maint_active == false ]]; then
+                local dep_id_hh='' lock_file_hh=''
+                dep_id_hh=$(env_file_value "$script_dir/.env" OSCAR_DEPLOYMENT_ID '')
+                if [[ -n $dep_id_hh && $dep_id_hh =~ ^[A-Za-z0-9._-]+$ ]]; then
+                    lock_file_hh="${OSCAR_STORAGE_LOCK_DIR:-/run/lock/oscar-storage}/${dep_id_hh}.lock"
+                    if [[ -f $lock_file_hh && ! -L $lock_file_hh ]] && command -v flock >/dev/null 2>&1; then
+                        if ! ( exec 9<"$lock_file_hh" && flock -n 9 ) 2>/dev/null; then
+                            maint_active=true
+                        fi
+                    fi
+                fi
+            fi
+            val_usb_backup_timer_paused_maint=$maint_active
+            if [[ $val_usb_backup_timer_enabled == true && $val_usb_backup_timer_active == false && $val_usb_backup_timer_paused_maint == false ]]; then
+                val_usb_backup_timer_warning="oscar-continual-backup.timer is enabled but inactive outside an active maintenance window (run 'sudo systemctl start oscar-continual-backup.timer' or verify oscar-usb-backup-status.timer self-healing)."
+            fi
+        fi
     fi
 
     # Closed-loop backup verification receipt (last-verify.json)
@@ -1309,6 +1357,10 @@ write_snapshot_json() {
   "hostShmBytes": $(json_int_or_null "$val_host_shm_bytes"),
   "usbBackupMode": $(json_string_or_null "$val_usb_backup_mode"),
   "usbBackupTargetLabel": $(json_string_or_null "$val_usb_backup_target_label"),
+  "usbBackupTimerEnabled": $(json_bool_or_null "$val_usb_backup_timer_enabled"),
+  "usbBackupTimerActive": $(json_bool_or_null "$val_usb_backup_timer_active"),
+  "usbBackupTimerPausedByMaintenance": $(json_bool_or_null "$val_usb_backup_timer_paused_maint"),
+  "usbBackupTimerWarning": $(json_string_or_null "$val_usb_backup_timer_warning"),
   "hostBootFreeBytes": $(json_int_or_null "$val_host_boot_free_bytes"),
   "hostBootUsedPct": $(json_float_or_null "$val_host_boot_used_pct" 1),
   "hostOsRebootRequired": $(json_bool_or_null "$val_host_os_reboot_required"),
@@ -1389,6 +1441,9 @@ cmd_snapshot() {
     elif [[ $quiet != true ]]; then
         printf 'Host health snapshot written to %s (os=%s, diskUsed=%s%%, ntpSynced=%s)\n' \
             "$status_file" "${val_os_family:-unknown}" "${val_disk_used_pct:-n/a}" "$val_ntp_synced"
+        if [[ -n $val_usb_backup_timer_warning ]]; then
+            printf 'WARNING: %s\n' "$val_usb_backup_timer_warning" >&2
+        fi
     fi
 }
 
@@ -1439,6 +1494,8 @@ print(f"Primary NIC:        speed={fmt(d.get('nicLinkSpeedMbps'), ' Mbps')}, rxT
 print(f"NTP Sync:           synced={d.get('ntpSynced')}, offset={fmt(d.get('ntpOffsetMs'), ' ms')}")
 print(f"Inode Usage:        {fmt(d.get('inodeUsedPct'), '%')} ({fmt(d.get('inodeUsedCount'))} / {fmt(d.get('inodeTotalCount'))} inodes), maxFlatDirEntries={fmt(d.get('maxFlatDirEntries'))}")
 print(f"Backup Verify:      passed={fmt(d.get('backupVerifyPassed'))}, verifiedAt={fmt(d.get('backupLastVerifiedAt'))}, message={fmt(d.get('backupVerifyMessage'))}")
+if d.get('usbBackupTimerWarning'):
+    print(f"WARNING (Backup):   {d.get('usbBackupTimerWarning')}")
 print(f"Runtime / Watchdog: runtime={fmt(d.get('containerRuntime'))}, hostWatchdogActive={d.get('hostWatchdogActive')}")
 PY
     else

@@ -116,7 +116,7 @@ const expected = [
     'oscar-ups.sh', 'oscar-ups.ps1',
     'oscar-host-health.sh', 'oscar-host-health.ps1',
     'oscar-host-admin.sh', 'oscar-host-admin.ps1',
-    'oscar-os-patch.sh', 'docker-archive-keyring.asc',
+    'oscar-os-patch.sh', 'oscar-common.sh', 'docker-archive-keyring.asc',
     'oscar-macos-vm.sh',
     'compose.rpm-proxy.yaml', 'oscar-rpm-proxy.sh', 'oscar-rpm-proxy.ps1',
     'docker/rpm-proxy/Dockerfile', 'docker/rpm-proxy/oscar_rpm_proxy/main.py',

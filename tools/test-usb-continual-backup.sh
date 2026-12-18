@@ -78,6 +78,7 @@ EOF
     printf '\n' >>"$h_key"
     openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=hardening.local" \
         -keyout "$h_deploy/tls/server.key" -out "$h_deploy/tls/server.crt" >/dev/null 2>&1
+    cp "$repo_root/dist/release/oscar-common.sh" "$h_deploy/"
     cp "$repo_root/dist/release/oscar-usb-backup.sh" "$h_deploy/"
     cp "$repo_root/dist/release/oscar-usb-backup-engine.sh" "$h_deploy/"
 
@@ -266,6 +267,8 @@ PY
     l_dep="22222222-3333-4444-8555-666666666666"
     mkdir -p "$l_lock_dir" "$l_deploy/secrets" "$l_cold" "$l_usb/OSCAR-Backup"
     chmod 0700 "$l_lock_dir"
+    cp "$repo_root/dist/release/oscar-common.sh" "$l_deploy/"
+    cp "$repo_root/dist/release/oscar-common.sh" "$l_cold/"
     cp "$repo_root/dist/release/oscar-usb-backup.sh" "$l_deploy/"
     cp "$repo_root/dist/release/oscar-usb-backup.sh" "$l_cold/"
     cp "$repo_root/dist/release/oscar-storage.sh" "$l_deploy/"
