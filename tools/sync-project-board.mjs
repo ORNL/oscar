@@ -549,6 +549,10 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 185, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 179, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 315, targetColumn: 'Done' },
+    // Incorporated (v4.5.17 — SCADA 10-Year Ubuntu Host OS & Docker Security Patching, Zero-[trusted=yes] Air-Gapped GPG Bundles & /boot Telemetry)
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 180, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 186, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 316, targetColumn: 'Done' },
 ];
 
 function ghGraphql(query, variables = {}) {
