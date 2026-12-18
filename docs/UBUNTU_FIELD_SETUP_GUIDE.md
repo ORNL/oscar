@@ -358,6 +358,9 @@ Once OSCAR is initialized on Ubuntu Server, day-to-day administration is handled
 | **Training Sandbox (`:8444`) & Diagnostics** | Start/extend/reset/stop `:8444` Training Sandbox and download Support Bundles in `/health`. | Terminal fallback `sudo bash oscar.sh support-bundle` and Multi-Tenant Academy management (`sudo bash oscar.sh academy ...`). |
 | **Networking, OS & Docker Patching** | View interface status, read-only Sensor-LAN discovery, `/boot` & OS patch telemetry, **Check OS Updates**, **Export Air-Gapped Manifest**, and confirmed **Apply OS Updates** (with optional controlled reboot and TPM2/LUKS2 recovery-key check) in `/health?tab=infrastructure`. | `identify-nics`, `stage/apply/rollback-network`, `oscar.sh os-patch build-bundle` & `--bundle <ZIP>` air-gapped patching, Docker major-version jumps (`--include-docker-major`), LUKS2/TPM2 recovery, and clean Ubuntu LTS reinstalls (`24.04 -> 26.04`). |
 
+
+![Ubuntu Host OS & Docker Security Patching inside the Zero-SSH Host Administration Console showing /boot free space, pending security updates, Docker package holds, LTS EOL, Check OS Updates, Export Air-Gapped Manifest, Apply OS Updates, and Redacted Container Logs](https://raw.githubusercontent.com/ORNL/osh-oakridge-modules/main/docs/oscar-operator-manual/images/75-ubuntu-os-docker-security-patching.png)
+
 OSCAR's in-app System Update upgrades OSCAR containers, while **`oscar.sh os-patch`** (CLI, `/health?tab=infrastructure` browser controls, and the PAM-authenticated `tty1` Appliance Console `[P]` option) orchestrates safe, SCADA-hardened Ubuntu kernel, security library, and Docker CE patching on a planned maintenance schedule:
 
 1. **Connected Ubuntu 24.04 / 26.04 LTS security & Docker CE patching:**

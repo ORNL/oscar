@@ -590,7 +590,7 @@ cmd_prepare_drive() {
         install -d -m 0700 "$mount_path"
         printf 'OSCAR_UNMOUNTED_GUARD\n' >"$mount_path/.oscar-unmounted-guard"
         chmod 0400 "$mount_path/.oscar-unmounted-guard"
-        sed -i "\|[[:space:]]$mount_path[[:space:]]|d" /etc/fstab
+        sed -i "\|[[:space:]]${mount_path}[[:space:]]|d" /etc/fstab
         sed -i "/UUID=$fs_uuid/d" /etc/fstab
         if [[ $fs_type == ntfs ]]; then
             local ntfs_driver=ntfs3
@@ -696,7 +696,7 @@ cmd_prepare_drive() {
         chmod 0400 "$mount_path/.oscar-unmounted-guard"
 
         # Register /etc/fstab with nofail so rebooting with USB unplugged NEVER hangs Ubuntu boot
-        sed -i "\|[[:space:]]$mount_path[[:space:]]|d" /etc/fstab
+        sed -i "\|[[:space:]]${mount_path}[[:space:]]|d" /etc/fstab
         sed -i "/UUID=$fs_uuid/d" /etc/fstab
         if [[ $fs_type == ntfs ]]; then
             local ntfs_driver=ntfs3
