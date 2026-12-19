@@ -7,6 +7,7 @@
 #   stage-site-network  Pre-stage on-site static IP Netplan YAML (interactive or file) without dropping hotel DHCP/Wi-Fi
 #   apply-site-network  Back up current Netplan, activate staged static site IPs, and refresh OSCAR TLS SANs
 #   rollback-network    Restore the previous Netplan configuration backup and re-apply
+#   configure-wifi      Configure, inspect, or disable optional WPA2/WPA3-Personal Wi-Fi (wired Ethernet remains primary)
 #   discover-devices    Scan an attached or factory-default sensor subnet for RPMs and RTSP cameras
 
 set -Eeuo pipefail
@@ -24,6 +25,7 @@ staged_netplan_file="${staged_netplan_dir}/90-oscar-site.yaml"
 staged_summary_file="${staged_netplan_dir}/site-summary.env"
 netplan_backup_root="${oscar_etc_dir}/netplan-backups"
 live_netplan_dir="${etc_dir}/netplan"
+wifi_netplan_file="${live_netplan_dir}/95-oscar-wifi.yaml"
 
 fail() {
     printf 'ERROR: %s\n' "$*" >&2
@@ -849,7 +851,7 @@ EOF
             info "Installing official APT Docker Engine, Compose v2, chrony, openssh-server, and field NIC tools..."
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -y
-            apt-get install -y ca-certificates curl gnupg openssh-server chrony ethtool nmap arp-scan jq ntfs-3g rsync ufw lsb-release
+            apt-get install -y ca-certificates curl gnupg openssh-server chrony ethtool nmap arp-scan jq ntfs-3g rsync ufw lsb-release wpasupplicant iw wireless-regdb
             if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
                 install -m 0755 -d /etc/apt/keyrings
                 if [[ ! -s /etc/apt/keyrings/docker.asc ]]; then
@@ -1618,6 +1620,448 @@ run_rollback_network() {
 }
 
 # ---------------------------------------------------------------------------
+# 4b. CONFIGURE-WIFI (Optional Bench / Headless WPA2/WPA3-Personal Wi-Fi)
+# ---------------------------------------------------------------------------
+list_wifi_nics() {
+    if [[ -n ${OSCAR_WIFI_TEST_IFACE:-} ]]; then
+        printf '%s\n' "$OSCAR_WIFI_TEST_IFACE"
+        return 0
+    fi
+    local nic
+    while IFS= read -r nic; do
+        [[ -n $nic ]] || continue
+        if [[ $(nic_type "$nic") == wifi ]]; then
+            printf '%s\n' "$nic"
+        fi
+    done < <(list_physical_nics)
+}
+
+scan_wifi_ssids() {
+    local iface=$1
+    if [[ -n $host_root ]]; then
+        return 0
+    fi
+    if command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager 2>/dev/null; then
+        nmcli -t -f SSID,SIGNAL,SECURITY dev wifi list ifname "$iface" --rescan yes 2>/dev/null \
+            | awk -F: '$1 != "" && !seen[$1]++ { printf "%s\t%s%%\t%s\n", $1, $2, ($3 == "" ? "open" : $3) }' \
+            | head -n 15 || true
+        return 0
+    fi
+    if command -v iw >/dev/null 2>&1; then
+        ip link set "$iface" up >/dev/null 2>&1 || true
+        iw dev "$iface" scan 2>/dev/null \
+            | sed -nE 's/^[[:space:]]*SSID:[[:space:]]*(.+)$/\1/p' \
+            | awk 'NF && !seen[$0]++ { printf "%s\t-\twpa2\n", $0 }' \
+            | head -n 15 || true
+    fi
+}
+
+render_wifi_netplan_yaml() {
+    local out_file=$1 renderer=$2 iface=$3 ssid=$4 security=$5 psk=$6 password=$7 country=$8 hidden=$9
+    python3 - "$out_file" "$renderer" "$iface" "$ssid" "$security" "$psk" "$password" "$country" "$hidden" <<'PY'
+import hashlib, json, pathlib, re, sys
+
+out_path, renderer, iface, ssid, security, psk, password, country, hidden_raw = sys.argv[1:10]
+if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,32}", iface):
+    raise SystemExit(f"Invalid Wi-Fi interface name: {iface!r}")
+if not ssid or len(ssid.encode("utf-8")) > 32 or any(ord(ch) < 32 or ord(ch) == 127 for ch in ssid):
+    raise SystemExit("Wi-Fi SSID must be 1-32 printable UTF-8 bytes with no control characters.")
+if security not in ("wpa2-psk", "wpa3-sae", "open"):
+    raise SystemExit(f"Unsupported Wi-Fi security mode: {security!r} (expected wpa2-psk, wpa3-sae, or open).")
+country_u = (country or "US").strip().upper()
+if not re.fullmatch(r"[A-Z]{2}", country_u):
+    raise SystemExit(f"Invalid Wi-Fi country code: {country!r} (expected 2-letter ISO code such as US).")
+hidden = str(hidden_raw).strip().lower() in ("1", "true", "yes")
+
+secret_val = ""
+if security == "wpa2-psk":
+    if psk:
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", psk):
+            raise SystemExit("WIFI_PSK must be a 64-character hexadecimal PBKDF2-SHA1 key.")
+        secret_val = psk.lower()
+    else:
+        if not (8 <= len(password) <= 63) or any(ord(ch) < 32 or ord(ch) == 127 for ch in password):
+            raise SystemExit("WPA2 passphrase must be 8-63 printable characters.")
+        secret_val = hashlib.pbkdf2_hmac("sha1", password.encode("utf-8"), ssid.encode("utf-8"), 4096, 32).hex()
+elif security == "wpa3-sae":
+    if not (8 <= len(password) <= 63) or any(ord(ch) < 32 or ord(ch) == 127 for ch in password):
+        raise SystemExit("WPA3-SAE passphrase must be 8-63 printable characters.")
+    secret_val = password
+
+lines = [
+    "# Generated by OSCAR configure-wifi (optional staging/headless Wi-Fi).",
+    "# Wired Ethernet (default metric 100) always takes priority over Wi-Fi (metric 600).",
+    "# Remove cleanly anytime with: sudo bash oscar.sh configure-wifi --disable",
+    "network:",
+    "  version: 2",
+    f"  renderer: {renderer}",
+    "  wifis:",
+    f"    {iface}:",
+    "      dhcp4: true",
+    "      dhcp6: false",
+    "      optional: true",
+    f"      regulatory-domain: {json.dumps(country_u)}",
+    "      dhcp4-overrides:",
+    "        route-metric: 600",
+    "      access-points:",
+    f"        {json.dumps(ssid, ensure_ascii=False)}:",
+]
+if hidden:
+    lines.append("          hidden: true")
+if security == "open":
+    lines.append("          auth:")
+    lines.append("            key-management: none")
+elif security == "wpa3-sae":
+    lines.append("          auth:")
+    lines.append("            key-management: sae")
+    lines.append(f"            password: {json.dumps(secret_val, ensure_ascii=False)}")
+else:
+    lines.append("          auth:")
+    lines.append("            key-management: psk")
+    lines.append(f"            password: {json.dumps(secret_val)}")
+
+pathlib.Path(out_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
+}
+
+scrub_and_remove_file() {
+    local fp=$1
+    [[ -f $fp ]] || return 0
+    python3 - "$fp" <<'PY' 2>/dev/null || true
+import os, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+if p.is_file():
+    sz = p.stat().st_size
+    with open(p, "r+b") as fh:
+        fh.write(b"\x00" * sz)
+        fh.flush()
+        os.fsync(fh.fileno())
+PY
+    rm -f -- "$fp"
+}
+
+run_configure_wifi() {
+    local from_seed='' consume_seed=false disable_wifi=false show_status=false json_out=false
+    local iface='' ssid='' psk='' password_file='' security='wpa2-psk' country='US' hidden=false
+    local password_val=''
+
+    while (($# > 0)); do
+        case "$1" in
+            --from-seed) from_seed=${2:?missing --from-seed FILE}; shift 2 ;;
+            --consume-seed) consume_seed=true; shift ;;
+            --disable|--forget) disable_wifi=true; shift ;;
+            --status) show_status=true; shift ;;
+            --json) json_out=true; shift ;;
+            --interface|-i) iface=${2:?missing --interface NIC}; shift 2 ;;
+            --ssid) ssid=${2:?missing --ssid VALUE}; shift 2 ;;
+            --psk) psk=${2:?missing --psk HEX}; shift 2 ;;
+            --password-file) password_file=${2:?missing --password-file FILE}; shift 2 ;;
+            --security) security=${2:?missing --security MODE}; shift 2 ;;
+            --country) country=${2:?missing --country CC}; shift 2 ;;
+            --hidden) hidden=true; shift ;;
+            -h|--help)
+                cat <<'EOF'
+Usage:
+  sudo bash oscar.sh configure-wifi                        # Interactive Wi-Fi setup / disable menu
+  sudo bash oscar.sh configure-wifi --status [--json]      # Inspect Wi-Fi NIC and active connection
+  sudo bash oscar.sh configure-wifi --disable              # Remove OSCAR Wi-Fi config & disconnect
+  sudo bash oscar.sh configure-wifi --from-seed /srv/oscar/seed/wifi.env [--consume-seed]
+  sudo bash oscar.sh configure-wifi --ssid NAME [--password-file FILE | --psk HEX] [--security wpa2-psk|wpa3-sae|open] [--country US] [--hidden] [--interface NIC]
+
+Notes:
+  - Supports WPA2-Personal (default, PBKDF2 hashed PSK), WPA3-Personal (SAE), and Open networks.
+  - Writes chmod 0600 /etc/netplan/95-oscar-wifi.yaml with optional: true and route-metric: 600
+    so wired Ethernet (metric 100) always takes priority and air-gapped boots never hang.
+EOF
+                return 0
+                ;;
+            *) fail "Unknown configure-wifi option: $1" ;;
+        esac
+    done
+
+    require_linux
+    if ! $show_status; then
+        require_root
+    fi
+
+    local wifi_nics=() nic_item
+    while IFS= read -r nic_item; do
+        [[ -n $nic_item ]] && wifi_nics+=("$nic_item")
+    done < <(list_wifi_nics)
+
+    local renderer
+    renderer=$(detect_netplan_renderer)
+
+    if $show_status; then
+        local configured=false active_iface='' active_ip='-' active_ssid=''
+        [[ -f $wifi_netplan_file ]] && configured=true
+        if ((${#wifi_nics[@]} > 0)); then
+            active_iface=${wifi_nics[0]}
+            if [[ -z $host_root ]]; then
+                active_ip=$(nic_ipv4_summary "$active_iface")
+                if command -v iw >/dev/null 2>&1; then
+                    active_ssid=$(iw dev "$active_iface" link 2>/dev/null | sed -nE 's/^[[:space:]]*SSID:[[:space:]]*(.+)$/\1/p' | head -n1 || true)
+                fi
+            fi
+        fi
+        if $json_out; then
+            python3 - "$renderer" "$configured" "$wifi_netplan_file" "$active_iface" "$active_ip" "$active_ssid" "${wifi_nics[@]+"${wifi_nics[@]}"}" <<'PY'
+import json, sys
+renderer, cfg, cfg_path, a_if, a_ip, a_ssid = sys.argv[1:7]
+nics = sys.argv[7:]
+print(json.dumps({
+    "renderer": renderer,
+    "configured": cfg == "true",
+    "configFile": cfg_path,
+    "interfaces": nics,
+    "activeInterface": a_if,
+    "activeIpv4": "" if a_ip == "-" else a_ip,
+    "activeSsid": a_ssid,
+}, indent=2))
+PY
+        else
+            printf 'OSCAR Wi-Fi Status:\n'
+            printf '  Netplan renderer : %s\n' "$renderer"
+            printf '  Wi-Fi NIC(s)     : %s\n' "${wifi_nics[*]:-(none detected)}"
+            printf '  OSCAR Wi-Fi file : %s (%s)\n' "$wifi_netplan_file" "$( $configured && echo configured || echo not configured )"
+            if [[ -n $active_iface ]]; then
+                printf '  Active SSID / IP : %s / %s\n' "${active_ssid:-(not connected)}" "$active_ip"
+            fi
+        fi
+        return 0
+    fi
+
+    if $disable_wifi; then
+        if [[ -f $wifi_netplan_file ]]; then
+            scrub_and_remove_file "$wifi_netplan_file"
+            info "Removed ${wifi_netplan_file}."
+        else
+            info "No OSCAR Wi-Fi configuration found at ${wifi_netplan_file}."
+        fi
+        if [[ -z $host_root ]]; then
+            if command -v nmcli >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager 2>/dev/null; then
+                local nm_conn
+                while IFS= read -r nm_conn; do
+                    [[ -n $nm_conn ]] || continue
+                    nmcli connection delete "$nm_conn" >/dev/null 2>&1 || true
+                done < <(nmcli -t -f NAME,TYPE connection show 2>/dev/null | awk -F: '$2 == "802-11-wireless" && $1 ~ /^netplan-|^oscar-wifi/ { print $1 }')
+            fi
+            if command -v netplan >/dev/null 2>&1; then
+                netplan apply || warn "netplan apply returned non-zero while disabling Wi-Fi."
+            fi
+        fi
+        info "Optional Wi-Fi disabled. Wired Ethernet remains unaffected."
+        return 0
+    fi
+
+    # Load from seed file if supplied (strict parser — never executes shell code!)
+    if [[ -n $from_seed ]]; then
+        [[ -f $from_seed ]] || fail "Wi-Fi seed file not found: $from_seed"
+        local parsed_seed
+        parsed_seed=$(python3 - "$from_seed" <<'PY'
+import json, pathlib, shlex, sys
+
+vals = {}
+for raw in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+    line = raw.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    k, v = line.split("=", 1)
+    k = k.strip()
+    v = v.strip()
+    if k not in ("WIFI_SSID", "WIFI_PSK", "WIFI_PASSWORD", "WIFI_SECURITY", "WIFI_COUNTRY", "WIFI_HIDDEN", "WIFI_INTERFACE"):
+        continue
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+        try:
+            parts = shlex.split(v)
+            v = parts[0] if parts else ""
+        except ValueError:
+            v = v[1:-1]
+    vals[k] = v
+print(json.dumps(vals))
+PY
+        ) || fail "Could not parse Wi-Fi seed file: $from_seed"
+        ssid=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("WIFI_SSID",""))' "$parsed_seed")
+        psk=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("WIFI_PSK",""))' "$parsed_seed")
+        password_val=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("WIFI_PASSWORD",""))' "$parsed_seed")
+        local seed_sec seed_cc seed_hid seed_if
+        seed_sec=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("WIFI_SECURITY","wpa2-psk"))' "$parsed_seed")
+        seed_cc=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("WIFI_COUNTRY","US"))' "$parsed_seed")
+        seed_hid=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("WIFI_HIDDEN","false"))' "$parsed_seed")
+        seed_if=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("WIFI_INTERFACE",""))' "$parsed_seed")
+        [[ -n $seed_sec ]] && security=$seed_sec
+        [[ -n $seed_cc ]] && country=$seed_cc
+        [[ $seed_hid == true || $seed_hid == 1 ]] && hidden=true
+        [[ -z $iface && -n $seed_if ]] && iface=$seed_if
+    fi
+
+    if ((${#wifi_nics[@]} == 0)) && [[ -z $iface ]]; then
+        if [[ -n $from_seed ]]; then
+            warn "No Wi-Fi hardware interface detected on this machine; skipping optional Wi-Fi seed."
+            $consume_seed && scrub_and_remove_file "$from_seed"
+            return 0
+        fi
+        fail "No Wi-Fi hardware interface detected on this machine (check /sys/class/net/*/wireless)."
+    fi
+
+    if [[ -z $iface ]]; then
+        iface=${wifi_nics[0]}
+    fi
+
+    if [[ -n $password_file ]]; then
+        [[ -f $password_file ]] || fail "Wi-Fi password file not found: $password_file"
+        password_val=$(head -n 1 "$password_file" | tr -d '\r\n')
+    fi
+
+    # Interactive mode when no --ssid or --from-seed was passed
+    if [[ -z $ssid ]]; then
+        [[ -t 0 && -t 1 ]] || fail "Specify --ssid (or --from-seed FILE) in non-interactive mode."
+        local has_tui=false
+        command -v whiptail >/dev/null 2>&1 && has_tui=true
+
+        if [[ -f $wifi_netplan_file ]]; then
+            if $has_tui; then
+                local action_choice
+                action_choice=$(whiptail --title "OSCAR Optional Wi-Fi (${iface})" \
+                    --menu "Wi-Fi is currently configured (${wifi_netplan_file}). Choose an action:" 14 74 3 \
+                    "configure" "Connect to a different Wi-Fi network (WPA2/WPA3-Personal)" \
+                    "disable"   "Disable & forget OSCAR Wi-Fi (recommended before site handoff)" \
+                    "cancel"    "Return without changes" 3>&1 1>&2 2>&3) || return 0
+                [[ $action_choice == cancel ]] && return 0
+                if [[ $action_choice == disable ]]; then
+                    run_configure_wifi --disable
+                    return 0
+                fi
+            else
+                printf 'Wi-Fi is currently configured (%s).\n  [1] Configure/replace Wi-Fi\n  [2] Disable & forget Wi-Fi\n  [3] Cancel\nChoice [1-3]: ' "$wifi_netplan_file"
+                local act_ch=''
+                IFS= read -r act_ch || return 0
+                [[ $act_ch == 2 ]] && { run_configure_wifi --disable; return 0; }
+                [[ $act_ch == 1 ]] || return 0
+            fi
+        fi
+
+        local scan_rows=() row_s
+        while IFS= read -r row_s; do
+            [[ -n $row_s ]] && scan_rows+=("$row_s")
+        done < <(scan_wifi_ssids "$iface")
+
+        if $has_tui; then
+            if ((${#scan_rows[@]} > 0)); then
+                local menu_items=() s_name s_sig s_sec
+                for row_s in "${scan_rows[@]}"; do
+                    IFS=$'\t' read -r s_name s_sig s_sec <<<"$row_s"
+                    menu_items+=("$s_name" "Signal: ${s_sig}  Security: ${s_sec}")
+                done
+                menu_items+=("__MANUAL__" "Type SSID manually (or hidden network)")
+                local picked_ssid
+                picked_ssid=$(whiptail --title "Select Wi-Fi Network (${iface})" \
+                    --menu "Choose a nearby Wi-Fi network (WPA2/WPA3-Personal; Ethernet always stays primary):" 20 76 10 \
+                    "${menu_items[@]}" 3>&1 1>&2 2>&3) || return 0
+                if [[ $picked_ssid != "__MANUAL__" ]]; then
+                    ssid=$picked_ssid
+                fi
+            fi
+            if [[ -z $ssid ]]; then
+                ssid=$(whiptail --title "Wi-Fi Network Name (SSID)" \
+                    --inputbox "Enter the Wi-Fi network name (SSID, 1-32 characters):" 10 70 "" 3>&1 1>&2 2>&3) || return 0
+            fi
+            [[ -n $ssid ]] || return 0
+            security=$(whiptail --title "Wi-Fi Security Mode" \
+                --menu "Select security type for '${ssid}':" 14 74 3 \
+                "wpa2-psk" "WPA2-Personal / WPA2+WPA3 Transition (Recommended, hashed PSK)" \
+                "wpa3-sae" "WPA3-Personal Only (SAE)" \
+                "open"     "Open Network (No Password)" 3>&1 1>&2 2>&3) || return 0
+            if [[ $security != open ]]; then
+                password_val=$(whiptail --title "Wi-Fi Passphrase" \
+                    --passwordbox "Enter Wi-Fi passphrase for '${ssid}' (8-63 characters):" 10 70 "" 3>&1 1>&2 2>&3) || return 0
+            fi
+            country=$(whiptail --title "Wi-Fi Country Code" \
+                --inputbox "2-letter regulatory country code (e.g., US, GB, DE, JP):" 10 64 "US" 3>&1 1>&2 2>&3) || country='US'
+            if whiptail --title "Hidden Network?" --defaultno --yesno "Is '${ssid}' a hidden (non-broadcast) Wi-Fi network?" 9 68; then
+                hidden=true
+            fi
+        else
+            if ((${#scan_rows[@]} > 0)); then
+                printf '\nNearby Wi-Fi networks on %s:\n' "$iface"
+                local idx_w=1
+                for row_s in "${scan_rows[@]}"; do
+                    printf '  [%d] %s\n' "$idx_w" "$row_s"
+                    idx_w=$((idx_w + 1))
+                done
+            fi
+            printf '\nWi-Fi SSID (Enter to cancel): '
+            IFS= read -r ssid || return 0
+            [[ -n $ssid ]] || return 0
+            printf 'Security [1=WPA2-Personal (default), 2=WPA3-SAE, 3=Open]: '
+            local sec_ch=''
+            IFS= read -r sec_ch || sec_ch='1'
+            case "$sec_ch" in
+                2) security='wpa3-sae' ;;
+                3) security='open' ;;
+                *) security='wpa2-psk' ;;
+            esac
+            if [[ $security != open ]]; then
+                printf 'Wi-Fi passphrase (8-63 chars): '
+                IFS= read -rs password_val || return 0
+                printf '\n'
+            fi
+            printf '2-letter country code [US]: '
+            local cc_in=''
+            IFS= read -r cc_in || cc_in=''
+            [[ -n $cc_in ]] && country=$cc_in
+            printf 'Hidden SSID? [y/N]: '
+            local hid_in=''
+            IFS= read -r hid_in || hid_in=''
+            [[ $hid_in =~ ^[Yy] ]] && hidden=true
+        fi
+    fi
+
+    if [[ -z $host_root && $renderer == networkd ]] && ! command -v wpa_supplicant >/dev/null 2>&1; then
+        fail "wpasupplicant is not installed on this Ubuntu Server host. Run 'sudo bash oscar.sh prepare-host --offline' (or 'sudo apt-get install wpasupplicant') first."
+    fi
+
+    mkdir -p "$live_netplan_dir"
+    local tmp_wifi="${wifi_netplan_file}.tmp.$$"
+    trap 'rm -f -- "$tmp_wifi"' RETURN
+    render_wifi_netplan_yaml "$tmp_wifi" "$renderer" "$iface" "$ssid" "$security" "$psk" "$password_val" "$country" "$hidden"
+    chmod 0600 "$tmp_wifi"
+    if ! validate_netplan_yaml_file "$tmp_wifi"; then
+        fail "Generated Wi-Fi Netplan YAML failed validation."
+    fi
+    mv -f "$tmp_wifi" "$wifi_netplan_file"
+    chmod 0600 "$wifi_netplan_file"
+
+    if [[ -n $from_seed ]] && $consume_seed; then
+        scrub_and_remove_file "$from_seed"
+        info "Consumed and scrubbed one-time Wi-Fi seed file."
+    fi
+
+    if [[ -z $host_root ]]; then
+        if command -v iw >/dev/null 2>&1 && [[ ${country^^} =~ ^[A-Z]{2}$ ]]; then
+            iw reg set "${country^^}" >/dev/null 2>&1 || true
+        fi
+        info "Applying optional Wi-Fi configuration on ${iface} (SSID: ${ssid}, renderer: ${renderer}, route-metric: 600)..."
+        netplan apply || fail "netplan apply failed while activating Wi-Fi on ${iface}."
+
+        local wait_s=0 wifi_ip='-'
+        while ((wait_s < 15)); do
+            wifi_ip=$(nic_ipv4_summary "$iface")
+            [[ $wifi_ip != '-' ]] && break
+            sleep 1
+            wait_s=$((wait_s + 1))
+        done
+        if [[ $wifi_ip != '-' ]]; then
+            info "Wi-Fi connected on ${iface}: ${wifi_ip} (SSID: ${ssid}). Wired Ethernet still takes priority whenever plugged in."
+        else
+            warn "Wi-Fi profile saved to ${wifi_netplan_file} (${ssid}), but no DHCP IPv4 was acquired within 15s (AP may be out of range or passphrase may differ; boot remains non-blocking via optional: true)."
+        fi
+    else
+        info "Test-root mode: wrote validated ${wifi_netplan_file} (iface=${iface}, ssid=${ssid}, security=${security}, renderer=${renderer})."
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # 5. DISCOVER-DEVICES (Find Unknown RPMs & RTSP Cameras on Offline Switches)
 # ---------------------------------------------------------------------------
 classify_open_ports() {
@@ -1759,6 +2203,7 @@ case "$subcommand" in
     stage-site-network)     run_stage_site_network "$@" ;;
     apply-site-network)     run_apply_site_network "$@" ;;
     rollback-network)       run_rollback_network "$@" ;;
+    configure-wifi)         run_configure_wifi "$@" ;;
     discover-devices|scan)  run_discover_devices "$@" ;;
     help|-h|--help)
         cat <<'EOF'
@@ -1772,6 +2217,7 @@ Commands (invoke via 'sudo bash oscar.sh <command>'):
   stage-site-network  Pre-stage on-site static IP Netplan YAML in a hotel room without dropping Wi-Fi/DHCP
   apply-site-network  Activate the staged static IPs on-site, refresh TLS SANs, and verify OSCAR startup
   rollback-network    Revert /etc/netplan to the previous DHCP backup immediately
+  configure-wifi      Configure, inspect, or disable optional WPA2/WPA3-Personal Wi-Fi (Ethernet stays primary)
   discover-devices    Scan an attached or factory-default switch subnet for RPMs and RTSP cameras
 EOF
         ;;

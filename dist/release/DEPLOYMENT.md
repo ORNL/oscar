@@ -163,6 +163,7 @@ sudo bash oscar.sh prepare-host --expand-lvm --configure-ufw
 When pre-staging a server off-site (for example, on hotel Wi-Fi/DHCP with the site schematic in hand before traveling to an offline, no-DHCP portal):
 
 ```sh
+sudo bash oscar.sh configure-wifi             # optional: join WPA2/WPA3-Personal Wi-Fi on bench/headless server (Ethernet always wins; --disable removes cleanly)
 sudo bash oscar.sh identify-nics --watch      # plug/unplug a cable to label physical RJ45 ports
 sudo bash oscar.sh stage-site-network         # stages /etc/oscar/staged-netplan/90-oscar-site.yaml without dropping hotel DHCP
 sudo bash oscar.sh init                       # embeds both current & staged site static IPs into tls/server.crt
@@ -182,7 +183,7 @@ Ubuntu Server deployments separate routine browser-driven administration (handle
 | **Routine Host Health, Logs, TLS SANs, UPS & Archive Holds** | **Status of Health -> Infrastructure** (`/health?tab=infrastructure` via `oscar-host-admin-agent.timer`: `host-check`, host telemetry snapshot, redacted container logs, Root CA `.crt` download, TLS SAN refresh, UPS configuration & dry-run, archive status/verify & legal holds, read-only Sensor-LAN scan, Hub enrollment, CAS RPM Proxy lifecycle). | Initial host hardening (`sudo bash oscar.sh prepare-host --expand-lvm --configure-ufw`), UFW firewall or SSH policy changes, and destructive `archive purge`. |
 | **Backups & Disaster Recovery** | **USB Backups (`/usb-backups`)** (`oscar-usb-backup-agent` / `oscar-continual-backup.timer`: status, incremental sync, safe eject, key-file verification). | Full bare-metal or single-snapshot restores (`sudo bash oscar.sh restore ...` / `sudo bash oscar.sh usb-backup restore ... --confirm RESTORE`) and offline `prepare-drive` formatting when required. |
 | **Training Sandbox (`:8444`) & Support Bundles** | Start/extend/reset/stop ephemeral `:8444` Training Sandbox (`oscar-sandbox-agent.timer`) and download redacted Flight Recorder Support Bundles in `/health`. | Emergency terminal Support Bundle (`sudo bash oscar.sh support-bundle`) if the web gateway is unreachable; Multi-Tenant Academy orchestration (`sudo bash oscar.sh academy ...`). |
-| **Networking, NIC Cutover & OS/Docker Patching** | View interface status, read-only Sensor-LAN discovery, `/boot` & OS patch telemetry, **Check OS Updates**, **Export Air-Gapped Manifest**, and confirmed **Apply OS Updates** (with optional controlled reboot & TPM2 guard) in `/health?tab=infrastructure`. | `identify-nics`, `stage-site-network`, `apply-site-network`, `rollback-network`, air-gapped `oscar.sh os-patch build-bundle` / `--bundle <ZIP>`, Docker Engine major-version jumps (`--include-docker-major`), LUKS2/TPM2 recovery, and clean Ubuntu LTS reinstalls (`24.04 -> 26.04`). |
+| **Networking, NIC Cutover & OS/Docker Patching** | View interface status, read-only Sensor-LAN discovery, `/boot` & OS patch telemetry, **Check OS Updates**, **Export Air-Gapped Manifest**, and confirmed **Apply OS Updates** (with optional controlled reboot & TPM2 guard) in `/health?tab=infrastructure`. | `identify-nics`, `configure-wifi`, `stage-site-network`, `apply-site-network`, `rollback-network`, air-gapped `oscar.sh os-patch build-bundle` / `--bundle <ZIP>`, Docker Engine major-version jumps (`--include-docker-major`), LUKS2/TPM2 recovery, and clean Ubuntu LTS reinstalls (`24.04 -> 26.04`). |
 
 ## Administrative CLI
 
@@ -202,6 +203,7 @@ The menu accepts the same command and options shown below. For example, enter `i
 | Apply unattended server settings | `oscar.bat prepare-host` | `sudo bash oscar.sh prepare-host --expand-lvm` |
 | Identify physical NIC ports | Not applicable | `sudo bash oscar.sh identify-nics --watch` |
 | Stage / apply / roll back static site IPs | Not applicable | `sudo bash oscar.sh stage-site-network` / `apply-site-network` / `rollback-network` |
+| Configure or disable optional bench/staging Wi-Fi | Not applicable | `sudo bash oscar.sh configure-wifi [--status \| --disable]` |
 | Discover unknown RPM & camera IPs | Not applicable | `sudo bash oscar.sh discover-devices --interface NIC` |
 | Refresh self-signed TLS SANs after IP change | `.\oscar.bat refresh-tls` | `sudo bash oscar.sh refresh-tls` |
 | Break-glass admin password recovery | `oscar.bat reset-admin-password` | `sudo bash oscar.sh reset-admin-password` |

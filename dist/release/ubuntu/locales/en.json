@@ -118,7 +118,20 @@
     "errLinuxPass": "Enter at least 10 characters for the system administrator password.",
     "errOscarPass": "Enter at least 14 characters for the OSCAR web administrator password.",
     "errLuksPass": "LUKS2 passphrase must be blank or at least 12 characters.",
-    "errOperatorSame": "Desktop operator username must be different from the administrator username."
+    "errOperatorSame": "Desktop operator username must be different from the administrator username.",
+    "wifiHeading": "Optional Wi-Fi Setup (Bench / Headless Staging — Wired Ethernet Always Preferred)",
+    "wifiWarn": "Leave blank for shared/reusable USB drives. For WPA2 (default), only a hashed key is written to the USB — never your plaintext password.",
+    "wifiSsidLabel": "Wi-Fi Network Name (SSID, optional)",
+    "wifiSecurityLabel": "Wi-Fi Security",
+    "wifiSecWpa2": "WPA2-Personal / WPA2+WPA3 Transition (Recommended — hashed PSK)",
+    "wifiSecWpa3": "WPA3-Personal Only (SAE — writes passphrase to one-time seed)",
+    "wifiSecOpen": "Open Network (No Password)",
+    "wifiPassLabel": "Wi-Fi Passphrase (8–63 characters)",
+    "wifiCountryLabel": "Wi-Fi Country Code (e.g. US)",
+    "wifiHiddenLabel": "Hidden network (SSID not broadcast)",
+    "errWifiSsid": "Wi-Fi SSID must be 1–32 characters with no control characters.",
+    "errWifiPass": "Enter an 8–63 character Wi-Fi passphrase (or choose Open).",
+    "errWifiCountry": "Enter a 2-letter country code (for example: US, GB, DE)."
   },
   "step4": {
     "headingUsb": "Choose Your USB Drive & Build",
@@ -147,7 +160,8 @@
     "summaryHostname": "Computer Name",
     "summaryAutoInit": "Zero-Touch First Boot",
     "yes": "Yes",
-    "no": "No"
+    "no": "No",
+    "summaryWifi": "Optional Wi-Fi Staging"
   },
   "step5": {
     "headingUsb": "Your OSCAR Autoinstall USB Is Ready!",
@@ -174,11 +188,26 @@
     "safeRule2": "Do NOT turn on Legacy/CSM mode, reset TPM, or delete Secure Boot keys — that can prevent the computer from booting.",
     "safeRule3": "ONLY if installation reports 'No internal disk found': enter BIOS -> Storage -> change 'Intel VMD / RAID On' to 'AHCI / NVMe', save, and reboot from the USB.",
     "bootKeys": [
-      { "brand": "Dell / Lenovo / Acer / Gigabyte", "key": "F12" },
-      { "brand": "HP", "key": "F9 (or Esc then F9)" },
-      { "brand": "ASUS", "key": "F8 (or Esc)" },
-      { "brand": "Intel NUC", "key": "F10" },
-      { "brand": "MSI / Supermicro / ASRock", "key": "F11" }
+      {
+        "brand": "Dell / Lenovo / Acer / Gigabyte",
+        "key": "F12"
+      },
+      {
+        "brand": "HP",
+        "key": "F9 (or Esc then F9)"
+      },
+      {
+        "brand": "ASUS",
+        "key": "F8 (or Esc)"
+      },
+      {
+        "brand": "Intel NUC",
+        "key": "F10"
+      },
+      {
+        "brand": "MSI / Supermicro / ASRock",
+        "key": "F11"
+      }
     ]
   },
   "handover": {
@@ -223,7 +252,8 @@
     "langUpdated": "Language and keyboard updated!",
     "supportSaved": "Support bundle saved to USB:",
     "supportNoUsb": "Plug in a writable USB drive and try again.",
-    "pressEnter": "Press Enter to return to the Appliance Console..."
+    "pressEnter": "Press Enter to return to the Appliance Console...",
+    "menuW": "[W] Configure / Disable Optional Wi-Fi (admin login)"
   },
   "failure": {
     "banner": "OSCAR INSTALLATION PAUSED — DIAGNOSTICS SAVED",
@@ -243,6 +273,7 @@
     "optSingleRestore": "Restore from Single-Snapshot Backup",
     "optImport": "Fresh Install + Import Saved Configuration (config.json / lanes.csv)",
     "optLanguage": "Switch Language (11 Languages)",
-    "optDismiss": "Exit to Terminal Shell"
+    "optDismiss": "Exit to Terminal Shell",
+    "optWifi": "Configure / Disable Optional Wi-Fi"
   }
 }

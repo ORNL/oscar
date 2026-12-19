@@ -329,6 +329,19 @@ function Start-BackgroundJob([hashtable]$Payload) {
                 [IO.File]::WriteAllText($netEnv, ($netLines -join "`n") + "`n", $utf8)
                 $psArgs += @('-SeedFile', $netEnv)
             }
+            if ($Req['wifiSsid'] -and ([string]$Req['wifiSsid']).Trim()) {
+                $wifiEnv = Join-Path $tmpDir 'wifi.env'
+                $wifiSec = if ($Req['wifiSecurity']) { [string]$Req['wifiSecurity'] } else { 'wpa2-psk' }
+                $wifiCc = if ($Req['wifiCountry']) { [string]$Req['wifiCountry'] } else { 'US' }
+                $wifiContent = New-OscarWifiSeedContent `
+                    -Ssid ([string]$Req['wifiSsid']) `
+                    -Password ([string]$Req['wifiPassword']) `
+                    -Security $wifiSec `
+                    -Country $wifiCc `
+                    -Hidden ([bool]$Req['wifiHidden'])
+                [IO.File]::WriteAllText($wifiEnv, $wifiContent, $utf8)
+                $psArgs += @('-SeedFile', $wifiEnv)
+            }
 
             $State.phaseIndex = 1
             $State.percent = 50

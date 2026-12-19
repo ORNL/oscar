@@ -118,7 +118,20 @@
     "errLinuxPass": "Introduzca al menos 10 caracteres para la contraseña de administrador del sistema.",
     "errOscarPass": "Introduzca al menos 14 caracteres para la contraseña web de OSCAR.",
     "errLuksPass": "La frase LUKS2 debe quedar vacía o tener al menos 12 caracteres.",
-    "errOperatorSame": "El usuario operador de escritorio debe ser diferente al usuario administrador."
+    "errOperatorSame": "El usuario operador de escritorio debe ser diferente al usuario administrador.",
+    "wifiHeading": "Configuración Wi-Fi opcional (pruebas o instalación sin monitor — Ethernet cableado siempre tiene prioridad)",
+    "wifiWarn": "Déjelo en blanco para memorias USB compartidas. En WPA2 (predeterminado), solo se escribe una clave hash en el USB, nunca la contraseña en texto plano.",
+    "wifiSsidLabel": "Nombre de red Wi-Fi (SSID, opcional)",
+    "wifiSecurityLabel": "Seguridad Wi-Fi",
+    "wifiSecWpa2": "WPA2-Personal / transición WPA2+WPA3 (Recomendado — PSK hash)",
+    "wifiSecWpa3": "Solo WPA3-Personal (SAE — escribe la frase en semilla de un solo uso)",
+    "wifiSecOpen": "Red abierta (sin contraseña)",
+    "wifiPassLabel": "Contraseña Wi-Fi (8–63 caracteres)",
+    "wifiCountryLabel": "Código de país Wi-Fi (ej. US, ES)",
+    "wifiHiddenLabel": "Red oculta (SSID no visible)",
+    "errWifiSsid": "El SSID Wi-Fi debe tener de 1 a 32 caracteres sin caracteres de control.",
+    "errWifiPass": "Introduzca una contraseña Wi-Fi de 8 a 63 caracteres (o elija Red abierta).",
+    "errWifiCountry": "Introduzca un código de país de 2 letras (por ejemplo: US, ES)."
   },
   "step4": {
     "headingUsb": "Seleccione su unidad USB y comience",
@@ -147,7 +160,8 @@
     "summaryHostname": "Nombre del equipo",
     "summaryAutoInit": "Primer arranque automático",
     "yes": "Sí",
-    "no": "No"
+    "no": "No",
+    "summaryWifi": "Wi-Fi opcional preconfigurado"
   },
   "step5": {
     "headingUsb": "¡Su USB de Autoinstalación OSCAR está listo!",
@@ -174,11 +188,26 @@
     "safeRule2": "NO active el modo Legacy/CSM, no reinicie el TPM ni borre las claves Secure Boot; eso podría impedir el arranque.",
     "safeRule3": "SOLO si la instalación indica 'No se encontró disco interno': entre en BIOS -> Almacenamiento -> cambie 'Intel VMD / RAID On' a 'AHCI / NVMe', guarde y reinicie desde el USB.",
     "bootKeys": [
-      { "brand": "Dell / Lenovo / Acer / Gigabyte", "key": "F12" },
-      { "brand": "HP", "key": "F9 (o Esc y luego F9)" },
-      { "brand": "ASUS", "key": "F8 (o Esc)" },
-      { "brand": "Intel NUC", "key": "F10" },
-      { "brand": "MSI / Supermicro / ASRock", "key": "F11" }
+      {
+        "brand": "Dell / Lenovo / Acer / Gigabyte",
+        "key": "F12"
+      },
+      {
+        "brand": "HP",
+        "key": "F9 (o Esc y luego F9)"
+      },
+      {
+        "brand": "ASUS",
+        "key": "F8 (o Esc)"
+      },
+      {
+        "brand": "Intel NUC",
+        "key": "F10"
+      },
+      {
+        "brand": "MSI / Supermicro / ASRock",
+        "key": "F11"
+      }
     ]
   },
   "handover": {
@@ -223,7 +252,8 @@
     "langUpdated": "¡Idioma y teclado actualizados!",
     "supportSaved": "Paquete de soporte guardado en USB:",
     "supportNoUsb": "Conecte una unidad USB con permiso de escritura e inténtelo de nuevo.",
-    "pressEnter": "Pulse Intro para volver a la Consola OSCAR..."
+    "pressEnter": "Pulse Intro para volver a la Consola OSCAR...",
+    "menuW": "[W] Configurar / desactivar Wi-Fi opcional (inicio de administrador)"
   },
   "failure": {
     "banner": "INSTALACIÓN DE OSCAR PAUSADA — DIAGNÓSTICO GUARDADO",
@@ -243,6 +273,7 @@
     "optSingleRestore": "Restaurar desde copia de seguridad individual",
     "optImport": "Instalación nueva + importar configuración (config.json / lanes.csv)",
     "optLanguage": "Cambiar idioma (11 idiomas)",
-    "optDismiss": "Salir al terminal"
+    "optDismiss": "Salir al terminal",
+    "optWifi": "Configurar / desactivar Wi-Fi opcional"
   }
 }

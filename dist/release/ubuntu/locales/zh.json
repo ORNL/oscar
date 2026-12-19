@@ -118,7 +118,20 @@
     "errLinuxPass": "系统管理员密码至少需要 10 个字符。",
     "errOscarPass": "OSCAR 网页管理员密码至少需要 14 个字符。",
     "errLuksPass": "LUKS2 口令必须留空或至少 12 个字符。",
-    "errOperatorSame": "桌面操作员用户名不能与管理员用户名相同。"
+    "errOperatorSame": "桌面操作员用户名不能与管理员用户名相同。",
+    "wifiHeading": "可选 Wi-Fi 设置（实验台/无显示器预配置 — 有线以太网始终优先）",
+    "wifiWarn": "共享或重复使用的 U 盘请留空。默认 WPA2 模式仅向 U 盘写入哈希密钥，绝不写入明文密码。",
+    "wifiSsidLabel": "Wi-Fi 网络名称（SSID，可选）",
+    "wifiSecurityLabel": "Wi-Fi 安全模式",
+    "wifiSecWpa2": "WPA2-Personal / WPA2+WPA3 混合模式（推荐 — 哈希 PSK）",
+    "wifiSecWpa3": "仅 WPA3-Personal（SAE — 写入一次性种子文件）",
+    "wifiSecOpen": "开放网络（无密码）",
+    "wifiPassLabel": "Wi-Fi 密码（8–63 个字符）",
+    "wifiCountryLabel": "Wi-Fi 国家/地区代码（例如 US、CN）",
+    "wifiHiddenLabel": "隐藏网络（不广播 SSID）",
+    "errWifiSsid": "Wi-Fi SSID 必须为 1–32 个有效字符且不能包含控制字符。",
+    "errWifiPass": "请输入 8–63 位 Wi-Fi 密码（或选择开放网络）。",
+    "errWifiCountry": "请输入 2 位字母国家代码（例如：US、CN）。"
   },
   "step4": {
     "headingUsb": "选择 U 盘并开始制作",
@@ -147,7 +160,8 @@
     "summaryHostname": "电脑名称",
     "summaryAutoInit": "首次开机自动初始化",
     "yes": "是",
-    "no": "否"
+    "no": "否",
+    "summaryWifi": "可选 Wi-Fi 预配置"
   },
   "step5": {
     "headingUsb": "您的 OSCAR 自动安装 U 盘已准备就绪！",
@@ -174,11 +188,26 @@
     "safeRule2": "切勿开启 Legacy/CSM 模式、重置 TPM 或清除 Secure Boot 密钥，以免导致无法开机。",
     "safeRule3": "仅当安装提示“未找到内置硬盘”时：进入 BIOS -> 存储 -> 将 “Intel VMD / RAID On” 改为 “AHCI / NVMe”，保存后重新从 U 盘启动。",
     "bootKeys": [
-      { "brand": "Dell / Lenovo / Acer / Gigabyte", "key": "F12" },
-      { "brand": "HP", "key": "F9（或先按 Esc 再按 F9）" },
-      { "brand": "ASUS", "key": "F8（或 Esc）" },
-      { "brand": "Intel NUC", "key": "F10" },
-      { "brand": "MSI / Supermicro / ASRock", "key": "F11" }
+      {
+        "brand": "Dell / Lenovo / Acer / Gigabyte",
+        "key": "F12"
+      },
+      {
+        "brand": "HP",
+        "key": "F9（或先按 Esc 再按 F9）"
+      },
+      {
+        "brand": "ASUS",
+        "key": "F8（或 Esc）"
+      },
+      {
+        "brand": "Intel NUC",
+        "key": "F10"
+      },
+      {
+        "brand": "MSI / Supermicro / ASRock",
+        "key": "F11"
+      }
     ]
   },
   "handover": {
@@ -223,7 +252,8 @@
     "langUpdated": "语言和键盘已更新！",
     "supportSaved": "支持诊断包已保存到 U 盘：",
     "supportNoUsb": "请插入可写入的 U 盘后重试。",
-    "pressEnter": "按回车键返回 OSCAR 设备控制台..."
+    "pressEnter": "按回车键返回 OSCAR 设备控制台...",
+    "menuW": "[W] 配置 / 禁用可选 Wi-Fi（需要管理员登录）"
   },
   "failure": {
     "banner": "OSCAR 安装已暂停 — 诊断包已保存",
@@ -243,6 +273,7 @@
     "optSingleRestore": "从单次快照备份恢复",
     "optImport": "全新安装 + 导入配置 (config.json / lanes.csv)",
     "optLanguage": "切换语言（11 种语言）",
-    "optDismiss": "退出到命令行终端"
+    "optDismiss": "退出到命令行终端",
+    "optWifi": "配置 / 禁用可选 Wi-Fi"
   }
 }

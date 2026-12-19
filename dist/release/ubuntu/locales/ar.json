@@ -118,7 +118,20 @@
     "errLinuxPass": "أدخل 10 أحرف على الأقل لكلمة مرور مسؤول النظام.",
     "errOscarPass": "أدخل 14 حرفًا على الأقل لكلمة مرور مسؤول الويب في OSCAR.",
     "errLuksPass": "يجب أن تكون عبارة LUKS2 فارغة أو 12 حرفًا على الأقل.",
-    "errOperatorSame": "يجب أن يختلف اسم المشغّل عن اسم المسؤول."
+    "errOperatorSame": "يجب أن يختلف اسم المشغّل عن اسم المسؤول.",
+    "wifiHeading": "إعداد Wi-Fi اختياري (للتجهيز المبدئي دون شاشة — الأولوية دائماً لشبكة Ethernet السلكية)",
+    "wifiWarn": "اتركه فارغاً لمحركات USB المشتركة. في وضع WPA2 (الافتراضي)، يُكتب مفتاح مُجزّأ فقط على USB وليس كلمة المرور النصية.",
+    "wifiSsidLabel": "اسم شبكة Wi-Fi (SSID، اختياري)",
+    "wifiSecurityLabel": "أمان Wi-Fi",
+    "wifiSecWpa2": "WPA2-Personal / انتقالي WPA2+WPA3 (موصى به — مفتاح PSK مُجزّأ)",
+    "wifiSecWpa3": "WPA3-Personal فقط (SAE — يحفظ عبارة المرور في ملف لمرة واحدة)",
+    "wifiSecOpen": "شبكة مفتوحة (دون كلمة مرور)",
+    "wifiPassLabel": "كلمة مرور Wi-Fi (8–63 حرفاً)",
+    "wifiCountryLabel": "رمز الدولة لـ Wi-Fi (مثل US)",
+    "wifiHiddenLabel": "شبكة مخفية (لا تبث SSID)",
+    "errWifiSsid": "يجب أن يتكون اسم الشبكة SSID من 1 إلى 32 حرفاً دون رموز تحكم.",
+    "errWifiPass": "أدخل كلمة مرور Wi-Fi من 8 إلى 63 حرفاً (أو اختر شبكة مفتوحة).",
+    "errWifiCountry": "أدخل رمز دولة من حرفين (مثال: US، AE)."
   },
   "step4": {
     "headingUsb": "اختر قرص USB وابدأ الإنشاء",
@@ -147,7 +160,8 @@
     "summaryHostname": "اسم الحاسوب",
     "summaryAutoInit": "تشغيل أول تلقائي",
     "yes": "نعم",
-    "no": "لا"
+    "no": "لا",
+    "summaryWifi": "تهيئة Wi-Fi الاختيارية"
   },
   "step5": {
     "headingUsb": "قرص USB للتثبيت التلقائي لـ OSCAR جاهز!",
@@ -174,11 +188,26 @@
     "safeRule2": "لا تفعّل وضع Legacy/CSM ولا تُعِد ضبط TPM ولا تحذف مفاتيح Secure Boot.",
     "safeRule3": "فقط إذا ظهر خطأ «لم يُعثر على قرص داخلي»: افتح BIOS -> Storage -> غيّر 'Intel VMD / RAID On' إلى 'AHCI / NVMe'، احفظ وأعد الإقلاع من USB.",
     "bootKeys": [
-      { "brand": "Dell / Lenovo / Acer / Gigabyte", "key": "F12" },
-      { "brand": "HP", "key": "F9 (أو Esc ثم F9)" },
-      { "brand": "ASUS", "key": "F8 (أو Esc)" },
-      { "brand": "Intel NUC", "key": "F10" },
-      { "brand": "MSI / Supermicro / ASRock", "key": "F11" }
+      {
+        "brand": "Dell / Lenovo / Acer / Gigabyte",
+        "key": "F12"
+      },
+      {
+        "brand": "HP",
+        "key": "F9 (أو Esc ثم F9)"
+      },
+      {
+        "brand": "ASUS",
+        "key": "F8 (أو Esc)"
+      },
+      {
+        "brand": "Intel NUC",
+        "key": "F10"
+      },
+      {
+        "brand": "MSI / Supermicro / ASRock",
+        "key": "F11"
+      }
     ]
   },
   "handover": {
@@ -223,7 +252,8 @@
     "langUpdated": "تم تحديث اللغة ولوحة المفاتيح!",
     "supportSaved": "تم حفظ حزمة الدعم على USB:",
     "supportNoUsb": "وصّل قرص USB قابلًا للكتابة وحاول مرة أخرى.",
-    "pressEnter": "اضغط Enter للعودة إلى وحدة تحكم OSCAR..."
+    "pressEnter": "اضغط Enter للعودة إلى وحدة تحكم OSCAR...",
+    "menuW": "[W] إعداد / تعطيل Wi-Fi الاختياري (دخول المسؤول)"
   },
   "failure": {
     "banner": "توقف تثبيت OSCAR — تم حفظ التشخيص",
@@ -243,6 +273,7 @@
     "optSingleRestore": "الاستعادة من نسخة احتياطية فردية",
     "optImport": "تثبيت جديد + استيراد إعدادات محفوظة (config.json / lanes.csv)",
     "optLanguage": "تبديل اللغة (11 لغة)",
-    "optDismiss": "الخروج إلى الطرفية"
+    "optDismiss": "الخروج إلى الطرفية",
+    "optWifi": "إعداد / تعطيل Wi-Fi الاختياري"
   }
 }

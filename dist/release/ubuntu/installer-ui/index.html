@@ -927,6 +927,42 @@ try {
                 </div>
               </div>
             </fieldset>
+            <fieldset id="fs-wifi">
+              <legend data-t="step3.wifiHeading"></legend>
+              <div class="callout warn" data-t="step3.wifiWarn"></div>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="inp-wifi-ssid" data-t="step3.wifiSsidLabel"></label>
+                  <input type="text" id="inp-wifi-ssid" name="wifiSsid" maxlength="32" autocomplete="off" spellcheck="false" data-error="err-wifi-ssid">
+                  <div id="err-wifi-ssid" class="error-msg" data-t="step3.errWifiSsid"></div>
+                </div>
+                <div class="field">
+                  <label for="sel-wifi-security" data-t="step3.wifiSecurityLabel"></label>
+                  <select id="sel-wifi-security" name="wifiSecurity">
+                    <option value="wpa2-psk" data-t="step3.wifiSecWpa2"></option>
+                    <option value="wpa3-sae" data-t="step3.wifiSecWpa3"></option>
+                    <option value="open" data-t="step3.wifiSecOpen"></option>
+                  </select>
+                </div>
+                <div class="field" id="field-wifi-pass">
+                  <label for="inp-wifi-pass" data-t="step3.wifiPassLabel"></label>
+                  <div class="input-row">
+                    <input type="password" id="inp-wifi-pass" name="wifiPassword" maxlength="63" autocomplete="new-password" data-error="err-wifi-pass">
+                    <button type="button" class="toggle-pw" data-target="inp-wifi-pass" aria-pressed="false" data-t="app.showPassword"></button>
+                  </div>
+                  <div id="err-wifi-pass" class="error-msg" data-t="step3.errWifiPass"></div>
+                </div>
+                <div class="field">
+                  <label for="inp-wifi-country" data-t="step3.wifiCountryLabel"></label>
+                  <input type="text" id="inp-wifi-country" name="wifiCountry" value="US" maxlength="2" autocomplete="off" autocapitalize="characters" spellcheck="false" data-error="err-wifi-country">
+                  <div id="err-wifi-country" class="error-msg" data-t="step3.errWifiCountry"></div>
+                </div>
+              </div>
+              <div class="check-row">
+                <input type="checkbox" id="chk-wifi-hidden" name="wifiHidden">
+                <label for="chk-wifi-hidden" data-t="step3.wifiHiddenLabel"></label>
+              </div>
+            </fieldset>
             <div class="field">
               <label for="inp-luks" data-t="step3.luksLabel"></label>
               <span class="hint" data-t="step3.luksHint"></span>
@@ -1308,6 +1344,13 @@ try {
       setErr("inp-linux-pass", "err-linux-pass", lp.length < 10);
       const luks = document.getElementById("inp-luks").value;
       setErr("inp-luks", "err-luks", luks.length > 0 && luks.length < 12);
+      const wSsid = document.getElementById("inp-wifi-ssid").value.trim();
+      const wSec = document.getElementById("sel-wifi-security").value || "wpa2-psk";
+      const wPass = document.getElementById("inp-wifi-pass").value;
+      const wCc = document.getElementById("inp-wifi-country").value.trim().toUpperCase();
+      setErr("inp-wifi-ssid", "err-wifi-ssid", wSsid.length > 0 && (new TextEncoder().encode(wSsid).length > 32 || /[\x00-\x1F\x7F]/.test(wSsid)));
+      setErr("inp-wifi-pass", "err-wifi-pass", wSsid.length > 0 && wSec !== "open" && (wPass.length < 8 || wPass.length > 63 || /[\x00-\x1F\x7F]/.test(wPass)));
+      setErr("inp-wifi-country", "err-wifi-country", wSsid.length > 0 && !/^[A-Z]{2}$/.test(wCc));
       if (isDesktop) {
         const opu = document.getElementById("inp-op-user").value.trim();
         setErr("inp-op-user", "err-op-user", !/^[a-z_][a-z0-9_-]{0,30}$/.test(opu) || opu === u);
@@ -1437,6 +1480,12 @@ try {
       const kb = document.getElementById("sel-keyboard").value || "us";
       add(t("step4.summaryTargetLang"), `${tl} / ${kb} (${document.getElementById("sel-timezone").value})`);
       add(t("step4.summaryAutoInit"), document.getElementById("chk-auto-init").checked ? t("step4.yes") : t("step4.no"));
+      const wSsid = document.getElementById("inp-wifi-ssid").value.trim();
+      if (wSsid) {
+        const wSec = document.getElementById("sel-wifi-security").value || "wpa2-psk";
+        const wCc = (document.getElementById("inp-wifi-country").value.trim() || "US").toUpperCase();
+        add(t("step4.summaryWifi"), `${wSsid} (${wSec.toUpperCase()}, ${wCc})`);
+      }
     } else {
       add(t("step2.installDirLabel"), document.getElementById("inp-install-dir").value.trim());
     }
@@ -1472,6 +1521,11 @@ try {
       gateway: document.getElementById("inp-gateway").value.trim(),
       dns: document.getElementById("inp-dns").value.trim(),
       ntp: document.getElementById("inp-ntp").value.trim(),
+      wifiSsid: document.getElementById("inp-wifi-ssid").value.trim(),
+      wifiPassword: document.getElementById("inp-wifi-pass").value,
+      wifiSecurity: document.getElementById("sel-wifi-security").value || "wpa2-psk",
+      wifiCountry: (document.getElementById("inp-wifi-country").value.trim() || "US").toUpperCase(),
+      wifiHidden: document.getElementById("chk-wifi-hidden").checked,
       luksPassphrase: document.getElementById("inp-luks").value,
       requireSudoPassword: document.getElementById("chk-req-sudo").checked,
       sshKeyFile: document.getElementById("inp-ssh-key").value.trim(),
@@ -1732,6 +1786,11 @@ try {
     });
     document.getElementById("inp-oscar-pass").addEventListener("input", () => {
       updateStrength("inp-oscar-pass", "str-oscar-pass", "str-lbl-oscar-pass");
+    });
+    document.getElementById("sel-wifi-security").addEventListener("change", () => {
+      const isOpen = document.getElementById("sel-wifi-security").value === "open";
+      const fp = document.getElementById("field-wifi-pass");
+      if (fp) fp.hidden = isOpen;
     });
 
     // Step navigation

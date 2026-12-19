@@ -118,7 +118,20 @@
     "errLinuxPass": "Введите не менее 10 символов для пароля администратора системы.",
     "errOscarPass": "Введите не менее 14 символов для веб-пароля OSCAR.",
     "errLuksPass": "Фраза LUKS2 должна быть пустой или содержать не менее 12 символов.",
-    "errOperatorSame": "Имя оператора должно отличаться от имени администратора."
+    "errOperatorSame": "Имя оператора должно отличаться от имени администратора.",
+    "wifiHeading": "Необязательная настройка Wi-Fi (стенд / без монитора — проводной Ethernet всегда в приоритете)",
+    "wifiWarn": "Оставьте пустым для общих USB-накопителей. В режиме WPA2 (по умолчанию) на USB записывается только хеш ключа, а не пароль в открытом виде.",
+    "wifiSsidLabel": "Имя сети Wi-Fi (SSID, необязательно)",
+    "wifiSecurityLabel": "Защита Wi-Fi",
+    "wifiSecWpa2": "WPA2-Personal / переходный WPA2+WPA3 (рекомендуется — хеш PSK)",
+    "wifiSecWpa3": "Только WPA3-Personal (SAE — записывает фразу в одноразовый seed-файл)",
+    "wifiSecOpen": "Открытая сеть (без пароля)",
+    "wifiPassLabel": "Пароль Wi-Fi (8–63 символа)",
+    "wifiCountryLabel": "Код страны Wi-Fi (напр., US, RU)",
+    "wifiHiddenLabel": "Скрытая сеть (SSID не транслируется)",
+    "errWifiSsid": "SSID Wi-Fi должен содержать 1–32 символа без управляющих символов.",
+    "errWifiPass": "Введите пароль Wi-Fi длиной 8–63 символа (или выберите «Открытая сеть»).",
+    "errWifiCountry": "Введите 2-буквенный код страны (например: US, DE)."
   },
   "step4": {
     "headingUsb": "Выберите USB-накопитель и начните",
@@ -147,7 +160,8 @@
     "summaryHostname": "Имя компьютера",
     "summaryAutoInit": "Автоматический первый запуск",
     "yes": "Да",
-    "no": "Нет"
+    "no": "Нет",
+    "summaryWifi": "Необязательный Wi-Fi"
   },
   "step5": {
     "headingUsb": "Ваш автоустановочный USB OSCAR готов!",
@@ -174,11 +188,26 @@
     "safeRule2": "НЕ включайте режим Legacy/CSM, не сбрасывайте TPM и не удаляйте ключи Secure Boot.",
     "safeRule3": "ТОЛЬКО если установщик сообщил «Внутренний диск не найден»: войдите в BIOS -> Storage -> смените «Intel VMD / RAID On» на «AHCI / NVMe», сохраните и загрузитесь с USB снова.",
     "bootKeys": [
-      { "brand": "Dell / Lenovo / Acer / Gigabyte", "key": "F12" },
-      { "brand": "HP", "key": "F9 (или Esc, затем F9)" },
-      { "brand": "ASUS", "key": "F8 (или Esc)" },
-      { "brand": "Intel NUC", "key": "F10" },
-      { "brand": "MSI / Supermicro / ASRock", "key": "F11" }
+      {
+        "brand": "Dell / Lenovo / Acer / Gigabyte",
+        "key": "F12"
+      },
+      {
+        "brand": "HP",
+        "key": "F9 (или Esc, затем F9)"
+      },
+      {
+        "brand": "ASUS",
+        "key": "F8 (или Esc)"
+      },
+      {
+        "brand": "Intel NUC",
+        "key": "F10"
+      },
+      {
+        "brand": "MSI / Supermicro / ASRock",
+        "key": "F11"
+      }
     ]
   },
   "handover": {
@@ -223,7 +252,8 @@
     "langUpdated": "Язык и клавиатура обновлены!",
     "supportSaved": "Пакет поддержки сохранён на USB:",
     "supportNoUsb": "Подключите USB-накопитель с возможностью записи и повторите.",
-    "pressEnter": "Нажмите Enter, чтобы вернуться в консоль OSCAR..."
+    "pressEnter": "Нажмите Enter, чтобы вернуться в консоль OSCAR...",
+    "menuW": "[W] Настроить / отключить Wi-Fi (вход администратора)"
   },
   "failure": {
     "banner": "УСТАНОВКА OSCAR ПРИОСТАНОВЛЕНА — ДИАГНОСТИКА СОХРАНЕНА",
@@ -243,6 +273,7 @@
     "optSingleRestore": "Восстановление из одиночной резервной копии",
     "optImport": "Чистая установка + импорт конфигурации (config.json / lanes.csv)",
     "optLanguage": "Сменить язык (11 языков)",
-    "optDismiss": "Выход в терминал"
+    "optDismiss": "Выход в терминал",
+    "optWifi": "Настроить / отключить необязательный Wi-Fi"
   }
 }
