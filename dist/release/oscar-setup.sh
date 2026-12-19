@@ -51,7 +51,7 @@ case "$command_name" in
     create-autoinstall-usb)
         exec bash "$script_dir/ubuntu/create-autoinstall-usb.sh" "$@"
         ;;
-    host-check|prepare-host|identify-nics|stage-site-network|apply-site-network|rollback-network|discover-devices)
+    host-check|prepare-host|identify-nics|stage-site-network|apply-site-network|rollback-network|configure-wifi|discover-devices)
         exec bash "$script_dir/configure-ubuntu-host.sh" "$command_name" "$@"
         ;;
     macos)
@@ -98,6 +98,7 @@ OSCAR deployment administration
   sudo ./oscar.sh stage-site-network [--config FILE | --from-netplan YAML]
   sudo ./oscar.sh apply-site-network [--keep-wifi]
   sudo ./oscar.sh rollback-network
+  sudo ./oscar.sh configure-wifi [--status | --disable | --from-seed FILE]
   sudo ./oscar.sh discover-devices [--interface NIC] [--subnet CIDR] [--temp-ip IP/CIDR]
   sudo ./oscar.sh init [--hostname oscar.local] [--port 443] [--timezone America/Chicago]
       [--tls-mode self-signed|import] [--certificate FILE --private-key FILE]

@@ -1246,6 +1246,65 @@ render(d.defaultLang);
 
 
 # ---------------------------------------------------------------------------
+# 4b. Optional Wi-Fi Staging Seed Helper (IEEE 802.11i PBKDF2-HMAC-SHA1)
+# ---------------------------------------------------------------------------
+
+
+def _sh_double_quote(val: str) -> str:
+    return '"' + val.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`") + '"'
+
+
+def build_wifi_seed_env(
+    ssid: str,
+    password: str = "",
+    *,
+    security: str = "wpa2-psk",
+    country: str = "US",
+    hidden: bool = False,
+) -> str:
+    """Validate optional Wi-Fi fields and emit a safe wifi.env seed file.
+
+    In the default wpa2-psk mode, derives a 64-hex PBKDF2-HMAC-SHA1 (4096 iter)
+    pre-shared key so the user's cleartext passphrase is never written to the USB.
+    """
+    ssid_clean = str(ssid or "").strip()
+    if not ssid_clean or len(ssid_clean.encode("utf-8")) > 32 or any(ord(c) < 32 or ord(c) == 127 for c in ssid_clean):
+        raise ValueError("Wi-Fi SSID must be 1-32 printable UTF-8 bytes with no control characters.")
+
+    sec = str(security or "wpa2-psk").strip().lower()
+    if sec not in ("wpa2-psk", "wpa3-sae", "open"):
+        raise ValueError(f"Unsupported Wi-Fi security mode: {security!r} (expected wpa2-psk, wpa3-sae, or open).")
+
+    cc = str(country or "US").strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}", cc):
+        raise ValueError(f"Invalid Wi-Fi country code: {country!r} (expected 2-letter ISO code such as US).")
+
+    pw = str(password or "")
+    lines = [
+        "# Optional OSCAR Wi-Fi staging seed (WPA2/WPA3-Personal; consumed and removed on first boot)",
+        f"WIFI_SSID={_sh_double_quote(ssid_clean)}",
+        f'WIFI_SECURITY="{sec}"',
+        f'WIFI_COUNTRY="{cc}"',
+        f'WIFI_HIDDEN="{"true" if hidden else "false"}"',
+    ]
+
+    if sec == "wpa2-psk":
+        if re.fullmatch(r"[0-9a-fA-F]{64}", pw):
+            psk_hex = pw.lower()
+        else:
+            if not (8 <= len(pw) <= 63) or any(ord(c) < 32 or ord(c) == 127 for c in pw):
+                raise ValueError("WPA2 Wi-Fi passphrase must be 8-63 printable characters (or a 64-hex PSK).")
+            psk_hex = hashlib.pbkdf2_hmac("sha1", pw.encode("utf-8"), ssid_clean.encode("utf-8"), 4096, 32).hex()
+        lines.append(f'WIFI_PSK="{psk_hex}"')
+    elif sec == "wpa3-sae":
+        if not (8 <= len(pw) <= 63) or any(ord(c) < 32 or ord(c) == 127 for c in pw):
+            raise ValueError("WPA3-SAE Wi-Fi passphrase must be 8-63 printable characters.")
+        lines.append(f"WIFI_PASSWORD={_sh_double_quote(pw)}")
+
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
 # 5. CLI Entrypoint (used by create-autoinstall-usb.sh and automated tests)
 # ---------------------------------------------------------------------------
 
@@ -1276,6 +1335,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_qr = sub.add_parser("qr")
     p_qr.add_argument("text")
     p_qr.add_argument("--ascii", action="store_true")
+
+    p_wifi = sub.add_parser("render-wifi-seed")
+    p_wifi.add_argument("--ssid", required=True)
+    p_wifi.add_argument("--password-file", default="")
+    p_wifi.add_argument("--security", default="wpa2-psk", choices=["wpa2-psk", "wpa3-sae", "open"])
+    p_wifi.add_argument("--country", default="US")
+    p_wifi.add_argument("--hidden", action="store_true")
+    p_wifi.add_argument("--output", required=True)
 
     args = parser.parse_args(argv)
     if args.cmd == "verify-ed25519":
@@ -1318,6 +1385,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.cmd == "qr":
         for line in render_qr_lines(args.text, ascii_only=args.ascii):
             print(line)
+        return 0
+
+    if args.cmd == "render-wifi-seed":
+        pw_val = ""
+        if args.password_file:
+            pw_val = pathlib.Path(args.password_file).read_text(encoding="utf-8").splitlines()[0].rstrip("\r\n")
+        content = build_wifi_seed_env(
+            args.ssid,
+            pw_val,
+            security=args.security,
+            country=args.country,
+            hidden=bool(args.hidden),
+        )
+        out_p = pathlib.Path(args.output)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(out_p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, content.encode("utf-8"))
+        finally:
+            os.close(fd)
+        print(str(out_p))
         return 0
 
     return 1

@@ -165,6 +165,18 @@ What this single command configures automatically:
 - Configures `/etc/docker/daemon.json` log rotation (`50m` × `5`), masks `sleep`/`suspend`/`hibernate`/lid-close, disables `unattended-upgrades` automatic reboots, tunes RTSP/PostgreSQL kernel socket buffers (`/etc/sysctl.d/90-oscar.conf`), bounds boot network wait to `10s` so offline sites never stall at boot, configures `chrony` offline clock stability, and opens `22/tcp`, `80/tcp`, and `443/tcp` in `ufw`.
 - Companion `sudo bash oscar.sh host-check` verifies LVM capacity, Docker health, `gateway-tls-cert` expiration (`<= 30 d` WARN, `<= 7 d` / expired FAIL), `postgres-xid-headroom` (`age(datfrozenxid)`), and network address stability, while `compose.yaml` pairs `shm_size: 256m` on `oscar-postgres-1` with G1GC concurrent periodic idle-heap uncommit (`-XX:G1PeriodicGCInterval=300000`) for sustained multi-year headroom.
 
+### Step A2b — Optional Bench / Headless Wi-Fi (`configure-wifi`)
+
+Wired Ethernet is always preferred for production RPM/camera traffic. If you are staging a headless mini-PC where Ethernet is not yet available (or pulling OS updates on a bench), you can either pre-stage optional WPA2/WPA3-Personal Wi-Fi in Step 3 of the Guided USB Creator (leaving it blank on shared USB drives — WPA2 stores only a 64-hex PBKDF2 key, applied and scrubbed automatically on first boot) or configure/disable Wi-Fi interactively anytime via `[W]` on the Headless Appliance Console or:
+
+```bash
+sudo bash oscar.sh configure-wifi           # interactive scan + WPA2/WPA3-Personal setup
+sudo bash oscar.sh configure-wifi --status  # inspect active Wi-Fi interface and IP
+sudo bash oscar.sh configure-wifi --disable # remove /etc/netplan/95-oscar-wifi.yaml before site handoff
+```
+
+OSCAR writes `/etc/netplan/95-oscar-wifi.yaml` (`chmod 0600`) with `optional: true` and `route-metric: 600` so wired Ethernet (`metric 100`) always wins whenever plugged in and air-gapped boots never hang.
+
 ### Step A3 — Physically Identify & Label the Server's Ethernet Ports (`identify-nics`)
 
 Mini-PCs and 1U servers often have 2 or 4 RJ45 ports whose Linux names (`enp1s0`, `enp2s0`, `eno1`, `eno2`) do not match the numbers printed on the chassis. Run:

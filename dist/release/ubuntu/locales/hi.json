@@ -118,7 +118,20 @@
     "errLinuxPass": "सिस्टम एडमिन पासवर्ड कम से कम 10 अक्षरों का होना चाहिए।",
     "errOscarPass": "OSCAR वेब एडमिन पासवर्ड कम से कम 14 अक्षरों का होना चाहिए।",
     "errLuksPass": "LUKS2 पासफ़्रेज़ खाली हो या कम से कम 12 अक्षरों का हो।",
-    "errOperatorSame": "डेस्कटॉप ऑपरेटर का नाम एडमिन उपयोगकर्ता से अलग होना चाहिए।"
+    "errOperatorSame": "डेस्कटॉप ऑपरेटर का नाम एडमिन उपयोगकर्ता से अलग होना चाहिए।",
+    "wifiHeading": "वैकल्पिक Wi-Fi सेटअप (बेंच / हेडलेस स्टेजिंग — वायर्ड ईथरनेट को हमेशा प्राथमिकता)",
+    "wifiWarn": "साझा USB ड्राइव के लिए इसे खाली छोड़ें। WPA2 (डिफ़ॉल्ट) में USB पर केवल हैश्ड कुंजी लिखी जाती है — सादा पासवर्ड कभी नहीं।",
+    "wifiSsidLabel": "Wi-Fi नेटवर्क नाम (SSID, वैकल्पिक)",
+    "wifiSecurityLabel": "Wi-Fi सुरक्षा",
+    "wifiSecWpa2": "WPA2-Personal / WPA2+WPA3 ट्रांज़िशन (अनुशंसित — हैश्ड PSK)",
+    "wifiSecWpa3": "केवल WPA3-Personal (SAE — एक-बार उपयोग सीड में पासफ़्रेज़ लिखता है)",
+    "wifiSecOpen": "ओपन नेटवर्क (बिना पासवर्ड)",
+    "wifiPassLabel": "Wi-Fi पासवर्ड (8–63 अक्षर)",
+    "wifiCountryLabel": "Wi-Fi देश कोड (जैसे US, IN)",
+    "wifiHiddenLabel": "छिपा हुआ नेटवर्क (SSID प्रसारित नहीं)",
+    "errWifiSsid": "Wi-Fi SSID 1–32 अक्षरों का होना चाहिए और नियंत्रण वर्ण नहीं होने चाहिए।",
+    "errWifiPass": "8–63 अक्षरों का Wi-Fi पासवर्ड दर्ज करें (या ओपन नेटवर्क चुनें)।",
+    "errWifiCountry": "2 अक्षरों का देश कोड दर्ज करें (उदाहरण: US, IN)।"
   },
   "step4": {
     "headingUsb": "अपनी USB ड्राइव चुनें और बनाएँ",
@@ -147,7 +160,8 @@
     "summaryHostname": "कंप्यूटर का नाम",
     "summaryAutoInit": "स्वचालित पहला बूट",
     "yes": "हाँ",
-    "no": "नहीं"
+    "no": "नहीं",
+    "summaryWifi": "वैकल्पिक Wi-Fi स्टेजिंग"
   },
   "step5": {
     "headingUsb": "आपकी OSCAR ऑटो-इंस्टॉल USB तैयार है!",
@@ -174,11 +188,26 @@
     "safeRule2": "Legacy/CSM मोड चालू न करें, TPM रीसेट न करें और Secure Boot कुंजियाँ न हटाएँ।",
     "safeRule3": "केवल तभी जब 'आंतरिक डिस्क नहीं मिली' दिखे: BIOS -> Storage -> 'Intel VMD / RAID On' को 'AHCI / NVMe' करें, सहेजें और USB से पुनः बूट करें।",
     "bootKeys": [
-      { "brand": "Dell / Lenovo / Acer / Gigabyte", "key": "F12" },
-      { "brand": "HP", "key": "F9 (या Esc फिर F9)" },
-      { "brand": "ASUS", "key": "F8 (या Esc)" },
-      { "brand": "Intel NUC", "key": "F10" },
-      { "brand": "MSI / Supermicro / ASRock", "key": "F11" }
+      {
+        "brand": "Dell / Lenovo / Acer / Gigabyte",
+        "key": "F12"
+      },
+      {
+        "brand": "HP",
+        "key": "F9 (या Esc फिर F9)"
+      },
+      {
+        "brand": "ASUS",
+        "key": "F8 (या Esc)"
+      },
+      {
+        "brand": "Intel NUC",
+        "key": "F10"
+      },
+      {
+        "brand": "MSI / Supermicro / ASRock",
+        "key": "F11"
+      }
     ]
   },
   "handover": {
@@ -223,7 +252,8 @@
     "langUpdated": "भाषा और कीबोर्ड अपडेट हो गए!",
     "supportSaved": "सपोर्ट बंडल USB पर सहेजा गया:",
     "supportNoUsb": "कृपया लिखने योग्य USB ड्राइव लगाएँ और पुनः प्रयास करें।",
-    "pressEnter": "OSCAR कंसोल पर लौटने के लिए Enter दबाएँ..."
+    "pressEnter": "OSCAR कंसोल पर लौटने के लिए Enter दबाएँ...",
+    "menuW": "[W] वैकल्पिक Wi-Fi कॉन्फ़िगर / बंद करें (एडमिन लॉगिन)"
   },
   "failure": {
     "banner": "OSCAR इंस्टॉलेशन रुका — निदान सहेजा गया",
@@ -243,6 +273,7 @@
     "optSingleRestore": "सिंगल-स्नैपशॉट बैकअप से रीस्टोर करें",
     "optImport": "नया इंस्टॉल + सहेजा गया कॉन्फ़िगरेशन आयात करें (config.json / lanes.csv)",
     "optLanguage": "भाषा बदलें (11 भाषाएँ)",
-    "optDismiss": "टर्मिनल शेल पर जाएँ"
+    "optDismiss": "टर्मिनल शेल पर जाएँ",
+    "optWifi": "वैकल्पिक Wi-Fi कॉन्फ़िगर / बंद करें"
   }
 }

@@ -118,7 +118,20 @@
     "errLinuxPass": "Εισαγάγετε τουλάχιστον 10 χαρακτήρες για τον κωδικό διαχειριστή.",
     "errOscarPass": "Εισαγάγετε τουλάχιστον 14 χαρακτήρες για τον κωδικό Web του OSCAR.",
     "errLuksPass": "Η φράση LUKS2 πρέπει να είναι κενή ή τουλάχιστον 12 χαρακτήρες.",
-    "errOperatorSame": "Το όνομα χειριστή πρέπει να διαφέρει από το όνομα διαχειριστή."
+    "errOperatorSame": "Το όνομα χειριστή πρέπει να διαφέρει από το όνομα διαχειριστή.",
+    "wifiHeading": "Προαιρετική ρύθμιση Wi-Fi (δοκιμές / χωρίς οθόνη — το ενσύρματο Ethernet έχει πάντα προτεραιότητα)",
+    "wifiWarn": "Αφήστε το κενό για κοινόχρηστα USB. Για WPA2 (προεπιλογή), γράφεται μόνο κρυπτογραφημένο κλειδί στο USB — ποτέ ο κωδικός σε απλό κείμενο.",
+    "wifiSsidLabel": "Όνομα δικτύου Wi-Fi (SSID, προαιρετικό)",
+    "wifiSecurityLabel": "Ασφάλεια Wi-Fi",
+    "wifiSecWpa2": "WPA2-Personal / μετάβαση WPA2+WPA3 (Προτεινόμενο — hashed PSK)",
+    "wifiSecWpa3": "Μόνο WPA3-Personal (SAE — αποθηκεύει κωδικό μίας χρήσης)",
+    "wifiSecOpen": "Ανοιχτό δίκτυο (χωρίς κωδικό)",
+    "wifiPassLabel": "Κωδικός Wi-Fi (8–63 χαρακτήρες)",
+    "wifiCountryLabel": "Κωδικός χώρας Wi-Fi (π.χ. US, GR)",
+    "wifiHiddenLabel": "Κρυφό δίκτυο (το SSID δεν εκπέμπεται)",
+    "errWifiSsid": "Το SSID Wi-Fi πρέπει να έχει 1–32 χαρακτήρες χωρίς χαρακτήρες ελέγχου.",
+    "errWifiPass": "Εισαγάγετε κωδικό Wi-Fi 8–63 χαρακτήρων (ή επιλέξτε Ανοιχτό).",
+    "errWifiCountry": "Εισαγάγετε κωδικό χώρας 2 γραμμάτων (π.χ. US, GR)."
   },
   "step4": {
     "headingUsb": "Επιλέξτε τη μονάδα USB και ξεκινήστε",
@@ -147,7 +160,8 @@
     "summaryHostname": "Όνομα υπολογιστή",
     "summaryAutoInit": "Αυτόματη πρώτη εκκίνηση",
     "yes": "Ναι",
-    "no": "Όχι"
+    "no": "Όχι",
+    "summaryWifi": "Προαιρετική προετοιμασία Wi-Fi"
   },
   "step5": {
     "headingUsb": "Το USB αυτόματης εγκατάστασης OSCAR είναι έτοιμο!",
@@ -174,11 +188,26 @@
     "safeRule2": "ΜΗΝ ενεργοποιείτε λειτουργία Legacy/CSM, μην επαναφέρετε το TPM και μη διαγράφετε κλειδιά Secure Boot.",
     "safeRule3": "ΜΟΝΟ αν η εγκατάσταση αναφέρει «Δεν βρέθηκε εσωτερικός δίσκος»: μπείτε στο BIOS -> Storage -> αλλάξτε «Intel VMD / RAID On» σε «AHCI / NVMe», αποθηκεύστε και εκκινήστε ξανά από το USB.",
     "bootKeys": [
-      { "brand": "Dell / Lenovo / Acer / Gigabyte", "key": "F12" },
-      { "brand": "HP", "key": "F9 (ή Esc και μετά F9)" },
-      { "brand": "ASUS", "key": "F8 (ή Esc)" },
-      { "brand": "Intel NUC", "key": "F10" },
-      { "brand": "MSI / Supermicro / ASRock", "key": "F11" }
+      {
+        "brand": "Dell / Lenovo / Acer / Gigabyte",
+        "key": "F12"
+      },
+      {
+        "brand": "HP",
+        "key": "F9 (ή Esc και μετά F9)"
+      },
+      {
+        "brand": "ASUS",
+        "key": "F8 (ή Esc)"
+      },
+      {
+        "brand": "Intel NUC",
+        "key": "F10"
+      },
+      {
+        "brand": "MSI / Supermicro / ASRock",
+        "key": "F11"
+      }
     ]
   },
   "handover": {
@@ -223,7 +252,8 @@
     "langUpdated": "Η γλώσσα και το πληκτρολόγιο ενημερώθηκαν!",
     "supportSaved": "Το πακέτο υποστήριξης αποθηκεύτηκε στο USB:",
     "supportNoUsb": "Συνδέστε ένα εγγράψιμο USB και δοκιμάστε ξανά.",
-    "pressEnter": "Πατήστε Enter για επιστροφή στην Κονσόλα OSCAR..."
+    "pressEnter": "Πατήστε Enter για επιστροφή στην Κονσόλα OSCAR...",
+    "menuW": "[W] Ρύθμιση / Απενεργοποίηση προαιρετικού Wi-Fi (σύνδεση διαχειριστή)"
   },
   "failure": {
     "banner": "Η ΕΓΚΑΤΑΣΤΑΣΗ OSCAR ΣΤΑΜΑΤΗΣΕ — ΑΠΟΘΗΚΕΥΤΗΚΕ ΔΙΑΓΝΩΣΗ",
@@ -243,6 +273,7 @@
     "optSingleRestore": "Επαναφορά από μεμονωμένο στιγμιότυπο ασφαλείας",
     "optImport": "Νέα εγκατάσταση + εισαγωγή ρυθμίσεων (config.json / lanes.csv)",
     "optLanguage": "Αλλαγή γλώσσας (11 γλώσσες)",
-    "optDismiss": "Έξοδος στο τερματικό"
+    "optDismiss": "Έξοδος στο τερματικό",
+    "optWifi": "Ρύθμιση / Απενεργοποίηση προαιρετικού Wi-Fi"
   }
 }

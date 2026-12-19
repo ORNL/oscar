@@ -92,6 +92,7 @@ def load_locale_pack(loc_dir: pathlib.Path, code: str) -> Dict[str, Any]:
             "attention": "NEEDS ATTENTION -- select [2] Diagnostics",
             "menuHeading": "Actions (press a key):",
             "menu1": "[1] Configure Network / Static IP",
+            "menuW": "[W] Configure / Disable Optional Wi-Fi (admin login)",
             "menu2": "[2] Diagnostics & Save Support Bundle to USB",
             "menu3": "[3] Launch OSCAR Provisioning / Restore Wizard",
             "menuL": "[L] Switch Language & Keyboard (11 Languages)",
@@ -273,6 +274,21 @@ def get_os_patch_summary(rel_dir: Optional[pathlib.Path]) -> str:
     return " | ".join(parts)
 
 
+def has_wifi_nic() -> bool:
+    override = os.environ.get("OSCAR_CONSOLE_FORCE_WIFI", "").strip().lower()
+    if override in ("1", "true", "yes"):
+        return True
+    if override in ("0", "false", "no"):
+        return False
+    net_dir = pathlib.Path("/sys/class/net")
+    if not net_dir.is_dir():
+        return False
+    for dev in net_dir.iterdir():
+        if (dev / "wireless").is_dir() or (dev / "phy80211").exists():
+            return True
+    return False
+
+
 def render_screen(loc_dir: pathlib.Path, lang: str, ascii_qr: bool = False) -> str:
     pack = load_locale_pack(loc_dir, lang)
     c = pack["console"]
@@ -329,6 +345,8 @@ def render_screen(loc_dir: pathlib.Path, lang: str, ascii_qr: bool = False) -> s
 
     lines.append(f"  {c['menuHeading']}")
     lines.append(f"    {c['menu1']}")
+    if has_wifi_nic():
+        lines.append(f"    {c.get('menuW', '[W] Configure / Disable Optional Wi-Fi (admin login)')}")
     lines.append(f"    {c['menu2']}")
     lines.append(f"    {c['menu3']}")
     lines.append("    [P] Apply Ubuntu OS & Docker security updates (admin login)")
@@ -423,6 +441,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         elif ch == "1":
             rel = find_oscar_release_dir()
             hint = f"sudo bash {rel}/oscar.sh stage-site-network && sudo bash {rel}/oscar.sh apply-site-network" if rel else "sudo oscar-wizard"
+            run_authenticated_admin_action(hint)
+        elif ch == "w" and has_wifi_nic():
+            rel = find_oscar_release_dir()
+            hint = f"sudo bash {rel}/oscar.sh configure-wifi" if rel else "sudo oscar-wizard"
             run_authenticated_admin_action(hint)
         elif ch == "2":
             rel = find_oscar_release_dir()
