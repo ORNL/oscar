@@ -1,6 +1,6 @@
 # EML (Enhanced Machine Learning) Runtime Plugin & Automated Adjudication Guide
 
-OSCAR 4.5.19 supports optional runtime integration with the external **Enhanced Machine Learning (EML)** VM-250 analyzer (such as `EML-VM250-v1.0.2`) for Rapiscan radiation portal monitor (RPM) lanes.
+OSCAR 4.5.20 supports optional runtime integration with the external **Enhanced Machine Learning (EML)** VM-250 analyzer (such as `EML-VM250-v1.0.2`) for Rapiscan radiation portal monitor (RPM) lanes.
 
 Because EML is separately licensed and maintained outside the open-source OSCAR repositories, **OSCAR never bundles, commits, or distributes EML JARs, models, or XML configuration files** in source repositories, Docker images, or GitHub Release assets. Instead, site administrators obtain an authorized EML distribution separately, upload the EML plugin archive once in Admin Console (`/admin/`) (**Services -> OSCAR Service**), and enable EML per Rapiscan lane.
 
@@ -14,8 +14,13 @@ Because EML is separately licensed and maintained outside the open-source OSCAR 
 2. **Private Persistent Storage (`oscar_state`):** Uploaded EML archives are stored privately on the server inside `/var/lib/oscar/eml-plugin/` (directory mode `0700`, file mode `0600`) in the `oscar_oscar_state` volume:
    - Never exposed through public or authenticated `/sensorhub/buckets` HTTP file endpoints.
    - Preserved automatically across container restarts, `oscar upgrade` runs, and `oscar-storage` coordinated schema-v2 backups and restores.
-3. **Isolated Runtime Extraction (`/tmp` `noexec` Data Tmpfs):** At startup or immediately upon Admin upload, `EmlRuntimeRegistry` verifies the archive SHA-256, extracts pure-Java EML JARs and XML/model resources into a private `0700` directory under `/tmp/oscar-eml-runtime` (`oscar.data.tmpdir`, preserving `/run/oscar-native` exclusively for JNI shared libraries), and hot-loads the analyzer inside an isolated `URLClassLoader` via reflection.
-4. **Graceful Startup Without a Plugin:** If a lane has `emlEnabled=true` (for example, imported from a 50-lane CSV) before an administrator uploads the EML JAR, all Rapiscan and Lane modules still start cleanly with zero `ClassNotFoundException` or `GX` processing errors; occupancies simply bypass EML evaluation until the plugin is uploaded.
+3. **Isolated Runtime Extraction (`/tmp` `noexec` Data Tmpfs):** At startup or immediately upon Admin upload, `EmlRuntimeRegistry` verifies the archive SHA-256 and optional supply-chain policy, extracts pure-Java EML JARs and XML/model resources into a private `0700` directory under `/tmp/oscar-eml-runtime` (`oscar.data.tmpdir`, preserving `/run/oscar-native` exclusively for JNI shared libraries), and hot-loads the analyzer inside an isolated `URLClassLoader` via reflection.
+4. **Optional Supply-Chain Pinning & Ed25519 Signature Verification (OSCAR 4.5.20+):**
+   - `EmlRuntimeRegistry` computes and logs the active EML archive's full SHA-256 digest and exposes `archiveSha256` and `verificationMode` (`ed25519-signed`, `sha256-allowlist`, `jar-signed`, or `audit-only`) via `/sensorhub/oscar/extensions/status` and `/sensorhub/oscar/extensions/eml`, rendered as a live verification badge in **Runtime Extensions (`/extensions?tab=eml`)**.
+   - **SHA-256 allowlist (`OSCAR_EML_ALLOWED_SHA256` in `.env`):** Comma-separated list of 64-hex SHA-256 digests. When non-empty, OSCAR rejects any uploaded or startup-restored EML archive not matching an approved digest **before** extraction or classloading (`403 Forbidden`).
+   - **Detached Ed25519 signature (`OSCAR_EML_SIGNING_PUBKEY` in `.env`):** Path inside the container to a PEM X.509 Ed25519 public key. When set, OSCAR verifies the detached `<archive>.sig` signature (on disk or supplied via the `X-OSCAR-EML-Signature` header on `/eml/upload`) **before** extraction or classloading and fails closed on missing or invalid signatures.
+   - **Unsigned JAR kill-switch (`OSCAR_DISABLE_UNSIGNED_JAR_EXTENSIONS=true`):** Blocks unsigned extension JARs unless pinned by allowlist or verified by Ed25519.
+5. **Graceful Startup Without a Plugin:** If a lane has `emlEnabled=true` (for example, imported from a 50-lane CSV) before an administrator uploads the EML JAR, all Rapiscan and Lane modules still start cleanly with zero `ClassNotFoundException` or `GX` processing errors; occupancies simply bypass EML evaluation until the plugin is uploaded.
 
 ---
 
@@ -150,7 +155,7 @@ Each automated `Code 9999` adjudication writes a human-readable summary line fol
 
 ## 6. Developer API for Custom Alarm Assessment Algorithms (`EmlAlarmAssessmentAlgorithm`)
 
-In addition to supporting external LLNL ERNIE VM-250 bundles (`config/vm250Analysis.xml` + `gov.llnl.ernie.*`), OSCAR 4.5.19 provides a clean, first-class plugin API so developers can create custom alarm assessment algorithms and upload them through the exact same **Services -> OSCAR Service -> EML Plugin Path** capability (`.jar`, `.zip`, `.tar.gz`, `.tgz`, or `.tar`).
+In addition to supporting external LLNL ERNIE VM-250 bundles (`config/vm250Analysis.xml` + `gov.llnl.ernie.*`), OSCAR 4.5.20 provides a clean, first-class plugin API so developers can create custom alarm assessment algorithms and upload them through the exact same **Services -> OSCAR Service -> EML Plugin Path** capability (`.jar`, `.zip`, `.tar.gz`, `.tgz`, or `.tar`).
 
 Custom alarm assessment plugins run inside an isolated `URLClassLoader`, receive the per-lane calibration parameters and ordered Rapiscan daily-file occupancy lines on every `GX` (Gamma Exit) event, publish their output on the `emlAnalysis` and `emlContextual` datastreams (`PARQUET_PRIMARY`), and automatically trigger `t = 0` Dashboard suppression and **`Code 9999: EML Non-Threat`** adjudication whenever they return `result = "RELEASE"` with `fallback = false`.
 

@@ -1,6 +1,29 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.20 — 2026-12-19
+
+**OSCAR 4.5.20** delivers **Ecosystem-Wide Ingest-Boundary & Extension Hardening** across **OSCAR**, **OSCAR Federation Hub**, **OSCAR Viewer**, and **OSCAR-MIKE** (`ORNL/oscar`, `ORNL/osh-oakridge-modules#191`, `ORNL/oscar-viewer#188`, `ORNL/oscar-federation-hub#26`, `NSDD-Technology-Solutions/OSCAR-MIKE`): makes phone detector ingest strictly fail-closed by default, introduces standardized stateless lane-bound `oscar_mob_*` Bearer tokens with one-click QR/SPKI pairing, adds multi-layer `429` rate limiting and `507` storage quotas with automatic 90-day linked `.n42` spool sweeping, enforces streaming XXE-safe N42 and PNG/JPEG magic-byte validation prior to persistence, and adds optional SHA-256 allowlist and Ed25519 signature verification for EML extensions.
+
+### Added, Fixed & Improved
+
+- **Pillar 1 — Fail-Closed Phone Ingest Scoping & Standardized `oscar_mob_*` Tokens (`ORNL/osh-oakridge-modules#191`, `ORNL/oscar-viewer#188`, `NSDD-Technology-Solutions/OSCAR-MIKE`):**
+  - Removes the fail-open empty-`allowedUsers` fallback in `PhonePushSensor.allowsUser()`; unpaired phone lanes now refuse all uploads with HTTP `403` and an actionable warning log, and display an **"Unpaired — uploads blocked"** chip in `/admin/` -> **Mobile Detectors**.
+  - Adds stateless, SHA-256-hashed, lane-bound **`oscar_mob_*`** Bearer tokens (`ROLE_MOBILE_INGEST`, `svc-mob-*` excluded from `BucketSecurity.isCurrentUserAdmin()`, zero session cookies, strict path enforcement returning `403` on any non-matching lane/bucket/API) managed via `/sensorhub/session/admin/mobile-tokens` (`GET`/`POST`/`PATCH`/`DELETE`), one-click **Pair Phone** QR dialog in `/admin/`, and unified token lifecycle controls in `/users`.
+  - Automatically embeds the gateway's self-signed SHA-256 SPKI certificate pin in `v1/pairing-payload.json` for direct LAN/air-gapped deployments while omitting the local pin whenever requests arrive via a Mode-3 Federation Hub tunnel (`X-Oscar-Tunnel-Secret`) or an external CA certificate.
+  - Companion `OSCAR-MIKE` PR adds Keystore-encrypted `oscar_mob_*` stateless Bearer auth, QR/JSON pairing import, custom leaf SPKI TLS pinning (`UrlConnectionTransport.forSpkiPin`), `429 Retry-After` backoff, and non-retryable `507` operator alerts with contract parity (`check-oscar-contract.sh`).
+- **Pillar 2 — Multi-Layer Write Rate Limiting, `507` Storage Quotas & 90-Day Spool Sweep (`ORNL/oscar`, `ORNL/oscar-federation-hub#26`, `ORNL/osh-oakridge-modules#191`):**
+  - Hardens Federation Hub `@mobile_ingest` (`request_body { max_size 18MB }`, `header_up -Cookie`, `header_down -Set-Cookie`) and OSCAR Gateway Nginx (`location ^~ /sensorhub/buckets/mobile/` with `client_max_body_size 18m` and `limit_req zone=oscar_mobile_ingest burst=40 nodelay`, returning `429`).
+  - Adds shared zero-dependency bounded `IngestRateLimiter` (`429` + `Retry-After`, capped at `4,096` keys) across `MobileIngestHandler` (`/live` `10r/s` burst `30`; `/event` `30/min` burst `15`), `WebIdResourceHandler`, and `DefaultObjectHandler` (`30/min` burst `20` for non-admin writes).
+  - Adds `StorageHeadroomGuard` (`507 Insufficient Storage` below `max(OSCAR_UPLOAD_MIN_FREE_MB=2048, 5%)` on external buckets while exempting internal `dailyfiles`/`videos`/`reports`/`ocr`/`retained-media`), `MobileEventLedger` per-lane (`OSCAR_MOBILE_LANE_QUOTA_MB=1024`) and total (`OSCAR_MOBILE_BUCKET_QUOTA_MB=8192`) quotas, and periodic 90-day `LINKED` raw `.n42` spool sweeping (`OSCAR_MOBILE_SPOOL_RETENTION_DAYS=90`, preserving `2 KiB` idempotency JSON receipts and sparing `queued` jobs).
+- **Pillar 3 — Strict Validate-Before-Persist (`ORNL/osh-oakridge-modules#191`):**
+  - Adds streaming XXE-safe `RADHelper.validateN42Xml(byte[])` (DTD/XXE disabled, `RadInstrumentData`/`N42InstrumentData` root required, max nesting depth `64`) enforced before writing to disk in `MobileIngestHandler` and `WebIdResourceHandler` (`400 Bad Request`, zero files written).
+  - Deduplicates PNG/JPEG magic-byte validation into `SitemapDiagramHandler` via `MagicByteValidatingOutputStream` to reject HTML/SVG polyglots before persisting to the `sitemap` bucket.
+- **Pillar 4 — Optional EML Supply-Chain Verification & 11-Language Sync (`ORNL/osh-oakridge-modules#191`, `ORNL/oscar-viewer#188`, `ORNL/oscar`):**
+  - Exposes active EML archive SHA-256 and `verificationMode` (`ed25519-signed` | `sha256-allowlist` | `jar-signed` | `audit-only`) via `GET /sensorhub/oscar/extensions/eml` and `/extensions` -> **EML** UI badges (with copyable SHA-256 digest).
+  - Wires `OSCAR_EML_ALLOWED_SHA256`, `OSCAR_EML_SIGNING_PUBKEY` (verifying detached Ed25519 `.sig` before extraction/classloading), `OSCAR_ALLOWED_EXTENSION_SHA256`, and `OSCAR_DISABLE_UNSIGNED_JAR_EXTENSIONS` into `dist/release/compose.yaml` and `.env.example`.
+  - Updates `docs/PHONE_DETECTORS.md`, `docs/EML_INTEGRATION.md`, `docs/IDENTITY_AND_FEDERATION_GUIDE.md`, and syncs all 11 localized Operator Manuals and Viewer Help metadata to `4.5.20`. Zero PostgreSQL DDL breaking changes (`4.0.0+` / `4.5.19` -> `4.5.20` seamless in-place upgrade).
+
 ## 4.5.19 — 2026-12-19
 
 **OSCAR 4.5.19** adds optional WPA2/WPA3-Personal Wi-Fi setup across both the **11-Language Guided USB Creator** (Raspberry Pi Imager style, collapsed by default) and the **first-boot / headless Appliance Console TUI** (`ORNL/oscar#320`), bundles offline `wpasupplicant`/`iw`/`wireless-regdb` `.deb` packages while keeping Subiquity `packages: []` 100% offline and wired Ethernet primary, refreshes multi-year resource usage projections across all four persistent 10-year certification platforms (`Ubuntu 50L`, `macOS Apple Silicon 50L`, `Bare-Metal OpenZFS Staging 50L`, and `Windows 11 WSL 2`), and synchronizes all 11 localized Operator Manuals and Viewer Help metadata (`ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`).
