@@ -40,12 +40,25 @@ Detector**:
   `urn:osh:system:lane:<key>` and its phone driver `urn:osh:sensor:phone:<key>`.
 - **Detector type**: **OSCAR-MIKE Phone**. There is no host or port.
 
-Then **Edit** the new lane to set the phone's settings under its detector:
+Then **Pair Phone** (or **Edit**) on the new lane:
 
-- **Allowed Users**: the phone's user name. With the list empty, any user allowed to create in
-  the `mobile` bucket may post to the lane.
-- **Silence Timeout (s)**: how long without a live upload before the lane shows offline (30).
-- **Automatic Web-ID** and **Web-ID DRF**: send each alarm spectrum to Web-ID. Off by default;
+- **Pairing (`oscar_mob_*` Device Token — Recommended):** Immediately after creating an
+  OSCAR-MIKE Phone lane, OSCAR opens the **Pair OSCAR-MIKE Phone** dialog. Generate a
+  lane-bound, stateless **`oscar_mob_*`** Bearer token (with expiry selector and instant
+  Enable/Disable/Revoke) and scan or paste the compact QR / JSON pairing payload
+  (`{"v":1,"type":"oscar-mobile-pair","url":"...","lane":"...","token":"oscar_mob_...","spkiSha256":"..."}`)
+  in OSCAR-MIKE. When accessed directly over a self-signed LAN gateway certificate, OSCAR
+  automatically includes `spkiSha256` so the Android app verifies the exact gateway certificate
+  without disabling TLS checks; when accessed through a CA-terminated Federation Hub, `spkiSha256`
+  is omitted so Android uses the system CA trust store.
+- **Fail-Closed Access Control:** Starting in **OSCAR 4.5.20**, phone lanes **fail closed**
+  (HTTP `403 Forbidden`) whenever a lane has no matching active `oscar_mob_*` token and empty
+  **Allowed Users**. The Admin table flags any unpaired phone lane with an
+  **Unpaired — uploads blocked** badge until paired.
+- **Allowed Users (Optional Legacy Fallback):** Explicit local `mobile-ingest` usernames permitted
+  to upload via HTTP Basic when not using a lane-bound `oscar_mob_*` token.
+- **Silence Timeout (s):** how long without a live upload before the lane shows offline (30).
+- **Automatic Web-ID** and **Web-ID DRF:** send each alarm spectrum to Web-ID. Off by default;
   the node needs internet access for it. External Web-ID transmission is controlled strictly by this
   lane setting (when off, client per-event Web-ID flags are ignored so air-gapped or restricted
   sites never initiate outbound Web-ID traffic; when on, the phone's `webId.drf` hint is used if
@@ -53,26 +66,45 @@ Then **Edit** the new lane to set the phone's settings under its detector:
 
 The lane needs no occupancy process and no cameras: the phone sends its alarms as finished events.
 
-## The phone's user
+## Standardized device tokens (`oscar_mob_*`) & optional legacy Basic accounts
 
-Give each phone its own account with only the `mobile-ingest` role, so a lost phone can post to
-its lane and nothing else (not the Connected Systems API, other buckets or other lanes).
+**Recommended (OSCAR 4.5.20+):** Use stateless, SHA-256-hashed, lane-bound **`oscar_mob_*`**
+Bearer tokens managed in `/admin` → **Mobile Detectors** → **Pair Phone** or `/users` →
+**Tokens** (right beside `oscar_fed_*` Federation tokens). Each token:
+- Authorizes **only** `GET`/`POST` on `/sensorhub/buckets/mobile/<boundLaneKey>` (and its `/live`
+  and `/event` subpaths); requests to any other lane, bucket, or `/sensorhub/api/*` return `403`.
+- Is strictly stateless (never sets `OSCAR_SESSION` cookies, cannot sign in via `/login` or Basic,
+  and is encrypted at rest in Android Keystore AES-256-GCM inside OSCAR-MIKE).
+- Supports configurable expiry (`30`/`90`/`365` days or non-expiring), `lastUsedAt` visibility,
+  temporary Disable/Enable, and one-click instant Revocation.
 
-On the viewer's Users page, **Add User** with the phone's name and the role **OSCAR-MIKE Phone
-Upload** (`mobile-ingest`). Let it generate a password or give one of 14 or more characters. The
-account gets no operational views, no web sign-in invite (`oscar_inv_*` tokens are never minted for
-`mobile-ingest`), cannot use self-service `/sensorhub/session/account/password` or Passkey
-registration, and is never asked to change its password (the phone could not, and Basic sign-in is
-refused while a change is pending). Disabling or resetting the password of a `mobile-ingest`
-account immediately revokes its active sessions and locks or rotates its realm credential. Always
-add the phone's username to that lane's **Allowed Users** so each phone can post only to its own
-lane.
+**Legacy fallback (`mobile-ingest` Basic account):** If an older phone client must use HTTP Basic,
+create a dedicated **OSCAR-MIKE Phone Upload** (`mobile-ingest`) account on `/users` (no
+operational views, no web sign-in invites, no self-service password change or Passkey enrollment)
+and explicitly add its username to that lane's **Allowed Users**.
 
-On the phone, enter the node's address, the lane key, this user and its password, and use **Test
-connection**. The phone sends Basic credentials until the node sets an `OSCAR_SESSION` cookie,
-then reuses the cookie. The node sets one when it verifies the password afresh; for 30 s after a
-verification it answers Basic requests from a cache without a new session, so a phone that
-restarts within that time sends Basic for up to 30 s.
+## Rate limits, N42 validation, quotas & raw-spool hygiene
+
+OSCAR 4.5.20 enforces multi-layer abuse protection at every ingest boundary:
+- **Edge body caps & rate limits:** Federation Hub Caddy (`@mobile_ingest`) caps request bodies at
+  `18MB` and strips `Cookie` / `Set-Cookie` alongside `X-Authentik-*` / `X-Oscar-Tunnel-Secret` /
+  `X-Hub-Internal-Secret`; OSCAR Gateway Nginx enforces a dedicated `/sensorhub/buckets/mobile/`
+  `client_max_body_size 18m` and `limit_req` (`20r/s`, `burst=40`, HTTP `429`).
+- **Application token buckets (`IngestRateLimiter`):** Per-`(principal, laneKey)` bounded token
+  buckets (`POST /live`: `10 req/s`, burst `30`; `POST /event`: `30 events/min`, burst `15`) return
+  HTTP `429 Too Many Requests` with `Retry-After` and rate-limited `WARN` logs.
+- **Strict validate-before-persist:** `RADHelper.validateN42Xml()` validates every uploaded `.n42`
+  with XXE/DOCTYPE disabled, required `RadInstrumentData`/`N42InstrumentData` root, and max nesting
+  depth `<= 64` **before** writing any file to disk or inserting an occupancy (`400 Bad Request`
+  leaves zero files written).
+- **First-principles storage quotas (`507 Insufficient Storage`):** Configurable in `.env`:
+  - Per phone lane: **`1 GiB`** (`OSCAR_MOBILE_LANE_QUOTA_MB=1024`)
+  - Total `mobile` bucket: **`8 GiB`** (`OSCAR_MOBILE_BUCKET_QUOTA_MB=8192`)
+  - Host free-space floor for untrusted/external buckets: **`max(2 GiB, 5% of volume)`**
+    (`OSCAR_UPLOAD_MIN_FREE_MB=2048`)
+  - Automatic linked raw-spool hygiene: **`90` days** (`OSCAR_MOBILE_SPOOL_RETENTION_DAYS=90`)
+    prunes aged `LINKED` raw `.n42` spool files while keeping the compact `2 KiB` JSON idempotency
+    receipt intact and never touching authoritative ConSys PostgreSQL/Parquet archive records.
 
 ## Network transport by deployment mode
 
@@ -168,9 +200,11 @@ the lane key, user and password (see `tools/mobile-detector-mocks/README.md`).
 | `POST /event`, multipart: field `event` (≤ 64 KiB, nesting depth ≤ 16), optional file `foreground` (`<eventId>.n42`, ≤ 8 MiB) | 201 `{status: "linked", eventId, occupancyObsId, laneUid, n42, webId}`; a retry of the same event gets 200 and the same body; the same ID with a different summary gets 409 |
 | `GET /event/<eventId>` | the node's record of that event |
 
-401 means the sign-in failed; 403 that the user may not post to that lane; 404 that the lane does
-not exist or is stopped. The server side is `MobileIngestHandler` and `PhonePushSensor` in
-`include/osh-oakridge-modules`.
+401 means the sign-in or device token failed (invalid, disabled, expired, or revoked); 403 that the
+token/user may not post to that lane (or the lane is unpaired); 404 that the lane does not exist or
+is stopped; 429 that the rate limit was exceeded (with `Retry-After`); 507 that the lane, mobile
+bucket, or host upload storage headroom quota was reached. The server side is `MobileIngestHandler`
+and `PhonePushSensor` in `include/osh-oakridge-modules`.
 
 ## The contract with the app
 
