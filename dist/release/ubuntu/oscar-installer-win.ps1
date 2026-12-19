@@ -292,18 +292,18 @@ function Start-BackgroundJob([hashtable]$Payload) {
                 '-OfflineBundlePath', $bundlePath,
                 '-DiskNumber', ([string]($Req['deviceId'])),
                 '-Hostname', $hn,
-                '-Username', (if ($Req['username']) { [string]$Req['username'] } else { 'oscaradmin' }),
+                '-Username', $(if ($Req['username']) { [string]$Req['username'] } else { 'oscaradmin' }),
                 '-PasswordFile', $linPwFile,
                 '-OscarAdminPasswordFile', $oscPwFile,
-                '-TargetLanguage', (if ($Req['targetLanguage']) { [string]$Req['targetLanguage'] } else { 'en' }),
-                '-KeyboardLayout', (if ($Req['keyboardLayout']) { [string]$Req['keyboardLayout'] } else { 'us' }),
-                '-Timezone', (if ($Req['timezone']) { [string]$Req['timezone'] } else { 'UTC' }),
+                '-TargetLanguage', $(if ($Req['targetLanguage']) { [string]$Req['targetLanguage'] } else { 'en' }),
+                '-KeyboardLayout', $(if ($Req['keyboardLayout']) { [string]$Req['keyboardLayout'] } else { 'us' }),
+                '-Timezone', $(if ($Req['timezone']) { [string]$Req['timezone'] } else { 'UTC' }),
                 '-OneSheetPdfPath', $pdfOut,
                 '-HandoverHtmlPath', $htmlOut,
                 '-ConfirmToken', 'ERASE-USB'
             )
             if ($mode -eq 'desktop') {
-                $psArgs += @('-OperatorUser', (if ($Req['operatorUser']) { [string]$Req['operatorUser'] } else { 'oscarop' }))
+                $psArgs += @('-OperatorUser', $(if ($Req['operatorUser']) { [string]$Req['operatorUser'] } else { 'oscarop' }))
                 if ($Req['operatorPassword']) {
                     $opPwFile = Write-SecretTmp 'op-pw.txt' ([string]$Req['operatorPassword'])
                     $psArgs += @('-OperatorPasswordFile', $opPwFile)

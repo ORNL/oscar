@@ -487,7 +487,10 @@ function Invoke-OscarResumableDownload {
 
     try {
         $isResume = ($existing -gt 0 -and ([int]$resp.StatusCode -eq 206))
-        $total = if ($resp.ContentLength -gt 0) { (if ($isResume) { $existing + $resp.ContentLength } else { $resp.ContentLength }) } else { 0L }
+        $total = 0L
+        if ($resp.ContentLength -gt 0) {
+            if ($isResume) { $total = $existing + $resp.ContentLength } else { $total = $resp.ContentLength }
+        }
         if ($total -gt 0) {
             $remNeed = [Math]::Max(0L, $total - $existing) + 536870912L
             Assert-OscarFreeDiskSpace $dir $remNeed

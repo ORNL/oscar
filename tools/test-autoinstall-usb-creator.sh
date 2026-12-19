@@ -705,6 +705,12 @@ for ps1 in sorted(pkg.glob("*.ps1")):
         assert banned not in txt, f"{ps1.name}: contains EDR-flagged pattern {banned!r}"
     if ps1.name != "create-autoinstall-usb.ps1":
         assert "Add-Type -TypeDefinition" not in txt, f"{ps1.name}: must not compile C# via Add-Type -TypeDefinition"
+    # Reject bare PowerShell 5.1 '(if (' / '(switch (' expressions missing '$' or '@' (AST-valid but runtime CommandNotFoundException!)
+    bare_stmt_re = re.compile(r"(?<![$@\w])\(\s*(if|switch|foreach|for|while|try)\s*[({]")
+    for lineno, line in enumerate(txt.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        assert not bare_stmt_re.search(line), f"{ps1.name}:{lineno}: bare statement in parens missing '$' subexpression: {line.strip()}"
 
 # 3. Pure-Python RFC 8032 Ed25519 + Mock HTTP verified downloader + tamper rejection
 spec = importlib.util.spec_from_file_location("lib", str(pkg / "oscar-installer-lib.py"))
