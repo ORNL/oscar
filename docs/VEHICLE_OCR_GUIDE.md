@@ -1,6 +1,6 @@
-# OSCAR 4.5.18 Vehicle OCR Field Deployment, Tuning & Operations Guide
+# OSCAR 4.5.19 Vehicle OCR Field Deployment, Tuning & Operations Guide
 
-OSCAR 4.5.18 includes an optional, strictly opt-in, on-premise **Vehicle OCR** pipeline (`sensorhub-process-ocr` + `LaneSystem`) that asynchronously reads **ISO 6346 shipping container numbers** (with check-digit validation) and **license plates** from recorded occupancy camera clips — requiring zero external cloud services, zero GPU hardware, and zero runtime overhead on lanes where OCR is disabled.
+OSCAR 4.5.19 includes an optional, strictly opt-in, on-premise **Vehicle OCR** pipeline (`sensorhub-process-ocr` + `LaneSystem`) that asynchronously reads **ISO 6346 shipping container numbers** (with check-digit validation) and **license plates** from recorded occupancy camera clips — requiring zero external cloud services, zero GPU hardware, and zero runtime overhead on lanes where OCR is disabled.
 
 > **Companion References:**
 > - **Video Walkthroughs:** Watch [Module 17 — Vehicle OCR Auto-Fill, Multi-Pass Compare & Linked Adjudication](https://github.com/ORNL/oscar-video-guides/blob/main/videos/17-vehicle-ocr-and-adjudication.mp4), [Module 23 — Windows 11 Host Readiness & OCR Lane Scaling](https://github.com/ORNL/oscar-video-guides/blob/main/videos/23-windows-wsl2-host-readiness-and-ocr-scaling.mp4), and [Module 25 — Pluggable Runtime Extensions, OCR Packs & Offline Maps](https://github.com/ORNL/oscar-video-guides/blob/main/videos/25-pluggable-runtime-extensions-and-pmtiles.mp4) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md).
@@ -78,8 +78,8 @@ Before each job and between frames, `OcrResourceGovernor` checks live JVM and OS
 
 | Portal Profile | Recommended OS | OCR Posture & Measured Behavior |
 | :--- | :--- | :--- |
-| **Type A (`1–8` lanes, e.g., `5–6` lanes)** | Ubuntu Server 24.04 / 26.04 LTS or Windows 11 Pro + WSL 2 (`4–8` cores, `16 GB` RAM baseline; `8–12 GB` `.wslconfig` on Windows) | Supports `100%` per-lane OCR (`alarmsOnly = true` or `false`) at `~1.13–2.6 s/clip`, `~2.08 GiB` `oscar` / `114.8 MiB` `postgres` (`0.46%` CPU, `0.00 MiB` temp spill), `0` drops, `0` sheds. |
-| **Type B (`9–50` lanes)** | **Ubuntu Server 24.04 / 26.04 LTS bare-metal** (`4–8` cores for `alarmsOnly = true`; `8–12` physical P-cores & `16–32 GB` RAM for `50/50` continual OCR) | Supports up to `50/50` OCR lanes at `~1.13 s/clip`, `~2.36 GiB` `oscar` (`45.8%` steady CPU) / `365.6–645.6 MiB` `postgres` (`0.26–1.88%` CPU, `0.00 MiB` temp spill), `0` drops, `0` sheds, and `0%` non-alarm MP4 accumulation. |
+| **Type A (`1–8` lanes, e.g., `5–6` lanes)** | Ubuntu Server 24.04 / 26.04 LTS or Windows 11 Pro + WSL 2 (`4–8` cores, `16 GB` RAM baseline; `32 GB` with **`12–16 GB` `.wslconfig`** recommended for multi-year Windows portals) | Supports `100%` per-lane OCR (`alarmsOnly = true` or `false`) at `~1.13–2.6 s/clip`, `~2.91 GiB` anon (`4.56 GiB` cgroup) `oscar` / `65 MiB` anon (`1.50 GiB` cgroup) `postgres` (`49%` / `11%` CPU on a 10-year Windows WSL 2 archive, `0.00 MiB` temp spill), `0` drops, `0` sheds. |
+| **Type B (`9–50` lanes)** | **Ubuntu Server 24.04 / 26.04 LTS bare-metal** (`4–8` cores for `alarmsOnly = true`; `8–12` physical P-cores & `16–32 GB` RAM for `50/50` continual OCR; macOS Apple Silicon `8 vCPU / 16 GiB` VM also certified) | Supports up to `50/50` OCR lanes at `~1.13 s/clip`, `2.65–3.04 GiB` anon (`3.81–4.14 GiB` cgroup) `oscar` (`66–120%` baseline / `~216%` 6-station swarm) / `28–119 MiB` anon (`592–888 MiB` cgroup) `postgres` (`0.00 MiB` temp spill), `0` drops, `0` sheds, and `0%` non-alarm MP4 accumulation. |
 
 *(See [Administrator Guide — Recommended Hardware and Capacity Sizing](../dist/release/DEPLOYMENT.md#recommended-hardware-and-capacity-sizing) and [Release Overview Section 3](RELEASE_NOTES_AND_UPGRADE_GUIDE.md#3-multi-year-system-resources--performance-projections-5-lane--50-lane-reference-deployments) for full 10-year projections.)*
 

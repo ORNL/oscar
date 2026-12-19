@@ -198,7 +198,7 @@ for f in /tmp/dl-docker/*.deb; do
 done
 
 apt-get install -y --no-install-recommends --download-only -o Dir::Cache::archives=/tmp/dl-tools \
-    chrony ethtool nmap arp-scan jq ntfs-3g rsync >/dev/null
+    chrony ethtool nmap arp-scan jq ntfs-3g rsync wpasupplicant iw wireless-regdb >/dev/null
 for f in /tmp/dl-tools/*.deb; do
     base=$(basename "$f")
     cp -f "$f" "/out/host-tools/${base//%/_}"

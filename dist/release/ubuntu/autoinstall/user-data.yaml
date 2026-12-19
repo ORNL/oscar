@@ -255,6 +255,22 @@ autoinstall:
       EOF
       mkdir -p /etc/systemd/system/multi-user.target.wants
       ln -sf /etc/systemd/system/oscar-autoprovision.service /etc/systemd/system/multi-user.target.wants/oscar-autoprovision.service
+      cat >/etc/systemd/system/oscar-wifi-seed.service <<\EOF
+      [Unit]
+      Description=OSCAR One-Time Optional Wi-Fi Seed Provisioning
+      After=local-fs.target network.target
+      ConditionPathExists=/srv/oscar/seed/wifi.env
+      ConditionPathExists=!/srv/oscar/seed/auto-provision.env
+
+      [Service]
+      Type=oneshot
+      ExecStart=/bin/bash -euc "umask 077; touch /var/log/oscar-wifi-seed.log; chmod 0600 /var/log/oscar-wifi-seed.log; /usr/local/bin/oscar-wizard --apply-wifi-seed-only >>/var/log/oscar-wifi-seed.log 2>&1"
+      TimeoutStartSec=900
+
+      [Install]
+      WantedBy=multi-user.target
+      EOF
+      ln -sf /etc/systemd/system/oscar-wifi-seed.service /etc/systemd/system/multi-user.target.wants/oscar-wifi-seed.service
       cat >/etc/systemd/system/oscar-appliance-console.service <<\EOF
       [Unit]
       Description=OSCAR 11-Language Headless Appliance Console on tty1
@@ -285,6 +301,9 @@ autoinstall:
         if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet oscar-autoprovision.service 2>/dev/null; then
           echo "==> OSCAR unattended first-boot provisioning is currently running in the background."
           echo "    Monitor live progress with: sudo tail -f /var/log/oscar-autoprovision.log"
+        elif command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet oscar-wifi-seed.service 2>/dev/null; then
+          echo "==> OSCAR first-boot optional Wi-Fi setup is currently running in the background."
+          echo "    Monitor live progress with: sudo tail -f /var/log/oscar-wifi-seed.log"
         elif [ -f /etc/oscar/media-stage-error.txt ]; then
           /usr/local/bin/oscar-wizard || true
         else

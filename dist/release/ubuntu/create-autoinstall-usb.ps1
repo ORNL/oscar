@@ -22,6 +22,11 @@ param(
     [switch]$AutoInitOscar,
     [string]$SeedDirectory = '',
     [string[]]$SeedFile = @(),
+    [string]$WifiSsid = '',
+    [string]$WifiPasswordFile = '',
+    [ValidateSet('wpa2-psk', 'wpa3-sae', 'open')][string]$WifiSecurity = 'wpa2-psk',
+    [string]$WifiCountry = 'US',
+    [switch]$WifiHidden,
     [string]$OneSheetPdfPath = '',
     [switch]$NoOneSheetPdf,
     [string]$ConfirmToken = '',
@@ -1912,16 +1917,16 @@ Hardware Power Tip for 1-4 TB M.2 NVMe USB Backup Enclosures:
             installProfile = $InstallProfile
             username = $UserVal
             operatorUser = $OperatorUser
-            oscarVersion = (if (Get-Command Get-OscarBundledVersion -ErrorAction SilentlyContinue) { Get-OscarBundledVersion $UbuntuDir } else { '4.5' })
+            oscarVersion = $(if (Get-Command Get-OscarBundledVersion -ErrorAction SilentlyContinue) { Get-OscarBundledVersion $UbuntuDir } else { '4.5' })
             ubuntuVersion = $UbuntuVersion
             targetLanguage = $TargetLang
             keyboardLayout = $KbLayout
             timezone = $TzVal
             autoInitOscar = [bool]$AutoInitFirstBoot
-            bundleName = (if ($BundleZip) { Split-Path -Leaf $BundleZip } else { '' })
+            bundleName = $(if ($BundleZip) { Split-Path -Leaf $BundleZip } else { '' })
             bundleSha256 = $verifiedBundleSha
-            isoName = (if ($UbuntuIso) { Split-Path -Leaf $UbuntuIso } else { '' })
-            lanesFile = (if ($PreconfiguredLanesFile) { Split-Path -Leaf $PreconfiguredLanesFile } else { '' })
+            isoName = $(if ($UbuntuIso) { Split-Path -Leaf $UbuntuIso } else { '' })
+            lanesFile = $(if ($PreconfiguredLanesFile) { Split-Path -Leaf $PreconfiguredLanesFile } else { '' })
             staticNetwork = ''
             linuxPasswordPlain = $LinuxPasswordPlain
             oscarWebPasswordPlain = $OscarWebPasswordPlain
@@ -3028,6 +3033,26 @@ if (-not $SeedDirectory -and $SeedFile.Count -eq 0 -and $isInteractiveWizard) {
     if ($replySeed) { $SeedDirectory = $replySeed.Trim('"') }
 }
 
+$wifiSeedTempDir = ''
+if (-not [string]::IsNullOrWhiteSpace($WifiSsid)) {
+    if (-not (Get-Command New-OscarWifiSeedContent -ErrorAction SilentlyContinue)) {
+        throw 'oscar-installer-win-lib.ps1 is required for -WifiSsid seed generation.'
+    }
+    $wifiPwVal = ''
+    if (-not [string]::IsNullOrWhiteSpace($WifiPasswordFile)) {
+        if (-not (Test-Path -LiteralPath $WifiPasswordFile -PathType Leaf)) {
+            throw "Wi-Fi password file not found: $WifiPasswordFile"
+        }
+        $wifiPwVal = (Get-Content -LiteralPath $WifiPasswordFile -TotalCount 1 -ErrorAction Stop).TrimEnd("`r", "`n")
+    }
+    $wifiContent = New-OscarWifiSeedContent -Ssid $WifiSsid -Password $wifiPwVal -Security $WifiSecurity -Country $WifiCountry -Hidden ([bool]$WifiHidden)
+    $wifiSeedTempDir = Join-Path ([IO.Path]::GetTempPath()) ('oscar-wifi-seed-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $wifiSeedTempDir -Force | Out-Null
+    $wifiSeedPath = Join-Path $wifiSeedTempDir 'wifi.env'
+    [IO.File]::WriteAllText($wifiSeedPath, $wifiContent, $Utf8NoBom)
+    $SeedFile = @($SeedFile) + @($wifiSeedPath)
+}
+
 if ($ConfirmToken -cne 'ERASE-USB') {
     Write-Host "`nWARNING: ALL DATA ON USB DISK $DiskNumber ($($selectedCandidate.SizeGiB) GiB $($selectedCandidate.FriendlyName)) WILL BE ERASED!" -ForegroundColor Yellow
     $ConfirmToken = Read-Host 'Type ERASE-USB to proceed'
@@ -3110,6 +3135,15 @@ try {
         try { [IO.File]::AppendAllText($ProgressLogPath, "ERROR: $($_.Exception.Message)`n", $Utf8NoBom) } catch {}
     }
     throw
+} finally {
+    if ($wifiSeedTempDir -and (Test-Path -LiteralPath $wifiSeedTempDir)) {
+        try {
+            Get-ChildItem -LiteralPath $wifiSeedTempDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+                try { [IO.File]::WriteAllBytes($_.FullName, (New-Object byte[] $_.Length)) } catch {}
+            }
+            Remove-Item -LiteralPath $wifiSeedTempDir -Recurse -Force -ErrorAction SilentlyContinue
+        } catch {}
+    }
 }
 $linuxPwForSheet = ''; $operatorPwForSheet = ''; $oscarWebPwForSheet = ''; $luksPassphrase = ''
 if ($savedCliPdf -and (Test-Path -LiteralPath $savedCliPdf -PathType Leaf)) {

@@ -118,7 +118,20 @@
     "errLinuxPass": "سسٹم ایڈمن پاس ورڈ کم از کم 10 حروف کا ہونا چاہیے۔",
     "errOscarPass": "OSCAR ویب ایڈمن پاس ورڈ کم از کم 14 حروف کا ہونا چاہیے۔",
     "errLuksPass": "LUKS2 پاس فریز خالی ہو یا کم از کم 12 حروف کا ہو۔",
-    "errOperatorSame": "ڈیسک ٹاپ آپریٹر کا نام ایڈمن سے مختلف ہونا چاہیے۔"
+    "errOperatorSame": "ڈیسک ٹاپ آپریٹر کا نام ایڈمن سے مختلف ہونا چاہیے۔",
+    "wifiHeading": "اختیاری Wi-Fi سیٹ اپ (بینچ / بغیر مانیٹر تنصیب — تار والا ایتھرنیٹ ہمیشہ ترجیحی رہے گا)",
+    "wifiWarn": "مشترکہ USB ڈرائیوز کے لیے اسے خالی چھوڑ دیں۔ WPA2 (طے شدہ) میں USB پر صرف ہیش کلید لکھی جاتی ہے — سادہ پاس ورڈ کبھی نہیں۔",
+    "wifiSsidLabel": "Wi-Fi نیٹ ورک کا نام (SSID، اختیاری)",
+    "wifiSecurityLabel": "Wi-Fi سیکیورٹی",
+    "wifiSecWpa2": "WPA2-Personal / WPA2+WPA3 منتقلی (تجویز کردہ — ہیش شدہ PSK)",
+    "wifiSecWpa3": "صرف WPA3-Personal (SAE — ایک بار استعمال ہونے والی سیڈ فائل میں پاس ورڈ لکھتا ہے)",
+    "wifiSecOpen": "اوپن نیٹ ورک (بغیر پاس ورڈ)",
+    "wifiPassLabel": "Wi-Fi پاس ورڈ (8–63 حروف)",
+    "wifiCountryLabel": "Wi-Fi ملک کا کوڈ (مثلاً US، PK)",
+    "wifiHiddenLabel": "پوشیدہ نیٹ ورک (SSID نشر نہیں ہوتا)",
+    "errWifiSsid": "Wi-Fi SSID میں 1 سے 32 حروف ہونے چاہئیں اور کوئی کنٹرول حرف نہ ہو۔",
+    "errWifiPass": "8 سے 63 حروف کا Wi-Fi پاس ورڈ درج کریں (یا اوپن نیٹ ورک منتخب کریں)۔",
+    "errWifiCountry": "2 حروف کا ملک کوڈ درج کریں (مثلاً: US، PK)۔"
   },
   "step4": {
     "headingUsb": "اپنی USB ڈرائیو چنیں اور تیار کریں",
@@ -147,7 +160,8 @@
     "summaryHostname": "کمپیوٹر کا نام",
     "summaryAutoInit": "خودکار پہلا بوٹ",
     "yes": "ہاں",
-    "no": "نہیں"
+    "no": "نہیں",
+    "summaryWifi": "اختیاری Wi-Fi سیٹ اپ"
   },
   "step5": {
     "headingUsb": "آپ کی OSCAR آٹو انسٹال USB تیار ہے!",
@@ -174,11 +188,26 @@
     "safeRule2": "Legacy/CSM موڈ آن نہ کریں، TPM ری سیٹ نہ کریں اور Secure Boot کیز حذف نہ کریں۔",
     "safeRule3": "صرف اس صورت میں جب 'اندرونی ڈسک نہیں ملی' لکھا آئے: BIOS -> Storage -> 'Intel VMD / RAID On' کو 'AHCI / NVMe' کریں، محفوظ کریں اور USB سے دوبارہ بوٹ کریں۔",
     "bootKeys": [
-      { "brand": "Dell / Lenovo / Acer / Gigabyte", "key": "F12" },
-      { "brand": "HP", "key": "F9 (یا Esc پھر F9)" },
-      { "brand": "ASUS", "key": "F8 (یا Esc)" },
-      { "brand": "Intel NUC", "key": "F10" },
-      { "brand": "MSI / Supermicro / ASRock", "key": "F11" }
+      {
+        "brand": "Dell / Lenovo / Acer / Gigabyte",
+        "key": "F12"
+      },
+      {
+        "brand": "HP",
+        "key": "F9 (یا Esc پھر F9)"
+      },
+      {
+        "brand": "ASUS",
+        "key": "F8 (یا Esc)"
+      },
+      {
+        "brand": "Intel NUC",
+        "key": "F10"
+      },
+      {
+        "brand": "MSI / Supermicro / ASRock",
+        "key": "F11"
+      }
     ]
   },
   "handover": {
@@ -223,7 +252,8 @@
     "langUpdated": "زبان اور کی بورڈ اپ ڈیٹ ہو گئے!",
     "supportSaved": "سپورٹ بنڈل USB پر محفوظ ہو گیا:",
     "supportNoUsb": "قابلِ تحریر USB ڈرائیو لگائیں اور دوبارہ کوشش کریں۔",
-    "pressEnter": "OSCAR کنسول پر واپس جانے کے لیے Enter دبائیں..."
+    "pressEnter": "OSCAR کنسول پر واپس جانے کے لیے Enter دبائیں...",
+    "menuW": "[W] اختیاری Wi-Fi ترتیب دیں / بند کریں (ایڈمن لاگ ان)"
   },
   "failure": {
     "banner": "OSCAR انسٹالیشن رک گئی — تشخیص محفوظ کر لی گئی",
@@ -243,6 +273,7 @@
     "optSingleRestore": "سنگل اسنیپ شاٹ بیک اپ سے بحالی",
     "optImport": "نئی انسٹالیشن + محفوظ ترتیب درآمد کریں (config.json / lanes.csv)",
     "optLanguage": "زبان تبدیل کریں (11 زبانیں)",
-    "optDismiss": "ٹرمینل شیل پر جائیں"
+    "optDismiss": "ٹرمینل شیل پر جائیں",
+    "optWifi": "اختیاری Wi-Fi ترتیب دیں / بند کریں"
   }
 }

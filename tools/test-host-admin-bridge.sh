@@ -566,7 +566,7 @@ before_inv_lines=$(wc -l < "$inv_log")
 
 forbidden_actions=(
     init prepare-host create-autoinstall-usb firstboot-wizard reset-admin-password
-    identify-nics stage-site-network apply-site-network stop restore usb-backup
+    identify-nics stage-site-network apply-site-network configure-wifi stop restore usb-backup
     archive-purge ups-shutdown "ups-status; id" '$(whoami)' "unknown-action"
 )
 idx=0

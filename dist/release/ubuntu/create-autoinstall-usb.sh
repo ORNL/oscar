@@ -103,6 +103,7 @@ Usage:
       [--auto-init-oscar] \
       [--seed-dir /path/to/seed-folder] \
       [--seed-file /path/to/config.json]... \
+      [--wifi-ssid NAME [--wifi-password-file FILE] [--wifi-security wpa2-psk|wpa3-sae|open] [--wifi-country US] [--wifi-hidden]] \
       [--one-sheet-pdf /path/to/OSCAR-Install-OneSheet.pdf | --no-one-sheet-pdf] \
       --confirm ERASE-USB
 
@@ -1669,6 +1670,12 @@ auto_init_explicit=false
 seed_dir=''
 declare -a ssh_key_files=()
 declare -a seed_files=()
+wifi_ssid=''
+wifi_password_file=''
+wifi_security='wpa2-psk'
+wifi_country='US'
+wifi_hidden=false
+wifi_seed_tmp=''
 
 while (($# > 0)); do
     case "$1" in
@@ -1712,6 +1719,11 @@ while (($# > 0)); do
         --ssh-key-file) ssh_key_files+=("${2:?missing --ssh-key-file}"); shift 2 ;;
         --seed-dir) seed_dir=${2:?missing --seed-dir}; shift 2 ;;
         --seed-file) seed_files+=("${2:?missing --seed-file}"); shift 2 ;;
+        --wifi-ssid) wifi_ssid=${2:?missing --wifi-ssid}; shift 2 ;;
+        --wifi-password-file) wifi_password_file=${2:?missing --wifi-password-file}; shift 2 ;;
+        --wifi-security) wifi_security=${2:?missing --wifi-security}; shift 2 ;;
+        --wifi-country) wifi_country=${2:?missing --wifi-country}; shift 2 ;;
+        --wifi-hidden) wifi_hidden=true; shift ;;
         --confirm) confirm_token=${2:?missing --confirm}; shift 2 ;;
         -h|--help|help) usage; exit 0 ;;
         *) fail "Unknown option: $1 (run with --help for usage)" ;;
@@ -2467,6 +2479,84 @@ if ! $has_zenity && [[ -z $seed_dir && ${#seed_files[@]} -eq 0 ]] && $interactiv
         IFS= read -r seed_dir
     fi
 fi
+if ! $has_zenity && [[ -z $wifi_ssid ]] && $interactive_wizard && [[ -t 0 && -t 1 ]]; then
+    if $has_tui; then
+        if whiptail --title "Optional Wi-Fi Staging (Headless / Bench)" --defaultno \
+            --yesno "Pre-configure optional Wi-Fi (WPA2/WPA3-Personal) on this USB for headless staging?\n\nLeave as <No> for shared/reusable USB drives (you can always configure Wi-Fi later from the first-boot console). Wired Ethernet always takes priority." 12 78; then
+            wifi_ssid=$(whiptail --title "Wi-Fi Network Name (SSID)" \
+                --inputbox "Enter Wi-Fi SSID (1-32 characters):" 10 70 "" 3>&1 1>&2 2>&3) || wifi_ssid=''
+            if [[ -n $wifi_ssid ]]; then
+                wifi_security=$(whiptail --title "Wi-Fi Security" \
+                    --menu "Choose security mode for '${wifi_ssid}':" 14 76 3 \
+                    "wpa2-psk" "WPA2-Personal (Recommended — stores PBKDF2 hashed PSK only)" \
+                    "wpa3-sae" "WPA3-Personal Only (SAE — writes passphrase to one-time seed)" \
+                    "open"     "Open Network (No Password)" 3>&1 1>&2 2>&3) || wifi_security='wpa2-psk'
+                if [[ $wifi_security != open ]]; then
+                    tui_wifi_pw=$(whiptail --title "Wi-Fi Passphrase" \
+                        --passwordbox "Enter Wi-Fi passphrase for '${wifi_ssid}' (8-63 characters):" 10 70 "" 3>&1 1>&2 2>&3) || tui_wifi_pw=''
+                    if [[ -n $tui_wifi_pw ]]; then
+                        wifi_seed_tmp=$(mktemp -d "${TMPDIR:-/tmp}/oscar-wifi-seed.XXXXXX")
+                        chmod 0700 "$wifi_seed_tmp"
+                        (umask 077; printf '%s\n' "$tui_wifi_pw" > "$wifi_seed_tmp/wifi-pw.txt")
+                        wifi_password_file="$wifi_seed_tmp/wifi-pw.txt"
+                    fi
+                    unset tui_wifi_pw
+                fi
+                wifi_country=$(whiptail --title "Wi-Fi Country Code" \
+                    --inputbox "2-letter regulatory country code (e.g. US, GB, DE):" 10 64 "US" 3>&1 1>&2 2>&3) || wifi_country='US'
+                if whiptail --title "Hidden Wi-Fi Network?" --defaultno --yesno "Is '${wifi_ssid}' a hidden network?" 9 64; then
+                    wifi_hidden=true
+                fi
+            fi
+        fi
+    else
+        printf 'Pre-configure optional Wi-Fi on this USB (leave N for shared sticks)? [y/N]: '
+        IFS= read -r reply_wifi
+        if [[ $reply_wifi =~ ^[Yy] ]]; then
+            printf 'Wi-Fi SSID (1-32 chars): '
+            IFS= read -r wifi_ssid
+            if [[ -n $wifi_ssid ]]; then
+                printf 'Wi-Fi security [1=WPA2-Personal hashed PSK (default), 2=WPA3-SAE, 3=Open]: '
+                IFS= read -r reply_wsec
+                case "$reply_wsec" in
+                    2) wifi_security='wpa3-sae' ;;
+                    3) wifi_security='open' ;;
+                    *) wifi_security='wpa2-psk' ;;
+                esac
+                if [[ $wifi_security != open ]]; then
+                    printf 'Wi-Fi passphrase (8-63 chars): '
+                    IFS= read -rs tui_wifi_pw; printf '\n'
+                    wifi_seed_tmp=$(mktemp -d "${TMPDIR:-/tmp}/oscar-wifi-seed.XXXXXX")
+                    chmod 0700 "$wifi_seed_tmp"
+                    (umask 077; printf '%s\n' "$tui_wifi_pw" > "$wifi_seed_tmp/wifi-pw.txt")
+                    wifi_password_file="$wifi_seed_tmp/wifi-pw.txt"
+                    unset tui_wifi_pw
+                fi
+                printf 'Wi-Fi country code [US]: '
+                IFS= read -r reply_wcc
+                [[ -n $reply_wcc ]] && wifi_country=$reply_wcc
+            fi
+        fi
+    fi
+fi
+
+if [[ -n $wifi_ssid ]]; then
+    [[ -f $template_installer_lib ]] || fail "oscar-installer-lib.py is required for --wifi-ssid seed generation."
+    if [[ -n $wifi_password_file && ! -f $wifi_password_file ]]; then
+        fail "Wi-Fi password file not found: $wifi_password_file"
+    fi
+    if [[ -z $wifi_seed_tmp ]]; then
+        wifi_seed_tmp=$(mktemp -d "${TMPDIR:-/tmp}/oscar-wifi-seed.XXXXXX")
+        chmod 0700 "$wifi_seed_tmp"
+    fi
+    wifi_cmd=(python3 "$template_installer_lib" render-wifi-seed --ssid "$wifi_ssid" --security "$wifi_security" --country "$wifi_country" --output "$wifi_seed_tmp/wifi.env")
+    [[ -n $wifi_password_file ]] && wifi_cmd+=(--password-file "$wifi_password_file")
+    $wifi_hidden && wifi_cmd+=(--hidden)
+    "${wifi_cmd[@]}" >/dev/null || { rm -rf -- "$wifi_seed_tmp"; fail "Failed to generate optional Wi-Fi seed file."; }
+    [[ -f "$wifi_seed_tmp/wifi-pw.txt" ]] && rm -f -- "$wifi_seed_tmp/wifi-pw.txt"
+    seed_files+=("$wifi_seed_tmp/wifi.env")
+fi
+
 [[ -z $seed_dir || -d $seed_dir ]] || fail "Seed directory not found: $seed_dir"
 for sf in "${seed_files[@]+"${seed_files[@]}"}"; do
     [[ -f $sf ]] || fail "Seed file not found: $sf"
@@ -2540,6 +2630,7 @@ cleanup() {
         [[ -n ${loop_dev:-} ]] && losetup -d "$loop_dev" 2>/dev/null
     fi
     rm -rf -- "$work_dir"
+    [[ -n ${wifi_seed_tmp:-} ]] && rm -rf -- "$wifi_seed_tmp"
     return "$rc"
 }
 trap cleanup EXIT

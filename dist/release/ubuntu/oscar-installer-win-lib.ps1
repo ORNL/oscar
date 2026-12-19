@@ -487,7 +487,10 @@ function Invoke-OscarResumableDownload {
 
     try {
         $isResume = ($existing -gt 0 -and ([int]$resp.StatusCode -eq 206))
-        $total = if ($resp.ContentLength -gt 0) { (if ($isResume) { $existing + $resp.ContentLength } else { $resp.ContentLength }) } else { 0L }
+        $total = 0L
+        if ($resp.ContentLength -gt 0) {
+            if ($isResume) { $total = $existing + $resp.ContentLength } else { $total = $resp.ContentLength }
+        }
         if ($total -gt 0) {
             $remNeed = [Math]::Max(0L, $total - $existing) + 536870912L
             Assert-OscarFreeDiskSpace $dir $remNeed
@@ -776,4 +779,93 @@ document.getElementById("btn-print").addEventListener("click", () => window.prin
         } catch {}
     }
     return $OutputPath
+}
+
+function ConvertTo-OscarWifiSeedDoubleQuote([string]$Value) {
+    $escaped = $Value.Replace('\', '\\').Replace('"', '\"').Replace('$', '\$').Replace('`', '\`')
+    return '"' + $escaped + '"'
+}
+
+function Get-OscarWpa2PskHex {
+    param(
+        [Parameter(Mandatory=$true)][string]$Ssid,
+        [Parameter(Mandatory=$true)][string]$Passphrase
+    )
+    # IEEE 802.11i PBKDF2-HMAC-SHA1 (4096 iterations, 32-byte key).
+    # Implemented directly with HMACSHA1 so short SSIDs (< 8 bytes) work cleanly on .NET Framework / PS 5.1.
+    $pwBytes = [Text.Encoding]::UTF8.GetBytes($Passphrase)
+    $saltBytes = [Text.Encoding]::UTF8.GetBytes($Ssid)
+    $hmac = New-Object System.Security.Cryptography.HMACSHA1 -ArgumentList (,$pwBytes)
+    try {
+        $dk = New-Object byte[] 32
+        $offset = 0
+        for ($blk = 1; $blk -le 2; $blk++) {
+            $saltBlock = New-Object byte[] ($saltBytes.Length + 4)
+            [Array]::Copy($saltBytes, 0, $saltBlock, 0, $saltBytes.Length)
+            $saltBlock[$saltBytes.Length + 3] = [byte]$blk
+            $u = $hmac.ComputeHash($saltBlock)
+            $t = New-Object byte[] $u.Length
+            [Array]::Copy($u, $t, $u.Length)
+            for ($iter = 2; $iter -le 4096; $iter++) {
+                $u = $hmac.ComputeHash($u)
+                for ($j = 0; $j -lt $t.Length; $j++) {
+                    $t[$j] = $t[$j] -bxor $u[$j]
+                }
+            }
+            $take = [Math]::Min($t.Length, 32 - $offset)
+            [Array]::Copy($t, 0, $dk, $offset, $take)
+            $offset += $take
+        }
+        return ([BitConverter]::ToString($dk) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $hmac.Dispose()
+    }
+}
+
+function New-OscarWifiSeedContent {
+    param(
+        [Parameter(Mandatory=$true)][string]$Ssid,
+        [string]$Password = '',
+        [string]$Security = 'wpa2-psk',
+        [string]$Country = 'US',
+        [bool]$Hidden = $false
+    )
+    $cleanSsid = $Ssid.Trim()
+    $ssidBytes = [Text.Encoding]::UTF8.GetBytes($cleanSsid)
+    if ($ssidBytes.Length -lt 1 -or $ssidBytes.Length -gt 32 -or ($cleanSsid -match '[\x00-\x1F\x7F]')) {
+        throw 'Wi-Fi SSID must be 1-32 printable UTF-8 bytes with no control characters.'
+    }
+    $sec = if ($Security) { $Security.Trim().ToLowerInvariant() } else { 'wpa2-psk' }
+    if ($sec -notin @('wpa2-psk', 'wpa3-sae', 'open')) {
+        throw "Unsupported Wi-Fi security mode: $Security (expected wpa2-psk, wpa3-sae, or open)."
+    }
+    $cc = if ($Country) { $Country.Trim().ToUpperInvariant() } else { 'US' }
+    if ($cc -notmatch '^[A-Z]{2}$') {
+        throw "Invalid Wi-Fi country code: $Country (expected 2-letter ISO code such as US)."
+    }
+    $hidStr = if ($Hidden) { 'true' } else { 'false' }
+    $lines = @(
+        '# Optional OSCAR Wi-Fi staging seed (WPA2/WPA3-Personal; consumed and removed on first boot)',
+        ('WIFI_SSID=' + (ConvertTo-OscarWifiSeedDoubleQuote $cleanSsid)),
+        ('WIFI_SECURITY="' + $sec + '"'),
+        ('WIFI_COUNTRY="' + $cc + '"'),
+        ('WIFI_HIDDEN="' + $hidStr + '"')
+    )
+    if ($sec -eq 'wpa2-psk') {
+        if ($Password -match '^[0-9a-fA-F]{64}$') {
+            $pskHex = $Password.ToLowerInvariant()
+        } else {
+            if ($Password.Length -lt 8 -or $Password.Length -gt 63 -or ($Password -match '[\x00-\x1F\x7F]')) {
+                throw 'WPA2 Wi-Fi passphrase must be 8-63 printable characters (or a 64-hex PSK).'
+            }
+            $pskHex = Get-OscarWpa2PskHex -Ssid $cleanSsid -Passphrase $Password
+        }
+        $lines += ('WIFI_PSK="' + $pskHex + '"')
+    } elseif ($sec -eq 'wpa3-sae') {
+        if ($Password.Length -lt 8 -or $Password.Length -gt 63 -or ($Password -match '[\x00-\x1F\x7F]')) {
+            throw 'WPA3-SAE Wi-Fi passphrase must be 8-63 printable characters.'
+        }
+        $lines += ('WIFI_PASSWORD=' + (ConvertTo-OscarWifiSeedDoubleQuote $Password))
+    }
+    return (($lines -join "`n") + "`n")
 }

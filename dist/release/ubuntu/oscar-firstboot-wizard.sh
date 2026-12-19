@@ -88,7 +88,7 @@ Usage:
       [--hostname oscar-host] [--port 443] \
       [--oscar-admin-password-file FILE] \
       [--import-json FILE] [--import-csv FILE] [--import-pmtiles FILE] \
-      [--keep-imported-users] [--site-network-env FILE] [--apply-site-network]
+      [--keep-imported-users] [--site-network-env FILE] [--apply-site-network] [--wifi-seed FILE] [--apply-wifi-seed-only]
 EOF
 }
 
@@ -561,6 +561,8 @@ import_csv=''
 import_pmtiles=''
 keep_imported_users=false
 site_net_env=''
+wifi_seed_env=''
+apply_wifi_seed_only=false
 apply_site_net=false
 bench_isolation=false
 
@@ -628,6 +630,8 @@ while (($# > 0)); do
         --keep-imported-users) keep_imported_users=true; shift ;;
         --site-network-env) site_net_env=${2:?missing --site-network-env}; shift 2 ;;
         --apply-site-network) apply_site_net=true; shift ;;
+        --wifi-seed) wifi_seed_env=${2:?missing --wifi-seed}; shift 2 ;;
+        --apply-wifi-seed-only) apply_wifi_seed_only=true; shift ;;
         -h|--help|help) usage; exit 0 ;;
         *) fail "Unknown wizard option: $1 (run with --help for usage)" ;;
     esac
@@ -646,6 +650,9 @@ if $auto_seed; then
     fi
     if [[ -z $site_net_env && -f /srv/oscar/seed/site-network.env ]]; then
         site_net_env=/srv/oscar/seed/site-network.env
+    fi
+    if [[ -z ${wifi_seed_env:-} && -f /srv/oscar/seed/wifi.env ]]; then
+        wifi_seed_env=/srv/oscar/seed/wifi.env
     fi
     if [[ -z $import_json && -d /srv/oscar/seed ]]; then
         import_json=$(find /srv/oscar/seed -maxdepth 2 -type f -iname '*.json' 2>/dev/null | grep -Ev '/(epoch|status|request|state|manifest|components[^/]*)\.json$' | sort | head -n 1 || true)
@@ -743,9 +750,36 @@ switch_wizard_language() {
     fi
 }
 
+has_wifi_nic_wizard() {
+    local d
+    for d in /sys/class/net/*; do
+        [[ -d "$d/wireless" || -e "$d/phy80211" ]] && return 0
+    done
+    return 1
+}
+
+apply_seeded_wifi_if_present() {
+    local seed_f=${wifi_seed_env:-}
+    if [[ -z $seed_f && -f /srv/oscar/seed/wifi.env ]]; then
+        seed_f=/srv/oscar/seed/wifi.env
+    fi
+    [[ -n $seed_f && -f $seed_f ]] || return 0
+    info "Applying optional pre-staged Wi-Fi seed (${seed_f})..."
+    bash "$release_dir/oscar.sh" configure-wifi --from-seed "$seed_f" --consume-seed \
+        || warn "Optional Wi-Fi seed could not be applied now; continuing offline setup (run 'sudo bash oscar.sh configure-wifi' later)."
+    wifi_seed_env=''
+}
+
+if $apply_wifi_seed_only; then
+    ensure_host_prepared "$skip_prepare_host"
+    apply_seeded_wifi_if_present
+    exit 0
+fi
+
 if [[ -z $mode_val ]]; then
     $non_interactive && fail "Specify --mode usb-restore|single-restore|import-config|clean-init when using --non-interactive."
     ensure_host_prepared "$skip_prepare_host"
+    apply_seeded_wifi_if_present
 
     while [[ -z $mode_val ]]; do
         w_title=$(wizard_locale_str title "OSCAR First-Boot Provisioning & Recovery Wizard")
@@ -754,42 +788,60 @@ if [[ -z $mode_val ]]; then
         w_usb=$(wizard_locale_str optUsbRestore "Restore from Continual / Occasional USB NVMe Backup")
         w_single=$(wizard_locale_str optSingleRestore "Restore from Single-Snapshot Backup Folder")
         w_import=$(wizard_locale_str optImport "Fresh Install + Import config.json / lanes.csv / .pmtiles")
+        w_wifi=$(wizard_locale_str optWifi "Configure / Disable Optional Wi-Fi")
         w_lang=$(wizard_locale_str optLanguage "Switch Language (11 Languages)")
         w_exit=$(wizard_locale_str optDismiss "Exit Wizard to Linux Shell")
 
         if $has_tui; then
+            wiz_menu=(
+                "clean-init"     "$w_clean"
+                "usb-restore"    "$w_usb"
+                "single-restore" "$w_single"
+                "import-config"  "$w_import"
+            )
+            if has_wifi_nic_wizard; then
+                wiz_menu+=("wifi" "$w_wifi")
+            fi
+            wiz_menu+=(
+                "language"       "$w_lang"
+                "shell"          "$w_exit"
+            )
             mode_val=$(whiptail --title "$w_title" \
                 --menu "$w_prompt" \
-                20 80 6 \
-                "clean-init"     "$w_clean" \
-                "usb-restore"    "$w_usb" \
-                "single-restore" "$w_single" \
-                "import-config"  "$w_import" \
-                "language"       "$w_lang" \
-                "shell"          "$w_exit" \
+                21 80 7 \
+                "${wiz_menu[@]}" \
                 3>&1 1>&2 2>&3) || exit 0
         else
             printf '\n%s\n===============================================\n' "$w_title"
-            printf '  [1] %s\n  [2] %s\n  [3] %s\n  [4] %s\n  [L] %s\n  [5] %s\n' \
-                "$w_clean" "$w_usb" "$w_single" "$w_import" "$w_lang" "$w_exit"
-            printf 'Select [1-5/L]: '
+            printf '  [1] %s\n  [2] %s\n  [3] %s\n  [4] %s\n' \
+                "$w_clean" "$w_usb" "$w_single" "$w_import"
+            if has_wifi_nic_wizard; then
+                printf '  [W] %s\n' "$w_wifi"
+            fi
+            printf '  [L] %s\n  [5] %s\n' "$w_lang" "$w_exit"
+            printf 'Select [1-5/W/L]: '
             IFS= read -r m_choice
             case $m_choice in
                 1) mode_val=clean-init ;;
                 2) mode_val=usb-restore ;;
                 3) mode_val=single-restore ;;
                 4) mode_val=import-config ;;
+                W|w) mode_val=wifi ;;
                 L|l) mode_val=language ;;
                 *) exit 0 ;;
             esac
         fi
-        if [[ $mode_val == language ]]; then
+        if [[ $mode_val == wifi ]]; then
+            bash "$release_dir/oscar.sh" configure-wifi || true
+            mode_val=''
+        elif [[ $mode_val == language ]]; then
             switch_wizard_language
             mode_val=''
         fi
     done
 else
     ensure_host_prepared "$skip_prepare_host"
+    apply_seeded_wifi_if_present
 fi
 
 if [[ $mode_val == shell ]]; then

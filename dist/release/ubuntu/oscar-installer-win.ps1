@@ -292,18 +292,18 @@ function Start-BackgroundJob([hashtable]$Payload) {
                 '-OfflineBundlePath', $bundlePath,
                 '-DiskNumber', ([string]($Req['deviceId'])),
                 '-Hostname', $hn,
-                '-Username', (if ($Req['username']) { [string]$Req['username'] } else { 'oscaradmin' }),
+                '-Username', $(if ($Req['username']) { [string]$Req['username'] } else { 'oscaradmin' }),
                 '-PasswordFile', $linPwFile,
                 '-OscarAdminPasswordFile', $oscPwFile,
-                '-TargetLanguage', (if ($Req['targetLanguage']) { [string]$Req['targetLanguage'] } else { 'en' }),
-                '-KeyboardLayout', (if ($Req['keyboardLayout']) { [string]$Req['keyboardLayout'] } else { 'us' }),
-                '-Timezone', (if ($Req['timezone']) { [string]$Req['timezone'] } else { 'UTC' }),
+                '-TargetLanguage', $(if ($Req['targetLanguage']) { [string]$Req['targetLanguage'] } else { 'en' }),
+                '-KeyboardLayout', $(if ($Req['keyboardLayout']) { [string]$Req['keyboardLayout'] } else { 'us' }),
+                '-Timezone', $(if ($Req['timezone']) { [string]$Req['timezone'] } else { 'UTC' }),
                 '-OneSheetPdfPath', $pdfOut,
                 '-HandoverHtmlPath', $htmlOut,
                 '-ConfirmToken', 'ERASE-USB'
             )
             if ($mode -eq 'desktop') {
-                $psArgs += @('-OperatorUser', (if ($Req['operatorUser']) { [string]$Req['operatorUser'] } else { 'oscarop' }))
+                $psArgs += @('-OperatorUser', $(if ($Req['operatorUser']) { [string]$Req['operatorUser'] } else { 'oscarop' }))
                 if ($Req['operatorPassword']) {
                     $opPwFile = Write-SecretTmp 'op-pw.txt' ([string]$Req['operatorPassword'])
                     $psArgs += @('-OperatorPasswordFile', $opPwFile)
@@ -328,6 +328,19 @@ function Start-BackgroundJob([hashtable]$Payload) {
                 $netLines += "OSCAR_SITE_HOSTNAME=`"$hn`""
                 [IO.File]::WriteAllText($netEnv, ($netLines -join "`n") + "`n", $utf8)
                 $psArgs += @('-SeedFile', $netEnv)
+            }
+            if ($Req['wifiSsid'] -and ([string]$Req['wifiSsid']).Trim()) {
+                $wifiEnv = Join-Path $tmpDir 'wifi.env'
+                $wifiSec = if ($Req['wifiSecurity']) { [string]$Req['wifiSecurity'] } else { 'wpa2-psk' }
+                $wifiCc = if ($Req['wifiCountry']) { [string]$Req['wifiCountry'] } else { 'US' }
+                $wifiContent = New-OscarWifiSeedContent `
+                    -Ssid ([string]$Req['wifiSsid']) `
+                    -Password ([string]$Req['wifiPassword']) `
+                    -Security $wifiSec `
+                    -Country $wifiCc `
+                    -Hidden ([bool]$Req['wifiHidden'])
+                [IO.File]::WriteAllText($wifiEnv, $wifiContent, $utf8)
+                $psArgs += @('-SeedFile', $wifiEnv)
             }
 
             $State.phaseIndex = 1

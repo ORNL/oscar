@@ -118,7 +118,20 @@
     "errLinuxPass": "সিস্টেম অ্যাডমিন পাসওয়ার্ড কমপক্ষে ১০ অক্ষরের হতে হবে।",
     "errOscarPass": "OSCAR ওয়েব অ্যাডমিন পাসওয়ার্ড কমপক্ষে ১৪ অক্ষরের হতে হবে।",
     "errLuksPass": "LUKS2 পাসফ্রেজ খালি অথবা কমপক্ষে ১২ অক্ষরের হতে হবে।",
-    "errOperatorSame": "ডেস্কটপ অপারেটর ইউজারনেম অ্যাডমিন ইউজারনেম থেকে আলাদা হতে হবে।"
+    "errOperatorSame": "ডেস্কটপ অপারেটর ইউজারনেম অ্যাডমিন ইউজারনেম থেকে আলাদা হতে হবে।",
+    "wifiHeading": "ঐচ্ছিক Wi-Fi সেটআপ (বেঞ্চ / হেডলেস স্টেজিং — তারযুক্ত ইথারনেট সর্বদা অগ্রাধিকার পাবে)",
+    "wifiWarn": "শেয়ার করা USB ড্রাইভের জন্য ফাঁকা রাখুন। WPA2 (ডিফল্ট)-এ USB-তে কেবল হ্যাশ করা কী লেখা হয় — কখনোই সাধারণ পাসওয়ার্ড নয়।",
+    "wifiSsidLabel": "Wi-Fi নেটওয়ার্কের নাম (SSID, ঐচ্ছিক)",
+    "wifiSecurityLabel": "Wi-Fi নিরাপত্তা",
+    "wifiSecWpa2": "WPA2-Personal / WPA2+WPA3 ট্রানজিশন (প্রস্তাবিত — হ্যাশ করা PSK)",
+    "wifiSecWpa3": "শুধুমাত্র WPA3-Personal (SAE — একবার ব্যবহারের সিডে পাসওয়ার্ড লেখে)",
+    "wifiSecOpen": "ওপেন নেটওয়ার্ক (পাসওয়ার্ড ছাড়া)",
+    "wifiPassLabel": "Wi-Fi পাসওয়ার্ড (8–63 অক্ষর)",
+    "wifiCountryLabel": "Wi-Fi দেশ কোড (যেমন US, BD)",
+    "wifiHiddenLabel": "লুকানো নেটওয়ার্ক (SSID সম্প্রচার হয় না)",
+    "errWifiSsid": "Wi-Fi SSID অবশ্যই 1–32 অক্ষরের হতে হবে এবং কোনো কন্ট্রোল অক্ষর থাকবে না।",
+    "errWifiPass": "8–63 অক্ষরের Wi-Fi পাসওয়ার্ড লিখুন (অথবা ওপেন নেটওয়ার্ক বেছে নিন)।",
+    "errWifiCountry": "2 অক্ষরের দেশ কোড লিখুন (যেমন: US, BD)।"
   },
   "step4": {
     "headingUsb": "আপনার USB ড্রাইভ নির্বাচন করুন ও তৈরি করুন",
@@ -147,7 +160,8 @@
     "summaryHostname": "কম্পিউটারের নাম",
     "summaryAutoInit": "স্বয়ংক্রিয় প্রথম বুট",
     "yes": "হ্যাঁ",
-    "no": "না"
+    "no": "না",
+    "summaryWifi": "ঐচ্ছিক Wi-Fi স্টেজিং"
   },
   "step5": {
     "headingUsb": "আপনার OSCAR অটো-ইনস্টল USB প্রস্তুত!",
@@ -174,11 +188,26 @@
     "safeRule2": "Legacy/CSM মোড চালু করবেন না, TPM রিসেট করবেন না বা Secure Boot কী মুছবেন না।",
     "safeRule3": "শুধু যদি 'কোনো অভ্যন্তরীণ ডিস্ক পাওয়া যায়নি' দেখায়: BIOS -> Storage -> 'Intel VMD / RAID On' বদলে 'AHCI / NVMe' করুন, সেভ করে আবার USB থেকে বুট করুন।",
     "bootKeys": [
-      { "brand": "Dell / Lenovo / Acer / Gigabyte", "key": "F12" },
-      { "brand": "HP", "key": "F9 (অথবা Esc তারপর F9)" },
-      { "brand": "ASUS", "key": "F8 (অথবা Esc)" },
-      { "brand": "Intel NUC", "key": "F10" },
-      { "brand": "MSI / Supermicro / ASRock", "key": "F11" }
+      {
+        "brand": "Dell / Lenovo / Acer / Gigabyte",
+        "key": "F12"
+      },
+      {
+        "brand": "HP",
+        "key": "F9 (অথবা Esc তারপর F9)"
+      },
+      {
+        "brand": "ASUS",
+        "key": "F8 (অথবা Esc)"
+      },
+      {
+        "brand": "Intel NUC",
+        "key": "F10"
+      },
+      {
+        "brand": "MSI / Supermicro / ASRock",
+        "key": "F11"
+      }
     ]
   },
   "handover": {
@@ -223,7 +252,8 @@
     "langUpdated": "ভাষা ও কীবোর্ড আপডেট হয়েছে!",
     "supportSaved": "সাপোর্ট বান্ডেল USB-তে সংরক্ষিত হয়েছে:",
     "supportNoUsb": "লেখা যায় এমন একটি USB ড্রাইভ লাগিয়ে আবার চেষ্টা করুন।",
-    "pressEnter": "OSCAR কনসোলে ফিরতে Enter চাপুন..."
+    "pressEnter": "OSCAR কনসোলে ফিরতে Enter চাপুন...",
+    "menuW": "[W] ঐচ্ছিক Wi-Fi কনফিগার / নিষ্ক্রিয় করুন (অ্যাডমিন লগইন)"
   },
   "failure": {
     "banner": "OSCAR ইনস্টলেশন বিরতি — ডায়াগনস্টিক্স সংরক্ষিত",
@@ -243,6 +273,7 @@
     "optSingleRestore": "একক স্ন্যাপশট ব্যাকআপ থেকে রিস্টোর",
     "optImport": "নতুন ইনস্টল + সংরক্ষিত কনফিগারেশন আমদানি (config.json / lanes.csv)",
     "optLanguage": "ভাষা পরিবর্তন করুন (১১টি ভাষা)",
-    "optDismiss": "টার্মিনাল শেলে যান"
+    "optDismiss": "টার্মিনাল শেলে যান",
+    "optWifi": "ঐচ্ছিক Wi-Fi কনফিগার / নিষ্ক্রিয় করুন"
   }
 }

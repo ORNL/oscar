@@ -705,6 +705,12 @@ for ps1 in sorted(pkg.glob("*.ps1")):
         assert banned not in txt, f"{ps1.name}: contains EDR-flagged pattern {banned!r}"
     if ps1.name != "create-autoinstall-usb.ps1":
         assert "Add-Type -TypeDefinition" not in txt, f"{ps1.name}: must not compile C# via Add-Type -TypeDefinition"
+    # Reject bare PowerShell 5.1 '(if (' / '(switch (' expressions missing '$' or '@' (AST-valid but runtime CommandNotFoundException!)
+    bare_stmt_re = re.compile(r"(?<![$@\w])\(\s*(if|switch|foreach|for|while|try)\s*[({]")
+    for lineno, line in enumerate(txt.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        assert not bare_stmt_re.search(line), f"{ps1.name}:{lineno}: bare statement in parens missing '$' subexpression: {line.strip()}"
 
 # 3. Pure-Python RFC 8032 Ed25519 + Mock HTTP verified downloader + tamper rejection
 spec = importlib.util.spec_from_file_location("lib", str(pkg / "oscar-installer-lib.py"))
@@ -836,13 +842,60 @@ assert "WebAdminSecret!2026" not in pub_h.read_text(encoding="utf-8")
 assert "WebAdminSecret!2026" in sec_h.read_text(encoding="utf-8")
 assert stat.S_IMODE(sec_h.stat().st_mode) == 0o600
 
-# 6. Appliance Console rendering across multiple languages + QR
+# 6. Appliance Console rendering across multiple languages + QR + optional [W] Wi-Fi visibility
 for code, expect in [("en", "OSCAR APPLIANCE CONSOLE"), ("es", "CONSOLA DEL EQUIPO OSCAR"), ("ar", "وحدة تحكم جهاز OSCAR"), ("zh", "OSCAR 设备控制台")]:
-    out = subprocess.check_output(
+    env_no_wifi = dict(os.environ, OSCAR_CONSOLE_FORCE_WIFI="0")
+    out_no_wifi = subprocess.check_output(
         ["python3", str(pkg / "autoinstall/oscar-appliance-console.py"), "--render-once", "--lang", code, "--locales-dir", str(loc_dir)],
+        env=env_no_wifi,
         text=True,
     )
-    assert expect in out and "[L]" in out, f"Appliance console missing expected text for {code}"
+    assert expect in out_no_wifi and "[L]" in out_no_wifi, f"Appliance console missing expected text for {code}"
+    assert "[W]" not in out_no_wifi, f"Appliance console must hide [W] when no Wi-Fi NIC is present ({code})"
+
+    env_wifi = dict(os.environ, OSCAR_CONSOLE_FORCE_WIFI="1")
+    out_wifi = subprocess.check_output(
+        ["python3", str(pkg / "autoinstall/oscar-appliance-console.py"), "--render-once", "--lang", code, "--locales-dir", str(loc_dir)],
+        env=env_wifi,
+        text=True,
+    )
+    assert "[W]" in out_wifi, f"Appliance console missing [W] Wi-Fi menu entry when Wi-Fi NIC is present ({code})"
+
+# 6b. Optional Wi-Fi seed generation (IEEE 802.11i PBKDF2-HMAC-SHA1, zero cleartext in WPA2, fail-closed validation)
+# Official IEEE 802.11i test vector: password="password", ssid="IEEE" (4 bytes < 8) ->
+# f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e
+vec_env = lib.build_wifi_seed_env("IEEE", "password", security="wpa2-psk", country="us", hidden=True)
+assert 'WIFI_SSID="IEEE"' in vec_env
+assert 'WIFI_PSK="f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"' in vec_env
+assert 'WIFI_COUNTRY="US"' in vec_env and 'WIFI_HIDDEN="true"' in vec_env
+assert "password" not in vec_env, "Plaintext WPA2 passphrase must NEVER be written to wifi.env!"
+
+sae_env = lib.build_wifi_seed_env('Lab "Gate" 5G', "StrongWpa3!Pass2026", security="wpa3-sae", country="DE")
+assert 'WIFI_SECURITY="wpa3-sae"' in sae_env and 'WIFI_COUNTRY="DE"' in sae_env
+open_env = lib.build_wifi_seed_env("GuestBench", "", security="open", country="GB")
+assert 'WIFI_SECURITY="open"' in open_env and "WIFI_PSK" not in open_env and "WIFI_PASSWORD" not in open_env
+
+for bad_args in [
+    ("", "password123", "wpa2-psk", "US"),
+    ("A" * 33, "password123", "wpa2-psk", "US"),
+    ("Bad\nSSID", "password123", "wpa2-psk", "US"),
+    ("GoodSSID", "short7!", "wpa2-psk", "US"),
+    ("GoodSSID", "password123", "wpa2-psk", "USA"),
+    ("GoodSSID", "password123", "wep", "US"),
+]:
+    try:
+        lib.build_wifi_seed_env(bad_args[0], bad_args[1], security=bad_args[2], country=bad_args[3])
+        raise AssertionError(f"Expected ValueError for invalid Wi-Fi args: {bad_args}")
+    except ValueError:
+        pass
+
+# Verify Windows PowerShell helper parity (uses HMACSHA1 directly so short SSIDs work on PS 5.1)
+win_lib_txt = (pkg / "oscar-installer-win-lib.ps1").read_text(encoding="ascii")
+assert "function New-OscarWifiSeedContent" in win_lib_txt and "function Get-OscarWpa2PskHex" in win_lib_txt
+assert "Rfc2898DeriveBytes" not in win_lib_txt, "PS 5.1 Rfc2898DeriveBytes rejects SSIDs < 8 bytes; use HMACSHA1 directly!"
+win_ui_txt = (pkg / "installer-ui/index.html").read_text(encoding="utf-8")
+for token in ('id="inp-wifi-ssid"', 'id="sel-wifi-security"', 'id="inp-wifi-pass"', 'id="inp-wifi-country"', 'id="chk-wifi-hidden"'):
+    assert token in win_ui_txt, f"Missing Wi-Fi UI control {token} in installer-ui/index.html"
 
 # 7. Self-healing failure diagnostic bundle capture (localized + zero-secret)
 fail_dir = wd / "fail-out"
@@ -871,6 +924,7 @@ grep -Fq 'timezone: Europe/Athens' "$work_dir/rendered-el.yaml"
 grep -Fq 'layout: gr' "$work_dir/rendered-el.yaml"
 grep -Fq 'oscar-capture-install-failure.sh' "$work_dir/rendered-el.yaml"
 grep -Fq 'oscar-appliance-console.service' "$work_dir/rendered-el.yaml"
+grep -Fq 'oscar-wifi-seed.service' "$work_dir/rendered-el.yaml"
 
 bash "$pkg_root/create-autoinstall-usb.sh" \
     --profile desktop \
@@ -886,5 +940,73 @@ bash "$pkg_root/create-autoinstall-usb.sh" \
 grep -Fq 'locale: ar_EG.UTF-8' "$work_dir/rendered-ar-desktop.yaml"
 grep -Fq '/etc/oscar/desktop-profile' "$work_dir/rendered-ar-desktop.yaml"
 grep -Fq '"RequestedLocales"' "$work_dir/rendered-ar-desktop.yaml"
+
+# 9. Verify configure-ubuntu-host.sh configure-wifi (--from-seed, --consume-seed, --status --json, --disable)
+#    under an isolated OSCAR_UBUNTU_HOST_TEST_ROOT + verify offline bundle script includes wpasupplicant/iw/wireless-regdb
+grep -Fq 'wpasupplicant iw wireless-regdb' "$repo_root/tools/offline/build-ubuntu-offline-bundle.sh" || {
+    printf 'FAIL: tools/offline/build-ubuntu-offline-bundle.sh must bundle wpasupplicant, iw, and wireless-regdb.\n' >&2
+    exit 1
+}
+
+wifi_root="$work_dir/wifi-host-root"
+mkdir -p "$wifi_root/etc/netplan" "$wifi_root/etc/oscar" "$wifi_root/srv/oscar/seed"
+printf 'BenchPass!2026\n' > "$work_dir/wifi-pw.txt"
+python3 "$pkg_root/oscar-installer-lib.py" render-wifi-seed \
+    --ssid 'OSCAR "Bench" 5G' \
+    --password-file "$work_dir/wifi-pw.txt" \
+    --security wpa2-psk \
+    --country us \
+    --hidden \
+    --output "$wifi_root/srv/oscar/seed/wifi.env" >/dev/null
+
+OSCAR_UBUNTU_HOST_TEST_ROOT="$wifi_root" OSCAR_WIFI_TEST_IFACE="wlp3s0" \
+    bash "$repo_root/dist/release/configure-ubuntu-host.sh" configure-wifi \
+    --from-seed "$wifi_root/srv/oscar/seed/wifi.env" \
+    --consume-seed >/dev/null
+
+[[ ! -e "$wifi_root/srv/oscar/seed/wifi.env" ]] || { printf 'FAIL: --consume-seed must scrub and delete wifi.env.\n' >&2; exit 1; }
+wifi_yaml="$wifi_root/etc/netplan/95-oscar-wifi.yaml"
+[[ -f "$wifi_yaml" ]] || { printf 'FAIL: Missing generated 95-oscar-wifi.yaml.\n' >&2; exit 1; }
+[[ $(file_mode_octal "$wifi_yaml") == "600" ]] || { printf 'FAIL: 95-oscar-wifi.yaml must be chmod 0600.\n' >&2; exit 1; }
+
+python3 - "$wifi_yaml" <<'PY'
+import pathlib, sys, yaml
+raw = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+assert "BenchPass!2026" not in raw, "Plaintext WPA2 passphrase leaked into 95-oscar-wifi.yaml!"
+doc = yaml.safe_load(raw)
+net = doc["network"]
+assert net["version"] == 2
+w = net["wifis"]["wlp3s0"]
+assert w["dhcp4"] is True and w["dhcp6"] is False and w["optional"] is True
+assert w["regulatory-domain"] == "US"
+assert w["dhcp4-overrides"]["route-metric"] == 600
+ap = w["access-points"]['OSCAR "Bench" 5G']
+assert ap["hidden"] is True
+assert ap["auth"]["key-management"] == "psk"
+assert len(ap["auth"]["password"]) == 64
+PY
+
+status_json=$(OSCAR_UBUNTU_HOST_TEST_ROOT="$wifi_root" OSCAR_WIFI_TEST_IFACE="wlp3s0" \
+    bash "$repo_root/dist/release/configure-ubuntu-host.sh" configure-wifi --status --json)
+python3 - "$status_json" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["configured"] is True and d["activeInterface"] == "wlp3s0"
+PY
+
+# Also validate WPA3-SAE and Open Netplan YAML generation through libnetplan
+OSCAR_UBUNTU_HOST_TEST_ROOT="$wifi_root" OSCAR_WIFI_TEST_IFACE="wlp3s0" \
+    bash "$repo_root/dist/release/configure-ubuntu-host.sh" configure-wifi \
+    --ssid 'OSCAR-WPA3' --password-file "$work_dir/wifi-pw.txt" --security wpa3-sae --country DE >/dev/null
+grep -Fq 'key-management: sae' "$wifi_yaml"
+
+OSCAR_UBUNTU_HOST_TEST_ROOT="$wifi_root" OSCAR_WIFI_TEST_IFACE="wlp3s0" \
+    bash "$repo_root/dist/release/configure-ubuntu-host.sh" configure-wifi \
+    --ssid 'OSCAR-OPEN' --security open --country GB >/dev/null
+grep -Fq 'key-management: none' "$wifi_yaml"
+
+OSCAR_UBUNTU_HOST_TEST_ROOT="$wifi_root" OSCAR_WIFI_TEST_IFACE="wlp3s0" \
+    bash "$repo_root/dist/release/configure-ubuntu-host.sh" configure-wifi --disable >/dev/null
+[[ ! -e "$wifi_yaml" ]] || { printf 'FAIL: configure-wifi --disable must remove 95-oscar-wifi.yaml.\n' >&2; exit 1; }
 
 printf 'PASS: Standalone oscar-%s-autoinstall-usb-creator.zip validated (%d bytes).\n' "$version" "$zip_bytes"

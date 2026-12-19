@@ -520,6 +520,7 @@ function checkBuiltinRulesAndDtcParity() {
 const LINUX_ONLY_SUBCOMMANDS = new Set([
     'academy',             // Linux SO_PEERCRED multi-tenant Academy host stack
     'apply-site-network',  // Ubuntu netplan site-network transition
+    'configure-wifi',      // Ubuntu optional WPA2/WPA3-Personal Wi-Fi helper (Ethernet stays primary)
     'discover-devices',    // Linux ethtool/arp-scan sensor-LAN discovery
     'firstboot-wizard',    // Ubuntu Server bare-metal first-boot TUI wizard
     'identify-nics',       // Linux ethtool physical NIC identification

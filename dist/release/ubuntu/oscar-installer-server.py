@@ -525,6 +525,19 @@ def run_worker(payload: Dict[str, Any], st: InstallerState) -> None:
             net_env.write_text("\n".join(lines) + "\n", encoding="utf-8")
             cmd.extend(["--seed-file", str(net_env)])
 
+        # Generate optional wifi.env seed (WPA2-PSK writes PBKDF2 hex key only, never plaintext)
+        wifi_ssid = str(payload.get("wifiSsid") or "").strip()
+        if wifi_ssid:
+            wifi_content = LIB.build_wifi_seed_env(
+                wifi_ssid,
+                str(payload.get("wifiPassword") or ""),
+                security=str(payload.get("wifiSecurity") or "wpa2-psk"),
+                country=str(payload.get("wifiCountry") or "US"),
+                hidden=bool(payload.get("wifiHidden", False)),
+            )
+            wifi_env = _write_secret_file(tmp_dir, "wifi.env", wifi_content.rstrip("\n"))
+            cmd.extend(["--seed-file", str(wifi_env)])
+
         st.update(phase_index=1, percent=48, metrics="", message="Partitioning USB drive and writing verified files...")
         _run_usb_builder_cmd(cmd, st)
 
