@@ -1,4 +1,4 @@
-# OSCAR 4.5.18 storage operations
+# OSCAR 4.5.19 storage operations
 
 This is the administrator runbook for OSCAR's PostgreSQL hot store, primary Parquet cold tier,
 direct daily journal, retained media, and optional single coordinated snapshot. Commands assume the extracted `4.0.4`
@@ -61,7 +61,7 @@ New installations receive these defaults from `dist/config/standard/config.json`
 | DuckDB session admission & read pool | 2 process-wide / 30 s wait (`1` interactive permit reserved during export; 2-slot reusable read-session pool with `90 s` idle TTL) | Fairly bounds the aggregate native-memory/CPU/spill multiplier, reuses clean read-only sessions (discarding on cancel/error/dirty state), gates local Parquet staging strictly on `isPathOn9pMount(...)` (zero Linux NVMe write amplification), and prevents background archive exports from starving interactive Viewer queries |
 | DuckDB spill | 4 GiB (`4,096 MiB`) per operation in `/var/lib/oscar/duckdb-tmp` | Each connection gets a mode-0700 private child that is removed on close; scratch must be disjoint from the immutable archive and is excluded from backup |
 | PostgreSQL 19 tuning, shared memory & `VACUUM` | `shm_size: 256m`, `shared_buffers=512MB`, `work_mem=32MB`, `random_page_cost=1.1`, `effective_io_concurrency=64`, `io_method=worker`, `io_max_workers=6`, `io_combine_limit=256kB`, `wal_compression=lz4` + `VACUUM (ANALYZE, PARALLEL 0)` | SSD/NVMe async worker I/O and LZ4 WAL compression while preventing PostgreSQL 19 parallel maintenance from exhausting `/dev/shm`, paired with tightened catalog/overlay autovacuum and bloat-gated online `oscar_obs_overlay` maintenance |
-| JVM G1GC idle-heap uncommit | `-XX:+UseCompactObjectHeaders -XX:G1PeriodicGCInterval=300000 -XX:+G1PeriodicGCInvokesConcurrent -XX:MinHeapFreeRatio=15 -XX:MaxHeapFreeRatio=35` | Compact object headers plus concurrent periodic return of unused heap pages to the host OS (`2.36 GiB` steady RAM vs. `6.54 GiB` under Generational ZGC on 50 lanes) |
+| JVM G1GC idle-heap uncommit | `-XX:+UseCompactObjectHeaders -XX:G1PeriodicGCInterval=300000 -XX:+G1PeriodicGCInvokesConcurrent -XX:MinHeapFreeRatio=15 -XX:MaxHeapFreeRatio=35` | Compact object headers plus concurrent periodic return of unused heap pages to the host OS (`2.65–3.04 GiB` steady anon RSS on 10-year 50-lane portals with hybrid OCR and Subsystem Health vs. `6.54 GiB` under Generational ZGC) |
 | Config backup rotation | `25` timestamped `config.json.bak.<yyyyMMddHHmmss>` files (`-Dosh.config.maxBackups`) | Bounds automatic backup accumulation in `/var/lib/oscar` on every `config.json` commit while preserving manually named backup files |
 | Parquet compression | ZSTD level 6 | Cold-storage size/CPU tradeoff |
 | Retired `HOT_RETENTION` deserialization fields | 2 retention days / 60 min interval / 3 rollback days | Inert JSON config-deserialization fields only (`StorageMode.HOT_RETENTION` is `@Deprecated` and fails closed at startup in `TieredArchiveConfig.validate()` / `archiveCutoff()`) |
@@ -89,7 +89,7 @@ crash-reconciliation contract, and [UPS Monitoring & Controlled Shutdown](UPS_MO
 the tiered database owns gamma/neutron lifecycle. It does not disable connection-status maintenance
 or manifest-gated daily-file compatibility cleanup.
 
-`PARQUET_PRIMARY` is the sole supported tiered storage mode in OSCAR 4.5.18 (`StorageMode.HOT_RETENTION`
+`PARQUET_PRIMARY` is the sole supported tiered storage mode in OSCAR 4.5.19 (`StorageMode.HOT_RETENTION`
 is `@Deprecated` and fails closed at startup; `:8444` `oscar-sandbox` runs `PARQUET_PRIMARY` with
 `enabled=false`). PostgreSQL is still the short-lived commit-durable staging layer for the 25
 persisted outputs, and remains the system of record for mutable occupancy/alarm overlays,
@@ -151,7 +151,7 @@ rename, force, ownership, and PostgreSQL semantics.
 
 ### Clean-start `4.0.0` baseline & continual `4.0.0+` upgrades
 
-OSCAR 4.5.18 establishes the clean-start global foundation: native versioned PostgreSQL 19.0 +
+OSCAR 4.5.19 establishes the clean-start global foundation: native versioned PostgreSQL 19.0 +
 PostGIS 3.7.0 (`PGDATA=/var/lib/postgresql/19/docker`, `--data-checksums`, zero anonymous volumes),
 single-pass streaming `PARQUET_PRIMARY` with WGS-84 spatial catalog envelopes, JDK 25 LTS, and
 Dual-LTS Ubuntu 24.04 / 26.04 + Windows 11 support. In-place `oscar upgrade` enforces a fail-closed
@@ -165,7 +165,7 @@ If an early pre-4.0 pilot site has history that local policy requires preserving
 1. freeze retention/deletion changes;
 2. take and verify the existing pilot system's supported export/backup;
 3. retain the old pilot deployment read-only for policy lookup;
-4. initialize OSCAR 4.5.18 on clean state (`oscar init`);
+4. initialize OSCAR 4.5.19 on clean state (`oscar init`);
 5. validate lane configuration, storage workflows, and backups; and
 6. preserve the old pilot system until retention and audit owners accept the cutover.
 
@@ -778,7 +778,7 @@ Track at least:
 
 ## Year-10 50-lane scale & host-script hardening
 
-OSCAR 4.5.18 is certified across all 6 Round-2 torture phases against a 10-year 50-lane operational dataset (`175,191` generations, `9.69M` occupancies, `580k+` alarms, `532,950` permanent adjudications, `563k+` media sets, and `55,000` Cargo UFF archives):
+OSCAR 4.5.19 is certified across all 6 Round-2 torture phases against a 10-year 50-lane operational dataset (`175,191` generations, `9.69M` occupancies, `580k+` alarms, `532,950` permanent adjudications, `563k+` media sets, and `55,000` Cargo UFF archives):
 
 - **`O(N)` Batched `archive_verify` & `audit_archive_filesystem` (`oscar-storage.sh`):** Batched `xargs -0 sha256sum` hashing and single-pass `LC_ALL=C awk` path validation verify **`525,573` 10-year archive files in `~51 s`** (`2,000` generations / `6,000` files in `176 ms`) instead of multi-hour per-file subprocess forks, while validating `archive-generation-ids.txt` in `O(1)` RAM.
 - **`--hard-dereference` Backup Tar Parity & `0`-Hardlink Archive Safety (`oscar-storage.{sh,ps1}`):** Both Linux and Windows backup tar creation pass `--hard-dereference` when packing `oscar-state.tar.gz` and `archive.tar.gz` so host-local hardlinks serialize cleanly as regular files, while `validate-storage-archive.sh` continues rejecting untrusted hardlink (`h`) archives fail-closed before restore extraction.
