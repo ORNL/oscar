@@ -47,9 +47,9 @@ Download from **[GitHub Releases — `ORNL/oscar`](https://github.com/ORNL/oscar
 
 Also download **`OSCAR-4.5.20-Administrator-Operator-Manual-en.pdf`** and **`OSCAR-4.5.20-SHA256SUMS.txt`** onto the USB stick so you have offline manuals and checksum verification on-site.
 
-> **Captioned Video Walkthrough (`#31`, `67s`):** Watch **[Build an Air-Gapped Ubuntu 24.04 Autoinstall USB Drive (GUI, TUI & CLI)](VIDEO_GUIDES.md#31-bare-metal-autoinstall-usb-creator)** ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/31-bare-metal-autoinstall-usb-creator.mp4) · [WebVTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/31-bare-metal-autoinstall-usb-creator.vtt)).
+> **Captioned Video Walkthrough (`#31`, `57.1s`):** Watch **[Build an Air-Gapped Ubuntu 24.04 / 26.04 LTS Autoinstall USB Drive (11-Language Guided Installer + Optional Wi-Fi)](VIDEO_GUIDES.md#31-bare-metal-autoinstall-usb-creator)** ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/31-bare-metal-autoinstall-usb-creator.mp4) · [WebVTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/31-bare-metal-autoinstall-usb-creator.vtt)).
 
-![Bare-Metal Ubuntu 24.04 Offline Autoinstall USB Creator GUI](https://raw.githubusercontent.com/ORNL/osh-oakridge-modules/main/docs/oscar-operator-manual/images/55-bare-metal-autoinstall-usb-creator.png)
+![OSCAR Guided Installer v4.5.20 (11-Language Bare-Metal Autoinstall USB Creator & Local Setup)](https://raw.githubusercontent.com/ORNL/osh-oakridge-modules/main/docs/oscar-operator-manual/images/55-bare-metal-autoinstall-usb-creator.png)
 
 ### 1.3 Helpful Laptop Apps (If Administering From Your Windows/Mac Laptop)
 
