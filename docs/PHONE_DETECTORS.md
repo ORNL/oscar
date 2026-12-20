@@ -55,6 +55,10 @@ Then **Pair Phone** (or **Edit**) on the new lane:
   (HTTP `403 Forbidden`) whenever a lane has no matching active `oscar_mob_*` token and empty
   **Allowed Users**. The Admin table flags any unpaired phone lane with an
   **Unpaired — uploads blocked** badge until paired.
+
+![Pair OSCAR-MIKE Phone QR Code and Lane-Bound oscar_mob_* Bearer Token Lifecycle](https://raw.githubusercontent.com/ORNL/osh-oakridge-modules/main/docs/oscar-operator-manual/images/76-phone-qr-pairing-and-token-lifecycle.png)
+
+![OSCAR-MIKE Phone Detector Provisioning in /admin and Live Telemetry Popup on /map](https://raw.githubusercontent.com/ORNL/osh-oakridge-modules/main/docs/oscar-operator-manual/images/72-oscar-mike-phone-admin-and-map.png)
 - **Allowed Users (Optional Legacy Fallback):** Explicit local `mobile-ingest` usernames permitted
   to upload via HTTP Basic when not using a lane-bound `oscar_mob_*` token.
 - **Silence Timeout (s):** how long without a live upload before the lane shows offline (30).
