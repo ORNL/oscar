@@ -1,6 +1,6 @@
-# OSCAR 4.5.20 Identity, Offline Passkeys, SSO & Multi-Node Federation Guide
+# OSCAR 4.5.21 Identity, Offline Passkeys, SSO & Multi-Node Federation Guide
 
-OSCAR 4.5.20 manages operator identities, offline phishing-resistant WebAuthn Passkeys, optional enterprise or self-hosted SSO, and multi-site data federation directly from **Users & Access (`/users`)** and **Servers (`/servers`)** — with zero external internet dependency for local operations.
+OSCAR 4.5.21 manages operator identities, offline phishing-resistant WebAuthn Passkeys, optional enterprise or self-hosted SSO, and multi-site data federation directly from **Users & Access (`/users`)** and **Servers (`/servers`)** — with zero external internet dependency for local operations.
 
 > **Companion References:**
 > - **Video Walkthroughs:** Watch [Module 19 — User Accounts, Roles, Passkeys & Access Management](https://github.com/ORNL/oscar-video-guides/blob/main/videos/19-viewer-users-passkeys-and-access.mp4), [Module 20 — Multi-Node Federation, Vehicle Search & Reports](https://github.com/ORNL/oscar-video-guides/blob/main/videos/20-multi-node-federation-vehicle-search-and-report.mp4), [Module 21 — Federated SSO, Passkey Onboarding & Revocation](https://github.com/ORNL/oscar-video-guides/blob/main/videos/21-federated-sso-passkey-onboarding-and-revocation.mp4), and [Module 35 — Deploy, Connect & Patch the Zero-Trust Federation Hub](https://github.com/ORNL/oscar-video-guides/blob/main/videos/35-federation-hub-setup-site-connect-and-patching.mp4) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md).
@@ -23,7 +23,7 @@ Open **Users & Access (`/users`)** in OSCAR Viewer. Administrators see six tabs:
 
 ### 1.2 Persistent Console Sessions vs. Timed Shift Kiosks
 
-Fresh OSCAR 4.5.20 deployments default to **"Stay Signed In Until Logout"** (`idleTimeoutSeconds = 0`, `absoluteTimeoutSeconds = 0`, `persistSessions = true`, `allowKeepSignedIn = true`, `persistentCookieMaxAgeSeconds = 31536000`) so unattended 24/7 gatehouse wallboards survive browser restarts, host reboots, and `oscar upgrade` without forcing repeated sign-ins.
+Fresh OSCAR 4.5.21 deployments default to **"Stay Signed In Until Logout"** (`idleTimeoutSeconds = 0`, `absoluteTimeoutSeconds = 0`, `persistSessions = true`, `allowKeepSignedIn = true`, `persistentCookieMaxAgeSeconds = 31536000`) so unattended 24/7 gatehouse wallboards survive browser restarts, host reboots, and `oscar upgrade` without forcing repeated sign-ins.
 
 - Only **SHA-256 digests** of active `OSCAR_SESSION` cookies are written to `/var/lib/oscar/.moduledata/oscar-identity.json` (`0600`) — never plaintext session tokens.
 - For **shared shift kiosks** where operators rotate at the same keyboard, open **Users & Access -> Sign-In & SSO Policy** and set explicit timeouts (for example `1800 s` idle / `28800 s` absolute) or disable **Allow Keep Me Signed In**.
@@ -59,7 +59,7 @@ OSCAR verifies WebAuthn / FIDO2 Passkeys (`ES256` and `RS256` — Windows Hello,
 Browsers enforce two strict security requirements before exposing WebAuthn (`navigator.credentials.create` / `get`):
 
 1. **Access via a domain name (never a raw IP address):**
-   - Local PBKDF2 username + password sign-in continues working over raw IPv4/IPv6 URLs (`https://198.51.100.10/`), and OSCAR 4.5.20 automatically skips WebAuthn conditional probing on IP literals so LAN IP logins produce zero browser console `HTTP 400` errors, while browsers require a domain name for Passkeys.
+   - Local PBKDF2 username + password sign-in continues working over raw IPv4/IPv6 URLs (`https://198.51.100.10/`), and OSCAR 4.5.21 automatically skips WebAuthn conditional probing on IP literals so LAN IP logins produce zero browser console `HTTP 400` errors, while browsers require a domain name for Passkeys.
    - Always open OSCAR via a hostname (for example `https://portal-north.example.org`). On multi-node LANs, assign a **distinct hostname per server** during `init` (`--hostname` / `-Hostname`) so TLS certificates and WebAuthn Relying Party IDs (`rpId`) never collide.
    - Configure site DNS `A` records on your router/DNS server (recommended for multiple workstations and phones) or map the hostname in client `hosts` files on air-gapped LANs. `oscar init` automatically adds `127.0.0.1 <hostname>` locally on the OSCAR host itself so host-local Passkeys work even with the network cable unplugged.
 2. **A trusted HTTPS certificate with zero browser warnings (`<= 825`-day leaf rule for Apple macOS / iOS):**
@@ -127,7 +127,7 @@ Never share a human Administrator password across servers to link remote portals
 OSCAR uses the single `oscar_fed_...` token to authenticate both ConSys/Bucket HTTP `Bearer` requests and HiveMQ WebSocket MQTT connections (`svc-fed-<shortId>`). Disabling or offboarding a human employee never interrupts site-to-central telemetry, and revoking a compromised server requires one click in **Federation Tokens** on the monitored node.
 
 ### Companion Device Upload Tokens (`oscar_mob_*`)
-Using the same stateless, SHA-256-hashed, revocable Bearer token architecture, **OSCAR 4.5.20+** provides lane-bound **Mobile Device Upload Tokens (`oscar_mob_<shortId>_<secret>`)** managed via `/sensorhub/session/admin/mobile-tokens`, `/admin` -> **Mobile Detectors -> Pair Phone**, and `/users` -> **Federation & Device Tokens**. Each `oscar_mob_*` token is strictly scoped to a single `/sensorhub/buckets/mobile/<laneKey>` path (returning `403` on any other lane, bucket, or `/sensorhub/api/*`), issues zero browser session cookies, supports one-tap QR pairing with optional LAN self-signed TLS SPKI SHA-256 pinning, and can be disabled or revoked immediately without touching human accounts. See [OSCAR-MIKE Phone Detectors](PHONE_DETECTORS.md).
+Using the same stateless, SHA-256-hashed, revocable Bearer token architecture, **OSCAR 4.5.21+** provides lane-bound **Mobile Device Upload Tokens (`oscar_mob_<shortId>_<secret>`)** managed via `/sensorhub/session/admin/mobile-tokens`, `/admin` -> **Mobile Detectors -> Pair Phone**, and `/users` -> **Federation & Device Tokens**. Each `oscar_mob_*` token is strictly scoped to a single `/sensorhub/buckets/mobile/<laneKey>` path (returning `403` on any other lane, bucket, or `/sensorhub/api/*`), issues zero browser session cookies, supports one-tap QR pairing with optional LAN self-signed TLS SPKI SHA-256 pinning, and can be disabled or revoked immediately without touching human accounts. See [OSCAR-MIKE Phone Detectors](PHONE_DETECTORS.md).
 
 ### Cross-Node Capabilities Unlocked
 Once registered in `/servers`, operators on the monitoring console immediately gain:
