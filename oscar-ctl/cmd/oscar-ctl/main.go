@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ORNL/oscar/oscar-ctl/pkg/bundle"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/cli"
 	"github.com/ORNL/oscar/oscar-ctl/pkg/crypto"
 	"github.com/ORNL/oscar/oscar-ctl/pkg/i18n"
 	oscartls "github.com/ORNL/oscar/oscar-ctl/pkg/tls"
@@ -28,11 +29,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	cmd := strings.ToLower(strings.TrimSpace(args[0]))
-	subArgs := args[1:]
+	// Normalize Windows PowerShell -PascalCase flags into canonical POSIX --kebab-case.
+	norm := cli.NormalizeArgs(args)
+	cmd := strings.ToLower(strings.TrimSpace(norm[0]))
+	subArgs := norm[1:]
 
 	var err error
 	switch cmd {
+	case "--menu", "menu":
+		return runInteractiveMenu(os.Stdin, stdout, stderr)
 	case "help", "-h", "--help":
 		printUsage(stdout)
 		return 0
@@ -52,6 +57,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdImage(subArgs, stdout, stderr)
 	case "internal-exec":
 		err = cmdInternalExec(subArgs)
+	case "init":
+		err = cmdInitOrUpgrade(false, subArgs, stdout)
+	case "upgrade":
+		err = cmdInitOrUpgrade(true, subArgs, stdout)
+	case "check", "host-check", "verify", "start", "stop", "restart", "status", "logs",
+		"refresh-tls", "reset-admin-password", "support-bundle", "site-reference":
+		err = cmdLifecycleSimple(cmd, subArgs, stdout, stderr)
+	case "ups":
+		err = cmdUPS(subArgs, stdout)
+	case "host-health":
+		err = cmdHostHealth(subArgs, stdout)
+	case "host-admin":
+		err = cmdHostAdmin(subArgs, stdout)
+	case "backup", "backup-verify", "archive":
+		err = cmdStorage(cmd, subArgs, stdout)
+	case "usb-backup", "continual-backup":
+		err = cmdUSBBackup(subArgs, stdout)
+	case "update", "self-update":
+		err = cmdUpdate(subArgs, stdout)
+	case "sandbox", "training-sandbox", "academy", "rpm-proxy", "remote-access",
+		"os-patch", "identify-nics", "macos":
+		err = cmdOpsExtension(cmd, subArgs, stdout)
 	default:
 		fmt.Fprintf(stderr, "ERROR: unknown command %q (run `oscar-ctl help`)\n", cmd)
 		return 2
@@ -68,13 +95,16 @@ func printUsage(w io.Writer) {
 	fmt.Fprintf(w, `oscar-ctl %s (%s/%s) — Unified OSCAR Host & Imager Engine
 
 Usage:
-  oscar-ctl version [--json]
-  oscar-ctl verify-bundle [--dir PATH] [--no-receipt] [--json]
-  oscar-ctl verify-signature --file PATH --sig PATH --pubkey PATH [--json]
-  oscar-ctl tls-ensure --dir PATH [--hostname NAME] [--san VALUE]... [--rotate-key] [--json]
-  oscar-ctl tls-inspect --dir PATH [--json]
-  oscar-ctl locales [--json]
+  oscar-ctl [--menu]
+  oscar-ctl init | upgrade | check | verify | start | stop | restart | status | logs
+  oscar-ctl refresh-tls | reset-admin-password | support-bundle | site-reference
+  oscar-ctl backup | backup-verify | archive <status|verify|shard-legacy-buckets>
+  oscar-ctl usb-backup <list-drives|mode|sync|status|verify|restore>
+  oscar-ctl ups <configure|status|poll|simulate|shutdown|disable>
+  oscar-ctl host-health <snapshot|status> | host-admin <status|process-once>
+  oscar-ctl update <check|apply> | sandbox | academy | rpm-proxy | remote-access | os-patch | identify-nics | macos
   oscar-ctl image [--list-drives | --render-user-data-only PATH | --iso FILE (--device DEV | --output-image IMG) --confirm ERASE-USB]
+  oscar-ctl version | verify-bundle | verify-signature | tls-ensure | tls-inspect | locales
 `, version.Version, runtime.GOOS, runtime.GOARCH)
 }
 

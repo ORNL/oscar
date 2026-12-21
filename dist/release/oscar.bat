@@ -2,6 +2,7 @@
 setlocal EnableExtensions DisableDelayedExpansion
 
 set "OSCAR_SETUP=%~dp0oscar-setup.ps1"
+set "OSCAR_CTL=%~dp0bin\oscar-ctl-windows-amd64.exe"
 set "OSCAR_LAUNCHER=%~f0"
 set "OSCAR_DIRECTORY=%~dp0"
 
@@ -30,6 +31,17 @@ call :dispatch %*
 exit /b %errorlevel%
 
 :dispatch
+if not "%OSCAR_USE_LEGACY_SCRIPTS%"=="1" if exist "%OSCAR_CTL%" (
+    if /I "%~1"=="version" goto run_oscar_ctl
+    if /I "%~1"=="verify-bundle" goto run_oscar_ctl
+    if /I "%~1"=="verify-signature" goto run_oscar_ctl
+    if /I "%~1"=="tls-ensure" goto run_oscar_ctl
+    if /I "%~1"=="tls-inspect" goto run_oscar_ctl
+    if /I "%~1"=="locales" goto run_oscar_ctl
+    if /I "%~1"=="image" goto run_oscar_ctl
+    if /I "%~1"=="internal-exec" goto run_oscar_ctl
+    if "%OSCAR_USE_GO_CTL%"=="1" goto run_oscar_ctl
+)
 if /I "%~1"=="remote-access" goto remote_access
 if /I "%~1"=="rpm-proxy" goto rpm_proxy
 if /I "%~1"=="usb-backup" goto usb_backup
@@ -44,6 +56,11 @@ if /I "%~1"=="host-admin" goto host_admin
 if /I "%~1"=="maintenance-gui" goto maintenance_gui
 if /I "%~1"=="create-autoinstall-usb" goto autoinstall_usb
 powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%OSCAR_SETUP%" %*
+exit /b %errorlevel%
+
+:run_oscar_ctl
+set "OSCAR_RELEASE_DIR=%OSCAR_DIRECTORY%"
+"%OSCAR_CTL%" %*
 exit /b %errorlevel%
 
 :autoinstall_usb

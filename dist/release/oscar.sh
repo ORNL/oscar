@@ -7,6 +7,27 @@ script_dir=$(CDPATH= cd -- "$script_parent" && pwd)
 setup_script="$script_dir/oscar-setup.sh"
 macos_vm_script="$script_dir/oscar-macos-vm.sh"
 
+resolve_oscar_ctl() {
+    [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]] && return 1
+    local os_tag arch_tag cand
+    case "$(uname -s)" in
+        Linux) os_tag="linux" ;;
+        Darwin) os_tag="darwin" ;;
+        *) return 1 ;;
+    esac
+    case "$(uname -m)" in
+        x86_64|amd64) arch_tag="amd64" ;;
+        arm64|aarch64) arch_tag="arm64" ;;
+        *) return 1 ;;
+    esac
+    cand="$script_dir/bin/oscar-ctl-${os_tag}-${arch_tag}"
+    if [[ -x $cand && ! -L $cand ]]; then
+        printf '%s' "$cand"
+        return 0
+    fi
+    return 1
+}
+
 open_terminal_menu() {
     case "$(uname -s)" in
         Linux)
@@ -209,6 +230,19 @@ if [[ $1 == --menu ]]; then
     shift
     interactive_menu
     exit 0
+fi
+
+if oscar_ctl_bin=$(resolve_oscar_ctl); then
+    case "${1:-}" in
+        version|--version|verify-bundle|verify-signature|tls-ensure|tls-inspect|locales|image|internal-exec)
+            OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
+            ;;
+        *)
+            if [[ ${OSCAR_USE_GO_CTL:-0} == 1 ]]; then
+                OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
+            fi
+            ;;
+    esac
 fi
 
 if [[ $(uname -s) == Darwin && -f $macos_vm_script ]]; then
