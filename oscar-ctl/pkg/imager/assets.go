@@ -13,6 +13,7 @@ var EmbeddedTemplateNames = []string{
 	"oscar-unpack-bundle.py",
 	"oscar-wizard",
 	"oscar-appliance-console.py",
+	"oscar-installer-lib.py",
 	"oscar-capture-install-failure.sh",
 }
 

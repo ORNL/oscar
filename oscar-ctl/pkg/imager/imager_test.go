@@ -21,7 +21,11 @@ func TestEmbeddedCIDATATemplatesSyncedWithRepo(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read embedded template %s: %v", name, err)
 		}
-		disk, err := os.ReadFile(filepath.Join(canonicalDir, name))
+		diskPath := filepath.Join(canonicalDir, name)
+		if name == "oscar-installer-lib.py" {
+			diskPath = filepath.Join(canonicalDir, "..", name)
+		}
+		disk, err := os.ReadFile(diskPath)
 		if err != nil {
 			t.Fatalf("read repo template %s: %v", name, err)
 		}

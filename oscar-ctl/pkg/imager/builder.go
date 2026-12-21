@@ -446,6 +446,7 @@ func stageCIDATAPartition(cidataDir, renderedUserData string, spec USBSpec) erro
 		"oscar-unpack-bundle.py",
 		"oscar-wizard",
 		"oscar-appliance-console.py",
+		"oscar-installer-lib.py",
 		"oscar-capture-install-failure.sh",
 	} {
 		data, err := loadTemplateFile(spec.TemplateDir, name)
