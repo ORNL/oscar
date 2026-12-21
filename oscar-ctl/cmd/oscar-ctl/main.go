@@ -48,6 +48,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdTLSInspect(subArgs, stdout)
 	case "locales":
 		err = cmdLocales(subArgs, stdout)
+	case "image", "create-autoinstall-usb":
+		err = cmdImage(subArgs, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "ERROR: unknown command %q (run `oscar-ctl help`)\n", cmd)
 		return 2
@@ -70,6 +72,7 @@ Usage:
   oscar-ctl tls-ensure --dir PATH [--hostname NAME] [--san VALUE]... [--rotate-key] [--json]
   oscar-ctl tls-inspect --dir PATH [--json]
   oscar-ctl locales [--json]
+  oscar-ctl image [--list-drives | --render-user-data-only PATH | --iso FILE (--device DEV | --output-image IMG) --confirm ERASE-USB]
 `, version.Version, runtime.GOOS, runtime.GOARCH)
 }
 

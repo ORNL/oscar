@@ -17,6 +17,7 @@ set -Eeuo pipefail
 
 repo_root=$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 creator_script="$repo_root/dist/release/ubuntu/create-autoinstall-usb.sh"
+oscar_ctl_bin=""
 ovmf_code="/usr/share/OVMF/OVMF_CODE_4M.ms.fd"
 ovmf_vars_tpl="/usr/share/OVMF/OVMF_VARS_4M.ms.fd"
 
@@ -48,7 +49,7 @@ Usage:
       [--ssh-key-file /path/to/vm_ed25519] \
       [--ssh-port auto|PORT] \
       [--expect-offline-bundle auto|true|false] \
-      [--creator /path/to/create-autoinstall-usb.sh] \
+      [--creator /path/to/create-autoinstall-usb.sh | --oscar-ctl /path/to/oscar-ctl] \
       [--work-dir /path/to/run-dir] \
       [--ram-mb 8192] [--cpus 4] [--nvme-size 40G] \
       [--keep-artifacts]
@@ -69,6 +70,7 @@ while (($# > 0)); do
         --ssh-port) ssh_port=${2:?missing --ssh-port}; shift 2 ;;
         --expect-offline-bundle) expect_offline_bundle=${2:?missing --expect-offline-bundle}; shift 2 ;;
         --creator) creator_script=${2:?missing --creator}; shift 2 ;;
+        --oscar-ctl) oscar_ctl_bin=${2:?missing --oscar-ctl}; shift 2 ;;
         --work-dir) work_root=${2:?missing --work-dir}; shift 2 ;;
         --ram-mb) vm_ram_mb=${2:?missing --ram-mb}; shift 2 ;;
         --cpus) vm_cpus=${2:?missing --cpus}; shift 2 ;;
@@ -81,7 +83,11 @@ done
 
 [[ $profile == server || $profile == desktop || $profile == both ]] || fail "Invalid --profile: $profile"
 if [[ -z $usb_image ]]; then
-    [[ -f $creator_script ]] || fail "Creator script not found: $creator_script"
+    if [[ -n $oscar_ctl_bin ]]; then
+        [[ -x $oscar_ctl_bin ]] || fail "oscar-ctl binary not executable: $oscar_ctl_bin"
+    else
+        [[ -f $creator_script ]] || fail "Creator script not found: $creator_script"
+    fi
 else
     [[ -f $usb_image ]] || fail "Prebuilt --usb-image not found: $usb_image"
     [[ $profile != both ]] || fail "--usb-image requires --profile server or --profile desktop (not both)."
@@ -294,7 +300,11 @@ run_server_certification() {
         esac
     else
         info "[Server] Building unified 3-partition UEFI Secure Boot Autoinstall USB image (exFAT + standalone CIDATA)..."
-        sudo bash "$creator_script" \
+        local -a creator_cmd=(sudo bash "$creator_script")
+        if [[ -n $oscar_ctl_bin ]]; then
+            creator_cmd=(sudo "$oscar_ctl_bin" image)
+        fi
+        "${creator_cmd[@]}" \
             --profile server \
             --iso "$iso_server" \
             --offline-bundle "$offline_bundle" \
@@ -456,7 +466,11 @@ run_desktop_certification() {
     if [[ -n $offline_bundle && -f $offline_bundle ]]; then
         bundle_args=(--offline-bundle "$offline_bundle")
     fi
-    sudo bash "$creator_script" \
+    local -a creator_cmd=(sudo bash "$creator_script")
+    if [[ -n $oscar_ctl_bin ]]; then
+        creator_cmd=(sudo "$oscar_ctl_bin" image)
+    fi
+    "${creator_cmd[@]}" \
         --profile desktop \
         --iso "$iso_desktop" \
         "${bundle_args[@]+"${bundle_args[@]}"}" \
