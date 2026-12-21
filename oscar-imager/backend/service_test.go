@@ -45,3 +45,30 @@ func TestImagerServiceBootstrapAndArtifactAllowlist(t *testing.T) {
 		t.Fatal("expected unallowlisted artifact kind to be rejected")
 	}
 }
+
+func TestInspectCacheDetectsStaleVersionVsLatest(t *testing.T) {
+	cdir := t.TempDir()
+	t.Setenv("OSCAR_INSTALLER_CACHE_DIR", cdir)
+
+	iso := cdir + "/ubuntu-26.04.1-live-server-amd64.iso"
+	bundle := cdir + "/oscar-4.5.17-ubuntu-x86_64-offline-full.zip"
+	for _, f := range []string{iso, iso + ".verified.sha256", bundle, bundle + ".verified.sha256"} {
+		if err := os.WriteFile(f, []byte("ok"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svc := NewImagerService()
+	stale := svc.InspectCache("server", "26.04", "4.6.0")
+	if stale.MatchesLatestUSB || stale.ReadyForUSB {
+		t.Fatalf("expected cached 4.5.17 NOT to match latest 4.6.0: %+v", stale)
+	}
+	if stale.BundleCachedVersion != "4.5.17" {
+		t.Fatalf("expected BundleCachedVersion=4.5.17, got %q", stale.BundleCachedVersion)
+	}
+
+	fresh := svc.InspectCache("server", "26.04", "4.5.17")
+	if !fresh.MatchesLatestUSB || !fresh.ReadyForUSB {
+		t.Fatalf("expected cached 4.5.17 to match latest 4.5.17: %+v", fresh)
+	}
+}

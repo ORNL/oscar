@@ -16,6 +16,7 @@ import (
 	"github.com/ORNL/oscar/oscar-ctl/pkg/elevation"
 	"github.com/ORNL/oscar/oscar-ctl/pkg/i18n"
 	"github.com/ORNL/oscar/oscar-ctl/pkg/imager"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/update"
 	"github.com/ORNL/oscar/oscar-ctl/pkg/version"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -32,14 +33,27 @@ type BootstrapInfo struct {
 	Locales           i18n.Bundle               `json:"locales"`
 }
 
+// ReleaseCatalog wraps the Ed25519-verified imager-manifest.json (or safe offline fallback)
+// so installed Imager apps always track Latest OSCAR and future Ubuntu LTS series.
+type ReleaseCatalog struct {
+	Manifest          bundle.ImagerManifest `json:"manifest"`
+	Online            bool                  `json:"online"`
+	UpdateRecommended bool                  `json:"updateRecommended"`
+	Warning           string                `json:"warning,omitempty"`
+}
+
 // CacheStatus summarizes verified local cached downloads in the user's cache folder.
 type CacheStatus struct {
-	CacheDir      string `json:"cacheDir"`
-	ISOCached     string `json:"isoCached,omitempty"`
-	BundleCached  string `json:"bundleCached,omitempty"`
-	ArchiveCached string `json:"archiveCached,omitempty"`
-	ReadyForUSB   bool   `json:"readyForUsb"`
-	ReadyForLocal bool   `json:"readyForLocal"`
+	CacheDir             string `json:"cacheDir"`
+	ISOCached            string `json:"isoCached,omitempty"`
+	BundleCached         string `json:"bundleCached,omitempty"`
+	BundleCachedVersion  string `json:"bundleCachedVersion,omitempty"`
+	ArchiveCached        string `json:"archiveCached,omitempty"`
+	ArchiveCachedVersion string `json:"archiveCachedVersion,omitempty"`
+	ReadyForUSB          bool   `json:"readyForUsb"`
+	ReadyForLocal        bool   `json:"readyForLocal"`
+	MatchesLatestUSB     bool   `json:"matchesLatestUsb"`
+	MatchesLatestLocal   bool   `json:"matchesLatestLocal"`
 }
 
 // StartJobRequest carries user selections from the 3-card Wails frontend.
@@ -167,8 +181,59 @@ func (s *ImagerService) ListDrives() ([]imager.DriveInfo, error) {
 	return drives, nil
 }
 
-// InspectCache checks the user's cache folder for previously verified ISO and OSCAR archive files.
-func (s *ImagerService) InspectCache(profile, ubuntuSeries string) CacheStatus {
+// FetchReleaseCatalog downloads and Ed25519-verifies `imager-manifest.json` from the
+// Latest OSCAR GitHub Release, gracefully falling back to built-in defaults if offline.
+func (s *ImagerService) FetchReleaseCatalog() ReleaseCatalog {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	pubKey, err := s.resolvePubKeyPath()
+	if err != nil {
+		return ReleaseCatalog{
+			Manifest: bundle.DefaultImagerManifest(""),
+			Online:   false,
+			Warning:  "Offline mode (release public key unavailable): " + err.Error(),
+		}
+	}
+	dl := bundle.NewDownloader()
+	man, err := dl.FetchSignedImagerManifest(ctx, "", pubKey, defaultCacheDir())
+	if err != nil {
+		// Distinguish hard Ed25519 tampering errors from normal offline state
+		if strings.Contains(err.Error(), "Ed25519 signature verification FAILED") {
+			return ReleaseCatalog{
+				Manifest: bundle.DefaultImagerManifest(""),
+				Online:   false,
+				Warning:  err.Error(),
+			}
+		}
+		return ReleaseCatalog{
+			Manifest: bundle.DefaultImagerManifest(""),
+			Online:   false,
+		}
+	}
+
+	updRec := false
+	if man.MinImagerVersion != "" && version.Version != "" && version.Version != "dev" {
+		if update.CompareSemver(man.MinImagerVersion, version.Version) > 0 {
+			updRec = true
+		}
+	}
+	s.mu.Lock()
+	if man.ImagerReleaseURL != "" {
+		s.allowedArtifacts["imagerUpdate"] = man.ImagerReleaseURL
+	}
+	s.mu.Unlock()
+
+	return ReleaseCatalog{
+		Manifest:          man,
+		Online:            true,
+		UpdateRecommended: updRec,
+	}
+}
+
+// InspectCache checks the user's cache folder for previously verified ISO and OSCAR archive files,
+// comparing cached versions against latestVersion (if known) so stale caches aren't confused with Latest.
+func (s *ImagerService) InspectCache(profile, ubuntuSeries, latestVersion string) CacheStatus {
 	if ubuntuSeries == "" {
 		ubuntuSeries = "26.04"
 	}
@@ -178,6 +243,7 @@ func (s *ImagerService) InspectCache(profile, ubuntuSeries string) CacheStatus {
 	}
 	cdir := defaultCacheDir()
 	st := CacheStatus{CacheDir: cdir}
+	wantVer := strings.TrimPrefix(strings.TrimSpace(latestVersion), "v")
 
 	if entries, err := os.ReadDir(cdir); err == nil {
 		for _, e := range entries {
@@ -186,25 +252,34 @@ func (s *ImagerService) InspectCache(profile, ubuntuSeries string) CacheStatus {
 			}
 			name := e.Name()
 			full := filepath.Join(cdir, name)
+			if _, err := os.Stat(full + ".verified.sha256"); err != nil {
+				continue
+			}
 			if strings.HasPrefix(name, "ubuntu-"+ubuntuSeries) && strings.HasSuffix(name, "-"+flavor+"-amd64.iso") {
-				if _, err := os.Stat(full + ".verified.sha256"); err == nil && st.ISOCached == "" {
+				if st.ISOCached == "" || name > filepath.Base(st.ISOCached) {
 					st.ISOCached = full
 				}
 			}
 			if strings.HasPrefix(name, "oscar-") && strings.HasSuffix(name, "-ubuntu-x86_64-offline-full.zip") {
-				if _, err := os.Stat(full + ".verified.sha256"); err == nil && st.BundleCached == "" {
+				ver := strings.TrimSuffix(strings.TrimPrefix(name, "oscar-"), "-ubuntu-x86_64-offline-full.zip")
+				if st.BundleCached == "" || update.CompareSemver(ver, st.BundleCachedVersion) > 0 {
 					st.BundleCached = full
+					st.BundleCachedVersion = ver
 				}
 			}
 			if strings.HasPrefix(name, "oscar-") && strings.HasSuffix(name, ".zip") && !strings.Contains(name, "offline") && !strings.Contains(name, "source") {
-				if _, err := os.Stat(full + ".verified.sha256"); err == nil && st.ArchiveCached == "" {
+				ver := strings.TrimSuffix(strings.TrimPrefix(name, "oscar-"), ".zip")
+				if st.ArchiveCached == "" || update.CompareSemver(ver, st.ArchiveCachedVersion) > 0 {
 					st.ArchiveCached = full
+					st.ArchiveCachedVersion = ver
 				}
 			}
 		}
 	}
-	st.ReadyForUSB = st.ISOCached != "" && st.BundleCached != ""
-	st.ReadyForLocal = st.ArchiveCached != ""
+	st.MatchesLatestUSB = st.BundleCached != "" && (wantVer == "" || st.BundleCachedVersion == wantVer)
+	st.MatchesLatestLocal = st.ArchiveCached != "" && (wantVer == "" || st.ArchiveCachedVersion == wantVer)
+	st.ReadyForUSB = st.ISOCached != "" && st.MatchesLatestUSB
+	st.ReadyForLocal = st.MatchesLatestLocal
 	return st
 }
 
@@ -286,7 +361,7 @@ func (s *ImagerService) OpenArtifact(kind string) error {
 	if app == nil {
 		return errors.New("native browser/file opener unavailable in headless mode")
 	}
-	if kind == "oscarUrl" {
+	if kind == "oscarUrl" || kind == "imagerUpdate" {
 		return app.Browser.OpenURL(target)
 	}
 	return app.Browser.OpenFile(target)
@@ -501,8 +576,8 @@ func (s *ImagerService) runUSBImagerJob(ctx context.Context, req StartJobRequest
 	if profile != imager.ProfileDesktop {
 		profile = imager.ProfileServer
 	}
-	series := req.UbuntuSeries
-	if series != "24.04" {
+	series := strings.TrimSpace(req.UbuntuSeries)
+	if series == "" {
 		series = "26.04"
 	}
 

@@ -6,6 +6,7 @@ const SERVICE_PREFIX = "github.com/ORNL/oscar/oscar-imager/backend.ImagerService
 let wailsRuntime = null;
 const state = {
   bootstrap: null,
+  catalog: null,
   lang: "en",
   mode: "local",
   drives: [],
@@ -154,16 +155,73 @@ function updateModeUI() {
   updateSummary();
 }
 
+async function refreshReleaseCatalog() {
+  const pill = $("release-manifest-pill");
+  try {
+    const cat = await callBackend("FetchReleaseCatalog");
+    state.catalog = cat;
+    const man = cat?.manifest;
+    if (man && Array.isArray(man.ubuntuSeries) && man.ubuntuSeries.length > 0) {
+      const sel = $("ubuntu-series");
+      const prev = sel.value;
+      sel.innerHTML = "";
+      for (const opt of man.ubuntuSeries) {
+        const el = document.createElement("option");
+        el.value = opt.series;
+        el.textContent = opt.label || `Ubuntu ${opt.series} LTS`;
+        sel.appendChild(el);
+      }
+      if (man.ubuntuSeries.some((o) => o.series === prev)) {
+        sel.value = prev;
+      } else if (man.recommendedUbuntuSeries) {
+        sel.value = man.recommendedUbuntuSeries;
+      }
+    }
+
+    if (cat?.warning) {
+      pill.textContent = "⚠ " + cat.warning;
+      pill.style.borderColor = "var(--danger)";
+    } else if (cat?.online && man?.latestVersion) {
+      const badge = man.signatureVerified ? "Ed25519 Signed Manifest" : "GitHub Latest";
+      pill.textContent = `✓ Always tracks Latest: OSCAR v${man.latestVersion} (${badge})`;
+      pill.style.borderColor = "var(--info-border)";
+    } else {
+      pill.textContent = "Offline / Air-Gapped Mode — select local verified files or cached downloads.";
+      pill.style.borderColor = "var(--border)";
+    }
+
+    const updBanner = $("imager-update-banner");
+    if (cat?.updateRecommended && man?.minImagerVersion) {
+      $("imager-update-desc").textContent =
+        `OSCAR v${man.latestVersion} recommends OSCAR Imager v${man.minImagerVersion} or newer for full compatibility.`;
+      updBanner.hidden = false;
+    } else {
+      updBanner.hidden = true;
+    }
+    refreshCacheStatus();
+  } catch (_) {
+    if (pill) pill.textContent = "Offline / Air-Gapped Mode — using built-in Ubuntu LTS options.";
+  }
+}
+
 async function refreshCacheStatus() {
   try {
     const profile = state.mode === "desktop" ? "desktop" : "server";
     const series = $("ubuntu-series").value || "26.04";
-    const cache = await callBackend("InspectCache", profile, series);
+    const latestVer = state.catalog?.manifest?.latestVersion || "";
+    const cache = await callBackend("InspectCache", profile, series, latestVer);
     const box = $("cache-status-pill");
     const ready = state.mode === "local" ? cache.readyForLocal : cache.readyForUsb;
     if (ready) {
-      box.textContent = "✓ " + t("step2.cacheReady", "Verified cached files found locally — will reuse!");
+      const verNote = latestVer ? ` (v${latestVer})` : "";
+      box.textContent = "✓ " + t("step2.cacheReady", "Verified cached files found locally — will reuse!") + verNote;
       box.style.borderColor = "var(--info-border)";
+    } else if (state.mode !== "local" && cache.bundleCachedVersion && latestVer && cache.bundleCachedVersion !== latestVer) {
+      box.textContent = `Cached OSCAR v${cache.bundleCachedVersion} found, but Latest is v${latestVer} — will automatically download & verify v${latestVer}.`;
+      box.style.borderColor = "var(--warn-border)";
+    } else if (state.mode === "local" && cache.archiveCachedVersion && latestVer && cache.archiveCachedVersion !== latestVer) {
+      box.textContent = `Cached OSCAR v${cache.archiveCachedVersion} found, but Latest is v${latestVer} — will automatically download & verify v${latestVer}.`;
+      box.style.borderColor = "var(--warn-border)";
     } else {
       box.textContent = t("step2.cacheMissing", "Files will be downloaded and cryptographically verified automatically.");
       box.style.borderColor = "var(--border)";
@@ -575,6 +633,7 @@ function wireEvents() {
   $("btn-open-oscar").addEventListener("click", () => callBackend("OpenArtifact", "oscarUrl"));
   $("btn-open-pdf").addEventListener("click", () => callBackend("OpenArtifact", "handoverPdf"));
   $("btn-open-html").addEventListener("click", () => callBackend("OpenArtifact", "handoverHtml"));
+  $("open-imager-update-btn").addEventListener("click", () => callBackend("OpenArtifact", "imagerUpdate"));
   $("btn-new-job").addEventListener("click", () => {
     $("progress-panel").hidden = true;
     $("config-cards").hidden = false;
@@ -639,6 +698,9 @@ async function main() {
 
     renderLocalStatusBanner(info.localStatus);
     applyLanguage(startLang);
+    // Asynchronously fetch Ed25519-signed imager-manifest.json from GitHub Latest
+    // so installed Imager binaries dynamically track newer OSCAR & Ubuntu LTS releases.
+    refreshReleaseCatalog();
   } catch (err) {
     $("host-badge").textContent = "Preview / Offline";
     console.error("Bootstrap error:", err);

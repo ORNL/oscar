@@ -131,7 +131,7 @@ func (d *Downloader) FetchText(ctx context.Context, rawURL string, maxBytes int6
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("HTTP %d fetching %s", resp.StatusCode, rawURL)
+		return "", &HTTPStatusError{StatusCode: resp.StatusCode, URL: rawURL}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
@@ -173,9 +173,12 @@ func (d *Downloader) DiscoverLatestOscarVersion(ctx context.Context, githubBase 
 }
 
 // DiscoverUbuntuISO parses official Ubuntu `<series>/SHA256SUMS` and returns the highest point-release ISO.
+// Accepts any valid `YY.MM` Ubuntu LTS series (e.g., 24.04, 26.04, 28.04) so future LTS releases
+// announced via signed imager-manifest.json work automatically without rebuilding the Imager.
 func (d *Downloader) DiscoverUbuntuISO(ctx context.Context, series, profile, ubuntuBase string) (*UbuntuISOInfo, error) {
-	if series != "26.04" && series != "24.04" {
-		return nil, fmt.Errorf("unsupported Ubuntu LTS series: %q", series)
+	series = strings.TrimSpace(series)
+	if !ubuntuSeriesFormatRe.MatchString(series) {
+		return nil, fmt.Errorf("unsupported Ubuntu LTS series format: %q (expected YY.MM, e.g. 26.04)", series)
 	}
 	if profile != "server" && profile != "desktop" {
 		return nil, fmt.Errorf("unsupported profile: %q", profile)
@@ -310,7 +313,7 @@ func (d *Downloader) downloadPartAttempt(ctx context.Context, rawURL, partPath s
 		return d.downloadPartAttempt(ctx, rawURL, partPath, progress, false)
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		return fmt.Errorf("download failed for %s: HTTP %d", rawURL, resp.StatusCode)
+		return &HTTPStatusError{StatusCode: resp.StatusCode, URL: rawURL}
 	}
 
 	openFlags := os.O_WRONLY | os.O_CREATE
@@ -409,7 +412,18 @@ func (d *Downloader) DownloadAndVerifyOscarAsset(ctx context.Context, assetKind,
 	sumsSigPath := sumsPath + ".sig"
 
 	// Step A: Fetch and Ed25519-verify the release checksum manifest.
+	// If a specifically pinned historical version returns HTTP 404 (pruned from GitHub Releases),
+	// surface a structured ErrReleaseAssetPruned pointing to current Latest.
 	if err := d.DownloadFileResumable(ctx, dlBase+"/"+sumsName, sumsPath, "", nil); err != nil {
+		var httpErr *HTTPStatusError
+		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound && strings.TrimSpace(version) != "" {
+			latest, _ := d.DiscoverLatestOscarVersion(ctx, base)
+			return nil, &ErrReleaseAssetPruned{
+				RequestedVersion: ver,
+				LatestVersion:    latest,
+				AssetName:        assetName,
+			}
+		}
 		return nil, err
 	}
 	if err := d.DownloadFileResumable(ctx, dlBase+"/"+sumsName+".sig", sumsSigPath, "", nil); err != nil {
@@ -446,6 +460,15 @@ func (d *Downloader) DownloadAndVerifyOscarAsset(ctx context.Context, assetKind,
 		return nil, err
 	}
 	if err := d.DownloadFileResumable(ctx, dlBase+"/"+assetName, assetPath, expectedSHA, progress); err != nil {
+		var httpErr *HTTPStatusError
+		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound && strings.TrimSpace(version) != "" {
+			latest, _ := d.DiscoverLatestOscarVersion(ctx, base)
+			return nil, &ErrReleaseAssetPruned{
+				RequestedVersion: ver,
+				LatestVersion:    latest,
+				AssetName:        assetName,
+			}
+		}
 		return nil, err
 	}
 	ok, err = crypto.VerifyEd25519File(assetPath, assetSigPath, pubKeyPEMPath)

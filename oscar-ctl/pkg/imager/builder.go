@@ -143,6 +143,16 @@ func BuildAutoinstallUSB(ctx context.Context, spec USBSpec, sink ProgressSink) (
 		}
 	}
 
+	// When no explicit --template-dir override was supplied, prefer verified autoinstall
+	// templates & locale catalogs from INSIDE the selected OSCAR offline bundle ZIP so
+	// older installed OSCAR Imager binaries automatically adopt newer release templates!
+	if spec.TemplateDir == "" && spec.OfflineBundlePath != "" {
+		if bundleTplDir, terr := extractTemplatesFromOfflineBundle(spec.OfflineBundlePath); terr == nil && bundleTplDir != "" {
+			spec.TemplateDir = bundleTplDir
+			defer os.RemoveAll(bundleTplDir)
+		}
+	}
+
 	// Render cloud-init user-data before touching any target media.
 	tplUserData, err := loadTemplateFile(spec.TemplateDir, "user-data.yaml")
 	if err != nil {
@@ -474,6 +484,20 @@ func stageCIDATAPartition(cidataDir, renderedUserData string, spec USBSpec) erro
 	for code, pack := range bundle.Packs {
 		if err := writeJSONFile(filepath.Join(localesOut, code+".json"), pack); err != nil {
 			return err
+		}
+	}
+	// Overlay any newer locale packs extracted from the verified offline OSCAR bundle
+	if spec.TemplateDir != "" {
+		overrideLocales := filepath.Join(spec.TemplateDir, "locales")
+		if entries, rerr := os.ReadDir(overrideLocales); rerr == nil {
+			for _, e := range entries {
+				if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+					continue
+				}
+				if raw, rerr := os.ReadFile(filepath.Join(overrideLocales, e.Name())); rerr == nil {
+					_ = os.WriteFile(filepath.Join(localesOut, e.Name()), raw, 0o644)
+				}
+			}
 		}
 	}
 

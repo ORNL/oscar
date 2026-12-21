@@ -55,6 +55,16 @@
       </div>
     </section>
 
+    <section id="imager-update-banner" class="banner banner-upgrade" hidden>
+      <div class="progress-top">
+        <div>
+          <strong>Newer OSCAR Installer &amp; Imager Recommended</strong>
+          <p id="imager-update-desc"></p>
+        </div>
+        <button type="button" id="open-imager-update-btn" class="btn btn-secondary">Open GitHub Releases</button>
+      </div>
+    </section>
+
     <!-- Raspberry Pi Imager-inspired 3-Card Layout -->
     <div class="cards-grid" id="config-cards">
       <!-- CARD 1: Mode & Release -->
@@ -107,6 +117,7 @@
           </select>
         </div>
 
+        <div id="release-manifest-pill" class="cache-box">Checking Latest OSCAR release on GitHub…</div>
         <div id="cache-status-pill" class="cache-box">Checking local verified cache…</div>
 
         <details class="drawer">

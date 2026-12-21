@@ -1109,6 +1109,36 @@ jobs:
         run: |
           cp "${{ steps.source.outputs.archive }}" "${DIST_DIR}/"
           ./tools/package-autoinstall-usb-creator.sh "${RELEASE_VERSION}" "${DIST_DIR}"
+          cat > "${DIST_DIR}/imager-manifest.json" <<EOF
+          {
+            "schemaVersion": 1,
+            "latestVersion": "${RELEASE_VERSION}",
+            "minImagerVersion": "4.5.24",
+            "imagerReleaseUrl": "https://github.com/ORNL/oscar/releases/latest",
+            "recommendedUbuntuSeries": "26.04",
+            "ubuntuSeries": [
+              {
+                "series": "26.04",
+                "label": "Ubuntu 26.04 LTS (Recommended — newest hardware support)",
+                "recommended": true,
+                "profiles": ["server", "desktop"]
+              },
+              {
+                "series": "24.04",
+                "label": "Ubuntu 24.04 LTS (Proven legacy LTS)",
+                "recommended": false,
+                "profiles": ["server", "desktop"]
+              }
+            ],
+            "assets": {
+              "standard": "oscar-${RELEASE_VERSION}.zip",
+              "ubuntuOfflineFull": "oscar-${RELEASE_VERSION}-ubuntu-x86_64-offline-full.zip",
+              "windowsOfflineFull": "oscar-${RELEASE_VERSION}-windows-x86_64-offline-full.zip",
+              "windowsOfflineImages": "oscar-${RELEASE_VERSION}-windows-x86_64-offline-images.zip"
+            },
+            "generatedAtUtc": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
           (
             cd "${DIST_DIR}"
             for archive in oscar-*.zip; do
@@ -1116,7 +1146,7 @@ jobs:
             done
           )
           {
-            (cd "${DIST_DIR}" && sha256sum --binary oscar-*.zip)
+            (cd "${DIST_DIR}" && sha256sum --binary oscar-*.zip imager-manifest.json)
             (cd "${DIST_DIR}" && sha256sum --binary oscar-*-sbom.cdx.json)
             (cd "${DOCS_DIR}" && sha256sum --binary OSCAR-*-Administrator-Operator-Manual-*.pdf)
             (cd build/offline && sha256sum --binary oscar-*-offline-*.zip)
@@ -1199,6 +1229,7 @@ jobs:
           shopt -s nullglob
           for target in \
             "${DIST_DIR}"/oscar-*.zip \
+            "${DIST_DIR}/imager-manifest.json" \
             build/offline/oscar-*-offline-*.zip \
             "${DIST_DIR}/OSCAR-${RELEASE_VERSION}-SHA256SUMS.txt"; do
             [ -f "$target" ] || continue
@@ -1249,6 +1280,7 @@ jobs:
             ${{ env.DIST_DIR }}/oscar-*.zip
             ${{ env.DIST_DIR }}/oscar-*.zip.sha256
             ${{ env.DIST_DIR }}/oscar-*-sbom.cdx.json
+            ${{ env.DIST_DIR }}/imager-manifest.json
             ${{ env.DIST_DIR }}/OSCAR-*-SHA256SUMS.txt
             ${{ env.DOCS_DIR }}/OSCAR-*-Administrator-Operator-Manual-*.pdf
             build/offline/oscar-*-offline-*.zip
