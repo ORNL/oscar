@@ -54,7 +54,7 @@ function t(key, fallback = "") {
 
 function applyLanguage(code) {
   const langs = state.bootstrap?.locales?.index?.languages || [];
-  const meta = langs.find((l) => l.code === code) || { code: "en", dir: "ltr", keyboard: "us" };
+  const meta = langs.find((l) => l.code === code) || { code: "en", dir: "ltr", defaultKeyboard: "us" };
   state.lang = meta.code;
   document.documentElement.lang = meta.code;
   document.documentElement.dir = meta.dir === "rtl" ? "rtl" : "ltr";
@@ -241,6 +241,25 @@ async function refreshDrives() {
   }
 }
 
+function driveId(d) {
+  return (d && (d.id || d.deviceId)) || "";
+}
+
+function driveModel(d) {
+  return (d && (d.label || d.model)) || "USB Drive";
+}
+
+function driveTransport(d) {
+  return (d && (d.bus || d.transport)) || "USB";
+}
+
+function driveTooSmall(d) {
+  if (!d) return false;
+  if (typeof d.tooSmall === "boolean") return d.tooSmall;
+  const minBytes = state.mode === "desktop" ? 16 * 1024 * 1024 * 1024 : 8 * 1024 * 1024 * 1024;
+  return typeof d.sizeBytes === "number" && d.sizeBytes > 0 && d.sizeBytes < minBytes;
+}
+
 function renderDrives() {
   const list = $("drive-list");
   list.innerHTML = "";
@@ -253,35 +272,36 @@ function renderDrives() {
     return;
   }
 
-  if (!state.drives.some((d) => d.deviceId === state.selectedDeviceId)) {
-    state.selectedDeviceId = state.drives[0].deviceId;
+  if (!state.drives.some((d) => driveId(d) === state.selectedDeviceId)) {
+    state.selectedDeviceId = driveId(state.drives[0]);
   }
 
   for (const d of state.drives) {
+    const id = driveId(d);
     const label = document.createElement("label");
     label.className = "drive-item";
 
     const radio = document.createElement("input");
     radio.type = "radio";
     radio.name = "usb-drive";
-    radio.value = d.deviceId;
-    radio.checked = d.deviceId === state.selectedDeviceId;
+    radio.value = id;
+    radio.checked = id === state.selectedDeviceId;
     radio.addEventListener("change", () => {
-      state.selectedDeviceId = d.deviceId;
+      state.selectedDeviceId = id;
       updateSummary();
     });
 
     const info = document.createElement("div");
     const title = document.createElement("div");
     title.className = "mode-title";
-    title.textContent = `${d.model || "USB Drive"} (${d.sizeHuman || ""})`;
+    title.textContent = d.sizeHuman ? `${driveModel(d)} (${d.sizeHuman})` : driveModel(d);
 
     const meta = document.createElement("div");
     meta.className = "drive-meta";
-    meta.textContent = `${d.deviceId} · ${d.transport || "USB"}`;
+    meta.textContent = `${id} · ${driveTransport(d)}`;
 
     info.append(title, meta);
-    if (d.tooSmall) {
+    if (driveTooSmall(d)) {
       const warn = document.createElement("div");
       warn.className = "drive-warn";
       warn.textContent = t("step4.driveTooSmall", "Warning: smaller than 16 GB.");
@@ -581,8 +601,9 @@ function wireEvents() {
   $("cfg-target-lang").addEventListener("change", (e) => {
     const langs = state.bootstrap?.locales?.index?.languages || [];
     const found = langs.find((l) => l.code === e.target.value);
-    if (found && found.keyboard) {
-      $("cfg-keyboard").value = found.keyboard;
+    const kbd = found && (found.defaultKeyboard || found.keyboard);
+    if (kbd) {
+      $("cfg-keyboard").value = kbd;
     }
   });
 
@@ -615,9 +636,9 @@ function wireEvents() {
       launchJob("");
       return;
     }
-    const drive = state.drives.find((d) => d.deviceId === state.selectedDeviceId);
+    const drive = state.drives.find((d) => driveId(d) === state.selectedDeviceId);
     $("confirm-drive-summary").textContent = drive
-      ? `${drive.model} (${drive.sizeHuman}) — ${drive.deviceId}`
+      ? `${driveModel(drive)}${drive.sizeHuman ? ` (${drive.sizeHuman})` : ""} — ${driveId(drive)}`
       : state.selectedDeviceId;
     confirmInput.value = "";
     confirmSubmit.disabled = true;
@@ -694,7 +715,8 @@ async function main() {
     uiSelect.value = startLang;
     targetSelect.value = startLang;
     const found = info.locales.index.languages.find((l) => l.code === startLang);
-    if (found && found.keyboard) $("cfg-keyboard").value = found.keyboard;
+    const startKbd = found && (found.defaultKeyboard || found.keyboard);
+    if (startKbd) $("cfg-keyboard").value = startKbd;
 
     renderLocalStatusBanner(info.localStatus);
     applyLanguage(startLang);

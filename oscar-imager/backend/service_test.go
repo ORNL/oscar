@@ -72,3 +72,24 @@ func TestInspectCacheDetectsStaleVersionVsLatest(t *testing.T) {
 		t.Fatalf("expected cached 4.5.17 to match latest 4.5.17: %+v", fresh)
 	}
 }
+
+func TestFrontendContractHiddenAndJSONFields(t *testing.T) {
+	css, err := os.ReadFile("../frontend/styles.css")
+	if err != nil {
+		t.Fatalf("read ../frontend/styles.css: %v", err)
+	}
+	if !strings.Contains(string(css), "[hidden]") || !strings.Contains(string(css), "display: none !important") {
+		t.Fatal("frontend/styles.css must enforce [hidden] { display: none !important; } so author display rules cannot reveal hidden panels")
+	}
+
+	js, err := os.ReadFile("../frontend/app.js")
+	if err != nil {
+		t.Fatalf("read ../frontend/app.js: %v", err)
+	}
+	jsStr := string(js)
+	for _, needle := range []string{"d.id", "d.label", "d.bus", "found.defaultKeyboard"} {
+		if !strings.Contains(jsStr, needle) {
+			t.Fatalf("frontend/app.js missing canonical backend JSON field %q", needle)
+		}
+	}
+}
