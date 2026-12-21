@@ -2,7 +2,7 @@ apply from: gradle.oshCoreDir + '/common.gradle'
 description = ''
 
 allprojects {
-    version = "4.5.23"
+    version = "4.5.24"
 }
 
 subprojects {
@@ -406,8 +406,10 @@ distributions{
             into('bin') {
                 from('build/oscar-ctl/bin') {
                     include 'oscar-ctl-*'
-                    permissions {
-                        unix('0755')
+                    filesMatching('oscar-ctl-*') {
+                        permissions {
+                            unix('0755')
+                        }
                     }
                 }
             }
