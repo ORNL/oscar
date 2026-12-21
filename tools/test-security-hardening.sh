@@ -595,9 +595,18 @@ pass "staging-50-lane-certification.yml and release.yml YAML + H-12/M-5 guards v
 echo "--- [M-4, M-7, M-8] USB hardening, PBKDF2-SHA256, and config.json 0600 ---"
 m4_dir="$work_dir/m4"
 mkdir -p "$m4_dir"
+m4_oscar_ctl="${OSCAR_CTL_BIN:-}"
+if [[ -z $m4_oscar_ctl ]]; then
+    m4_go=$(command -v go || true)
+    [[ -z $m4_go && -x "$HOME/.local/go/bin/go" ]] && m4_go="$HOME/.local/go/bin/go"
+    [[ -z $m4_go && -x /usr/local/go/bin/go ]] && m4_go="/usr/local/go/bin/go"
+    [[ -n $m4_go ]] || fail "M-4: go toolchain not found and OSCAR_CTL_BIN not set"
+    m4_oscar_ctl="$m4_dir/oscar-ctl"
+    (cd "$repo_root/oscar-ctl" && CGO_ENABLED=0 "$m4_go" build -trimpath -o "$m4_oscar_ctl" ./cmd/oscar-ctl)
+fi
 # 7a. SSH key with quotes/backslashes produces valid YAML
 printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest "quoted\\comment" user@host\n' >"$m4_dir/quoted.pub"
-bash "$repo_root/dist/release/ubuntu/create-autoinstall-usb.sh" \
+"$m4_oscar_ctl" image \
     --hostname m4-host --username siteadmin --ssh-key-file "$m4_dir/quoted.pub" \
     --render-user-data-only "$m4_dir/user-data.yaml" >/dev/null
 python3 - "$m4_dir/user-data.yaml" <<'PY'
@@ -614,7 +623,7 @@ pass "SSH key YAML escaping and random per-USB password verified"
 m4_pdf_sentinel="$m4_dir/pdf-sentinel.txt"
 printf 'UNTOUCHED-PDF-TARGET\n' >"$m4_pdf_sentinel"
 ln -s "$m4_pdf_sentinel" "$m4_dir/handover.pdf"
-bash "$repo_root/dist/release/ubuntu/create-autoinstall-usb.sh" \
+"$m4_oscar_ctl" image \
     --hostname m4-host --username siteadmin \
     --render-one-sheet-pdf-only "$m4_dir/handover.pdf" >/dev/null
 [[ $(cat "$m4_pdf_sentinel") == 'UNTOUCHED-PDF-TARGET' ]] || fail "M-4: PDF writer followed symlink into sentinel!"

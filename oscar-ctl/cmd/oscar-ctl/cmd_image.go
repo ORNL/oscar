@@ -19,6 +19,7 @@ func cmdImage(args []string, stdout, stderr io.Writer) error {
 
 	listDrives := fs.Bool("list-drives", false, "list candidate removable USB drives")
 	renderOnly := fs.String("render-user-data-only", "", "render autoinstall user-data YAML to PATH and exit")
+	renderPDFOnly := fs.String("render-one-sheet-pdf-only", "", "render 2-page Technician Handover One-Sheet PDF to PATH and exit")
 	asJSON := fs.Bool("json", false, "output JSON")
 
 	profile := fs.String("profile", imager.ProfileServer, "install profile: server|desktop")
@@ -184,15 +185,31 @@ func cmdImage(args []string, stdout, stderr io.Writer) error {
 	}
 
 	if *renderOnly != "" {
-		if spec.PasswordHash == "" && spec.PasswordPlain != "" {
-			h, err := crypto.HashLinuxSHA512Crypt(spec.PasswordPlain)
+		if spec.PasswordHash == "" {
+			plain := spec.PasswordPlain
+			if plain == "" {
+				gen, err := crypto.GenerateRandomPassphrase(4, 4)
+				if err != nil {
+					return err
+				}
+				plain = gen
+			}
+			h, err := crypto.HashLinuxSHA512Crypt(plain)
 			if err != nil {
 				return err
 			}
 			spec.PasswordHash = h
 		}
-		if spec.Profile == imager.ProfileDesktop && spec.OperatorPasswordHash == "" && spec.OperatorPassword != "" {
-			h, err := crypto.HashLinuxSHA512Crypt(spec.OperatorPassword)
+		if spec.Profile == imager.ProfileDesktop && spec.OperatorPasswordHash == "" {
+			plain := spec.OperatorPassword
+			if plain == "" {
+				gen, err := crypto.GenerateRandomPassphrase(4, 4)
+				if err != nil {
+					return err
+				}
+				plain = gen
+			}
+			h, err := crypto.HashLinuxSHA512Crypt(plain)
 			if err != nil {
 				return err
 			}
@@ -216,8 +233,41 @@ func cmdImage(args []string, stdout, stderr io.Writer) error {
 		return nil
 	}
 
+	if *renderPDFOnly != "" {
+		pdfData := imager.OneSheetData{
+			Hostname:                   spec.Hostname,
+			Username:                   spec.Username,
+			InstallProfile:             spec.Profile,
+			OperatorUser:               spec.OperatorUser,
+			OperatorPasswordPlain:      spec.OperatorPassword,
+			OperatorPasswordHashedOnly: spec.OperatorPassword == "" && spec.OperatorPasswordHash != "",
+			LinuxPasswordPlain:         spec.PasswordPlain,
+			LinuxPasswordHashedOnly:    spec.PasswordPlain == "" && spec.PasswordHash != "",
+			RequireSudoPassword:        spec.RequireSudoPassword,
+			LUKSPassphrase:             spec.LUKSPassphrase,
+			SSHKeysOnly:                spec.SSHKeysOnly,
+			SSHKeys:                    spec.SSHKeys,
+			OscarWebPasswordPlain:      spec.OscarAdminPassword,
+			OscarWebPasswordHashedOnly: spec.OscarAdminPassword == "" && spec.OscarAdminPasswordHash != "",
+			AutoInitOscar:              spec.AutoInitOscar,
+			ISOPath:                    spec.ISOPath,
+			BundlePath:                 spec.OfflineBundlePath,
+			LanesFile:                  spec.LanesFile,
+			SeedDir:                    spec.SeedDir,
+			SeedFiles:                  spec.SeedFiles,
+		}
+		if err := imager.WriteTechnicianOneSheetPDF(*renderPDFOnly, pdfData); err != nil {
+			return err
+		}
+		if *asJSON {
+			return writeJSON(stdout, map[string]string{"pdfPath": *renderPDFOnly})
+		}
+		fmt.Fprintf(stdout, "Rendered Technician Handover One-Sheet PDF to %s\n", *renderPDFOnly)
+		return nil
+	}
+
 	if spec.ISOPath == "" {
-		return errors.New("--iso is required (or pass --list-drives / --render-user-data-only)")
+		return errors.New("--iso is required (or pass --list-drives / --render-user-data-only / --render-one-sheet-pdf-only)")
 	}
 
 	sink := func(ev imager.ProgressEvent) {

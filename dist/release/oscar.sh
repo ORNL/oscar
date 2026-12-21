@@ -7,8 +7,7 @@ script_dir=$(CDPATH= cd -- "$script_parent" && pwd)
 setup_script="$script_dir/oscar-setup.sh"
 macos_vm_script="$script_dir/oscar-macos-vm.sh"
 
-resolve_oscar_ctl() {
-    [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]] && return 1
+find_oscar_ctl() {
     local os_tag arch_tag cand
     case "$(uname -s)" in
         Linux) os_tag="linux" ;;
@@ -26,6 +25,11 @@ resolve_oscar_ctl() {
         return 0
     fi
     return 1
+}
+
+resolve_oscar_ctl() {
+    [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]] && return 1
+    find_oscar_ctl
 }
 
 open_terminal_menu() {
@@ -97,7 +101,40 @@ run_menu_command() {
         esac
     fi
     case "$command_name" in
-        init|verify|start|stop|restart|upgrade|update|self-update|refresh-tls|reset-admin-password|prepare-host|stage-site-network|apply-site-network|rollback-network|configure-wifi|discover-devices|backup|backup-verify|restore|archive|usb-backup|continual-backup|sandbox|training-sandbox|academy|support-bundle|site-reference|remote-access|rpm-proxy|ups|host-health|host-admin|os-patch|wizard|firstboot-wizard|create-autoinstall-usb)
+        create-autoinstall-usb)
+            if [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]]; then
+                printf 'ERROR: Legacy create-autoinstall-usb scripts have been retired. Run without OSCAR_USE_LEGACY_SCRIPTS=1 (uses oscar-ctl image) or use the native OSCAR Installer & Imager app.\n' >&2
+                return 1
+            fi
+            local ctl_bin
+            if ctl_bin=$(find_oscar_ctl); then
+                if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+                    OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" image ${@+"$@"}
+                else
+                    sudo env OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" image ${@+"$@"}
+                fi
+                return $?
+            fi
+            printf 'ERROR: oscar-ctl binary not found under %s/bin/. Use the native OSCAR Installer & Imager app or a packaged OSCAR release bundle.\n' "$script_dir" >&2
+            return 1
+            ;;
+        refresh-tls)
+            local ctl_bin
+            if ctl_bin=$(resolve_oscar_ctl); then
+                if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+                    OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" refresh-tls ${@+"$@"}
+                else
+                    sudo env OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" refresh-tls ${@+"$@"}
+                fi
+                return $?
+            fi
+            if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+                bash "$setup_script" "$command_name" ${@+"$@"}
+            else
+                sudo bash "$setup_script" "$command_name" ${@+"$@"}
+            fi
+            ;;
+        init|verify|start|stop|restart|upgrade|update|self-update|reset-admin-password|prepare-host|stage-site-network|apply-site-network|rollback-network|configure-wifi|discover-devices|backup|backup-verify|restore|archive|usb-backup|continual-backup|sandbox|training-sandbox|academy|support-bundle|site-reference|remote-access|rpm-proxy|ups|host-health|host-admin|os-patch|wizard|firstboot-wizard)
             if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
                 bash "$setup_script" "$command_name" ${@+"$@"}
             else
@@ -232,9 +269,22 @@ if [[ $1 == --menu ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == create-autoinstall-usb ]]; then
+    if [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]]; then
+        printf 'ERROR: Legacy create-autoinstall-usb scripts have been retired. Run without OSCAR_USE_LEGACY_SCRIPTS=1 (uses oscar-ctl image) or use the native OSCAR Installer & Imager app.\n' >&2
+        exit 1
+    fi
+    if oscar_ctl_bin=$(find_oscar_ctl); then
+        shift
+        OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" image "$@"
+    fi
+    printf 'ERROR: oscar-ctl binary not found under %s/bin/. Use the native OSCAR Installer & Imager app or a packaged OSCAR release bundle.\n' "$script_dir" >&2
+    exit 1
+fi
+
 if oscar_ctl_bin=$(resolve_oscar_ctl); then
     case "${1:-}" in
-        version|--version|verify-bundle|verify-signature|tls-ensure|tls-inspect|locales|image|internal-exec)
+        version|--version|verify-bundle|verify-signature|tls-ensure|tls-inspect|locales|image|internal-exec|refresh-tls)
             OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
             ;;
         *)

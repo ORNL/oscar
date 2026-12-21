@@ -130,7 +130,7 @@ Always merge and pin from the leaves upward so `ORNL/oscar` never references an 
    - `.github/workflows/release.yml` builds, signs with Ed25519, and uploads all assets to a **Draft** GitHub Release (`draft: true`, `make_latest: false` — invisible to external sites and `oscar-update.{sh,ps1}` `releases/latest`). Confirm the Draft release contains:
      - `oscar-X.Y.Z.zip`, `.sha256`, `.sig`
      - `oscar-X.Y.Z-source.zip`, `.sha256`, `.sig`
-     - `oscar-X.Y.Z-autoinstall-usb-creator.zip`, `.sha256`, `.sig`
+     - `OSCAR-Imager-X.Y.Z-*.{exe,dmg,deb,AppImage}`, `.sha256`, `.sig`, and `imager-manifest.json`, `.sig`
      - `oscar-X.Y.Z-ubuntu-x86_64-offline-full.zip`, `.sha256`, `.sig`
      - `oscar-X.Y.Z-windows-x86_64-offline-full.zip`, `.sha256`, `.sig`
      - `oscar-X.Y.Z-windows-x86_64-offline-images.zip`, `.sha256`, `.sig`

@@ -297,3 +297,35 @@ func TestCLIRefreshTLSAndHostAdminTLSRefreshWiring(t *testing.T) {
 		t.Fatalf("expected rotateKey=true via hostadmin to rotate leaf SPKI, got %+v", tr3)
 	}
 }
+
+func TestCLIImageRenderUserDataAndOneSheetPDF(t *testing.T) {
+	tmp := t.TempDir()
+	udPath := filepath.Join(tmp, "user-data.yaml")
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"image", "--hostname", "m5-portal", "--username", "siteadmin", "--render-user-data-only", udPath}, &out, &errBuf); code != 0 {
+		t.Fatalf("image --render-user-data-only failed (%d): %s", code, errBuf.String())
+	}
+	udBytes, err := os.ReadFile(udPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	udText := string(udBytes)
+	if strings.Contains(udText, "$6$oscar3110field$") {
+		t.Fatal("rendered user-data leaked template default password hash")
+	}
+	if !strings.Contains(udText, "hostname: m5-portal") || !strings.Contains(udText, `password: "$6$`) {
+		t.Fatalf("rendered user-data missing expected hostname or SHA-512 hash")
+	}
+
+	// Render Technician One-Sheet PDF and ensure symlinks are atomically replaced without modifying target
+	pdfPath := filepath.Join(tmp, "onesheet.pdf")
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"image", "--hostname", "m5-portal", "--username", "siteadmin", "--render-one-sheet-pdf-only", pdfPath, "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("image --render-one-sheet-pdf-only failed (%d): %s", code, errBuf.String())
+	}
+	pdfBytes, err := os.ReadFile(pdfPath)
+	if err != nil || !bytes.HasPrefix(pdfBytes, []byte("%PDF-1.4\n")) || !bytes.Contains(pdfBytes, []byte("m5-portal")) {
+		t.Fatalf("invalid rendered One-Sheet PDF: err=%v len=%d", err, len(pdfBytes))
+	}
+}

@@ -119,12 +119,11 @@ jobs:
         shell: powershell
         run: .\tools\test-usb-backup-powershell.ps1
 
-      - name: Validate Windows Autoinstall USB Creator & Day-0 harness scripts (PowerShell 5.1)
+      - name: Validate Windows Autoinstall USB E2E & Day-0 harness scripts (PowerShell 5.1)
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           foreach ($s in @(
-            'dist\release\ubuntu\create-autoinstall-usb.ps1',
             'tools\test-windows-autoinstall-usb-e2e.ps1',
             'tools\test-windows-day0-deployment.ps1'
           )) {
@@ -134,8 +133,6 @@ jobs:
               throw "PowerShell 5.1 parse error in $s"
             }
           }
-          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dist\release\ubuntu\create-autoinstall-usb.ps1 -ListDrives | Out-Host
-          if ($LASTEXITCODE -ne 0) { throw "create-autoinstall-usb.ps1 -ListDrives failed with exit $LASTEXITCODE" }
 
   macos-autoinstall-and-vm:
     name: macOS Autoinstall USB Creator & Lima VM (Darwin Bash 3.2)
@@ -147,9 +144,14 @@ jobs:
         with:
           submodules: false
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: oscar-ctl/go.mod
+
       - name: Verify stock macOS /bin/bash syntax across macOS-facing scripts
         run: |
-          /bin/bash -n dist/release/ubuntu/create-autoinstall-usb.sh
           /bin/bash -n dist/release/oscar-macos-vm.sh
           /bin/bash -n tools/test-macos-autoinstall-usb-e2e.sh
           /bin/bash -n tools/test-macos-day0-provision.sh
@@ -157,7 +159,7 @@ jobs:
       - name: Install PyYAML for rendered cloud-init user-data validation
         run: python3 -m pip install --quiet --user pyyaml || python3 -m pip install --quiet --break-system-packages pyyaml
 
-      - name: Run standalone Autoinstall USB Creator test suite natively on macOS
+      - name: Run oscar-ctl Autoinstall USB & CIDATA test suite natively on macOS
         run: /bin/bash ./tools/test-autoinstall-usb-creator.sh
 
       - name: Run macOS Lima VM provisioning, maintenance timer, and delegation test suite natively on macOS
@@ -201,6 +203,12 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: web/oscar-viewer/package-lock.json
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: oscar-ctl/go.mod
 
       - name: Verify release metadata, architectural invariants, and shell script syntax
         run: |

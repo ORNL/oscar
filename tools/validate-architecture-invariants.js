@@ -576,8 +576,11 @@ function checkCliSubcommandParity() {
         }
     }
 
-    // 2b. Native oscar-ctl dispatch commands in oscar.sh (if oscar_ctl_bin=$(resolve_oscar_ctl))
+    // 2b. Native oscar-ctl dispatch commands in oscar.sh (create-autoinstall-usb + resolve_oscar_ctl block)
     const shCtlCmds = new Set();
+    if (/if \[\[ \$\{1:-\} == create-autoinstall-usb \]\]; then[\s\S]*?exec "\$oscar_ctl_bin" image/.test(oscarSh)) {
+        shCtlCmds.add('create-autoinstall-usb');
+    }
     const shCtlBlock = oscarSh.match(/if oscar_ctl_bin=\$\(resolve_oscar_ctl\); then([\s\S]*?)^\s*fi\b/m);
     if (shCtlBlock) {
         for (const m of shCtlBlock[1].matchAll(/^\s{8}([a-z0-9|-]+)\)/gm)) {
@@ -607,7 +610,9 @@ function checkCliSubcommandParity() {
         const target = (m[2] || '').toLowerCase();
         if (cmd === '--menu') continue;
         winCmds.add(cmd);
-        if (target === 'run_oscar_ctl') batCtlCmds.add(cmd);
+        if (target === 'run_oscar_ctl' || (cmd === 'create-autoinstall-usb' && target === 'autoinstall_usb' && /:autoinstall_usb[\s\S]*?"%OSCAR_CTL%"/.test(oscarBat))) {
+            batCtlCmds.add(cmd);
+        }
     }
     const vsMatch = setupPs1.match(/\[ValidateSet\(([^)]+)\)\]\s*\r?\n\s*\[string\]\$Command/i)
         || setupPs1.match(/\[ValidateSet\(([^)]+)\)\]/);

@@ -49,7 +49,19 @@ case "$command_name" in
         exec bash "$script_dir/ubuntu/oscar-firstboot-wizard.sh" "$@"
         ;;
     create-autoinstall-usb)
-        exec bash "$script_dir/ubuntu/create-autoinstall-usb.sh" "$@"
+        os_tag=''; arch_tag=''
+        case "$(uname -s)" in Linux) os_tag="linux" ;; Darwin) os_tag="darwin" ;; esac
+        case "$(uname -m)" in x86_64|amd64) arch_tag="amd64" ;; arm64|aarch64) arch_tag="arm64" ;; esac
+        ctl_bin="$script_dir/bin/oscar-ctl-${os_tag}-${arch_tag}"
+        if [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]]; then
+            printf 'ERROR: Legacy create-autoinstall-usb scripts have been retired. Run without OSCAR_USE_LEGACY_SCRIPTS=1 (uses oscar-ctl image) or use the native OSCAR Installer & Imager app.\n' >&2
+            exit 1
+        fi
+        if [[ -n $os_tag && -n $arch_tag && -x $ctl_bin && ! -L $ctl_bin ]]; then
+            OSCAR_RELEASE_DIR="$script_dir" exec "$ctl_bin" image "$@"
+        fi
+        printf 'ERROR: oscar-ctl binary not found under %s/bin/. Use the native OSCAR Installer & Imager app or a packaged OSCAR release bundle.\n' "$script_dir" >&2
+        exit 1
         ;;
     host-check|prepare-host|identify-nics|stage-site-network|apply-site-network|rollback-network|configure-wifi|discover-devices)
         exec bash "$script_dir/configure-ubuntu-host.sh" "$command_name" "$@"

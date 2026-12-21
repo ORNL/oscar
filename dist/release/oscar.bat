@@ -31,6 +31,7 @@ call :dispatch %*
 exit /b %errorlevel%
 
 :dispatch
+if /I "%~1"=="create-autoinstall-usb" goto autoinstall_usb
 if not "%OSCAR_USE_LEGACY_SCRIPTS%"=="1" if exist "%OSCAR_CTL%" (
     if /I "%~1"=="version" goto run_oscar_ctl
     if /I "%~1"=="verify-bundle" goto run_oscar_ctl
@@ -40,6 +41,7 @@ if not "%OSCAR_USE_LEGACY_SCRIPTS%"=="1" if exist "%OSCAR_CTL%" (
     if /I "%~1"=="locales" goto run_oscar_ctl
     if /I "%~1"=="image" goto run_oscar_ctl
     if /I "%~1"=="internal-exec" goto run_oscar_ctl
+    if /I "%~1"=="refresh-tls" goto run_oscar_ctl
     if "%OSCAR_USE_GO_CTL%"=="1" goto run_oscar_ctl
 )
 if /I "%~1"=="remote-access" goto remote_access
@@ -54,7 +56,6 @@ if /I "%~1"=="ups" goto ups_monitor
 if /I "%~1"=="host-health" goto host_health
 if /I "%~1"=="host-admin" goto host_admin
 if /I "%~1"=="maintenance-gui" goto maintenance_gui
-if /I "%~1"=="create-autoinstall-usb" goto autoinstall_usb
 powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%OSCAR_SETUP%" %*
 exit /b %errorlevel%
 
@@ -64,18 +65,16 @@ set "OSCAR_RELEASE_DIR=%OSCAR_DIRECTORY%"
 exit /b %errorlevel%
 
 :autoinstall_usb
-if "%~2"=="" (
-    if exist "%~dp0ubuntu\oscar-installer-win.ps1" (
-        powershell.exe -NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0ubuntu\oscar-installer-win.ps1"
-    ) else (
-        powershell.exe -NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0ubuntu\create-autoinstall-usb.ps1"
-    )
-    exit /b %errorlevel%
+if "%OSCAR_USE_LEGACY_SCRIPTS%"=="1" (
+    echo ERROR: Legacy create-autoinstall-usb scripts have been retired. Run without OSCAR_USE_LEGACY_SCRIPTS=1 ^(uses oscar-ctl image^) or use the native OSCAR Installer ^& Imager app. >&2
+    exit /b 1
 )
-set "OSCAR_SUBARGS=%*"
-for /f "tokens=1* delims= " %%A in ("%OSCAR_SUBARGS%") do (
-    powershell.exe -NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0ubuntu\create-autoinstall-usb.ps1" %%B
+if not exist "%OSCAR_CTL%" (
+    echo ERROR: oscar-ctl binary not found at "%OSCAR_CTL%". Use the native OSCAR Installer ^& Imager app or a packaged OSCAR release bundle. >&2
+    exit /b 1
 )
+set "OSCAR_RELEASE_DIR=%OSCAR_DIRECTORY%"
+"%OSCAR_CTL%" %*
 exit /b %errorlevel%
 
 :remote_access

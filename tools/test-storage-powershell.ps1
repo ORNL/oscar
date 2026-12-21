@@ -24,14 +24,11 @@ $verifyScript = Join-Path $repoRoot 'dist\release\verify-bundle.ps1'
 $windowsRuntimeScript = Join-Path $repoRoot 'dist\release\oscar-windows-runtime.ps1'
 $migrateWslScript = Join-Path $repoRoot 'dist\release\oscar-migrate-wsl.ps1'
 $maintenanceGuiScript = Join-Path $repoRoot 'dist\release\oscar-maintenance-gui.ps1'
-$autoinstallUsbScript = Join-Path $repoRoot 'dist\release\ubuntu\create-autoinstall-usb.ps1'
-$installerWinLibScript = Join-Path $repoRoot 'dist\release\ubuntu\oscar-installer-win-lib.ps1'
-$installerWinScript = Join-Path $repoRoot 'dist\release\ubuntu\oscar-installer-win.ps1'
 $offlineBuilderScript = Join-Path $repoRoot 'tools\offline\build-offline-bundle.ps1'
 $composeFile = Join-Path $repoRoot 'dist\release\compose.yaml'
 $oscarDockerfile = Join-Path $repoRoot 'dist\release\docker\oscar\Dockerfile'
 $oscarEntrypoint = Join-Path $repoRoot 'dist\release\docker\oscar\entrypoint.sh'
-$releasePowerShellScripts = @($storageScript, $usbBackupScript, $sandboxScript, $updateScript, $remoteAccessScript, $rpmProxyScript, $upsScript, $hostHealthScript, $hostAdminScript, $setupScript, $hostPrepScript, $verifyScript, $windowsRuntimeScript, $migrateWslScript, $maintenanceGuiScript, $autoinstallUsbScript, $installerWinLibScript, $installerWinScript, $offlineBuilderScript)
+$releasePowerShellScripts = @($storageScript, $usbBackupScript, $sandboxScript, $updateScript, $remoteAccessScript, $rpmProxyScript, $upsScript, $hostHealthScript, $hostAdminScript, $setupScript, $hostPrepScript, $verifyScript, $windowsRuntimeScript, $migrateWslScript, $maintenanceGuiScript, $offlineBuilderScript)
 $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ('oscar-storage-ps5-' + [Guid]::NewGuid().ToString('N'))
 $createdDockerGroup = $false
 $savedRuntimeManifestEnv = $env:OSCAR_RUNTIME_MANIFEST_PATH
@@ -87,114 +84,6 @@ try {
             Assert-True (-not ([IO.File]::ReadAllText($script).Contains($forbidden))) "$script uses a .NET API absent from Windows PowerShell 5.1: $forbidden"
         }
     }
-
-    # Verify Windows 11 Bare-Metal Autoinstall USB Builder renders LF UTF-8 user-data with USB-NVMe quirks
-    $sshPubFixture = Join-Path $temporaryRoot 'id_ed25519.pub'
-    [IO.File]::WriteAllText($sshPubFixture, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey fixture@oscar`r`n")
-    $renderedUserData = Join-Path $temporaryRoot 'rendered-user-data'
-    & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
-        -File $autoinstallUsbScript `
-        -Hostname 'portal-node-07' `
-        -Username 'siteadmin' `
-        -SshKeyFile $sshPubFixture `
-        -RenderUserDataOnly $renderedUserData | Out-Null
-    Assert-True ($LASTEXITCODE -eq 0) 'create-autoinstall-usb.ps1 -RenderUserDataOnly exited non-zero.'
-    $renderedBytes = [IO.File]::ReadAllBytes($renderedUserData)
-    Assert-True (-not ($renderedBytes -contains [byte]13)) 'Rendered cloud-init user-data must use pure LF line endings (no CR).'
-    $renderedText = [IO.File]::ReadAllText($renderedUserData)
-    Assert-True ($renderedText.Contains('hostname: portal-node-07')) 'Rendered user-data did not apply custom hostname.'
-    Assert-True ($renderedText.Contains('username: siteadmin')) 'Rendered user-data did not apply custom username.'
-    Assert-True ($renderedText.Contains('siteadmin ALL=(ALL) NOPASSWD:ALL')) 'Rendered user-data did not update sudoers username.'
-    Assert-True ($renderedText.Contains('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey fixture@oscar')) 'Rendered user-data did not inject SSH authorized_keys.'
-    Assert-True ($renderedText.Contains('0bda:9210:u') -and $renderedText.Contains('0bda:9210:k')) 'Rendered user-data is missing USB-NVMe BOT + No-LPM quirks.'
-    Assert-True ($renderedText.Contains('/usr/local/bin/oscar-wizard')) 'Rendered user-data is missing first-boot oscar-wizard installer.'
-    Assert-True ($renderedText.Contains('stage-oscar.sh" "siteadmin"')) 'Rendered user-data did not pass custom username to stage-oscar.sh.'
-
-    $luksPassFixture = Join-Path $temporaryRoot 'luks-passphrase.txt'
-    $adminPassFixture = Join-Path $temporaryRoot 'admin-password.txt'
-    [IO.File]::WriteAllText($luksPassFixture, "StrongBareMetalLuks!2026`r`n")
-    [IO.File]::WriteAllText($adminPassFixture, "MyStrongPass!2026`r`n")
-    $hardenedUserData = Join-Path $temporaryRoot 'rendered-user-data-hardened'
-    & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
-        -File $autoinstallUsbScript `
-        -Hostname 'portal-hardened-01' `
-        -Username 'siteadmin' `
-        -PasswordFile $adminPassFixture `
-        -LuksPassphraseFile $luksPassFixture `
-        -RequireSudoPassword `
-        -SshKeyFile $sshPubFixture `
-        -SshKeysOnly `
-        -RenderUserDataOnly $hardenedUserData | Out-Null
-    Assert-True ($LASTEXITCODE -eq 0) 'create-autoinstall-usb.ps1 hardened -RenderUserDataOnly exited non-zero.'
-    $hardenedText = [IO.File]::ReadAllText($hardenedUserData)
-    Assert-True (-not $hardenedText.Contains('NOPASSWD:ALL')) 'Hardened rendered user-data must omit NOPASSWD:ALL when -RequireSudoPassword is set.'
-    Assert-True ($hardenedText.Contains('allow-pw: false') -and $hardenedText.Contains('PasswordAuthentication no')) 'Hardened rendered user-data did not enforce SSH keys only.'
-    Assert-True ($hardenedText.Contains('"StrongBareMetalLuks!2026"')) 'Hardened rendered user-data did not inject LUKS2 full-disk encryption passphrase.'
-    Assert-True ($hardenedText -match 'password:\s*"\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}"') 'Hardened rendered user-data did not inject a valid SHA-512 ($6$) password hash from -PasswordFile.'
-
-    # Verify Standalone Ubuntu Desktop + Local Firefox Workstation autoinstall profile & GRUB patcher
-    $opPassFixture = Join-Path $temporaryRoot 'operator-password.txt'
-    [IO.File]::WriteAllText($opPassFixture, "LocalOpPass!2026`r`n")
-    $desktopUserData = Join-Path $temporaryRoot 'rendered-user-data-desktop'
-    & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
-        -File $autoinstallUsbScript `
-        -InstallProfile 'desktop' `
-        -Hostname 'workstation-01' `
-        -Username 'siteadmin' `
-        -PasswordFile $adminPassFixture `
-        -OperatorUser 'oscarop' `
-        -OperatorPasswordFile $opPassFixture `
-        -SshKeyFile $sshPubFixture `
-        -RenderUserDataOnly $desktopUserData | Out-Null
-    Assert-True ($LASTEXITCODE -eq 0) 'create-autoinstall-usb.ps1 desktop -RenderUserDataOnly exited non-zero.'
-    $desktopBytes = [IO.File]::ReadAllBytes($desktopUserData)
-    Assert-True (-not ($desktopBytes -contains [byte]13)) 'Desktop rendered cloud-init user-data must use pure LF line endings (no CR).'
-    $desktopText = [IO.File]::ReadAllText($desktopUserData)
-    Assert-True ($desktopText.Contains('id: ubuntu-desktop-minimal') -and -not $desktopText.Contains('id: ubuntu-server')) 'Desktop rendered user-data did not switch source id to ubuntu-desktop-minimal.'
-    Assert-True ($desktopText.Contains('renderer: NetworkManager')) 'Desktop rendered user-data is missing NetworkManager renderer.'
-    Assert-True ($desktopText.Contains('install-server: false') -and -not $desktopText.Contains('install-server: true')) 'Desktop rendered user-data did not set ssh.install-server: false.'
-    Assert-True ($desktopText.Contains('/etc/oscar/install-profile')) 'Desktop rendered user-data is missing /etc/oscar/install-profile marker.'
-    Assert-True ($desktopText.Contains('useradd -m -s /bin/bash -c "OSCAR Local Operator" "oscarop"')) 'Desktop rendered user-data did not create non-privileged oscarop user.'
-    Assert-True ($desktopText -match 'oscarop:\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}') 'Desktop rendered user-data did not embed SHA-512 hash for oscarop via chpasswd -e.'
-    $desktopTextWithoutOpHash = [regex]::Replace($desktopText, 'oscarop:\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}', 'oscarop:<SHA512_HASH>')
-    Assert-True (-not ($desktopTextWithoutOpHash -match 'usermod[^\n]*oscarop|oscarop[^\n]*(sudo|docker|adm)|NOPASSWD:[^\n]*oscarop')) 'Desktop rendered user-data must never grant sudo, adm, or docker privileges to oscarop.'
-    Assert-True ($desktopText.Contains('/home/siteadmin/.ssh/authorized_keys')) 'Desktop rendered user-data did not install admin SSH authorized_keys.'
-    Assert-True ($desktopText.Contains('/usr/local/bin/oscar-open-console')) 'Desktop rendered user-data is missing oscar-open-console launcher.'
-    Assert-True ($desktopText.Contains('/usr/share/applications/oscar-console.desktop') -and $desktopText.Contains('/etc/skel/Desktop/OSCAR-Console.desktop') -and $desktopText.Contains('/home/oscarop/Desktop/OSCAR-Console.desktop') -and $desktopText.Contains('/home/siteadmin/Desktop/OSCAR-First-Boot-Setup.desktop')) 'Desktop rendered user-data is missing required desktop launcher files.'
-    Assert-True ($desktopText.Contains('/usr/local/libexec/oscar-trust-desktop-launchers.sh') -and $desktopText.Contains('/etc/xdg/autostart/oscar-trust-desktop-launchers.desktop') -and $desktopText.Contains('metadata::trusted true') -and $desktopText.Contains('gnome-initial-setup-done') -and $desktopText.Contains('upgrade-26.04-done')) 'Desktop rendered user-data is missing GNOME launcher auto-trust or initial-setup suppression.'
-    Assert-True ($desktopText.Contains('/etc/dconf/profile/user') -and $desktopText.Contains('/etc/dconf/db/local.d/00-oscar-workstation') -and $desktopText.Contains("sleep-inactive-ac-type='nothing'") -and $desktopText.Contains('sleep-inactive-ac-timeout=0')) 'Desktop rendered user-data is missing GNOME AC no-sleep dconf policy.'
-    Assert-True ($desktopText.Contains('/etc/firefox/policies/policies.json') -and $desktopText.Contains('"OverrideFirstRunPage": ""') -and $desktopText.Contains('"DontCheckDefaultBrowser": true') -and $desktopText.Contains('"ManagedBookmarks"')) 'Desktop rendered user-data is missing baseline Firefox policies.json.'
-
-    $desktopSameUserOut = Join-Path $temporaryRoot 'rendered-user-data-desktop-collide'
-    $desktopCollideProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
-        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-        '-File', $autoinstallUsbScript,
-        '-InstallProfile', 'desktop',
-        '-OperatorUser', 'oscaradmin',
-        '-RenderUserDataOnly', $desktopSameUserOut) -Wait -PassThru -WindowStyle Hidden
-    Assert-True ($desktopCollideProc.ExitCode -ne 0 -and -not (Test-Path -LiteralPath $desktopSameUserOut)) 'create-autoinstall-usb.ps1 -InstallProfile desktop accepted -OperatorUser colliding with Linux admin oscaradmin.'
-
-    $serverGrubPath = Join-Path $temporaryRoot 'server-grub.cfg'
-    $desktopGrubPath = Join-Path $temporaryRoot 'desktop-grub.cfg'
-    [IO.File]::WriteAllText($serverGrubPath, "set timeout=30`nmenuentry `"Ubuntu Server`" {`n    linux /casper/vmlinuz ---`n    initrd /casper/initrd`n}`nmenuentry `"HWE`" {`n    linux /casper/hwe-vmlinuz ---`n}`n", (New-Object Text.UTF8Encoding($false)))
-    [IO.File]::WriteAllText($desktopGrubPath, "set timeout=30`nmenuentry `"Try or Install Ubuntu`" {`n    linux /casper/vmlinuz quiet splash ---`n    initrd /casper/initrd`n}`nmenuentry `"Try or Install Ubuntu 26.04`" {`n    linux /casper/vmlinuz --- quiet splash`n    initrd /casper/initrd`n}`n", (New-Object Text.UTF8Encoding($false)))
-    foreach ($gp in @($serverGrubPath, $desktopGrubPath)) {
-        & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
-            -File $autoinstallUsbScript -PatchGrubCfgOnly $gp | Out-Null
-        Assert-True ($LASTEXITCODE -eq 0) "create-autoinstall-usb.ps1 -PatchGrubCfgOnly failed on $gp."
-    }
-    $serverGrubOnce = [IO.File]::ReadAllText($serverGrubPath)
-    $desktopGrubOnce = [IO.File]::ReadAllText($desktopGrubPath)
-    Assert-True ($serverGrubOnce.Contains('set timeout=5') -and -not $serverGrubOnce.Contains('set timeout=30')) 'Server grub.cfg timeout was not updated to 5.'
-    Assert-True ($serverGrubOnce.Contains('linux /casper/vmlinuz autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u') -and $serverGrubOnce.Contains('linux /casper/hwe-vmlinuz autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u')) 'Server grub.cfg kernel lines were not patched with autoinstall ds=nocloud and USB quirks.'
-    Assert-True ($desktopGrubOnce.Contains('set timeout=5') -and $desktopGrubOnce.Contains('linux /casper/vmlinuz quiet splash autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u') -and $desktopGrubOnce.Contains('linux /casper/vmlinuz autoinstall ds=nocloud usb-storage.quirks=0bda:9210:u') -and $desktopGrubOnce.Contains('--- quiet splash') -and $desktopGrubOnce.Contains('usbcore.quirks=0bda:9210:k')) 'Desktop grub.cfg quiet splash / Ubuntu 26.04 --- quiet splash lines were not patched with autoinstall ds=nocloud and USB quirks.'
-    foreach ($gp in @($serverGrubPath, $desktopGrubPath)) {
-        & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
-            -File $autoinstallUsbScript -PatchGrubCfgOnly $gp | Out-Null
-        Assert-True ($LASTEXITCODE -eq 0) "Second idempotent -PatchGrubCfgOnly run failed on $gp."
-    }
-    Assert-True (([IO.File]::ReadAllText($serverGrubPath)) -ceq $serverGrubOnce) 'Server grub.cfg patching is not idempotent.'
-    Assert-True (([IO.File]::ReadAllText($desktopGrubPath)) -ceq $desktopGrubOnce) 'Desktop grub.cfg patching is not idempotent.'
 
     $resetCliRejectProcess = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
         '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
@@ -2059,112 +1948,6 @@ public static class OscarLongPathTestHelper {
             "oscar-sandbox.ps1 is missing required TTL auto-shutdown safeguard: $requiredSandboxToken"
     }
 
-    # Verify Autoinstall USB Creator printable Technician Handover One-Sheet PDF under PS 5.1
-    $pdfTestDir = Join-Path $temporaryRoot 'onesheet-pdf-test'
-    $pdfSeedDir = Join-Path $pdfTestDir 'seed'
-    New-Item -ItemType Directory -Path $pdfSeedDir -Force | Out-Null
-    $pdfLinuxPwFile = Join-Path $pdfTestDir 'linux-pw.txt'
-    $pdfLuksFile = Join-Path $pdfTestDir 'luks.txt'
-    $pdfWebPwFile = Join-Path $pdfTestDir 'web-pw.txt'
-    $pdfSshKeyFile = Join-Path $pdfTestDir 'id_ed25519.pub'
-    $pdfLanesFile = Join-Path $pdfTestDir 'lanes.csv'
-    $pdfIsoFile = Join-Path $pdfTestDir 'ubuntu-24.04.5-live-server-amd64.iso'
-    $pdfBundleFile = Join-Path $pdfTestDir 'oscar-3.12.0-ubuntu-x86_64-offline-full.zip'
-    $pdfOutFile = Join-Path $pdfTestDir 'handover-onesheet.pdf'
-    [IO.File]::WriteAllText($pdfLinuxPwFile, "P@ss(word)\#2026!Lin`n", $Utf8NoBom)
-    [IO.File]::WriteAllText($pdfLuksFile, "Luks(Disk)\Passphrase!2026`n", $Utf8NoBom)
-    [IO.File]::WriteAllText($pdfWebPwFile, "OscarWeb(Admin)\#2026!`n", $Utf8NoBom)
-    [IO.File]::WriteAllText($pdfSshKeyFile, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestWinOneSheet tech@portal`n", $Utf8NoBom)
-    [IO.File]::WriteAllText($pdfLanesFile, "Name,UniqueID,AutoStart`nLane 01,lane-01,true`n", $Utf8NoBom)
-    [IO.File]::WriteAllText((Join-Path $pdfSeedDir 'backup-key.txt'), "BackupVault(Key)\2026!Sec`n", $Utf8NoBom)
-    Copy-Item -LiteralPath (Join-Path $repoRoot 'dist\release\ubuntu\site-network.example.env') -Destination (Join-Path $pdfSeedDir 'site-network.env') -Force
-    [IO.File]::WriteAllText($pdfIsoFile, "mock-iso`n", $Utf8NoBom)
-    [IO.File]::WriteAllText($pdfBundleFile, "mock-bundle`n", $Utf8NoBom)
-    $expectedWinSha = (Get-FileHash -LiteralPath $pdfBundleFile -Algorithm SHA256).Hash.ToLowerInvariant()
-
-    & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
-        -File $autoinstallUsbScript `
-        -IsoPath $pdfIsoFile `
-        -OfflineBundlePath $pdfBundleFile `
-        -Hostname 'portal-gate-01' `
-        -Username 'siteadmin' `
-        -PasswordFile $pdfLinuxPwFile `
-        -LuksPassphraseFile $pdfLuksFile `
-        -RequireSudoPassword `
-        -SshKeyFile $pdfSshKeyFile `
-        -SshKeysOnly `
-        -OscarAdminPasswordFile $pdfWebPwFile `
-        -LanesFile $pdfLanesFile `
-        -AutoInitOscar `
-        -SeedDirectory $pdfSeedDir `
-        -RenderOneSheetPdfOnly $pdfOutFile | Out-Null
-    Assert-True ($LASTEXITCODE -eq 0) "create-autoinstall-usb.ps1 -RenderOneSheetPdfOnly failed with exit code $LASTEXITCODE."
-    Assert-True (Test-Path -LiteralPath $pdfOutFile -PathType Leaf) 'Technician Handover One-Sheet PDF was not created.'
-    $pdfBytes = [IO.File]::ReadAllBytes($pdfOutFile)
-    $pdfLatin1 = [Text.Encoding]::GetEncoding(28591).GetString($pdfBytes)
-    Assert-True ($pdfLatin1.StartsWith("%PDF-1.4`n")) 'Generated Windows One-Sheet PDF is missing %PDF-1.4 header.'
-    Assert-True ($pdfLatin1.Contains("xref`n") -and $pdfLatin1.Contains("startxref`n") -and $pdfLatin1.EndsWith("%%EOF`n")) 'Generated Windows One-Sheet PDF is missing xref/EOF structure.'
-    foreach ($expectedPdfToken in @(
-        'TECHNICIAN ONE-SHEET',
-        'portal-gate-01',
-        'siteadmin',
-        'P@ss\(word\)\\#2026!Lin',
-        'Luks\(Disk\)\\Passphrase!2026',
-        'OscarWeb\(Admin\)\\#2026!',
-        'BackupVault\(Key\)\\2026!Sec',
-        '198.51.100.10/24',
-        '203.0.113.10/24',
-        $expectedWinSha,
-        'lanes.csv',
-        'NEVER written to the USB drive',
-        'FIELD DEPLOYMENT SIGN-OFF',
-        '/Count 2',
-        'DO NOT CHANGE THESE BIOS / UEFI SETTINGS',
-        'PRE-BOOT BIOS / UEFI CHECKLIST',
-        'Intel VMD',
-        'H.265/HEVC',
-        'Compact WSL 2 VHDX')) {
-        Assert-True ($pdfLatin1.Contains($expectedPdfToken)) "Generated Windows One-Sheet PDF is missing expected token: $expectedPdfToken"
-    }
-
-    # Verify Desktop Standalone Workstation Technician Handover One-Sheet PDF rendering
-    $pdfDeskIsoFile = Join-Path $pdfTestDir 'ubuntu-24.04.5-desktop-amd64.iso'
-    $pdfOpPwFile = Join-Path $pdfTestDir 'op-pw.txt'
-    $pdfDeskOutFile = Join-Path $pdfTestDir 'handover-onesheet-desktop.pdf'
-    [IO.File]::WriteAllText($pdfDeskIsoFile, "mock-desktop-iso`n", $Utf8NoBom)
-    [IO.File]::WriteAllText($pdfOpPwFile, "OpDesk(Pass)\2026!`n", $Utf8NoBom)
-    & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
-        -File $autoinstallUsbScript `
-        -InstallProfile 'desktop' `
-        -OperatorUser 'oscarop' `
-        -OperatorPasswordFile $pdfOpPwFile `
-        -IsoPath $pdfDeskIsoFile `
-        -OfflineBundlePath $pdfBundleFile `
-        -Hostname 'workstation-01' `
-        -Username 'siteadmin' `
-        -PasswordFile $pdfLinuxPwFile `
-        -RenderOneSheetPdfOnly $pdfDeskOutFile | Out-Null
-    Assert-True ($LASTEXITCODE -eq 0) "create-autoinstall-usb.ps1 desktop -RenderOneSheetPdfOnly failed with exit code $LASTEXITCODE."
-    Assert-True (Test-Path -LiteralPath $pdfDeskOutFile -PathType Leaf) 'Desktop Technician Handover One-Sheet PDF was not created.'
-    $pdfDeskLatin1 = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($pdfDeskOutFile))
-    Assert-True ($pdfDeskLatin1.StartsWith("%PDF-1.4`n") -and $pdfDeskLatin1.Contains("xref`n") -and $pdfDeskLatin1.Contains("startxref`n") -and $pdfDeskLatin1.EndsWith("%%EOF`n")) 'Generated Desktop Windows One-Sheet PDF is missing valid PDF 1.4 structure.'
-    foreach ($expectedDeskPdfToken in @(
-        'Ubuntu Desktop + Local Firefox \(Standalone Workstation\)',
-        'workstation-01',
-        'oscarop',
-        'OpDesk\(Pass\)\\2026!',
-        'Local Firefox auto-trusts OSCAR TLS',
-        'NEVER written to the USB drive',
-        'FIELD DEPLOYMENT SIGN-OFF',
-        '/Count 2',
-        'DO NOT CHANGE THESE BIOS / UEFI SETTINGS',
-        'PRE-BOOT BIOS / UEFI CHECKLIST',
-        'Intel VMD',
-        'H.265/HEVC',
-        'Compact WSL 2 VHDX')) {
-        Assert-True ($pdfDeskLatin1.Contains($expectedDeskPdfToken)) "Generated Desktop Windows One-Sheet PDF is missing expected token: $expectedDeskPdfToken"
-    }
-
     # Verify ten-year scale hardening in compose.yaml and Windows USB backup / host-check scripts.
     $composeText = [IO.File]::ReadAllText($composeFile)
     $oscarSvcMatch = [regex]::Match($composeText, '(?ms)^  oscar:\r?\n(.*?)(?=^  postgres:\r?\n)')
@@ -2622,32 +2405,7 @@ public static class OscarLongPathTestHelper {
         }
     }
 
-    # Regression checks for PR #120 (multi-SSH-key preservation in Read-SshKeysFromFiles
-    # and rotate-key validating non-empty key before deleting tunnel state)
-    $autoinstallPs1 = Join-Path $repoRoot 'dist\release\ubuntu\create-autoinstall-usb.ps1'
-    $autoinstallSrc = [IO.File]::ReadAllText($autoinstallPs1)
-    $fnStart = $autoinstallSrc.IndexOf('function Read-SshKeysFromFiles')
-    $fnEnd = $autoinstallSrc.IndexOf('function New-RandomUsbPassword', $fnStart)
-    Assert-True ($fnStart -ge 0 -and $fnEnd -gt $fnStart) 'Could not locate Read-SshKeysFromFiles in create-autoinstall-usb.ps1.'
-    $readKeysDef = $autoinstallSrc.Substring($fnStart, $fnEnd - $fnStart)
-    & {
-        Invoke-Expression $readKeysDef
-        $sshTestDir = Join-Path $temporaryRoot 'ssh-multi-key-test'
-        New-Item -ItemType Directory -Path $sshTestDir -Force | Out-Null
-        $k1 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOne111111111111111111111111111111111 admin1@example.test'
-        $k2 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyTwo222222222222222222222222222222222 admin2@example.test'
-        $multiFile = Join-Path $sshTestDir 'multi.pub'
-        [IO.File]::WriteAllText($multiFile, "# comment`n$k1`n`n$k2`n", [Text.UTF8Encoding]::new($false))
-        $collected = @(Read-SshKeysFromFiles @($multiFile))
-        Assert-True ($collected.Count -eq 2) "Read-SshKeysFromFiles collapsed 2 keys into $($collected.Count) element(s)."
-        Assert-True ($collected[0] -is [string] -and $collected[0] -ceq $k1) 'First SSH key mismatch.'
-        Assert-True ($collected[1] -is [string] -and $collected[1] -ceq $k2) 'Second SSH key mismatch.'
-        $emptyFile = Join-Path $sshTestDir 'empty.pub'
-        [IO.File]::WriteAllText($emptyFile, "# comment only`n", [Text.UTF8Encoding]::new($false))
-        $emptyCollected = @(Read-SshKeysFromFiles @($emptyFile))
-        Assert-True ($emptyCollected.Count -eq 0) "Expected 0 keys from comment-only file, got $($emptyCollected.Count)."
-    }
-
+    # Regression check for rotate-key validating non-empty key before deleting tunnel state
     $raPs1Path = Join-Path $repoRoot 'dist\release\oscar-remote-access.ps1'
     $raPs1Src = [IO.File]::ReadAllText($raPs1Path)
     $rotIdx = $raPs1Src.IndexOf("'rotate-key'")
@@ -4996,119 +4754,6 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
     $updatePs1Txt = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-update.ps1'))
     foreach ($tok in @('[switch]$CompactVhdx', '--compact-vhdx', '$CompactVhdx = $false', 'oscar-host-health.ps1', '-Mode compact -Confirm COMPACT -WaitForIdleSeconds 600')) {
         Assert-True ($updatePs1Txt.Contains($tok)) "oscar-update.ps1 missing post-upgrade housekeeping/CompactVhdx token: $tok"
-    }
-
-    # v4.5.16 11-Language Guided Installer + Enterprise Security-Software Hardening tests (zero csc.exe)
-    & {
-        foreach ($psPath in @($autoinstallUsbScript, $installerWinLibScript, $installerWinScript)) {
-            $rawBytes = [IO.File]::ReadAllBytes($psPath)
-            foreach ($b in $rawBytes) {
-                Assert-True ($b -le 127) "Non-ASCII byte ($b) found in $psPath; Windows PowerShell 5.1 scripts must stay strict 7-bit ASCII."
-            }
-        }
-        foreach ($edrPath in @($installerWinLibScript, $installerWinScript)) {
-            $edrTxt = [IO.File]::ReadAllText($edrPath)
-            foreach ($badPat in @('Add-Type -TypeDefinition', 'Invoke-Expression', 'EncodedCommand', 'WindowStyle Hidden', 'DownloadString', 'run-usb.ps1')) {
-                Assert-True (-not $edrTxt.Contains($badPat)) "EDR-hostile pattern '$badPat' found in $edrPath."
-            }
-        }
-        $usbRawTxt = [IO.File]::ReadAllText($autoinstallUsbScript)
-        Assert-True (-not $usbRawTxt.Contains('class OscarSha512Crypt')) 'create-autoinstall-usb.ps1 must use pure-PowerShell SHA-512 crypt instead of inline C# OscarSha512Crypt.'
-
-        # Load pure-PowerShell installer library and verify exact RFC/glibc cryptographic parity
-        . $installerWinLibScript
-        $shaVec = ConvertTo-OscarSha512CryptPure -Password 'OscarTest!2026' -Salt 'saltsalt12345678'
-        $shaExpected = '$6$saltsalt12345678$Hl3UO7AaykAjCegnrlz7Al2prrmXuZgbCEXElQX3Jk/iG4bEbOZjafhc7.CJsylBx3oRgQwxd42XUa1fXhGuI0'
-        Assert-True ($shaVec -ceq $shaExpected) "Pure-PowerShell SHA-512 crypt vector mismatch: got '$shaVec'."
-
-        $edDir = Join-Path $temporaryRoot 'ed25519-test'
-        New-Item -ItemType Directory -Path $edDir -Force | Out-Null
-        $edMsg = Join-Path $edDir 'msg.txt'
-        $edPub = Join-Path $edDir 'pub.pem'
-        $edSig = Join-Path $edDir 'msg.sig'
-        $utf8NB = New-Object System.Text.UTF8Encoding($false)
-        [IO.File]::WriteAllText($edMsg, "OSCAR-RFC8032-WINDOWS-TEST-VECTOR`n", $utf8NB)
-        [IO.File]::WriteAllText($edPub, "-----BEGIN PUBLIC KEY-----`nMCowBQYDK2VwAyEAVwJ7YBHL5WjkTdmX2/cI+oQ4h7CvWxyz8bkUA81oOxM=`n-----END PUBLIC KEY-----`n", $utf8NB)
-        [IO.File]::WriteAllBytes($edSig, [Convert]::FromBase64String('c0Eh9AhkkOZy/4b786iLVv4kNQ+5noov7AwzSkZqEfluZMGt1iQuzfL2keiNJBRmqmAjTYOaKVKjPrfRjVqKBQ=='))
-
-        $edPass = Test-OscarEd25519File -FilePath $edMsg -SigPath $edSig -PubKeyPemPath $edPub
-        Assert-True $edPass 'Pure-PowerShell RFC 8032 Ed25519 verification failed on valid signature vector.'
-        & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
-            -File $installerWinScript -SelfTestCrypto -VerifyFile $edMsg -VerifySig $edSig -VerifyPubKey $edPub | Out-Null
-        Assert-True ($LASTEXITCODE -eq 0) 'oscar-installer-win.ps1 -SelfTestCrypto failed on valid signature.'
-
-        # Tamper rejection check
-        [IO.File]::WriteAllText($edMsg, "OSCAR-RFC8032-WINDOWS-TEST-TAMPER`n", $utf8NB)
-        $edTamper = Test-OscarEd25519File -FilePath $edMsg -SigPath $edSig -PubKeyPemPath $edPub
-        Assert-True (-not $edTamper) 'Pure-PowerShell RFC 8032 Ed25519 verifier accepted a tampered message!'
-
-        # Offline 11-language Interactive Handover HTML generation (public zero-secret + confidential)
-        $pubHtml = Join-Path $edDir 'handover-public.html'
-        $privHtml = Join-Path $edDir 'handover-private.html'
-        $locDirWin = Join-Path $repoRoot 'dist\release\ubuntu\locales'
-        $handoverTestData = @{
-            hostname = 'site-win-01'; installProfile = 'desktop'; targetLanguage = 'ar';
-            username = 'oscaradmin'; operatorUser = 'oscarop';
-            oscarVersion = '4.5.16'; ubuntuVersion = '26.04';
-            linuxPasswordPlain = 'SuperSecretLinux!2026'; oscarWebPasswordPlain = 'SuperSecretOscar!2026'
-        }
-        [void](Write-OscarHandoverHtml -OutputPath $pubHtml -LocalesDir $locDirWin -Data $handoverTestData)
-        [void](Write-OscarHandoverHtml -OutputPath $privHtml -LocalesDir $locDirWin -Data $handoverTestData -IncludeSecrets)
-        $pubTxt = [IO.File]::ReadAllText($pubHtml, $utf8NB)
-        $privTxt = [IO.File]::ReadAllText($privHtml, $utf8NB)
-        Assert-True (-not $pubTxt.Contains('SuperSecretLinux!2026') -and -not $pubTxt.Contains('SuperSecretOscar!2026')) 'Public USB Handover HTML leaked secrets!'
-        Assert-True ($privTxt.Contains('SuperSecretLinux!2026') -and $privTxt.Contains('SuperSecretOscar!2026') -and $pubTxt.Contains('"ar"') -and $pubTxt.Contains('"ur"')) 'Handover HTML missing expected secrets or 11-language bundle.'
-
-        # Live Windows loopback TcpListener security & 11-language /api/bootstrap verification
-        $urlOutFile = Join-Path $edDir 'loopback-url.txt'
-        $srvProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
-            '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-            '-File', $installerWinScript, '-NoBrowser', '-PrintUrlFile', $urlOutFile
-        ) -PassThru -WindowStyle Hidden
-        try {
-            $srvUrl = ''
-            for ($wi = 0; $wi -lt 40; $wi++) {
-                Start-Sleep -Milliseconds 250
-                if (Test-Path -LiteralPath $urlOutFile -PathType Leaf) {
-                    $srvUrl = ([IO.File]::ReadAllText($urlOutFile, $utf8NB)).Trim()
-                    if ($srvUrl) { break }
-                }
-            }
-            Assert-True ($srvUrl -match '^http://127\.0\.0\.1:\d+/$') "oscar-installer-win.ps1 did not bind strictly to 127.0.0.1 ephemeral port (got '$srvUrl')."
-
-            $wc = New-Object System.Net.WebClient
-            $wc.Proxy = $null
-            $htmlPage = $wc.DownloadString($srvUrl)
-            Assert-True ($htmlPage -match 'name="oscar-token"\s+content="([^"]+)"') 'Loopback installer HTML did not inject session token.'
-            $sessTok = $Matches[1]
-            Assert-True ($sessTok.Length -ge 32) 'Loopback session token too short.'
-
-            # Unauthenticated /api/bootstrap MUST return 403
-            $unauthRejected = $false
-            try {
-                $wcBad = New-Object System.Net.WebClient
-                $wcBad.Proxy = $null
-                [void]$wcBad.DownloadString($srvUrl + 'api/bootstrap')
-            } catch [System.Net.WebException] {
-                if ($null -ne $_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 403) {
-                    $unauthRejected = $true
-                }
-            }
-            Assert-True $unauthRejected 'oscar-installer-win.ps1 /api/bootstrap did not reject request without X-OSCAR-Installer-Token!'
-
-            # Authenticated /api/bootstrap MUST return 200 with all 11 languages
-            $wcGood = New-Object System.Net.WebClient
-            $wcGood.Proxy = $null
-            $wcGood.Encoding = $utf8NB
-            $wcGood.Headers.Add('X-OSCAR-Installer-Token', $sessTok)
-            $bootJson = $wcGood.DownloadString($srvUrl + 'api/bootstrap') | ConvertFrom-Json
-            Assert-True ($bootJson.hostOs -eq 'win32') "Expected hostOs=win32, got $($bootJson.hostOs)."
-            Assert-True ($bootJson.locales.index.languages.Count -eq 11) "Expected 11 languages in /api/bootstrap, got $($bootJson.locales.index.languages.Count)."
-        } finally {
-            if ($null -ne $srvProc -and -not $srvProc.HasExited) {
-                try { $srvProc.Kill() } catch {}
-            }
-        }
     }
 
     # Verify Invoke-OscarWslCommand isolates benign cold-boot stderr under $ErrorActionPreference = 'Stop' (v4.5.18)

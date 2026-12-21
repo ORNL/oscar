@@ -100,6 +100,12 @@ jobs:
       - name: Verify real-time 50-lane Rapiscan RPM Edge Proxy fan-out and disconnect gating
         run: python3 ./tools/test-rpm-proxy.py
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: oscar-ctl/go.mod
+
       - name: Verify zero-login GitHub System Update agent, fail-safe rollback, Detached Host-Agent Admin Bridge, and OSCAR Academy orchestrator
         run: |
           ./tools/test-system-update.sh
@@ -770,9 +776,7 @@ jobs:
               postgis/upgrade-pg-cluster.sh
               postgis/init-app-role.sh
               postgis/init-extensions.sql
-              ubuntu/create-autoinstall-usb.bat
-              ubuntu/create-autoinstall-usb.sh
-              ubuntu/create-autoinstall-usb.ps1
+              ubuntu/oscar-installer-lib.py
               ubuntu/oscar-firstboot-wizard.sh
               ubuntu/autoinstall/stage-oscar.sh
               ubuntu/autoinstall/oscar-unpack-bundle.py
@@ -1085,30 +1089,9 @@ jobs:
       - name: Boot packaged deployment and run Playwright + ConSys + backup regression checks
         run: ./tools/test-live-deployment-regression.sh "${GITHUB_REF_NAME#v}" "${DIST_DIR}/oscar-${GITHUB_REF_NAME#v}.zip"
 
-      - name: Optional Windows Authenticode signing for PowerShell installer scripts
-        env:
-          WINDOWS_CODESIGN_PFX_B64: ${{ secrets.WINDOWS_CODESIGN_PFX_B64 }}
-          WINDOWS_CODESIGN_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PASSWORD }}
-        run: |
-          if [ -z "${WINDOWS_CODESIGN_PFX_B64:-}" ] || [ -z "${WINDOWS_CODESIGN_PASSWORD:-}" ]; then
-            echo "Skipping optional Windows Authenticode signing (WINDOWS_CODESIGN_PFX_B64 not configured)."
-            exit 0
-          fi
-          if command -v osslsigncode >/dev/null 2>&1; then
-            PFX_TMP=$(mktemp)
-            trap 'rm -f "$PFX_TMP"' EXIT
-            printf '%s' "$WINDOWS_CODESIGN_PFX_B64" | base64 -d > "$PFX_TMP"
-            for ps1 in dist/release/ubuntu/oscar-installer-win.ps1 dist/release/ubuntu/oscar-installer-win-lib.ps1 dist/release/ubuntu/create-autoinstall-usb.ps1; do
-              osslsigncode sign -pkcs12 "$PFX_TMP" -pass "$WINDOWS_CODESIGN_PASSWORD" \
-                -h sha256 -t http://timestamp.digicert.com \
-                -in "$ps1" -out "${ps1}.signed" && mv -f "${ps1}.signed" "$ps1"
-            done
-          fi
-
-      - name: Stage source archive, standalone Autoinstall USB Creator, and generate release checksums
+      - name: Stage source archive, imager-manifest.json, and generate release checksums
         run: |
           cp "${{ steps.source.outputs.archive }}" "${DIST_DIR}/"
-          ./tools/package-autoinstall-usb-creator.sh "${RELEASE_VERSION}" "${DIST_DIR}"
           cat > "${DIST_DIR}/imager-manifest.json" <<EOF
           {
             "schemaVersion": 1,

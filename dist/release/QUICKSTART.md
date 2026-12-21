@@ -12,7 +12,7 @@ federation hub VMs), review *Recommended hardware and capacity sizing* in
 
 | Priority | Deployment Method | When to Use |
 | --- | --- | --- |
-| **1. Preferred Production** | **Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB** (`oscar-4.5.23-autoinstall-usb-creator.zip` / `create-autoinstall-usb`) | **`server` (default):** Dedicated production portals (`1–50` lanes) accessed from separate client browser workstations/tablets over HTTPS — headless, lowest overhead, Docker CE, UFW, 100% LVM, optional LUKS2/SSH hardening, UPS readiness, and local Technician Handover One-Sheet PDF. **`desktop` (standalone single-PC sites):** Lightweight `ubuntu-desktop-minimal` workstation with non-`sudo`/non-`docker` `oscarop`, 1-click **OSCAR Console** launcher, GNOME AC no-sleep, and automatic local Firefox Snap TLS trust (`/etc/firefox/policies/policies.json`). |
+| **1. Preferred Production** | **Ubuntu 24.04 / 26.04 LTS Bare-Metal Autoinstall USB** (**OSCAR Installer & Imager** `.exe`/`.dmg`/`.deb`/`.AppImage` or `oscar.sh` / `oscar.bat create-autoinstall-usb`) | **`server` (default):** Dedicated production portals (`1–50` lanes) accessed from separate client browser workstations/tablets over HTTPS — headless, lowest overhead, Docker CE, UFW, 100% LVM, optional LUKS2/SSH hardening, UPS readiness, and local Technician Handover One-Sheet PDF. **`desktop` (standalone single-PC sites):** Lightweight `ubuntu-desktop-minimal` workstation with non-`sudo`/non-`docker` `oscarop`, 1-click **OSCAR Console** launcher, GNOME AC no-sleep, and automatic local Firefox Snap TLS trust (`/etc/firefox/policies/policies.json`). |
 | **2. Supported Alternative** | **Existing Ubuntu Server or Ubuntu Desktop 24.04 / 26.04 LTS Host** (`oscar.sh`) | Deploying onto an already-provisioned Ubuntu Server or Desktop host (`prepare-host` + `init`). |
 | **3. Supported Alternative** | **Windows 11 x86-64 + Docker Desktop / WSL 2** (`oscar.bat`) | Windows-standardized sites, single all-in-one Windows workstations, or evaluation laptops (`1–8` lanes with OCR; bare-metal Ubuntu strongly recommended for `9–50` lanes). |
 
@@ -26,11 +26,11 @@ federation hub VMs), review *Recommended hardware and capacity sizing* in
 
 Build a single air-gap-ready appliance installer stick (or install OSCAR directly onto your current computer) from **Windows 11**, **macOS**, or **Ubuntu Linux** with **one small download**:
 
-1. Download **`oscar-4.5.23-autoinstall-usb-creator.zip`** (`~250 KiB`) from [GitHub Releases](https://github.com/ORNL/oscar/releases) and extract it.
-2. Insert a `16+ GiB` USB drive (for Server or Desktop USB installs) and launch the **11-Language Guided Installer**:
-   - **Windows 11:** Double-click **`Install-OSCAR.bat`** (or `create-autoinstall-usb.bat` / `.\oscar.bat create-autoinstall-usb`).
-   - **macOS (Apple Silicon & Intel):** Double-click **`Install-OSCAR.command`**.
-   - **Ubuntu Linux:** Run **`./Install-OSCAR.sh`** (or `sudo bash create-autoinstall-usb.sh --tui`).
+1. Download the native **OSCAR Installer & Imager** for your operating system from [GitHub Releases](https://github.com/ORNL/oscar/releases) (all packages include mandatory Ed25519 `.sig` and SHA-256 verification):
+   - **Windows 11:** **`OSCAR-Imager-4.5.23-windows-x86_64.exe`** (or CLI `.\oscar.bat create-autoinstall-usb` / `oscar-ctl image`).
+   - **macOS (Apple Silicon & Intel):** **`OSCAR-Imager-4.5.23-macos-universal.dmg`** (or CLI `sudo bash oscar.sh create-autoinstall-usb` / `oscar-ctl image`).
+   - **Ubuntu Linux:** **`OSCAR-Imager-4.5.23-linux-amd64.deb`** / **`.AppImage`** (or CLI `sudo bash oscar.sh create-autoinstall-usb` / `oscar-ctl image`).
+2. Insert a `16+ GiB` USB drive (for Server or Desktop USB installs) and launch **OSCAR Installer & Imager**.
 3. Choose your language (all 11 languages supported live, including RTL Arabic and Urdu), pick **Dedicated Server USB (`server`, default)**, **Standalone Desktop Workstation USB (`desktop`)**, or **Install OSCAR on This Computer**, and set your site name, credentials, and optional target language. The wizard automatically downloads and cryptographically verifies (`Ed25519` + `SHA-256`) the official Ubuntu 26.04 / 24.04 LTS ISO and signed OSCAR release (or expand *"Use local files instead"* for strictly offline staging), and writes an offline **11-language Interactive Handover Guide HTML** plus a local printable **Technician Handover One-Sheet PDF**.
 4. Boot the target machine from the USB stick (~4–6 minutes, zero prompts), remove the USB stick on reboot, and confirm the live **Headless Appliance Console** (`https://<IP>/` + QR code + `[L]` language/keyboard switcher) on `server` portals — or sign in as `oscarop` and double-click **OSCAR Console** on `desktop` workstations.
 

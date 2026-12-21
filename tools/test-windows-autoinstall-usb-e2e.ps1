@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory = $true)][string]$CreatorZip,
+    [Parameter(Mandatory = $true)][string]$OscarCtlPath,
     [Parameter(Mandatory = $true)][string]$IsoPath,
     [string]$OfflineBundle = '',
     [string]$SshKeyFile = '',
@@ -13,16 +13,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+if (-not (Test-Path -LiteralPath $OscarCtlPath -PathType Leaf)) {
+    throw "oscar-ctl executable not found at $OscarCtlPath"
+}
+if (-not (Test-Path -LiteralPath $IsoPath -PathType Leaf)) {
+    throw "Ubuntu ISO not found at $IsoPath"
+}
+
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
-$creatorDir = Join-Path $WorkDir 'creator'
-if (Test-Path -LiteralPath $creatorDir) {
-    Remove-Item -LiteralPath $creatorDir -Recurse -Force
-}
-Expand-Archive -LiteralPath $CreatorZip -DestinationPath $creatorDir -Force
-$pkgDir = (Get-ChildItem -LiteralPath $creatorDir -Directory | Select-Object -First 1).FullName
-if (-not $pkgDir) {
-    throw "No extracted creator directory found under $creatorDir"
-}
 
 $vhdxPath = Join-Path $WorkDir ("win-autoinstall-" + $InstallProfile + ".vhdx")
 if (Test-Path -LiteralPath $vhdxPath) {
@@ -39,57 +37,67 @@ $pwFile = Join-Path $WorkDir 'admin-pw.txt'
 $sheetPath = Join-Path $WorkDir ("win-onesheet-" + $InstallProfile + ".pdf")
 if (Test-Path -LiteralPath $sheetPath) { Remove-Item -LiteralPath $sheetPath -Force }
 
-$dpCreate = Join-Path $WorkDir 'dp-create.txt'
-@(
-    "create vdisk file=`"$vhdxPath`" maximum=$VhdxSizeMb type=expandable",
-    'attach vdisk'
-) | Set-Content -Encoding ASCII -LiteralPath $dpCreate
-& diskpart.exe /s $dpCreate | Out-Host
+$sizeGiB = [Math]::Max(8, [int][Math]::Ceiling($VhdxSizeMb / 1024.0))
+if ($InstallProfile -eq 'desktop' -and $sizeGiB -lt 16) {
+    $sizeGiB = 16
+}
+
+$cliArgs = @(
+    'image',
+    '--profile', $InstallProfile,
+    '--iso', $IsoPath,
+    '--output-image', $vhdxPath,
+    '--image-size-gib', "$sizeGiB",
+    '--hostname', $TargetHostname,
+    '--username', 'oscaradmin',
+    '--password-file', $pwFile,
+    '--one-sheet-pdf', $sheetPath,
+    '--confirm', 'ERASE-USB'
+)
+if ($OfflineBundle) {
+    $cliArgs += @('--offline-bundle', $OfflineBundle)
+}
+if ($SshKeyFile) {
+    $cliArgs += @('--ssh-key-file', $SshKeyFile)
+}
+if ($OscarAdminPasswordFile) {
+    $cliArgs += @('--oscar-admin-password-file', $OscarAdminPasswordFile)
+}
+if ($AutoInitOscar) {
+    $cliArgs += '--auto-init-oscar'
+}
+
+Write-Host "==> Running native oscar-ctl image -> $vhdxPath (${sizeGiB} GiB)"
+& $OscarCtlPath @cliArgs
 if ($LASTEXITCODE -ne 0) {
-    throw "diskpart create/attach vdisk failed (exit $LASTEXITCODE)"
+    throw "oscar-ctl image exited with $LASTEXITCODE"
+}
+
+if (-not (Test-Path -LiteralPath $vhdxPath -PathType Leaf)) {
+    throw "Expected output VHDX was not created at $vhdxPath"
+}
+if (-not (Test-Path -LiteralPath $sheetPath -PathType Leaf)) {
+    throw "Technician One-Sheet PDF was not generated at $sheetPath"
+}
+
+# Attach built VHDX read-only to verify 3-partition GPT labels, then detach cleanly
+$dpAttach = Join-Path $WorkDir 'dp-attach-ro.txt'
+@("select vdisk file=`"$vhdxPath`"", 'attach vdisk readonly') | Set-Content -Encoding ASCII -LiteralPath $dpAttach
+& diskpart.exe /s $dpAttach | Out-Host
+if ($LASTEXITCODE -ne 0) {
+    throw "diskpart attach readonly failed (exit $LASTEXITCODE)"
 }
 Start-Sleep -Seconds 2
 
-$minBytes = [int64]($VhdxSizeMb - 1024) * 1MB
-$maxBytes = [int64]($VhdxSizeMb + 1024) * 1MB
-$disk = Get-Disk | Where-Object {
-    $_.BusType -eq 'File Backed Virtual' -and $_.Size -ge $minBytes -and $_.Size -le $maxBytes
-} | Sort-Object Number -Descending | Select-Object -First 1
-if (-not $disk) {
-    throw "Attached File Backed Virtual disk (~${VhdxSizeMb} MB) was not found by Get-Disk."
-}
-Write-Host "==> Attached VHDX as Disk #$($disk.Number) ($($disk.Size) bytes)"
-
 try {
-    $creatorArgs = @{
-        InstallProfile   = $InstallProfile
-        DiskNumber       = $disk.Number
-        AllowVirtualDisk = $true
-        IsoPath          = $IsoPath
-        Hostname         = $TargetHostname
-        Username         = 'oscaradmin'
-        PasswordFile     = $pwFile
-        OneSheetPdfPath  = $sheetPath
-        ConfirmToken     = 'ERASE-USB'
+    $minBytes = [int64]($sizeGiB - 1) * 1GB
+    $maxBytes = [int64]($sizeGiB + 1) * 1GB
+    $disk = Get-Disk | Where-Object {
+        $_.BusType -eq 'File Backed Virtual' -and $_.Size -ge $minBytes -and $_.Size -le $maxBytes
+    } | Sort-Object Number -Descending | Select-Object -First 1
+    if (-not $disk) {
+        throw "Attached VHDX (~${sizeGiB} GiB) was not found by Get-Disk."
     }
-    if ($OfflineBundle) {
-        $creatorArgs['OfflineBundle'] = $OfflineBundle
-    }
-    if ($SshKeyFile) {
-        $creatorArgs['SshKeyFile'] = $SshKeyFile
-    }
-    if ($OscarAdminPasswordFile) {
-        $creatorArgs['OscarAdminPasswordFile'] = $OscarAdminPasswordFile
-    }
-    if ($AutoInitOscar) {
-        $creatorArgs['AutoInitOscar'] = $true
-    }
-    & (Join-Path $pkgDir 'create-autoinstall-usb.ps1') @creatorArgs
-    if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
-        throw "create-autoinstall-usb.ps1 exited with $LASTEXITCODE"
-    }
-
-    # Verify partition structure and LF / no-BOM CIDATA files before detaching
     $parts = @(Get-Partition -DiskNumber $disk.Number | Where-Object { $_.Type -ne 'Reserved' })
     $vols = @($parts | ForEach-Object { Get-Volume -Partition $_ -ErrorAction SilentlyContinue } | Where-Object { $_ })
     $labels = @($vols | ForEach-Object { $_.FileSystemLabel })
@@ -98,9 +106,6 @@ try {
         if ($labels -notcontains $reqLabel) {
             throw "Expected partition label '$reqLabel' missing from Windows-built VHDX (found: $($labels -join ', '))"
         }
-    }
-    if (-not (Test-Path -LiteralPath $sheetPath -PathType Leaf)) {
-        throw "Technician One-Sheet PDF was not generated at $sheetPath"
     }
     Write-Host "WIN_AUTOINSTALL_USB_E2E_PASS VHDX=$vhdxPath PDF=$sheetPath"
 } finally {
