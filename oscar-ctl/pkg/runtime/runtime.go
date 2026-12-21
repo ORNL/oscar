@@ -320,10 +320,5 @@ func isLockStale(path string) bool {
 	if err != nil || pid <= 0 {
 		return true
 	}
-	if runtime.GOOS == "linux" {
-		if _, err := os.Stat(fmt.Sprintf("/proc/%d", pid)); errors.Is(err, os.ErrNotExist) {
-			return true
-		}
-	}
-	return false
+	return !isProcessAlive(pid)
 }

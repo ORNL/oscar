@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -45,6 +46,9 @@ func AssertNoSymlinkComponents(targetPath string) error {
 			return err
 		}
 		if fi.Mode()&os.ModeSymlink != 0 {
+			if i < len(parts)-1 && isCanonicalMacOSSystemLink(current) {
+				continue
+			}
 			return fmt.Errorf("bundle path contains a symbolic-link component: %s", current)
 		}
 		if i < len(parts)-1 && !fi.IsDir() {
@@ -67,4 +71,27 @@ func AssertNoSymlinkDir(root string) error {
 		return fmt.Errorf("bundle path is not a directory: %s", root)
 	}
 	return nil
+}
+
+// isCanonicalMacOSSystemLink allows macOS's standard Apple-owned root symlinks
+// (/var -> private/var, /tmp -> private/tmp, /etc -> private/etc) when traversed
+// as ancestor directories (e.g., os.TempDir() under /var/folders/...), while still
+// rejecting every user-controlled symlink anywhere below them.
+func isCanonicalMacOSSystemLink(p string) bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	var expected string
+	switch p {
+	case "/var":
+		expected = "private/var"
+	case "/tmp":
+		expected = "private/tmp"
+	case "/etc":
+		expected = "private/etc"
+	default:
+		return false
+	}
+	target, err := os.Readlink(p)
+	return err == nil && target == expected
 }

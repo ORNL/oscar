@@ -5,15 +5,43 @@ package hosthealth
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os/exec"
+	"syscall"
 	"time"
+	"unsafe"
 )
 
-func populatePlatformHealth(ctx context.Context, _ string, snap *Snapshot) {
+var (
+	modKernel32Health       = syscall.NewLazyDLL("kernel32.dll")
+	procGetDiskFreeSpaceExW = modKernel32Health.NewProc("GetDiskFreeSpaceExW")
+)
+
+func populatePlatformHealth(ctx context.Context, releaseDir string, snap *Snapshot) {
 	snap.ContainerRuntime = "windows-wsl-native"
 	fam := "Windows 11"
 	snap.OSFamily = &fam
 	snap.HostOSPrettyName = &fam
+
+	// Disk stats for releaseDir via Win32 GetDiskFreeSpaceExW
+	if releaseDir != "" {
+		if pathPtr, err := syscall.UTF16PtrFromString(releaseDir); err == nil {
+			var freeBytesAvail, totalBytes, totalFreeBytes uint64
+			r1, _, _ := procGetDiskFreeSpaceExW.Call(
+				uintptr(unsafe.Pointer(pathPtr)),
+				uintptr(unsafe.Pointer(&freeBytesAvail)),
+				uintptr(unsafe.Pointer(&totalBytes)),
+				uintptr(unsafe.Pointer(&totalFreeBytes)),
+			)
+			if r1 != 0 && totalBytes > 0 {
+				used := totalBytes - freeBytesAvail
+				pct := math.Round((float64(used)/float64(totalBytes))*1000) / 10
+				snap.DiskTotalBytes = &totalBytes
+				snap.DiskUsedBytes = &used
+				snap.DiskUsedPct = &pct
+			}
+		}
+	}
 
 	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
