@@ -1,6 +1,27 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.21 — 2026-12-20
+
+**OSCAR 4.5.21** hardens the dynamically loaded **EML Alarm Assessment runtime trust boundary** (`ORNL/osh-oakridge-modules#193`), polishes the **OSCAR-MIKE Pair Phone QR dialog** across all 11 languages (`ORNL/oscar-viewer#189`), refreshes the **Operator Manual screenshots (`#46`, `#55`, `#72`, new `#76`)** and **11-language NVENC Workflow Video Guides (`#25`, `#31`, `#43`)** (`ORNL/oscar-video-guides#35`, `ORNL/osh-oakridge-modules#192`, `ORNL/oscar#322`), updates sensor module JUnit test dependencies (`#195`, `#197`, `#199`), and documents scheduled dependency migrations and legacy prototype driver retirement on the roadmap.
+
+### Added, Fixed & Improved
+
+- **EML Runtime Trust-Boundary Hardening (`ORNL/osh-oakridge-modules#193`):**
+  - Requires a pinned trust anchor (`OSCAR_EML_TRUSTED_CERT_SHA256`, `OSCAR_EML_SIGNING_PUBKEY`, or `OSCAR_EML_ALLOWED_SHA256`) whenever `OSCAR_DISABLE_UNSIGNED_JAR_EXTENSIONS=true` so arbitrary self-signed JARs fail closed.
+  - Adds encoding-aware UTF-8/UTF-16 fail-closed XML pre-scanning in `EmlArchiveExtractor` to reject `<!DOCTYPE` and `<!ENTITY` declarations in extracted config XML files before invoking external XML document readers.
+  - Bounds EML analyzer pool acquisition (`OSCAR_EML_POOL_TIMEOUT_MS`, default `5000 ms`) and per-occupancy evaluation time (`OSCAR_EML_EVAL_TIMEOUT_MS`, default `10000 ms`) on a capped daemon executor, failing closed to `INVESTIGATE` (`fallback=true`) so stalled occupancies cannot block 50-lane ingestion.
+  - Clamps reported source allocation (`<= 256`) and contains non-fatal `Error` subclasses (`LinkageError`, `AssertionError`, `StackOverflowError`) to fail closed without crashing lane ingestion, backed by comprehensive JUnit tests (`195/195` passing).
+- **RadComm Syclone `<RadSamplerData>` Pre-Persist XML Fix (`ORNL/osh-oakridge-modules#208`):**
+  - Adds `RADHelper.validateSpectroscopicXml(byte[])` (preserving identical XXE/DOCTYPE blocking, well-formedness, and 64-level nesting depth caps) so `WebIdResourceHandler` accepts RadComm Syclone `<RadSamplerData>` `.xml` secondary-inspection files already supported by `WebIdAnalyzer`, while keeping mobile phone ingest (`MobileIngestHandler`) strictly limited to ANSI N42 (`RadInstrumentData`/`N42InstrumentData`).
+- **QR Phone Pairing Dialog Polish & Refreshed 11-Language Visual Media (`ORNL/oscar-viewer#189`, `ORNL/osh-oakridge-modules#192`, `ORNL/oscar-video-guides#35`, `ORNL/oscar#322`):**
+  - Fixes flex row overflow in `MobilePhonePairingDialog.tsx` (`flex: '1 1 180px'` + `flexShrink: 0` + responsive wrapping) so `"Generate QR & Token"` never clips inside `AdminDialog` across all 11 languages.
+  - Refreshes live operator manual screenshots `#46` (Runtime Extensions Hub), `#55` (11-language Guided Installer), and `#72` (OSCAR-MIKE Phone Admin + Map telemetry popup), adds screenshot `#76` (QR Pairing & `oscar_mob_*` Token Lifecycle) across all 11 localized manuals (`76` screenshots total), and refreshes NVENC 1080p video guides `#25`, `#31`, and `#43` across all 11 caption languages (`44` guides, `968` WebVTT/SRT subtitle files).
+- **Dependency Hygiene & Roadmap (`ORNL/osh-oakridge-modules#195`, `#197`, `#199`, `#200`, `ORNL/oscar-viewer#189`):**
+  - Bumps test-only `junit:junit` `4.13.1 → 4.13.2` across `sensorhub-driver-phone`, `sensorhub-driver-proximity`, and `sensorhub-system-lane`.
+  - Adds Dependabot `semver-major` ignore rules for breaking major jumps (`typescript 7`, `opencsv 5`, `pi4j-core 4`) and records scheduled dependency migrations and legacy prototype driver retirement (`proximity`, `zwave/*`, `tstar`) in `docs/ARCHITECTURAL_ROADMAP.md`.
+  - Zero PostgreSQL DDL breaking changes (`4.0.0+` / `4.5.20` → `4.5.21` seamless in-place upgrade).
+
 ## 4.5.20 — 2026-12-19
 
 **OSCAR 4.5.20** delivers **Ecosystem-Wide Ingest-Boundary & Extension Hardening** across **OSCAR**, **OSCAR Federation Hub**, **OSCAR Viewer**, and **OSCAR-MIKE** (`ORNL/oscar`, `ORNL/osh-oakridge-modules#191`, `ORNL/oscar-viewer#188`, `ORNL/oscar-federation-hub#26`, `NSDD-Technology-Solutions/OSCAR-MIKE`): makes phone detector ingest strictly fail-closed by default, introduces standardized stateless lane-bound `oscar_mob_*` Bearer tokens with one-click QR/SPKI pairing, adds multi-layer `429` rate limiting and `507` storage quotas with automatic 90-day linked `.n42` spool sweeping, enforces streaming XXE-safe N42 and PNG/JPEG magic-byte validation prior to persistence, and adds optional SHA-256 allowlist and Ed25519 signature verification for EML extensions.
