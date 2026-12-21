@@ -2828,8 +2828,9 @@ public static class OscarLongPathTestHelper {
     Assert-True ($setupFunctions.ContainsKey('Invoke-RefreshTls')) 'oscar-setup.ps1 is missing Invoke-RefreshTls.'
     Assert-True ($setupSource.Contains("'refresh-tls'") -and
         $setupSource.Contains('.\oscar.bat refresh-tls') -and
+        $setupSource.Contains('-RotateKey') -and
         $setupSource.Contains('Invoke-RefreshTls')) `
-        'oscar-setup.ps1 is missing refresh-tls parameter validation, help, or dispatch.'
+        'oscar-setup.ps1 is missing refresh-tls parameter validation, -RotateKey, help, or dispatch.'
     $inspectTlsStart = $setupSource.IndexOf('function Get-ExistingTlsCertificateInfo', [StringComparison]::Ordinal)
     $inspectTlsEnd = $setupSource.IndexOf('function Set-EnvValue', $inspectTlsStart, [StringComparison]::Ordinal)
     Assert-True ($inspectTlsStart -ge 0 -and $inspectTlsEnd -gt $inspectTlsStart) 'Could not isolate Get-ExistingTlsCertificateInfo in oscar-setup.ps1.'
@@ -2853,6 +2854,7 @@ public static class OscarLongPathTestHelper {
     $batBytes = [IO.File]::ReadAllBytes((Join-Path $repoRoot 'dist\release\oscar.bat'))
     $batText = [Text.Encoding]::ASCII.GetString($batBytes)
     Assert-True ($batText.Contains("echo   refresh-tls`r`n")) 'oscar.bat menu is missing refresh-tls.'
+    Assert-True ($batText.Contains("echo   refresh-tls -RotateKey`r`n")) 'oscar.bat menu is missing refresh-tls -RotateKey.'
     Assert-True (-not $batText.Replace("`r`n", '').Contains("`n")) 'oscar.bat must preserve strict CRLF line endings.'
     Assert-True (-not $batText.Contains('%1 %2 %3 %4 %5 %6 %7 %8 %9')) 'oscar.bat must not truncate subcommand arguments past %9.'
     & {
@@ -2925,6 +2927,11 @@ exit 0
         '-File', $setupScript, '-Command', 'refresh-tls', '-CertificatePath', 'C:\nonexistent\server.crt') -Wait -PassThru -WindowStyle Hidden
     Assert-True ($refreshFailFastProcess.ExitCode -ne 0) 'oscar-setup.ps1 refresh-tls accepted -CertificatePath without -TlsMode import.'
 
+    $refreshRotateImportProcess = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', $setupScript, '-Command', 'refresh-tls', '-TlsMode', 'import', '-RotateKey') -Wait -PassThru -WindowStyle Hidden
+    Assert-True ($refreshRotateImportProcess.ExitCode -ne 0) 'oscar-setup.ps1 refresh-tls accepted -RotateKey with -TlsMode import.'
+
     & {
         . $setupScript -Command help | Out-Null
 
@@ -2979,6 +2986,7 @@ exit 0
             [IO.File]::WriteAllText($keyPath, $KeyBody, $Utf8NoBom)
             (Get-Item -LiteralPath $crtPath).IsReadOnly = $true
             (Get-Item -LiteralPath $keyPath).IsReadOnly = $true
+            Set-Variable -Name RotateKey -Value $false -Scope 1
             $script:MockInspectCalls = 0
             $script:LastInspectArgs = @()
             $script:MockAclCalls.Clear()
@@ -3022,8 +3030,12 @@ exit 0
             if ($InputText.Contains('basicConstraints=critical,CA:FALSE')) {
                 $dashIdx = [Array]::IndexOf($Arguments, '--')
                 $cnVal = if ($dashIdx -ge 0 -and ($dashIdx + 1) -lt $Arguments.Length) { $Arguments[$dashIdx + 1] } else { 'unknown' }
+                $rotateVal = if ($dashIdx -ge 0 -and ($dashIdx + 3) -lt $Arguments.Length) { $Arguments[$dashIdx + 3] } else { 'false' }
                 [IO.File]::WriteAllText((Join-Path $refreshTlsDir 'server.crt'), "GENERATED-SELF-SIGNED:/CN=$cnVal`n", $Utf8NoBom)
-                [IO.File]::WriteAllText((Join-Path $refreshTlsDir 'server.key'), "GENERATED-SELF-KEY:/CN=$cnVal`n", $Utf8NoBom)
+                $keyTarget = Join-Path $refreshTlsDir 'server.key'
+                if (($rotateVal -ceq 'true') -or (-not (Test-Path -LiteralPath $keyTarget -PathType Leaf))) {
+                    [IO.File]::WriteAllText($keyTarget, "GENERATED-SELF-KEY:/CN=$cnVal`n", $Utf8NoBom)
+                }
                 if (-not (Test-Path -LiteralPath (Join-Path $refreshTlsDir 'local-ca.crt'))) {
                     [IO.File]::WriteAllText((Join-Path $refreshTlsDir 'local-ca.crt'), "GENERATED-LOCAL-CA:/CN=$cnVal`n", $Utf8NoBom)
                     [IO.File]::WriteAllText((Join-Path $refreshTlsDir 'local-ca.key'), "GENERATED-LOCAL-CA-KEY:/CN=$cnVal`n", $Utf8NoBom)
@@ -3091,6 +3103,19 @@ exit 0
             ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
             ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "CA-CERT-9A`n")) `
             '9a: -CertificatePath without -TlsMode import did not fail fast cleanly.'
+
+        # 9a-rotate. -RotateKey with -TlsMode import fails fast without touching .env or tls/
+        Reset-RefreshFixture "CA-CERT-9A-ROT`n" "CA-KEY-9A-ROT`n"
+        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
+        $Hostname = 'other-host.local'; $TlsMode = 'import'; $TlsModeExplicit = $true; $RotateKey = $true
+        $CertificatePath = $importCrtFile; $PrivateKeyPath = $importKeyFile; $SkipHostsEntry = $true
+        $rejected9aRotate = $false
+        try { Invoke-RefreshTls } catch { $rejected9aRotate = $_.Exception.Message.Contains('-RotateKey') }
+        Assert-True ($rejected9aRotate -and $script:MockInspectCalls -eq 0 -and
+            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "CA-CERT-9A-ROT`n") -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.key')) -ceq "CA-KEY-9A-ROT`n")) `
+            '9a-rotate: -RotateKey with -TlsMode import did not fail fast cleanly.'
 
         # 9b. Valid CA-issued cert preserved untouched, 1 inspect call, warns on uncovered SAN, never mutates .env or calls compose
         Reset-RefreshFixture "CA-CERT-9B`n" "CA-KEY-9B`n"
@@ -3210,8 +3235,9 @@ exit 0
             ((Get-ConfiguredEnvValue 'OSCAR_HOSTNAME') -ceq 'reverted-self.local')) `
             '9g: Explicit -TlsMode self-signed did not replace CA cert and update .env.'
 
-        # 9h + running gateway: Existing self-signed cert refreshes without -TlsMode, falls back to OSCAR_HOSTNAME, adds hosts entry, recreates running gateway
+        # 9h + running gateway: Existing self-signed cert refreshes without -TlsMode, preserves server.key + local-ca.crt, falls back to OSCAR_HOSTNAME, adds hosts entry, recreates running gateway
         Reset-RefreshFixture "OLD-SELF-9H`n" "OLD-SELF-KEY-9H`n" 'persisted-host.local' '443'
+        $caBefore9h = [IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.crt'))
         $Hostname = ''; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
         $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $false
         $script:MockGatewayRunning = $true
@@ -3221,11 +3247,30 @@ exit 0
         )
         Invoke-RefreshTls
         Assert-True (([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "GENERATED-SELF-SIGNED:/CN=persisted-host.local`n") -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.key')) -ceq "OLD-SELF-KEY-9H`n") -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.crt')) -ceq $caBefore9h) -and
             ((Get-ConfiguredEnvValue 'OSCAR_HOSTNAME') -ceq 'persisted-host.local') -and
             ($script:MockHostsCalls -join '|') -ceq 'persisted-host.local' -and
             $script:MockComposeCalls.Count -eq 1 -and
             $script:MockComposeCalls[0] -ceq 'up --detach --force-recreate --no-deps --no-build --pull never --wait gateway') `
-            '9h: Existing self-signed refresh did not fall back to OSCAR_HOSTNAME, update hosts, and force-recreate running gateway.'
+            '9h: Existing self-signed refresh did not preserve server.key/local-ca.crt, fall back to OSCAR_HOSTNAME, update hosts, and force-recreate running gateway.'
+
+        # 9h-rotate: -RotateKey rotates server.key while still reusing valid local-ca.crt
+        Reset-RefreshFixture "OLD-SELF-9H-ROT`n" "OLD-SELF-KEY-9H-ROT`n" 'persisted-host.local' '443'
+        $caBeforeRotate = [IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.crt'))
+        $Hostname = 'rotated-host.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false; $RotateKey = $true
+        $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $true
+        $script:MockGatewayRunning = $false
+        $script:MockInspectLines = @(
+            'CERT_PARSE=ok', 'SUBJECT=CN=persisted-host.local', 'ISSUER=CN=OSCAR Local Root CA (persisted-host.local)',
+            'NOT_AFTER=Dec 31 23:59:59 2030 GMT', 'ORIGIN=self-signed', 'EXPIRED=no', 'KEY_MATCH=yes', 'MISSING_SANS='
+        )
+        Invoke-RefreshTls
+        Assert-True (([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "GENERATED-SELF-SIGNED:/CN=rotated-host.local`n") -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.key')) -ceq "GENERATED-SELF-KEY:/CN=rotated-host.local`n") -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.crt')) -ceq $caBeforeRotate) -and
+            ((Get-ConfiguredEnvValue 'OSCAR_HOSTNAME') -ceq 'rotated-host.local')) `
+            '9h-rotate: -RotateKey did not rotate server.key while reusing local-ca.crt and updating .env.'
 
         # Stopped gateway: self-signed refresh does NOT invoke compose up when gateway is stopped
         Reset-RefreshFixture "OLD-SELF-STOPPED`n" "OLD-SELF-KEY-STOPPED`n" 'stopped-host.local' '443'
@@ -3239,8 +3284,10 @@ exit 0
         Assert-True ($script:MockComposeCalls.Count -eq 0 -and $script:MockHostsCalls.Count -eq 0) `
             'Stopped-gateway refresh-tls unexpectedly called compose or Add-LocalHostsMapping.'
 
-        # Rollback on failure: failure after partial ReadOnly 0444 writes restores exact previous cert/key, protects files, and leaves .env untouched
+        # Rollback on failure: failure after partial ReadOnly 0444 writes restores exact previous cert/key/local-ca, protects files, and leaves .env untouched
         Reset-RefreshFixture "ORIGINAL-CERT-ROLLBACK`n" "ORIGINAL-KEY-ROLLBACK`n" 'before-fail.local' '443'
+        $caBeforeRollback = [IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.crt'))
+        $caKeyBeforeRollback = [IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.key'))
         $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
         $Hostname = 'after-fail.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $true
         $SkipHostsEntry = $true; $script:MockFailKeyPairCheck = $true
@@ -3249,12 +3296,14 @@ exit 0
         Assert-True ($rollbackErr.Contains('restored previous certificate/key') -and
             ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "ORIGINAL-CERT-ROLLBACK`n") -and
             ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.key')) -ceq "ORIGINAL-KEY-ROLLBACK`n") -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.crt')) -ceq $caBeforeRollback) -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.key')) -ceq $caKeyBeforeRollback) -and
             ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
             ($script:MockAclCalls -join '|') -ceq 'enable|protect' -and
             $script:MockComposeCalls.Count -eq 0) `
-            "Rollback on refresh-tls failure did not restore ReadOnly cert/key and preserve .env: $rollbackErr"
+            "Rollback on refresh-tls failure did not restore ReadOnly cert/key/local-ca and preserve .env: $rollbackErr"
 
-        # 9i. Initialize-Tls refuses to silently replace expired CA-issued cert, but regenerates expired self-signed cert
+        # 9i. Initialize-Tls refuses to silently replace expired CA-issued cert, but regenerates expired self-signed cert while preserving server.key
         Reset-RefreshFixture "EXPIRED-CA-INIT-9I`n" "EXPIRED-CA-KEY-9I`n"
         $TlsMode = 'self-signed'; $TlsModeExplicit = $false
         $script:MockInspectLines = @(
@@ -3273,8 +3322,9 @@ exit 0
             'NOT_AFTER=Jan  1 00:00:00 2021 GMT', 'ORIGIN=self-signed', 'EXPIRED=yes', 'KEY_MATCH=yes', 'MISSING_SANS='
         )
         Initialize-Tls 'oscar-site.local' @('oscar-site.local')
-        Assert-True ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "GENERATED-SELF-SIGNED:/CN=oscar-site.local`n") `
-            '9i: Initialize-Tls did not regenerate an expired self-signed certificate.'
+        Assert-True (([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "GENERATED-SELF-SIGNED:/CN=oscar-site.local`n") -and
+            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.key')) -ceq "EXPIRED-SELF-KEY-9I`n")) `
+            '9i: Initialize-Tls did not regenerate an expired self-signed certificate while preserving server.key.'
     }
 
     # Verify OSCAR v4.1.0 Read-Only Host Health Telemetry Agent (Windows PowerShell 5.1)

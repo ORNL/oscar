@@ -118,6 +118,7 @@ Enter a command and any options. Examples:
   init --hostname oscar.local --port 443
   init --hostname oscar.local --tls-san oscar-site.example.org
   refresh-tls
+  refresh-tls --rotate-key
   reset-admin-password
   start
   stop
