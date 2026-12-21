@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/ORNL/oscar/oscar-ctl/internal/crypto"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/crypto"
 )
 
 var (

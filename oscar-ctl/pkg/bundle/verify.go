@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/ORNL/oscar/oscar-ctl/internal/crypto"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/crypto"
 )
 
 // Exact parity with dist/release/verify-bundle.sh:31 and dist/release/verify-bundle.ps1:31.

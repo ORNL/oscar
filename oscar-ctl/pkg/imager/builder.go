@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ORNL/oscar/oscar-ctl/internal/crypto"
-	"github.com/ORNL/oscar/oscar-ctl/internal/i18n"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/crypto"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/i18n"
 )
 
 const fat32MaxFileBytes int64 = (4 * 1024 * 1024 * 1024) - 1

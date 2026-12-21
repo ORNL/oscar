@@ -1,0 +1,648 @@
+// OSCAR Installer & Imager — Zero-dependency Wails v3 Frontend
+// Communicates strictly in-process via /wails/runtime.js (zero localhost HTTP server).
+
+const SERVICE_PREFIX = "github.com/ORNL/oscar/oscar-imager/backend.ImagerService.";
+
+let wailsRuntime = null;
+const state = {
+  bootstrap: null,
+  lang: "en",
+  mode: "local",
+  drives: [],
+  selectedDeviceId: "",
+  jobRunning: false,
+};
+
+async function initRuntime() {
+  try {
+    wailsRuntime = await import("/wails/runtime.js");
+  } catch (err) {
+    console.warn("Wails runtime not detected (browser preview mode):", err);
+  }
+}
+
+async function callBackend(method, ...args) {
+  if (!wailsRuntime || !wailsRuntime.Call) {
+    throw new Error("OSCAR Imager native backend unavailable.");
+  }
+  return wailsRuntime.Call.ByName(SERVICE_PREFIX + method, ...args);
+}
+
+function $(id) {
+  return document.getElementById(id);
+}
+
+function announce(msg) {
+  const el = $("live-announcer");
+  if (el) el.textContent = msg;
+}
+
+function lookupKey(obj, dotPath) {
+  if (!obj) return "";
+  return dotPath.split(".").reduce((acc, part) => (acc && acc[part] !== undefined ? acc[part] : ""), obj);
+}
+
+function t(key, fallback = "") {
+  if (!state.bootstrap || !state.bootstrap.locales) return fallback || key;
+  const pack = state.bootstrap.locales.packs[state.lang] || state.bootstrap.locales.packs["en"];
+  const val = lookupKey(pack, key);
+  if (typeof val === "string" && val.length > 0) return val;
+  const enVal = lookupKey(state.bootstrap.locales.packs["en"], key);
+  return typeof enVal === "string" && enVal.length > 0 ? enVal : (fallback || key);
+}
+
+function applyLanguage(code) {
+  const langs = state.bootstrap?.locales?.index?.languages || [];
+  const meta = langs.find((l) => l.code === code) || { code: "en", dir: "ltr", keyboard: "us" };
+  state.lang = meta.code;
+  document.documentElement.lang = meta.code;
+  document.documentElement.dir = meta.dir === "rtl" ? "rtl" : "ltr";
+
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const key = el.getAttribute("data-i18n");
+    const val = t(key);
+    if (val) el.textContent = val;
+  });
+
+  $("app-title").textContent = t("app.title", "OSCAR Installer & Imager");
+  $("app-subtitle").textContent = t("app.subtitle", "Open Source Central Alarm and Response");
+  $("bios-help-btn").textContent = t("app.biosHelpBtn", "BIOS & Boot Keys");
+
+  renderBiosKeys();
+  updateModeUI();
+  updateSummary();
+}
+
+function renderBiosKeys() {
+  const pack = state.bootstrap?.locales?.packs[state.lang] || state.bootstrap?.locales?.packs["en"];
+  const keys = pack?.bios?.bootKeys || [];
+  const tbody = $("bios-keys-tbody");
+  tbody.innerHTML = "";
+  for (const row of keys) {
+    const tr = document.createElement("tr");
+    const tdBrand = document.createElement("td");
+    tdBrand.textContent = row.brand || "";
+    const tdKey = document.createElement("td");
+    tdKey.textContent = row.key || "";
+    tr.append(tdBrand, tdKey);
+    tbody.appendChild(tr);
+  }
+}
+
+function setupThemeToggle() {
+  const btn = $("theme-toggle-btn");
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  const mql = window.matchMedia("(prefers-color-scheme: dark)");
+
+  function effectiveDark() {
+    if (meta.content === "dark") return true;
+    if (meta.content === "light") return false;
+    return mql.matches;
+  }
+
+  function syncButton() {
+    const isDark = effectiveDark();
+    btn.setAttribute("aria-pressed", String(isDark));
+    btn.textContent = isDark ? "☀ Light" : "☾ Dark";
+    btn.title = isDark ? t("app.themeToggleToLight", "Switch to light theme") : t("app.themeToggleToDark", "Switch to dark theme");
+  }
+
+  btn.addEventListener("click", () => {
+    const nextDark = !effectiveDark();
+    const systemDark = mql.matches;
+    if (nextDark === systemDark) {
+      meta.content = "light dark";
+      try { localStorage.removeItem("oscar-imager-theme"); } catch (_) {}
+    } else {
+      meta.content = nextDark ? "dark" : "light";
+      try { localStorage.setItem("oscar-imager-theme", meta.content); } catch (_) {}
+    }
+    syncButton();
+  });
+
+  mql.addEventListener("change", syncButton);
+  syncButton();
+}
+
+function updateModeUI() {
+  const isLocal = state.mode === "local";
+  const isDesktop = state.mode === "desktop";
+
+  document.querySelectorAll(".local-only").forEach((el) => { el.hidden = !isLocal; });
+  document.querySelectorAll(".usb-only").forEach((el) => { el.hidden = isLocal; });
+  document.querySelectorAll(".desktop-only").forEach((el) => { el.hidden = !isDesktop; });
+
+  const isMac = state.bootstrap?.hostOs === "darwin";
+  document.querySelectorAll(".mac-only").forEach((el) => { el.hidden = !(isLocal && isMac); });
+
+  const startBtn = $("start-job-btn");
+  if (isLocal) {
+    const existing = state.bootstrap?.localStatus;
+    if (existing?.installed && existing?.upgradeEligible) {
+      startBtn.textContent = `Upgrade Local OSCAR (${existing.currentVersion || "4.x"})`;
+    } else {
+      startBtn.textContent = t("step4.buildBtnLocal", "Install OSCAR on This Computer");
+    }
+  } else {
+    startBtn.textContent = t("step4.buildBtnUsb", "Create OSCAR Autoinstall USB");
+  }
+
+  refreshCacheStatus();
+  if (!isLocal) {
+    refreshDrives();
+  }
+  updateSummary();
+}
+
+async function refreshCacheStatus() {
+  try {
+    const profile = state.mode === "desktop" ? "desktop" : "server";
+    const series = $("ubuntu-series").value || "26.04";
+    const cache = await callBackend("InspectCache", profile, series);
+    const box = $("cache-status-pill");
+    const ready = state.mode === "local" ? cache.readyForLocal : cache.readyForUsb;
+    if (ready) {
+      box.textContent = "✓ " + t("step2.cacheReady", "Verified cached files found locally — will reuse!");
+      box.style.borderColor = "var(--info-border)";
+    } else {
+      box.textContent = t("step2.cacheMissing", "Files will be downloaded and cryptographically verified automatically.");
+      box.style.borderColor = "var(--border)";
+    }
+  } catch (_) {}
+}
+
+async function refreshDrives() {
+  const list = $("drive-list");
+  list.innerHTML = `<p class="hint">Scanning removable USB drives…</p>`;
+  try {
+    const drives = await callBackend("ListDrives");
+    state.drives = Array.isArray(drives) ? drives : [];
+    renderDrives();
+  } catch (err) {
+    list.innerHTML = `<p class="field-error">${escapeText(String(err))}</p>`;
+  }
+}
+
+function renderDrives() {
+  const list = $("drive-list");
+  list.innerHTML = "";
+  if (state.drives.length === 0) {
+    state.selectedDeviceId = "";
+    const p = document.createElement("p");
+    p.className = "hint";
+    p.textContent = t("step4.noDrives", "No removable USB drive detected.");
+    list.appendChild(p);
+    return;
+  }
+
+  if (!state.drives.some((d) => d.deviceId === state.selectedDeviceId)) {
+    state.selectedDeviceId = state.drives[0].deviceId;
+  }
+
+  for (const d of state.drives) {
+    const label = document.createElement("label");
+    label.className = "drive-item";
+
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "usb-drive";
+    radio.value = d.deviceId;
+    radio.checked = d.deviceId === state.selectedDeviceId;
+    radio.addEventListener("change", () => {
+      state.selectedDeviceId = d.deviceId;
+      updateSummary();
+    });
+
+    const info = document.createElement("div");
+    const title = document.createElement("div");
+    title.className = "mode-title";
+    title.textContent = `${d.model || "USB Drive"} (${d.sizeHuman || ""})`;
+
+    const meta = document.createElement("div");
+    meta.className = "drive-meta";
+    meta.textContent = `${d.deviceId} · ${d.transport || "USB"}`;
+
+    info.append(title, meta);
+    if (d.tooSmall) {
+      const warn = document.createElement("div");
+      warn.className = "drive-warn";
+      warn.textContent = t("step4.driveTooSmall", "Warning: smaller than 16 GB.");
+      info.appendChild(warn);
+    }
+
+    label.append(radio, info);
+    list.appendChild(label);
+  }
+}
+
+function updateSummary() {
+  const modeLabel =
+    state.mode === "local"
+      ? t("step1.localTitle", "Install OSCAR on This Computer")
+      : state.mode === "desktop"
+        ? t("step1.desktopTitle", "Standalone Desktop Workstation USB")
+        : t("step1.serverTitle", "Dedicated Server USB");
+  $("sum-mode").textContent = modeLabel;
+  $("sum-hostname").textContent = $("cfg-hostname").value.trim() || "oscar-host";
+
+  const targetLang = $("cfg-target-lang").value || state.lang;
+  const kbd = $("cfg-keyboard").value.trim() || "us";
+  const tz = $("cfg-timezone").value.trim() || "UTC";
+  $("sum-lang").textContent = `${targetLang.toUpperCase()} (${kbd}) · ${tz}`;
+
+  const bits = [];
+  if ($("cfg-oscar-pass").value) bits.push("Custom Web Admin PW");
+  if (state.mode !== "local") {
+    bits.push($("cfg-linux-pass").value ? "Custom Linux PW" : "Auto-Gen Strong Linux PW");
+    if ($("cfg-luks-pass").value) bits.push("LUKS2");
+    if ($("cfg-wifi-ssid").value.trim()) bits.push("Wi-Fi");
+    if ($("cfg-lanes-file").value.trim()) bits.push("Lanes Kit");
+  } else {
+    bits.push(`Port ${$("https-port").value || "443"}`);
+    if ($("cfg-federation-url").value.trim()) bits.push("Federation Hub");
+  }
+  $("sum-security").textContent = bits.join(" · ") || "Default secure settings";
+}
+
+function validateBeforeStart() {
+  const errEl = $("validation-summary");
+  errEl.hidden = true;
+  errEl.textContent = "";
+
+  const hostname = $("cfg-hostname").value.trim();
+  if (hostname && !/^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/.test(hostname)) {
+    errEl.textContent = t("step3.errHostname", "Invalid hostname.");
+    errEl.hidden = false;
+    return false;
+  }
+
+  const oscarPass = $("cfg-oscar-pass").value;
+  if (oscarPass && oscarPass.length < 14) {
+    errEl.textContent = t("step3.errOscarPass", "OSCAR web admin password must be at least 14 characters.");
+    errEl.hidden = false;
+    return false;
+  }
+
+  if (state.mode === "local") {
+    if (!$("install-dir").value.trim()) {
+      errEl.textContent = "Please choose an install folder.";
+      errEl.hidden = false;
+      return false;
+    }
+    const existing = state.bootstrap?.localStatus;
+    if (existing?.installed && !existing?.upgradeEligible) {
+      errEl.textContent = existing.message || "Legacy pre-4.0 installation cannot be upgraded in place.";
+      errEl.hidden = false;
+      return false;
+    }
+    return true;
+  }
+
+  if (!state.selectedDeviceId) {
+    errEl.textContent = t("step4.selectDrivePrompt", "Select a removable USB drive first.");
+    errEl.hidden = false;
+    return false;
+  }
+  const linuxPass = $("cfg-linux-pass").value;
+  if (linuxPass && linuxPass.length < 12) {
+    errEl.textContent = t("step3.errLinuxPass", "Linux password must be at least 12 characters.");
+    errEl.hidden = false;
+    return false;
+  }
+  const luksPass = $("cfg-luks-pass").value;
+  if (luksPass && luksPass.length < 12) {
+    errEl.textContent = t("step3.errLuksPass", "LUKS2 passphrase must be at least 12 characters.");
+    errEl.hidden = false;
+    return false;
+  }
+  return true;
+}
+
+function buildJobRequest(confirmToken = "") {
+  return {
+    mode: state.mode,
+    ubuntuSeries: $("ubuntu-series").value || "26.04",
+    oscarVersion: "",
+    isoPath: $("iso-path").value.trim(),
+    bundlePath: $("bundle-path").value.trim(),
+    localZipPath: $("local-zip-path").value.trim(),
+    installDir: $("install-dir").value.trim(),
+    localRuntime: $("local-runtime").value || "auto",
+    httpsPort: parseInt($("https-port").value || "443", 10) || 443,
+    backupMode: $("backup-mode").value || "disabled",
+    backupDir: $("cfg-backup-dir").value.trim(),
+    federationHubUrl: $("cfg-federation-url").value.trim(),
+    installMacDaemon: $("install-mac-daemon").checked,
+    deviceId: state.selectedDeviceId,
+    confirmToken,
+    hostname: $("cfg-hostname").value.trim() || (state.mode === "local" ? "localhost" : "oscar-host"),
+    username: $("cfg-username").value.trim() || "oscaradmin",
+    linuxPassword: $("cfg-linux-pass").value,
+    operatorUser: $("cfg-op-user").value.trim() || "oscarop",
+    operatorPassword: $("cfg-op-pass").value,
+    oscarWebPassword: $("cfg-oscar-pass").value,
+    luksPassphrase: $("cfg-luks-pass").value,
+    requireSudoPassword: $("cfg-require-sudo").checked,
+    sshKeyFile: $("cfg-ssh-key").value.trim(),
+    sshKeysOnly: $("cfg-ssh-keys-only").checked,
+    lanesFile: $("cfg-lanes-file").value.trim(),
+    seedDir: $("cfg-seed-dir").value.trim(),
+    autoInitOscar: $("cfg-auto-init").checked,
+    staticIp: $("cfg-static-ip").value.trim(),
+    gateway: $("cfg-gateway").value.trim(),
+    dns: $("cfg-dns").value.trim(),
+    ntp: $("cfg-ntp").value.trim(),
+    wifiSsid: $("cfg-wifi-ssid").value.trim(),
+    wifiPassword: $("cfg-wifi-pass").value,
+    wifiSecurity: $("cfg-wifi-sec").value || "wpa2-psk",
+    wifiCountry: ($("cfg-wifi-country").value.trim() || "US").toUpperCase(),
+    wifiHidden: $("cfg-wifi-hidden").checked,
+    targetLanguage: $("cfg-target-lang").value || state.lang,
+    keyboardLayout: $("cfg-keyboard").value.trim() || "us",
+    timezone: $("cfg-timezone").value.trim() || "UTC",
+  };
+}
+
+async function launchJob(confirmToken = "") {
+  const req = buildJobRequest(confirmToken);
+  state.jobRunning = true;
+  $("config-cards").hidden = true;
+  $("progress-panel").hidden = false;
+  $("completion-panel").hidden = true;
+  $("cancel-job-btn").hidden = false;
+  $("cancel-job-btn").disabled = false;
+
+  try {
+    await callBackend("StartJob", req);
+    announce("Job started.");
+  } catch (err) {
+    renderSnapshot({
+      status: "failed",
+      phaseIndex: 0,
+      percent: 0,
+      message: t("step4.statusFailed", "Setup encountered a problem"),
+      error: String(err),
+      logs: ["ERROR: " + String(err)],
+      result: {},
+    });
+  }
+}
+
+function renderSnapshot(snap) {
+  if (!snap) return;
+  const pct = Math.max(0, Math.min(100, snap.percent || 0));
+  $("progress-fill").style.width = `${pct}%`;
+  $("progress-bar-wrap").setAttribute("aria-valuenow", String(pct));
+  $("progress-message").textContent = snap.error ? snap.error : (snap.message || "");
+  $("progress-metrics").textContent = snap.metrics || "";
+
+  document.querySelectorAll("#phase-steps li").forEach((li) => {
+    const idx = parseInt(li.dataset.phase, 10);
+    li.classList.remove("active", "done");
+    if (snap.status === "done" || idx < snap.phaseIndex) {
+      li.classList.add("done");
+    } else if (idx === snap.phaseIndex) {
+      li.classList.add("active");
+    }
+  });
+
+  if (Array.isArray(snap.logs)) {
+    const logEl = $("job-log");
+    logEl.textContent = snap.logs.join("\n");
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  if (snap.status === "done") {
+    state.jobRunning = false;
+    $("cancel-job-btn").hidden = true;
+    $("progress-heading").textContent = state.mode === "local"
+      ? t("step5.headingLocal", "OSCAR Is Installed and Running!")
+      : t("step5.headingUsb", "Your OSCAR Autoinstall USB Is Ready!");
+    $("completion-title").textContent = $("progress-heading").textContent;
+    $("completion-desc").textContent = state.mode === "local"
+      ? t("step5.introLocal", "OSCAR is verified and running on this computer.")
+      : t("step5.introUsb", "Safely unplug the USB drive and take it to the target computer.");
+
+    const res = snap.result || {};
+    $("btn-open-oscar").hidden = !res.oscarUrl;
+    $("btn-open-pdf").hidden = !res.handoverPdf;
+    $("btn-open-html").hidden = !res.handoverHtml;
+    $("completion-panel").hidden = false;
+    announce($("progress-heading").textContent);
+  } else if (snap.status === "failed" || snap.status === "cancelled") {
+    state.jobRunning = false;
+    $("cancel-job-btn").hidden = true;
+    $("progress-heading").textContent = t("step4.statusFailed", "Setup encountered a problem");
+    $("completion-title").textContent = $("progress-heading").textContent;
+    $("completion-desc").textContent = snap.error || "Operation did not complete.";
+    $("btn-open-oscar").hidden = true;
+    $("btn-open-pdf").hidden = true;
+    $("btn-open-html").hidden = true;
+    $("completion-panel").hidden = false;
+    announce("Setup encountered a problem.");
+  }
+}
+
+function escapeText(str) {
+  return String(str).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+}
+
+function wireEvents() {
+  $("ui-lang-select").addEventListener("change", (e) => {
+    applyLanguage(e.target.value);
+  });
+
+  document.querySelectorAll('input[name="setup-mode"]').forEach((radio) => {
+    radio.addEventListener("change", (e) => {
+      state.mode = e.target.value;
+      updateModeUI();
+    });
+  });
+
+  $("ubuntu-series").addEventListener("change", refreshCacheStatus);
+  $("refresh-drives-btn").addEventListener("click", refreshDrives);
+
+  $("install-dir").addEventListener("change", async () => {
+    try {
+      const st = await callBackend("InspectLocalInstall", $("install-dir").value.trim());
+      if (state.bootstrap) state.bootstrap.localStatus = st;
+      renderLocalStatusBanner(st);
+      updateModeUI();
+    } catch (_) {}
+  });
+
+  // Native Browse buttons
+  document.querySelectorAll("[data-browse]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const kind = btn.getAttribute("data-browse");
+      const targetId = btn.getAttribute("data-target");
+      try {
+        const chosen = await callBackend("BrowseFile", kind);
+        if (chosen) {
+          $(targetId).value = chosen;
+          $(targetId).dispatchEvent(new Event("change"));
+          updateSummary();
+        }
+      } catch (err) {
+        announce(String(err));
+      }
+    });
+  });
+
+  // Strong password generator buttons
+  document.querySelectorAll("[data-gen-pass]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const targetId = btn.getAttribute("data-gen-pass");
+      try {
+        const pw = await callBackend("GeneratePassword", 4, 4);
+        const input = $(targetId);
+        input.value = pw;
+        input.type = "text";
+        input.setAttribute("aria-invalid", "false");
+        updateSummary();
+        announce("Strong password generated.");
+      } catch (err) {
+        announce(String(err));
+      }
+    });
+  });
+
+  // Settings native <dialog>
+  const settingsDlg = $("settings-dialog");
+  $("open-settings-btn").addEventListener("click", () => settingsDlg.showModal());
+  settingsDlg.addEventListener("close", () => {
+    const val = settingsDlg.returnValue;
+    settingsDlg.returnValue = "";
+    if (val === "save") {
+      updateSummary();
+      announce("Site settings updated.");
+    }
+  });
+
+  // Target language auto-fills recommended keyboard layout
+  $("cfg-target-lang").addEventListener("change", (e) => {
+    const langs = state.bootstrap?.locales?.index?.languages || [];
+    const found = langs.find((l) => l.code === e.target.value);
+    if (found && found.keyboard) {
+      $("cfg-keyboard").value = found.keyboard;
+    }
+  });
+
+  // BIOS Help native <dialog>
+  const biosDlg = $("bios-dialog");
+  $("bios-help-btn").addEventListener("click", () => biosDlg.showModal());
+  biosDlg.addEventListener("close", () => { biosDlg.returnValue = ""; });
+
+  // Destructive USB erase confirmation native <dialog>
+  const confirmDlg = $("confirm-usb-dialog");
+  const confirmInput = $("confirm-erase-input");
+  const confirmSubmit = $("confirm-erase-submit");
+
+  confirmInput.addEventListener("input", () => {
+    confirmSubmit.disabled = confirmInput.value.trim() !== "ERASE-USB";
+  });
+
+  confirmDlg.addEventListener("close", () => {
+    const val = confirmDlg.returnValue;
+    confirmDlg.returnValue = "";
+    if (val === "confirm" && confirmInput.value.trim() === "ERASE-USB") {
+      launchJob("ERASE-USB");
+    }
+  });
+
+  // Primary CTA
+  $("start-job-btn").addEventListener("click", () => {
+    if (!validateBeforeStart()) return;
+    if (state.mode === "local") {
+      launchJob("");
+      return;
+    }
+    const drive = state.drives.find((d) => d.deviceId === state.selectedDeviceId);
+    $("confirm-drive-summary").textContent = drive
+      ? `${drive.model} (${drive.sizeHuman}) — ${drive.deviceId}`
+      : state.selectedDeviceId;
+    confirmInput.value = "";
+    confirmSubmit.disabled = true;
+    confirmDlg.showModal();
+  });
+
+  // Progress / completion actions
+  $("cancel-job-btn").addEventListener("click", async () => {
+    $("cancel-job-btn").disabled = true;
+    try { await callBackend("CancelJob"); } catch (_) {}
+  });
+
+  $("btn-open-oscar").addEventListener("click", () => callBackend("OpenArtifact", "oscarUrl"));
+  $("btn-open-pdf").addEventListener("click", () => callBackend("OpenArtifact", "handoverPdf"));
+  $("btn-open-html").addEventListener("click", () => callBackend("OpenArtifact", "handoverHtml"));
+  $("btn-new-job").addEventListener("click", () => {
+    $("progress-panel").hidden = true;
+    $("config-cards").hidden = false;
+    refreshCacheStatus();
+    if (state.mode !== "local") refreshDrives();
+  });
+}
+
+function renderLocalStatusBanner(st) {
+  const banner = $("existing-install-banner");
+  if (!st || !st.installed) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  $("existing-install-title").textContent = st.upgradeEligible
+    ? `OSCAR ${st.currentVersion || "4.x"} detected — Safe In-Place Upgrade Ready`
+    : `Unsupported Legacy OSCAR (${st.currentVersion || "pre-4.0"}) Detected`;
+  $("existing-install-desc").textContent = st.message || "";
+}
+
+async function main() {
+  setupThemeToggle();
+  wireEvents();
+  await initRuntime();
+
+  if (wailsRuntime?.Events?.On) {
+    wailsRuntime.Events.On("imager:progress", (ev) => {
+      const snap = ev && ev.data ? ev.data : ev;
+      renderSnapshot(snap);
+    });
+  }
+
+  try {
+    const info = await callBackend("Bootstrap");
+    state.bootstrap = info;
+    $("host-badge").textContent = `${info.hostOs}/${info.hostArch} · v${info.version}`;
+    $("install-dir").value = info.defaultInstallDir || "";
+    $("cfg-timezone").value = info.detectedTimezone || "UTC";
+
+    const uiSelect = $("ui-lang-select");
+    const targetSelect = $("cfg-target-lang");
+    uiSelect.innerHTML = "";
+    targetSelect.innerHTML = "";
+    for (const lang of info.locales.index.languages) {
+      const opt1 = document.createElement("option");
+      opt1.value = lang.code;
+      opt1.textContent = lang.nativeName;
+      uiSelect.appendChild(opt1);
+
+      const opt2 = document.createElement("option");
+      opt2.value = lang.code;
+      opt2.textContent = `${lang.nativeName} (${lang.code})`;
+      targetSelect.appendChild(opt2);
+    }
+
+    const startLang = info.detectedLang || "en";
+    uiSelect.value = startLang;
+    targetSelect.value = startLang;
+    const found = info.locales.index.languages.find((l) => l.code === startLang);
+    if (found && found.keyboard) $("cfg-keyboard").value = found.keyboard;
+
+    renderLocalStatusBanner(info.localStatus);
+    applyLanguage(startLang);
+  } catch (err) {
+    $("host-badge").textContent = "Preview / Offline";
+    console.error("Bootstrap error:", err);
+  }
+}
+
+main();

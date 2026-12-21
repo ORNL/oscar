@@ -9,8 +9,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/ORNL/oscar/oscar-ctl/internal/crypto"
-	"github.com/ORNL/oscar/oscar-ctl/internal/imager"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/crypto"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/imager"
 )
 
 func cmdImage(args []string, stdout, stderr io.Writer) error {

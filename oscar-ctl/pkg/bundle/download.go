@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ORNL/oscar/oscar-ctl/internal/crypto"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/crypto"
 )
 
 const (

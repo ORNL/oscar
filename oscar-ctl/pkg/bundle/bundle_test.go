@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ORNL/oscar/oscar-ctl/internal/crypto"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/crypto"
 )
 
 func writeFile(t *testing.T, p string, data []byte) {

@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ORNL/oscar/oscar-ctl/internal/bundle"
-	"github.com/ORNL/oscar/oscar-ctl/internal/crypto"
-	"github.com/ORNL/oscar/oscar-ctl/internal/i18n"
-	oscartls "github.com/ORNL/oscar/oscar-ctl/internal/tls"
-	"github.com/ORNL/oscar/oscar-ctl/internal/version"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/bundle"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/crypto"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/i18n"
+	oscartls "github.com/ORNL/oscar/oscar-ctl/pkg/tls"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/version"
 )
 
 func main() {
@@ -50,6 +50,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdLocales(subArgs, stdout)
 	case "image", "create-autoinstall-usb":
 		err = cmdImage(subArgs, stdout, stderr)
+	case "internal-exec":
+		err = cmdInternalExec(subArgs)
 	default:
 		fmt.Fprintf(stderr, "ERROR: unknown command %q (run `oscar-ctl help`)\n", cmd)
 		return 2

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ORNL/oscar/oscar-ctl/internal/i18n"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/i18n"
 )
 
 // HandoverHTMLPayload contains deployment summary fields for the 11-language interactive HTML guide.

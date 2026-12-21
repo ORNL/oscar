@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ORNL/oscar/oscar-ctl/internal/crypto"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/crypto"
 )
 
 func TestEmbeddedCIDATATemplatesSyncedWithRepo(t *testing.T) {
