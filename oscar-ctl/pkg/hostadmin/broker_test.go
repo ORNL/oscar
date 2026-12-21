@@ -12,7 +12,7 @@ import (
 func TestHostAdminBrokerValidationAndProcessing(t *testing.T) {
 	dir := t.TempDir()
 	called := []string{}
-	broker := NewBroker(dir, "4.6.0", func(_ context.Context, action string, _ map[string]any) (string, int, map[string]any, error) {
+	broker := NewBroker(dir, "4.5.24", func(_ context.Context, action string, _ map[string]any) (string, int, map[string]any, error) {
 		called = append(called, action)
 		return "ok: password=secretvalue1234", 0, map[string]any{"ok": true}, nil
 	})
@@ -62,5 +62,54 @@ func TestHostAdminBrokerValidationAndProcessing(t *testing.T) {
 	st := broker.ReadStatus()
 	if !st.AgentActive || st.SchemaVersion != 1 || len(st.SupportedActions) < 22 {
 		t.Fatalf("unexpected status doc: %+v", st)
+	}
+}
+
+func TestValidateTLSRefreshSanListExtraSansAndRotateKey(t *testing.T) {
+	// 1. Viewer canonical `sanList` + `extraSans` + `rotateKey` valid & deduplicated
+	params := map[string]any{
+		"sanList":   []any{"oscar-site.example.org", "192.0.2.10"},
+		"extraSans": []any{"192.0.2.10", "gate2.local"},
+		"rotateKey": true,
+	}
+	if err := ValidateActionParams("tls-refresh", params); err != nil {
+		t.Fatalf("expected valid tls-refresh params, got %v", err)
+	}
+	sans, rotate, err := ParseTLSRefreshParams(params)
+	if err != nil {
+		t.Fatalf("ParseTLSRefreshParams failed: %v", err)
+	}
+	if !rotate || len(sans) != 3 || sans[0] != "oscar-site.example.org" || sans[1] != "192.0.2.10" || sans[2] != "gate2.local" {
+		t.Fatalf("unexpected parsed tls-refresh params: sans=%v rotate=%v", sans, rotate)
+	}
+
+	// 2. Empty params valid
+	if err := ValidateActionParams("tls-refresh", map[string]any{}); err != nil {
+		t.Fatalf("expected empty tls-refresh params to be valid, got %v", err)
+	}
+
+	// 3. Reject invalid cases matching HostAdminBridge.java and test-host-admin-bridge.sh
+	tooMany := make([]any, 17)
+	for i := range tooMany {
+		tooMany[i] = "a" + string(rune('a'+i)) + ".local"
+	}
+	badCases := []struct {
+		name   string
+		params map[string]any
+	}{
+		{"shell-injection", map[string]any{"sanList": []any{"ok.local", "; rm -rf /"}}},
+		{"leading-dash-flag", map[string]any{"sanList": []any{"--tls-mode"}}},
+		{"dotdot-traversal", map[string]any{"sanList": []any{"foo..bar"}}},
+		{"over-16-entries", map[string]any{"sanList": tooMany}},
+		{"non-array-sanList", map[string]any{"sanList": "oscar.local"}},
+		{"non-string-element", map[string]any{"sanList": []any{123}}},
+		{"invalid-ipv4", map[string]any{"sanList": []any{"999.999.999.999"}}},
+		{"non-bool-rotateKey", map[string]any{"rotateKey": "true"}},
+		{"unexpected-key", map[string]any{"hostname": "evil.local"}},
+	}
+	for _, tc := range badCases {
+		if err := ValidateActionParams("tls-refresh", tc.params); err == nil {
+			t.Fatalf("expected tls-refresh case %q to be rejected", tc.name)
+		}
 	}
 }

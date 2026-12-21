@@ -32,7 +32,7 @@ func TestBackupVerifyTamperDetectionAndParallelArchiveVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 	ef, _ := oscarRt.LoadEnvFile(filepath.Join(dir, ".env"))
-	_ = ef.Set("OSCAR_VERSION", "4.6.0")
+	_ = ef.Set("OSCAR_VERSION", "4.5.24")
 	_ = ef.Set("OSCAR_DEPLOYMENT_ID", "dep-001")
 	_ = ef.Set("OSCAR_BACKUP_MODE", "disabled")
 	_ = ef.Set("OSCAR_BACKUP_DIR", backupDir)

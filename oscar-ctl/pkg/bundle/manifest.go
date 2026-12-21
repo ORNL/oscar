@@ -130,7 +130,7 @@ func (d *Downloader) FetchSignedImagerManifest(ctx context.Context, githubBase, 
 	if err := d.DownloadFileResumable(ctx, manifestURL, manPath, "", nil); err != nil {
 		var httpErr *HTTPStatusError
 		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
-			// Pre-4.6.0 release without imager-manifest.json: safe fallback with live latestVersion.
+			// Pre-4.5.24 release without imager-manifest.json: safe fallback with live latestVersion.
 			fb := DefaultImagerManifest(latestVer)
 			fb.Source = "github-latest-fallback"
 			return fb, nil

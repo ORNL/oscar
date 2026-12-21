@@ -53,7 +53,7 @@ func TestParseAndVerifyEd25519StreamMultiKeyAndPinnedRepoKey(t *testing.T) {
 		t.Fatalf("expected 3 keys, got %d", len(keys))
 	}
 
-	payload := bytes.Repeat([]byte("OSCAR-v4.6.0-streaming-payload-block-"), 70000) // ~2.5 MiB
+	payload := bytes.Repeat([]byte("OSCAR-v4.5.24-streaming-payload-block-"), 70000) // ~2.5 MiB
 	rawSig := ed25519.Sign(priv2, payload)
 
 	// Cross-check against stdlib ed25519.Verify

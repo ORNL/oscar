@@ -9,10 +9,10 @@ import (
 )
 
 func TestCompareSemverAndPre40Gate(t *testing.T) {
-	if CompareSemver("4.6.0", "4.5.21") <= 0 {
-		t.Fatal("expected 4.6.0 > 4.5.21")
+	if CompareSemver("4.5.24", "4.5.21") <= 0 {
+		t.Fatal("expected 4.5.24 > 4.5.21")
 	}
-	if CompareSemver("4.6.0", "4.6.0-rc.1") <= 0 {
+	if CompareSemver("4.5.24", "4.5.24-rc.1") <= 0 {
 		t.Fatal("expected final release > rc prerelease")
 	}
 	if CompareSemver("4.5.20", "4.5.20") != 0 {
@@ -22,13 +22,13 @@ func TestCompareSemverAndPre40Gate(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("OSCAR_VERSION=3.14.0\n"), 0o600)
 	mgr := NewManager(dir, nil)
-	if _, err := mgr.Apply(context.Background(), ApplyOptions{Version: "4.6.0", DryRun: true}); err == nil {
+	if _, err := mgr.Apply(context.Background(), ApplyOptions{Version: "4.5.24", DryRun: true}); err == nil {
 		t.Fatal("expected pre-4.0 current installation to be blocked from in-place update")
 	}
 
 	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("OSCAR_VERSION=4.5.21\n"), 0o600)
-	msg, err := mgr.Apply(context.Background(), ApplyOptions{Version: "4.6.0", DryRun: true})
-	if err != nil || !strings.Contains(msg, "4.5.21 -> 4.6.0") {
+	msg, err := mgr.Apply(context.Background(), ApplyOptions{Version: "4.5.24", DryRun: true})
+	if err != nil || !strings.Contains(msg, "4.5.21 -> 4.5.24") {
 		t.Fatalf("unexpected dry-run message: %q err=%v", msg, err)
 	}
 }

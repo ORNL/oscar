@@ -48,22 +48,26 @@ type GenerateOptions struct {
 
 // CertInspection summarizes an installed OSCAR TLS certificate pair.
 type CertInspection struct {
-	Origin             string    `json:"origin"` // "self-signed", "ca-issued", or "unknown"
-	SubjectCN          string    `json:"subjectCN"`
-	IssuerCN           string    `json:"issuerCN"`
-	IsCA               bool      `json:"isCA"`
-	HasLocalCA         bool      `json:"hasLocalCA"`
-	NotBefore          time.Time `json:"notBefore"`
-	NotAfter           time.Time `json:"notAfter"`
-	CertSHA256         string    `json:"certSha256"`
-	TrustCertFile      string    `json:"trustCertFile"`
-	TrustCertSHA256    string    `json:"trustCertSha256"`
-	SPKISHA256Base64   string    `json:"spkiSha256Base64"`
-	SPKISHA256Hex      string    `json:"spkiSha256Hex"`
-	DNSNames           []string  `json:"dnsNames"`
-	IPAddresses        []string  `json:"ipAddresses"`
-	KeyMatchesCert     bool      `json:"keyMatchesCert"`
-	VerifiedByLocalCA  bool      `json:"verifiedByLocalCA"`
+	Origin            string    `json:"origin"` // "self-signed", "ca-issued", or "unknown"
+	Subject           string    `json:"subject,omitempty"`
+	Issuer            string    `json:"issuer,omitempty"`
+	SubjectCN         string    `json:"subjectCN"`
+	IssuerCN          string    `json:"issuerCN"`
+	IsCA              bool      `json:"isCA"`
+	HasLocalCA        bool      `json:"hasLocalCA"`
+	NotBefore         time.Time `json:"notBefore"`
+	NotAfter          time.Time `json:"notAfter"`
+	Expired           bool      `json:"expired"`
+	CertSHA256        string    `json:"certSha256"`
+	TrustCertFile     string    `json:"trustCertFile"`
+	TrustCertSHA256   string    `json:"trustCertSha256"`
+	SPKISHA256Base64  string    `json:"spkiSha256Base64"`
+	SPKISHA256Hex     string    `json:"spkiSha256Hex"`
+	DNSNames          []string  `json:"dnsNames"`
+	IPAddresses       []string  `json:"ipAddresses"`
+	MissingSANs       []string  `json:"missingSans,omitempty"`
+	KeyMatchesCert    bool      `json:"keyMatchesCert"`
+	VerifiedByLocalCA bool      `json:"verifiedByLocalCA"`
 }
 
 // EnsureSelfSignedPKI generates (or reuses) the 2-tier Local Site Root CA (local-ca.{crt,key})
@@ -124,9 +128,11 @@ func EnsureSelfSignedPKI(opts GenerateOptions) (*CertInspection, error) {
 
 	// Preserve leaf keypair SPKI continuity across planned renewals unless --rotate-key is requested.
 	var leafKey crypto.Signer
+	reusedLeafKey := false
 	if !opts.RotateKey {
 		if existingKey, err := loadPrivateKeyFile(leafKeyPath); err == nil {
 			leafKey = existingKey
+			reusedLeafKey = true
 		}
 	}
 	if leafKey == nil {
@@ -145,10 +151,16 @@ func EnsureSelfSignedPKI(opts GenerateOptions) (*CertInspection, error) {
 
 	// File modes match oscar-setup.sh: parent tls/ is 0700, local-ca.key is 0600 (host-only),
 	// server.{crt,key} and local-ca.crt are 0644 so non-root Compose containers can mount them.
-	if err := writePEMAtomic(leafKeyPath, encodePrivateKeyPEM(leafKey), 0o644); err != nil {
-		return nil, err
+	// Write server.crt in place when already present so a running oscar container's
+	// /run/secrets/tls_certificate.pem file bind mount sees the renewed cert without unlinking its inode.
+	if reusedLeafKey {
+		_ = os.Chmod(leafKeyPath, 0o644)
+	} else {
+		if err := writePEMInPlaceOrAtomic(leafKeyPath, encodePrivateKeyPEM(leafKey), 0o644); err != nil {
+			return nil, err
+		}
 	}
-	if err := writePEMAtomic(leafCertPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafCert.Raw}), 0o644); err != nil {
+	if err := writePEMInPlaceOrAtomic(leafCertPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafCert.Raw}), 0o644); err != nil {
 		return nil, err
 	}
 	_ = os.Chmod(caKeyPath, 0o600)
@@ -213,17 +225,23 @@ func ImportTLS(tlsDir, certSrcPath, keySrcPath string, requiredSANs []string, no
 	_ = os.Remove(caCertPath)
 	_ = os.Remove(caKeyPath)
 
-	if err := writePEMAtomic(leafCertPath, certBytes, 0o644); err != nil {
+	if err := writePEMInPlaceOrAtomic(leafCertPath, certBytes, 0o644); err != nil {
 		return nil, err
 	}
-	if err := writePEMAtomic(leafKeyPath, keyBytes, 0o644); err != nil {
+	if err := writePEMInPlaceOrAtomic(leafKeyPath, keyBytes, 0o644); err != nil {
 		return nil, err
 	}
-	return InspectTLS(tlsDir, now)
+	return InspectTLSWithSANs(tlsDir, requiredSANs, now)
 }
 
 // InspectTLS inspects tls/server.{crt,key} (and optional tls/local-ca.crt) inside tlsDir.
 func InspectTLS(tlsDir string, now time.Time) (*CertInspection, error) {
+	return InspectTLSWithSANs(tlsDir, nil, now)
+}
+
+// InspectTLSWithSANs inspects tls/server.{crt,key} (and optional tls/local-ca.crt) inside tlsDir
+// and checks whether all expectedSANs are covered by the leaf certificate.
+func InspectTLSWithSANs(tlsDir string, expectedSANs []string, now time.Time) (*CertInspection, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -254,6 +272,7 @@ func InspectTLS(tlsDir string, now time.Time) (*CertInspection, error) {
 
 	hasLocalCA := false
 	verifiedByLocalCA := false
+	signedByLocalCA := false
 	trustCertFile := ServerCertFile
 	trustCertSHA256 := leafFP
 
@@ -262,6 +281,9 @@ func InspectTLS(tlsDir string, now time.Time) (*CertInspection, error) {
 			hasLocalCA = true
 			trustCertFile = LocalCACertFile
 			trustCertSHA256 = CertSHA256Fingerprint(caCert)
+			if leafCert.CheckSignatureFrom(caCert) == nil {
+				signedByLocalCA = true
+			}
 			roots := x509.NewCertPool()
 			roots.AddCert(caCert)
 			if _, verr := leafCert.Verify(x509.VerifyOptions{
@@ -280,7 +302,7 @@ func InspectTLS(tlsDir string, now time.Time) (*CertInspection, error) {
 	switch {
 	case issStr != "" && subjStr == issStr:
 		origin = "self-signed"
-	case verifiedByLocalCA:
+	case verifiedByLocalCA || signedByLocalCA || IsLocalRootCAIssuer(leafCert):
 		origin = "self-signed"
 	case issStr != "":
 		origin = "ca-issued"
@@ -293,12 +315,15 @@ func InspectTLS(tlsDir string, now time.Time) (*CertInspection, error) {
 
 	return &CertInspection{
 		Origin:            origin,
+		Subject:           subjStr,
+		Issuer:            issStr,
 		SubjectCN:         leafCert.Subject.CommonName,
 		IssuerCN:          leafCert.Issuer.CommonName,
 		IsCA:              leafCert.IsCA,
 		HasLocalCA:        hasLocalCA,
 		NotBefore:         leafCert.NotBefore.UTC(),
 		NotAfter:          leafCert.NotAfter.UTC(),
+		Expired:           now.After(leafCert.NotAfter),
 		CertSHA256:        leafFP,
 		TrustCertFile:     trustCertFile,
 		TrustCertSHA256:   trustCertSHA256,
@@ -306,9 +331,89 @@ func InspectTLS(tlsDir string, now time.Time) (*CertInspection, error) {
 		SPKISHA256Hex:     spkiHex,
 		DNSNames:          append([]string(nil), leafCert.DNSNames...),
 		IPAddresses:       ips,
+		MissingSANs:       FindMissingSANs(leafCert, expectedSANs),
 		KeyMatchesCert:    keyMatches,
 		VerifiedByLocalCA: verifiedByLocalCA,
 	}, nil
+}
+
+// IsLocalRootCAIssuer returns true when cert was issued by OSCAR's 2-tier Local Site Root CA
+// (`CN=OSCAR Local Root CA (<hostname>)`).
+func IsLocalRootCAIssuer(cert *x509.Certificate) bool {
+	if cert == nil {
+		return false
+	}
+	cn := strings.TrimSpace(cert.Issuer.CommonName)
+	return strings.HasPrefix(cn, "OSCAR Local Root CA (") &&
+		strings.HasSuffix(cn, ")") &&
+		len(cn) > len("OSCAR Local Root CA ()")
+}
+
+// ValidateHostname verifies that raw is a valid IPv4/IPv6 address or RFC 1123 DNS hostname
+// matching `dist/release/oscar-setup.sh:valid_hostname`.
+func ValidateHostname(raw string) error {
+	v := cleanSANValue(raw)
+	if v == "" {
+		return errors.New("hostname or IP address must not be empty")
+	}
+	if net.ParseIP(v) != nil {
+		return nil
+	}
+	if strings.Contains(v, ":") {
+		return fmt.Errorf("invalid IPv6 address or hostname %q", raw)
+	}
+	if len(v) > 253 || strings.HasPrefix(v, ".") || strings.HasSuffix(v, ".") {
+		return fmt.Errorf("invalid hostname or IP address %q", raw)
+	}
+	labels := strings.Split(v, ".")
+	allNumeric := true
+	for _, label := range labels {
+		if len(label) < 1 || len(label) > 63 {
+			return fmt.Errorf("invalid hostname or IP address %q", raw)
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return fmt.Errorf("invalid hostname or IP address %q", raw)
+		}
+		for i := 0; i < len(label); i++ {
+			ch := label[i]
+			isDigit := ch >= '0' && ch <= '9'
+			isAlpha := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+			if !isDigit && !isAlpha && ch != '-' {
+				return fmt.Errorf("invalid hostname or IP address %q", raw)
+			}
+			if !isDigit {
+				allNumeric = false
+			}
+		}
+	}
+	if allNumeric {
+		return fmt.Errorf("invalid hostname or IP address %q", raw)
+	}
+	return nil
+}
+
+// FindMissingSANs returns every expected SAN not covered by cert (deduplicated, in order).
+func FindMissingSANs(cert *x509.Certificate, expectedSANs []string) []string {
+	if cert == nil || len(expectedSANs) == 0 {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	var missing []string
+	for _, raw := range expectedSANs {
+		host := cleanSANValue(raw)
+		if host == "" {
+			continue
+		}
+		key := strings.ToLower(host)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		if err := cert.VerifyHostname(host); err != nil {
+			missing = append(missing, host)
+		}
+	}
+	return missing
 }
 
 // SPKISHA256Pin computes the SHA-256 digest of the certificate's DER SubjectPublicKeyInfo
@@ -592,6 +697,42 @@ func rejectSymlink(path string) error {
 		return fmt.Errorf("TLS file must be a regular non-symlink file: %s", path)
 	}
 	return nil
+}
+
+// writePEMInPlaceOrAtomic updates an existing regular non-symlink file in place (preserving its
+// inode so Docker file bind mounts like /run/secrets/tls_certificate.pem inside running containers
+// observe renewed bytes immediately without unlinking), or creates it atomically when absent.
+func writePEMInPlaceOrAtomic(destPath string, content []byte, mode os.FileMode) error {
+	if err := rejectSymlink(destPath); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(destPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return writePEMAtomic(destPath, content, mode)
+		}
+		return err
+	}
+	if fi.Mode().Perm()&0o200 == 0 {
+		_ = os.Chmod(destPath, mode|0o200)
+	}
+	f, err := os.OpenFile(destPath, os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(content); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func writePEMAtomic(destPath string, content []byte, mode os.FileMode) error {

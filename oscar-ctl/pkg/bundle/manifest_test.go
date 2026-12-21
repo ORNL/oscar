@@ -31,7 +31,7 @@ func TestSignedImagerManifestFutureLTSAndPrunedReleaseError(t *testing.T) {
 	manifestObj := ImagerManifest{
 		SchemaVersion:           1,
 		LatestVersion:           "4.9.0",
-		MinImagerVersion:        "4.6.0",
+		MinImagerVersion:        "4.5.24",
 		RecommendedUbuntuSeries: "28.04",
 		UbuntuSeries: []UbuntuSeriesOption{
 			{Series: "28.04", Label: "Ubuntu 28.04 LTS (Recommended)", Recommended: true, Profiles: []string{"server", "desktop"}},
@@ -88,7 +88,7 @@ func TestSignedImagerManifestFutureLTSAndPrunedReleaseError(t *testing.T) {
 	}
 	tamper = false
 
-	// 3. Pre-4.6.0 release without imager-manifest.json (404) falls back cleanly with live Latest version
+	// 3. Pre-4.5.24 release without imager-manifest.json (404) falls back cleanly with live Latest version
 	omitManifest = true
 	fb, err := dl.FetchSignedImagerManifest(context.Background(), base, pubPath, filepath.Join(tmp, "c3"))
 	if err != nil || fb.LatestVersion != "4.9.0" || fb.Source != "github-latest-fallback" {

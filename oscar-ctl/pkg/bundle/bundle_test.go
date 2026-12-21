@@ -40,12 +40,12 @@ func shaHex(b []byte) string {
 func TestVerifyBundleDirectoryParityAndSecurity(t *testing.T) {
 	dir := t.TempDir()
 	f1 := []byte("#!/usr/bin/env bash\necho ok\n")
-	f2 := []byte("OSCAR_VERSION=4.6.0\n")
+	f2 := []byte("OSCAR_VERSION=4.5.24\n")
 	writeFile(t, filepath.Join(dir, "oscar.sh"), f1)
 	writeFile(t, filepath.Join(dir, ".env.example"), f2)
 
 	// Allowed post-init / post-DR reserved runtime files on disk MUST be tolerated.
-	writeFile(t, filepath.Join(dir, ".env"), []byte("OSCAR_VERSION=4.6.0\n"))
+	writeFile(t, filepath.Join(dir, ".env"), []byte("OSCAR_VERSION=4.5.24\n"))
 	writeFile(t, filepath.Join(dir, "tls", "local-ca.crt"), []byte("ca-cert"))
 	writeFile(t, filepath.Join(dir, "tls", "local-ca.key"), []byte("ca-key"))
 	writeFile(t, filepath.Join(dir, "tls", "server.crt"), []byte("srv-cert"))
@@ -112,11 +112,11 @@ func TestExtractZipSafeRejectsZipSlipAndSymlinks(t *testing.T) {
 		}
 		defer f.Close()
 		zw := zip.NewWriter(f)
-		h := &zip.FileHeader{Name: "oscar-4.6.0/oscar.sh", Method: zip.Deflate}
+		h := &zip.FileHeader{Name: "oscar-4.5.24/oscar.sh", Method: zip.Deflate}
 		h.SetMode(0o755)
 		w, _ := zw.CreateHeader(h)
 		_, _ = w.Write([]byte("#!/usr/bin/env bash\n"))
-		w2, _ := zw.Create("oscar-4.6.0/compose.yaml")
+		w2, _ := zw.Create("oscar-4.5.24/compose.yaml")
 		_, _ = w2.Write([]byte("services: {}\n"))
 		_ = zw.Close()
 	}()
@@ -126,8 +126,8 @@ func TestExtractZipSafeRejectsZipSlipAndSymlinks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExtractZipSafe good zip failed: %v", err)
 	}
-	if filepath.Base(relRoot) != "oscar-4.6.0" {
-		t.Fatalf("expected release root oscar-4.6.0, got %s", relRoot)
+	if filepath.Base(relRoot) != "oscar-4.5.24" {
+		t.Fatalf("expected release root oscar-4.5.24, got %s", relRoot)
 	}
 
 	// 2. Zip-Slip traversal rejected before any files are extracted
@@ -136,7 +136,7 @@ func TestExtractZipSafeRejectsZipSlipAndSymlinks(t *testing.T) {
 		f, _ := os.Create(evilZip)
 		defer f.Close()
 		zw := zip.NewWriter(f)
-		w, _ := zw.Create("oscar-4.6.0/../../escape.txt")
+		w, _ := zw.Create("oscar-4.5.24/../../escape.txt")
 		_, _ = w.Write([]byte("pwned"))
 		_ = zw.Close()
 	}()
@@ -150,7 +150,7 @@ func TestExtractZipSafeRejectsZipSlipAndSymlinks(t *testing.T) {
 		f, _ := os.Create(symZip)
 		defer f.Close()
 		zw := zip.NewWriter(f)
-		h := &zip.FileHeader{Name: "oscar-4.6.0/link"}
+		h := &zip.FileHeader{Name: "oscar-4.5.24/link"}
 		h.SetMode(os.ModeSymlink | 0o777)
 		w, _ := zw.CreateHeader(h)
 		_, _ = w.Write([]byte("/etc/passwd"))
@@ -173,9 +173,9 @@ func TestDownloadAndVerifyOscarAssetAndUbuntuDiscovery(t *testing.T) {
 	pubPath := filepath.Join(tmp, "release-signing-pubkey.pem")
 	writeFile(t, pubPath, pubPEM)
 
-	assetBytes := []byte("PK-mock-oscar-4.6.0-release-payload-content-for-range-resume-test")
+	assetBytes := []byte("PK-mock-oscar-4.5.24-release-payload-content-for-range-resume-test")
 	assetSig := ed25519.Sign(priv, assetBytes)
-	sumsBytes := []byte(fmt.Sprintf("%s *oscar-4.6.0.zip\n", shaHex(assetBytes)))
+	sumsBytes := []byte(fmt.Sprintf("%s *oscar-4.5.24.zip\n", shaHex(assetBytes)))
 	sumsSig := ed25519.Sign(priv, sumsBytes)
 
 	ubuntuSums := strings.Join([]string{
@@ -187,22 +187,22 @@ func TestDownloadAndVerifyOscarAssetAndUbuntuDiscovery(t *testing.T) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/releases/latest", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/releases/tag/v4.6.0", http.StatusFound)
+		http.Redirect(w, r, "/releases/tag/v4.5.24", http.StatusFound)
 	})
-	mux.HandleFunc("/releases/tag/v4.6.0", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/releases/tag/v4.5.24", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	mux.HandleFunc("/releases/download/v4.6.0/OSCAR-4.6.0-SHA256SUMS.txt", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/releases/download/v4.5.24/OSCAR-4.5.24-SHA256SUMS.txt", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(sumsBytes)
 	})
-	mux.HandleFunc("/releases/download/v4.6.0/OSCAR-4.6.0-SHA256SUMS.txt.sig", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/releases/download/v4.5.24/OSCAR-4.5.24-SHA256SUMS.txt.sig", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(sumsSig)
 	})
-	mux.HandleFunc("/releases/download/v4.6.0/oscar-4.6.0.zip.sig", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/releases/download/v4.5.24/oscar-4.5.24.zip.sig", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(assetSig)
 	})
-	mux.HandleFunc("/releases/download/v4.6.0/oscar-4.6.0.zip", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeContent(w, r, "oscar-4.6.0.zip", time.Time{}, strings.NewReader(string(assetBytes)))
+	mux.HandleFunc("/releases/download/v4.5.24/oscar-4.5.24.zip", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "oscar-4.5.24.zip", time.Time{}, strings.NewReader(string(assetBytes)))
 	})
 	mux.HandleFunc("/26.04/SHA256SUMS", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(ubuntuSums))
@@ -223,13 +223,13 @@ func TestDownloadAndVerifyOscarAssetAndUbuntuDiscovery(t *testing.T) {
 	cacheDir := filepath.Join(tmp, "cache")
 
 	// Pre-seed a partial .part file to exercise HTTP 206 Range resume!
-	writeFile(t, filepath.Join(cacheDir, "oscar-4.6.0.zip.part"), assetBytes[:12])
+	writeFile(t, filepath.Join(cacheDir, "oscar-4.5.24.zip.part"), assetBytes[:12])
 
 	verified, err := dl.DownloadAndVerifyOscarAsset(context.Background(), "standard", "", cacheDir, srv.URL, pubPath, nil)
 	if err != nil {
 		t.Fatalf("DownloadAndVerifyOscarAsset failed: %v", err)
 	}
-	if verified.Version != "4.6.0" || verified.Verified != "ed25519+sha256" {
+	if verified.Version != "4.5.24" || verified.Verified != "ed25519+sha256" {
 		t.Fatalf("unexpected verified asset result: %+v", verified)
 	}
 	gotHash, err := crypto.SHA256File(verified.Path)

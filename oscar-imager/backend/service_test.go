@@ -59,9 +59,9 @@ func TestInspectCacheDetectsStaleVersionVsLatest(t *testing.T) {
 	}
 
 	svc := NewImagerService()
-	stale := svc.InspectCache("server", "26.04", "4.6.0")
+	stale := svc.InspectCache("server", "26.04", "4.5.24")
 	if stale.MatchesLatestUSB || stale.ReadyForUSB {
-		t.Fatalf("expected cached 4.5.17 NOT to match latest 4.6.0: %+v", stale)
+		t.Fatalf("expected cached 4.5.17 NOT to match latest 4.5.24: %+v", stale)
 	}
 	if stale.BundleCachedVersion != "4.5.17" {
 		t.Fatalf("expected BundleCachedVersion=4.5.17, got %q", stale.BundleCachedVersion)

@@ -19,11 +19,13 @@ import (
 
 	"github.com/ORNL/oscar/oscar-ctl/pkg/imager"
 	oscarRt "github.com/ORNL/oscar/oscar-ctl/pkg/runtime"
+	oscartls "github.com/ORNL/oscar/oscar-ctl/pkg/tls"
 )
 
 const (
 	MaxRetainedResults = 50
 	MaxRecentTasks     = 12
+	MaxTLSRefreshSANs  = 16
 )
 
 // SupportedLinuxActions enumerates the 22 strictly allowlisted host-admin actions on Linux/macOS.
@@ -153,8 +155,9 @@ func IsActionSupported(action string) bool {
 }
 
 var (
-	uuidRe    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	dnsSlugRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	uuidRe     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	dnsSlugRe  = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	sanEntryRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,253}$`)
 )
 
 // ValidateActionParams strictly validates an IPC action and its parameter map,
@@ -196,7 +199,11 @@ func ValidateActionParams(action string, params map[string]any) error {
 		}
 		return nil
 	case "tls-refresh":
-		return checkAllowed("rotateKey", "extraSans")
+		if err := checkAllowed("sanList", "extraSans", "rotateKey"); err != nil {
+			return err
+		}
+		_, _, err := ParseTLSRefreshParams(params)
+		return err
 	case "archive-hold-create":
 		if err := checkAllowed("storeKey", "idScope", "generation", "reason"); err != nil {
 			return err
@@ -472,6 +479,73 @@ func (b *Broker) scanAndPruneResults(protectID *string) ([]TaskSummary, map[stri
 		}
 	}
 	return recent, latest
+}
+
+// ParseTLSRefreshParams validates and extracts SAN entries (supporting both OSCAR Viewer's
+// canonical `sanList` and `extraSans`) and optional `rotateKey` boolean for `tls-refresh`.
+func ParseTLSRefreshParams(params map[string]any) (sans []string, rotateKey bool, err error) {
+	if params == nil {
+		return nil, false, nil
+	}
+	if rawRotate, ok := params["rotateKey"]; ok && rawRotate != nil {
+		b, ok := rawRotate.(bool)
+		if !ok {
+			return nil, false, errors.New("rotateKey must be a boolean")
+		}
+		rotateKey = b
+	}
+
+	seen := map[string]struct{}{}
+	parseList := func(field string) error {
+		raw, ok := params[field]
+		if !ok || raw == nil {
+			return nil
+		}
+		var items []string
+		switch list := raw.(type) {
+		case []any:
+			items = make([]string, 0, len(list))
+			for _, elem := range list {
+				s, ok := elem.(string)
+				if !ok {
+					return fmt.Errorf("%s must be an array of DNS/IP strings", field)
+				}
+				items = append(items, s)
+			}
+		case []string:
+			items = list
+		default:
+			return fmt.Errorf("%s must be an array of DNS/IP strings", field)
+		}
+		if len(items) > MaxTLSRefreshSANs {
+			return fmt.Errorf("%s must contain at most %d entries", field, MaxTLSRefreshSANs)
+		}
+		for _, entry := range items {
+			if strings.HasPrefix(entry, "-") || strings.Contains(entry, "..") || !sanEntryRe.MatchString(entry) {
+				return fmt.Errorf("each %s entry must match ^[A-Za-z0-9._:-]{1,253}$ and not start with '-'", field)
+			}
+			if err := oscartls.ValidateHostname(entry); err != nil {
+				return fmt.Errorf("invalid %s entry %q: %w", field, entry, err)
+			}
+			key := strings.ToLower(entry)
+			if _, dup := seen[key]; !dup {
+				seen[key] = struct{}{}
+				sans = append(sans, entry)
+			}
+		}
+		return nil
+	}
+
+	if err := parseList("sanList"); err != nil {
+		return nil, false, err
+	}
+	if err := parseList("extraSans"); err != nil {
+		return nil, false, err
+	}
+	if len(sans) > MaxTLSRefreshSANs {
+		return nil, false, fmt.Errorf("combined SAN list must contain at most %d entries", MaxTLSRefreshSANs)
+	}
+	return sans, rotateKey, nil
 }
 
 func isLoopbackUPSTarget(target string) bool {

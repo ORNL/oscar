@@ -17,7 +17,7 @@ func TestInitUpgradePre40FailClosedAndSupportBundleRedaction(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services:\n  oscar: {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".env.example"), []byte("OSCAR_VERSION=4.6.0\nOSCAR_DEPLOYMENT_ID=\nOSCAR_HOSTNAME=oscar.local\nOSCAR_HTTPS_PORT=443\nOSCAR_BACKUP_MODE=disabled\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".env.example"), []byte("OSCAR_VERSION=4.5.24\nOSCAR_DEPLOYMENT_ID=\nOSCAR_HOSTNAME=oscar.local\nOSCAR_HTTPS_PORT=443\nOSCAR_BACKUP_MODE=disabled\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

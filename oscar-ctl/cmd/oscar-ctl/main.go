@@ -62,8 +62,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "upgrade":
 		err = cmdInitOrUpgrade(true, subArgs, stdout)
 	case "check", "host-check", "verify", "start", "stop", "restart", "status", "logs",
-		"refresh-tls", "reset-admin-password", "support-bundle", "site-reference":
+		"reset-admin-password", "support-bundle", "site-reference":
 		err = cmdLifecycleSimple(cmd, subArgs, stdout, stderr)
+	case "refresh-tls":
+		err = cmdRefreshTLS(subArgs, stdout, stderr)
 	case "ups":
 		err = cmdUPS(subArgs, stdout)
 	case "host-health":

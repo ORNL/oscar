@@ -36,6 +36,36 @@ func TestNormalizeArgsPowerShellAndPOSIX(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("NormalizeArgs mismatch:\ngot:  %#v\nwant: %#v", got, want)
 	}
+
+	// Refresh-TLS PowerShell -PascalCase parity flags
+	tlsIn := []string{
+		"refresh-tls",
+		"-Hostname", "oscar.site.local",
+		"-TlsMode", "import",
+		"-CertificatePath", `C:\certs\fullchain.pem`,
+		"-PrivateKeyPath", `C:\certs\privkey.pem`,
+		"-TlsSan", "10.0.0.5",
+		"-NoAutoNetworkSans",
+		"-AddHostsEntry",
+		"-SkipHostsEntry",
+		"-RotateKey",
+	}
+	tlsGot := NormalizeArgs(tlsIn)
+	tlsWant := []string{
+		"refresh-tls",
+		"--hostname", "oscar.site.local",
+		"--tls-mode", "import",
+		"--certificate", `C:\certs\fullchain.pem`,
+		"--private-key", `C:\certs\privkey.pem`,
+		"--tls-san", "10.0.0.5",
+		"--no-auto-network-sans",
+		"--add-hosts-entry",
+		"--skip-hosts-entry",
+		"--rotate-key",
+	}
+	if !reflect.DeepEqual(tlsGot, tlsWant) {
+		t.Fatalf("NormalizeArgs refresh-tls mismatch:\ngot:  %#v\nwant: %#v", tlsGot, tlsWant)
+	}
 }
 
 func TestParseMenuLine(t *testing.T) {
