@@ -126,6 +126,7 @@ jobs:
         run: |
           node tools/validate-release-metadata.js
           node tools/validate-architecture-invariants.js
+          node --test tools/prune-old-release-binaries.test.mjs
           shellcheck -S error \
             dist/release/oscar.sh \
             dist/release/oscar-academy.sh \

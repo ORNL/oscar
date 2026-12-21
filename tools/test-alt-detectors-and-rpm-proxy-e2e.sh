@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Live End-to-End Verification for Non-Rapiscan Detectors (Aspect Modbus TCP, RS-350 N42,
-# Kromek D5 SLIP, OSCAR-MIKE Phone + mobile-ingest RBAC) AND oscar-rpm-proxy Dual-Client Fan-Out.
+# OSCAR-MIKE Phone + mobile-ingest RBAC) AND oscar-rpm-proxy Dual-Client Fan-Out.
 #
 # Provisions temporary test lanes via OSCAR's native /sensorhub/oscar/admin/* APIs,
 # streams real protocol telemetry/alarms from tools/mobile-detector-mocks/*, verifies
@@ -187,39 +187,36 @@ finally:
 PY
 fi
 
-# 2. Launch Aspect, RS-350, and Kromek D5 simulators on dedicated ephemeral TCP ports
+# 2. Launch Aspect and RS-350 simulators on dedicated ephemeral TCP ports
 ASPECT_PORT=15020
 ASPECT_CTRL_PORT=15021
 RS350_PORT=15110
-D5_PORT=15111
 
 python3 "$mocks_dir/aspect_mock.py" --bind "$MOCK_BIND_HOST" --port "$ASPECT_PORT" --unit-id 1 --control-port "$ASPECT_CTRL_PORT" --cycle-s 15 >"$WORK/aspect.log" 2>&1 &
 PIDS+=($!)
 python3 "$mocks_dir/rs350_mock.py" --port "$RS350_PORT" >"$WORK/rs350.log" 2>&1 &
 PIDS+=($!)
-python3 "$mocks_dir/d5_mock.py" --port "$D5_PORT" >"$WORK/d5.log" 2>&1 &
-PIDS+=($!)
 sleep 2
 for _pid in "${PIDS[@]}"; do
     kill -0 "$_pid" 2>/dev/null || {
         echo "ERROR: A mock detector exited prematurely (pid=$_pid):" >&2
-        cat "$WORK/aspect.log" "$WORK/rs350.log" "$WORK/d5.log" >&2 || true
+        cat "$WORK/aspect.log" "$WORK/rs350.log" >&2 || true
         exit 1
     }
 done
 
-# 3. Provision Aspect, RS-350, Kromek D5, and OSCAR-MIKE Phone via OSCAR /admin APIs and verify live ingestion + RBAC + cleanup
-python3 - "$OSCAR_URL" "$OSCAR_USER" "$OSCAR_PASSWORD" "$MOCK_CONNECT_HOST" "$ASPECT_PORT" "$ASPECT_CTRL_PORT" "$RS350_PORT" "$D5_PORT" "$mocks_dir" "$TIMEOUT_SEC" <<'PY'
+# 3. Provision Aspect, RS-350, and OSCAR-MIKE Phone via OSCAR /admin APIs and verify live ingestion + RBAC + cleanup
+python3 - "$OSCAR_URL" "$OSCAR_USER" "$OSCAR_PASSWORD" "$MOCK_CONNECT_HOST" "$ASPECT_PORT" "$ASPECT_CTRL_PORT" "$RS350_PORT" "$mocks_dir" "$TIMEOUT_SEC" <<'PY'
 import base64, http.cookiejar, json, os, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 (
     base_url, admin_user, admin_pw, connect_host,
-    aspect_port, aspect_ctrl_port, rs350_port, d5_port,
+    aspect_port, aspect_ctrl_port, rs350_port,
     mocks_dir, timeout_sec,
-) = sys.argv[1:11]
+) = sys.argv[1:10]
 base_url = base_url.rstrip("/")
-aspect_port, aspect_ctrl_port, rs350_port, d5_port, timeout_sec = (
-    int(aspect_port), int(aspect_ctrl_port), int(rs350_port), int(d5_port), int(timeout_sec)
+aspect_port, aspect_ctrl_port, rs350_port, timeout_sec = (
+    int(aspect_port), int(aspect_ctrl_port), int(rs350_port), int(timeout_sec)
 )
 
 ctx = ssl.create_default_context()
@@ -363,28 +360,7 @@ try:
     assert cnt >= 1, f"No ConSys observations ingested for RS-350 {rs_name} within {timeout_sec}s"
     print(f"  [OK] RS-350 ANSI N42.42 STX..ETX live ingestion verified (system={sid}, datastream={dsid}, obs={cnt})")
 
-    # C. Kromek D5 RIID Mobile Detector
-    d5_name = f"D5-{tag}"
-    st, resp = api("POST", "/sensorhub/oscar/admin/mobile-detectors", {
-        "name": d5_name,
-        "autoStart": True,
-        "config": {
-            "detectorConfig": {
-                "objClass": "com.botts.impl.system.lane.config.D5RPMConfig",
-                "remoteHost": connect_host,
-                "remotePort": d5_port,
-            }
-        },
-    }, csrf_token=csrf)
-    assert st in (200, 201), f"Failed creating Kromek D5 mobile detector ({st}): {resp}"
-    d5_id = resp.get("id") or (resp.get("module") or {}).get("id") or (resp.get("detector") or {}).get("id")
-    if d5_id:
-        created_mobiles.append(d5_id)
-    sid, dsid, cnt = wait_for_observations(d5_name)
-    assert cnt >= 1, f"No ConSys observations ingested for Kromek D5 {d5_name} within {timeout_sec}s"
-    print(f"  [OK] Kromek D5 RFC 1055 SLIP live ingestion verified (system={sid}, datastream={dsid}, obs={cnt})")
-
-    # D. OSCAR-MIKE Phone Push Mobile Detector + mobile-ingest RBAC 403 isolation
+    # C. OSCAR-MIKE Phone Push Mobile Detector + mobile-ingest RBAC 403 isolation
     phone_name = f"Phn-{tag}"
     phone_user = f"phone-e2e-{tag}"
     phone_pw = f"PhoneE2e!{tag}Abc"

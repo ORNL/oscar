@@ -842,7 +842,6 @@ function checkDiagnosticsMetricContract() {
 function checkZeroVaadinLegacy() {
     const gradleFiles = [
         path.join(repositoryRoot, 'build.gradle'),
-        path.join(repositoryRoot, 'tools/sensorhub-test/build.gradle'),
     ];
     for (const filePath of gradleFiles) {
         if (!fs.existsSync(filePath)) continue;
@@ -855,7 +854,15 @@ function checkZeroVaadinLegacy() {
     const retiredDirs = [
         path.join(repositoryRoot, 'include/osh-oakridge-modules/tools/sensorhub-webui-oscar'),
         path.join(repositoryRoot, 'include/osh-oakridge-modules/processing/sensorhub-process-occupancy'),
+        path.join(repositoryRoot, 'include/osh-oakridge-modules/processing/sensorhub-process-d5-occupancy'),
+        path.join(repositoryRoot, 'include/osh-oakridge-modules/sensors/sensorhub-driver-proximity'),
+        path.join(repositoryRoot, 'include/osh-oakridge-modules/sensors/sensorhub-driver-tstar'),
+        path.join(repositoryRoot, 'include/osh-oakridge-modules/sensors/sensorhub-driver-kromek-d3s'),
+        path.join(repositoryRoot, 'include/osh-oakridge-modules/sensors/sensorhub-driver-kromek-d5'),
+        path.join(repositoryRoot, 'include/osh-oakridge-modules/sensors/zwave'),
         path.join(repositoryRoot, 'include/osh-core/sensorhub-webui-core'),
+        path.join(repositoryRoot, 'tools/sensorhub-test'),
+        path.join(repositoryRoot, 'tools/postgis-test'),
     ];
     for (const retiredDir of retiredDirs) {
         if (fs.existsSync(retiredDir)) {
@@ -863,11 +870,19 @@ function checkZeroVaadinLegacy() {
         }
     }
 
+    const rootSettingsGradle = path.join(repositoryRoot, 'settings.gradle');
+    if (fs.existsSync(rootSettingsGradle)) {
+        const settingsSrc = fs.readFileSync(rootSettingsGradle, 'utf8');
+        if (/\bfileTree\s*\(/.test(settingsSrc)) {
+            fail('zero-vaadin', `${rel(rootSettingsGradle)} must use an explicit active subproject allowlist (no wildcard fileTree auto-discovery).`);
+        }
+    }
+
     const rootBuildGradle = path.join(repositoryRoot, 'build.gradle');
     if (fs.existsSync(rootBuildGradle)) {
         const rootBuildSrc = fs.readFileSync(rootBuildGradle, 'utf8');
-        if (/sensorhub-datastore-h2|sensorhub-service-video|sensorhub-driver-rtpcam|sensorhub-process-occupancy/i.test(rootBuildSrc)) {
-            fail('zero-vaadin', `${rel(rootBuildGradle)} still declares a retired runtime dependency (H2/video/rtpcam/legacy occupancy).`);
+        if (/sensorhub-datastore-h2|sensorhub-service-video|sensorhub-driver-rtpcam|sensorhub-process-occupancy|sensorhub-process-d5-occupancy|sensorhub-driver-proximity|sensorhub-driver-tstar|sensorhub-driver-kromek-d3s|sensorhub-driver-kromek-d5|sensorhub-zwave-/i.test(rootBuildSrc)) {
+            fail('zero-vaadin', `${rel(rootBuildGradle)} still declares a retired runtime dependency.`);
         }
     }
 

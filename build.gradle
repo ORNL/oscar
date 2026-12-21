@@ -2,7 +2,7 @@ apply from: gradle.oshCoreDir + '/common.gradle'
 description = ''
 
 allprojects {
-    version = "4.5.21"
+    version = "4.5.22"
 }
 
 subprojects {
@@ -26,17 +26,14 @@ dependencies {
 
     // FROM OSH-OAKRIDGE-MODULES
     // Drivers
-    implementation project(':sensorhub-driver-kromek-d3s')
     implementation project(':sensorhub-driver-rs350')
     implementation project(':sensorhub-driver-rapiscan')
     implementation project(':sensorhub-driver-aspect')
-    implementation project(':sensorhub-driver-kromek-d5')
     implementation project(':sensorhub-driver-phone')
 
     // Processes
     implementation project(':sensorhub-process-ocr')
     implementation project(':sensorhub-process-rs350-occupancy')
-    implementation project(':sensorhub-process-d5-occupancy')
 
     // Additional Modules
     implementation project(':sensorhub-system-lane')
@@ -81,6 +78,7 @@ distributions{
                 }
                 from('docs') {
                     include 'RELEASE_NOTES_AND_UPGRADE_GUIDE.md'
+                    include 'archive/RELEASE_NOTES_v3_v4_4.md'
                     include 'VIDEO_GUIDES.md'
                     include 'EML_INTEGRATION.md'
                     include 'LIVE_VIDEO.md'
@@ -161,6 +159,7 @@ distributions{
                 }
                 from('docs') {
                     include 'RELEASE_NOTES_AND_UPGRADE_GUIDE.md'
+                    include 'archive/RELEASE_NOTES_v3_v4_4.md'
                     include 'VIDEO_GUIDES.md'
                     include 'EML_INTEGRATION.md'
                     include 'LIVE_VIDEO.md'

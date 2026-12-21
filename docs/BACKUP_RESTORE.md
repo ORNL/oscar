@@ -1,6 +1,6 @@
-# OSCAR 4.5.21 backup, restore, and recovery
+# OSCAR 4.5.22 backup, restore, and recovery
 
-OSCAR 4.5.21 can create one coordinated recovery snapshot of the PostgreSQL cluster, application
+OSCAR 4.5.22 can create one coordinated recovery snapshot of the PostgreSQL cluster, application
 state, primary Parquet cold tier, release configuration, and encrypted deployment credentials.
 Fresh installations default to `OSCAR_BACKUP_MODE=disabled`; backup creation, verification, restore,
 and the retired prune command remain unavailable until an administrator explicitly changes the
@@ -13,7 +13,7 @@ out a restore drill on an isolated test host before relying on a deployment for 
 Run it only on supported Ubuntu Server 24.04 x86-64 or Windows 11 x86-64 Docker Desktop/WSL 2
 hosts; macOS deployment and storage operations fail closed.
 
-> **Multi-Year (`1–10` Year) Continual USB NVMe Sync, Mode Switching & Field Laptop Offloads:** For zero-downtime (`0s` outage) continual incremental backups onto an external USB 3.2 NVMe SSD, 1-command switching between `continual` and `occasional` modes, safe field USB `eject` → laptop copy (`COPY-TO-ANOTHER-DRIVE.bat` / `copy-to-another-drive.sh`) → hotplug auto-catch-up, and bare-metal migration of `400+ GiB` portals onto a new server, see the **[Continual & Occasional USB NVMe Incremental Backup Guide](CONTINUAL_AND_USB_BACKUP_GUIDE.md)**.
+> **Recommendation for Year-3+ High-Throughput Sites — Prefer `continual` USB NVMe Backups Over `single` Mode:** Single-snapshot mode (`OSCAR_BACKUP_MODE=single`) quiesces `gateway` + `oscar` and rewrites monolithic `.tar.gz` archives (`2.5–3×` disk headroom, `45–180+` minutes of downtime at Year-3+ 50-lane scale). For **Year-3+ high-throughput portals**, prefer **`usb-backup mode continual`** onto an external USB 3.2 NVMe SSD (`0.0 s` portal downtime, `~10–30 s` 15-minute incremental syncs, `~1.03×` disk overhead, 1-command `continual` ↔ `occasional` switching, safe field `eject` → laptop copy → hotplug auto-catch-up, and turnkey bare-metal migration of `400+ GiB` portals); see the **[Continual & Occasional USB NVMe Incremental Backup Guide](CONTINUAL_AND_USB_BACKUP_GUIDE.md)**.
 
 > **Companion Video Guide:** Watch [Module 03 — Verify Parquet Cold Archive & Single-Snapshot Backup (`03-archive-and-snapshot-backup.mp4`)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/03-archive-and-snapshot-backup.mp4) ([WebVTT captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/03-archive-and-snapshot-backup.vtt)) in [VIDEO_GUIDES.md](VIDEO_GUIDES.md#03-archive-and-snapshot-backup).
 
@@ -136,7 +136,7 @@ bypass a busy lock.
 
 The outage duration depends mostly on application-state and archive size. Measure it at production
 scale. To minimize backup and verification windows on multi-year deployments without weakening
-fail-closed checks, OSCAR 4.5.21 bundles `pigz` inside `oscar:4.5.21` with bounded `1..8` threads
+fail-closed checks, OSCAR 4.5.22 bundles `pigz` inside `oscar:4.5.22` with bounded `1..8` threads
 (`pigz -1` on text-heavy `oscar-state.tar.gz`, media-aware RFC 1952 store-mode `pigz -0` when
 `>= 64` retained `.jpg` files exist and on already-compressed `archive.tar.gz`, with `gzip -1`
 fallback). Verification runs single-pass `pigz -dc` -> FIFO -> `tee` archive validation, excludes
@@ -148,7 +148,7 @@ captured files/configuration.
 
 Compose enables PostgreSQL data checksums for **new** clusters and WAL compression, but explicitly
 runs PostgreSQL with `archive_mode=off`. It sets no external archive command or timeout and mounts no
-host WAL directory. OSCAR 4.5.21 supports restore only to the consistency endpoint carried by the
+host WAL directory. OSCAR 4.5.22 supports restore only to the consistency endpoint carried by the
 selected base backup; it does not provide point-in-time recovery to an arbitrary timestamp or LSN.
 The restore promotes the recovered cluster onto a fresh timeline without consulting an external WAL
 archive.
@@ -393,7 +393,7 @@ that payload because streamed `postgres/pg_wal` is sufficient. Before
 stopping or replacing anything,
 the command requires the same valid backup ID twice, authenticates/verifies the backup, validates the
 release-configuration archive, and proves that the current `.env`, backup epoch, and backed-up
-`.env.example` all identify exactly OSCAR 4.5.21. It also requires every exact image resolved by the
+`.env.example` all identify exactly OSCAR 4.5.22. It also requires every exact image resolved by the
 current Compose configuration to exist locally; restore never substitutes or pulls a different tag.
 
 A restore attempt does not change the recovery point's lifecycle state. An accepted recovery point
@@ -587,7 +587,7 @@ and approver.
 
 ## Recovery boundary: no PITR
 
-OSCAR 4.5.21 does not continuously archive PostgreSQL WAL and does not support point-in-time recovery.
+OSCAR 4.5.22 does not continuously archive PostgreSQL WAL and does not support point-in-time recovery.
 The supported target is the consistency endpoint inside one verified coordinated snapshot. Physical
 PostgreSQL base backups (`pg_basebackup`) are bound to their PostgreSQL major version (`PG_VERSION`)
 and restore directly into native `/var/lib/postgresql/<major>/docker` inside `oscar_postgres_data`;
@@ -605,7 +605,7 @@ operator review or off-host archival. This order prevents a failed backup or cra
 authenticated recovery points.
 
 Manual snapshot pruning is unnecessary under this one-snapshot `CURRENT` model; legacy multi-snapshot retention
-settings are not part of OSCAR 4.5.21.
+settings are not part of OSCAR 4.5.22.
 Never hand-edit `CURRENT` or delete a pointed-to snapshot.
 
 Define a policy that retains enough **verified, off-host** snapshot copies to meet recovery

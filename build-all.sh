@@ -45,8 +45,6 @@ node --test tools/update-version.test.js tools/collect-release-contributors.test
     :sensorhub-service-bucket:test \
     :sensorhub-service-dailyfile-journal:test \
     :sensorhub-process-ocr:test \
-    :sensorhub-process-d5-occupancy:test \
-    :sensorhub-driver-kromek-d5:test \
     :sensorhub-system-lane:test
 
 ./gradlew --no-parallel \
@@ -71,6 +69,7 @@ node --test tools/update-version.test.js tools/collect-release-contributors.test
     --tests org.sensorhub.mpegts.MpegTsProcessorTranscodeTimingTest \
     :sensorhub-driver-rapiscan:test \
     --tests com.botts.impl.sensor.rapiscan.MessageHandlerJournalTest \
+    --tests com.botts.impl.sensor.rapiscan.MessageHandlerTest \
     :sensorhub-driver-rs350:test \
     --tests com.botts.impl.sensor.rs350.MessageHandlerJournalTest
 
