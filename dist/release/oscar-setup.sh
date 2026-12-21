@@ -64,6 +64,7 @@ timezone_value=''
 port_value=443
 tls_mode='self-signed'
 tls_mode_explicit=false
+rotate_key=false
 certificate_path=''
 private_key_path=''
 tls_sans=()
@@ -107,6 +108,8 @@ OSCAR deployment administration
       [--backup-mode disabled|single] [--backup-dir ABSOLUTE_PATH]
       [--prerequisites auto|existing|bundled]
   sudo ./oscar.sh refresh-tls [--hostname oscar.local] [--tls-san DNS_OR_IP]...
+      [--tls-mode self-signed|import] [--certificate FILE --private-key FILE]
+      [--no-auto-network-sans] [--rotate-key] [--add-hosts-entry] [--skip-hosts-entry]
   sudo ./oscar.sh reset-admin-password [--user admin] [--must-change] [--password-stdin]
   sudo ./oscar.sh check|verify|start|stop|restart|status
   sudo ./oscar.sh upgrade [--backup-mode disabled|single] [--backup-dir ABSOLUTE_PATH]
@@ -154,6 +157,7 @@ while (($#)); do
         --timezone) timezone_value=${2:?missing timezone}; shift 2 ;;
         --port) port_value=${2:?missing port}; shift 2 ;;
         --tls-mode) tls_mode=${2:?missing TLS mode}; tls_mode_explicit=true; shift 2 ;;
+        --rotate-key) rotate_key=true; shift ;;
         --certificate) certificate_path=${2:?missing certificate path}; shift 2 ;;
         --private-key) private_key_path=${2:?missing private-key path}; shift 2 ;;
         --tls-san) tls_sans+=("${2:?missing TLS subject alternative name}"); shift 2 ;;
@@ -192,6 +196,9 @@ done
     fail "Unsupported TLS mode: $tls_mode (use self-signed or import)."
 if [[ (-n $certificate_path || -n $private_key_path) && $tls_mode != import ]]; then
     fail '--certificate and --private-key require --tls-mode import.'
+fi
+if $rotate_key && [[ $tls_mode == import ]]; then
+    fail '--rotate-key cannot be used with --tls-mode import (provide the replacement key via --private-key).'
 fi
 
 require_admin() {
@@ -1154,51 +1161,79 @@ inspect_existing_tls_certificate() {
 # Capability-free uid0 helpers use a neutral workdir rather than inheriting the
 # image-owned, mode-0700 OSCAR state workdir.
 initialize_tls() {
-    local name=$1 tls_dir="$script_dir/tls" cert="$script_dir/tls/server.crt" key="$script_dir/tls/server.key" image san_value name_check output
-    if [[ (-e $cert && ! -e $key) || (! -e $cert && -e $key) ]]; then fail 'TLS setup is incomplete. Remove the partial certificate/key pair or provide both files.'; fi
+    local name=$1 refresh_mode=${2:-false} should_rotate=${rotate_key:-false}
+    local tls_dir="$script_dir/tls" cert="$script_dir/tls/server.crt" key="$script_dir/tls/server.key" image san_value name_check output
+    local generate_tls=false
+    if [[ $refresh_mode == true ]]; then
+        generate_tls=true
+    elif [[ (-e $cert && ! -e $key) || (! -e $cert && -e $key) ]]; then
+        fail 'TLS setup is incomplete. Remove the partial certificate/key pair or provide both files.'
+    fi
     image=$(oscar_image)
 
-    if [[ -e $cert && -e $key && $tls_mode == 'self-signed' ]]; then
+    if [[ $refresh_mode != true && -e $cert && -e $key && $tls_mode == 'self-signed' ]]; then
         inspect_existing_tls_certificate "$tls_dir" "$image" ||
             fail 'Could not inspect the existing TLS certificate.'
         if [[ $tls_inspect_parse_ok != true ]]; then
             if $tls_mode_explicit; then
                 echo 'Existing TLS certificate is unreadable; regenerating a new 10-year self-signed certificate per explicit --tls-mode self-signed.'
                 rm -f "$cert" "$key"
+                generate_tls=true
             else
                 fail 'Existing TLS certificate could not be parsed. Import a valid CA certificate (--tls-mode import --certificate FILE --private-key FILE) or pass --tls-mode self-signed explicitly to replace it.'
             fi
         elif [[ $tls_inspect_expired == true ]]; then
             if [[ $tls_inspect_origin == 'self-signed' ]]; then
                 echo 'Existing self-signed TLS certificate has expired; regenerating a new 10-year certificate.'
-                rm -f "$cert" "$key"
+                if [[ $should_rotate == true ]]; then
+                    rm -f "$cert" "$key"
+                else
+                    rm -f "$cert"
+                fi
+                generate_tls=true
             elif $tls_mode_explicit; then
                 echo 'Existing CA-issued TLS certificate has expired; replacing with a new 10-year self-signed certificate per explicit --tls-mode self-signed.'
                 rm -f "$cert" "$key"
+                generate_tls=true
             else
                 fail "Existing CA-issued TLS certificate (issuer: ${tls_inspect_issuer:-unknown}, notAfter: ${tls_inspect_not_after:-unknown}) has expired. Refusing to replace it silently with a self-signed certificate. Renew via '--tls-mode import --certificate FILE --private-key FILE' or pass '--tls-mode self-signed' explicitly to revert."
             fi
         fi
     fi
 
-    if [[ ! -e $cert && ! -e $key ]]; then
+    if [[ $generate_tls == true || ! -e $cert ]]; then
         case "$tls_mode" in
             import)
                 [[ -f $certificate_path ]] || fail 'A valid --certificate PEM file is required.'
                 [[ -f $private_key_path ]] || fail 'A valid --private-key PEM file is required.'
                 rm -f "$tls_dir/local-ca.crt" "$tls_dir/local-ca.key"
-                cp "$certificate_path" "$cert"
-                cp "$private_key_path" "$key"
+                if [[ -f $cert && ! -L $cert ]]; then
+                    cat "$certificate_path" >"$cert"
+                else
+                    cp "$certificate_path" "$cert"
+                fi
+                if [[ -f $key && ! -L $key ]]; then
+                    cat "$private_key_path" >"$key"
+                else
+                    cp "$private_key_path" "$key"
+                fi
                 ;;
             self-signed)
                 # RFC 5280 2-tier local PKI: generate (or reuse valid) Local Site Root CA
                 # (CA:TRUE, pathlen:0) and sign a strict end-entity server leaf (CA:FALSE,
                 # serverAuth) so Mozilla NSS / Firefox Enterprise Policies and OS trust stores
                 # trust HTTPS without MOZILLA_PKIX_ERROR_CA_CERT_USED_AS_END_ENTITY.
+                # Preserve an existing unencrypted leaf private key on planned renewal so
+                # paired OSCAR-MIKE clients pinned to the leaf SPKI SHA-256 keep working;
+                # rotate the leaf keypair only when --rotate-key is passed or the key is
+                # missing/unreadable. Write /out/server.crt in place when present so a
+                # running oscar container's /run/secrets/tls_certificate.pem bind mount
+                # reflects the renewed expiry/SPKI immediately without restarting oscar.
                 docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
                     --tmpfs /tmp:rw,noexec,nosuid,nodev --workdir / --user 0:0 --entrypoint sh --volume "${tls_dir}:/out" "$image" -eu -c '
                     cn=$1
                     san_ext=$2
+                    rotate_leaf_key=${3:-false}
                     reuse_ca=false
                     if [ -f /out/local-ca.crt ] && [ -f /out/local-ca.key ] \
                         && openssl x509 -in /out/local-ca.crt -noout -checkend 86400 >/dev/null 2>&1 \
@@ -1214,8 +1249,19 @@ initialize_tls() {
                             -addext "keyUsage=critical,keyCertSign,cRLSign" \
                             -keyout /out/local-ca.key -out /out/local-ca.crt
                     fi
-                    openssl req -newkey rsa:3072 -sha256 -nodes -subj "/CN=$cn" \
-                        -keyout /out/server.key -out /tmp/server.csr
+                    reuse_leaf_key=false
+                    if [ "$rotate_leaf_key" != true ] && [ -f /out/server.key ] && [ ! -L /out/server.key ] \
+                        && openssl pkey -in /out/server.key -passin pass: -noout </dev/null >/dev/null 2>&1; then
+                        reuse_leaf_key=true
+                    fi
+                    if [ "$reuse_leaf_key" = true ]; then
+                        openssl req -new -key /out/server.key -sha256 -subj "/CN=$cn" \
+                            -out /tmp/server.csr
+                    else
+                        rm -f /out/server.key
+                        openssl req -newkey rsa:3072 -sha256 -nodes -subj "/CN=$cn" \
+                            -keyout /out/server.key -out /tmp/server.csr
+                    fi
                     cat >/tmp/leaf.ext <<EOF
 basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
@@ -1224,8 +1270,9 @@ subjectAltName=${san_ext}
 EOF
                     openssl x509 -req -in /tmp/server.csr -CA /out/local-ca.crt -CAkey /out/local-ca.key \
                         -CAcreateserial -CAserial /tmp/local-ca.srl -days 3650 -sha256 \
-                        -extfile /tmp/leaf.ext -out /out/server.crt
-                ' tls-gen "$name" "$(tls_san_extension)"
+                        -extfile /tmp/leaf.ext -out /tmp/server.crt
+                    cat /tmp/server.crt >/out/server.crt
+                ' tls-gen "$name" "$(tls_san_extension)" "$should_rotate"
                 ;;
             *) fail "Unsupported TLS mode: $tls_mode" ;;
         esac
@@ -2544,6 +2591,9 @@ case "$command_name" in
         if [[ (-n $certificate_path || -n $private_key_path) && $tls_mode != import ]]; then
             fail '--certificate and --private-key require --tls-mode import.'
         fi
+        if $rotate_key && [[ $tls_mode == import ]]; then
+            fail '--rotate-key cannot be used with --tls-mode import (provide the replacement key via --private-key).'
+        fi
         if [[ -z $hostname_value ]]; then
             hostname_value=$(get_env_value OSCAR_HOSTNAME)
             hostname_value=${hostname_value:-oscar.local}
@@ -2584,14 +2634,44 @@ case "$command_name" in
         cp -f "$script_dir/tls/server.key" "$tls_backup_tmp/server.key"
         [[ -f $script_dir/tls/local-ca.crt ]] && cp -f "$script_dir/tls/local-ca.crt" "$tls_backup_tmp/local-ca.crt"
         [[ -f $script_dir/tls/local-ca.key ]] && cp -f "$script_dir/tls/local-ca.key" "$tls_backup_tmp/local-ca.key"
-        rm -f "$script_dir/tls/server.crt" "$script_dir/tls/server.key"
+        # Preserve tls/server.crt's inode for regular non-symlink files so a running
+        # oscar container's /run/secrets/tls_certificate.pem bind mount reflects the
+        # renewed certificate immediately without restarting oscar.
+        if [[ -f $script_dir/tls/server.crt && ! -L $script_dir/tls/server.crt ]]; then
+            [[ ${EUID:-$(id -u)} -eq 0 ]] && chown 0:0 "$script_dir/tls/server.crt" 2>/dev/null || true
+            chmod 644 "$script_dir/tls/server.crt"
+        else
+            rm -f "$script_dir/tls/server.crt"
+        fi
+        if [[ $tls_mode == self-signed && $rotate_key != true && -f $script_dir/tls/server.key && ! -L $script_dir/tls/server.key ]]; then
+            [[ ${EUID:-$(id -u)} -eq 0 ]] && chown 0:0 "$script_dir/tls/server.key" 2>/dev/null || true
+            chmod 644 "$script_dir/tls/server.key"
+        else
+            rm -f "$script_dir/tls/server.key"
+        fi
         # Subshell: initialize_tls reports errors through fail (exit 1), which would otherwise
         # end the whole script here and skip restoring the previous certificate and key.
-        if ! (initialize_tls "$hostname_value"); then
-            cp -f "$tls_backup_tmp/server.crt" "$script_dir/tls/server.crt"
-            cp -f "$tls_backup_tmp/server.key" "$script_dir/tls/server.key"
-            [[ -f $tls_backup_tmp/local-ca.crt ]] && cp -f "$tls_backup_tmp/local-ca.crt" "$script_dir/tls/local-ca.crt"
-            [[ -f $tls_backup_tmp/local-ca.key ]] && cp -f "$tls_backup_tmp/local-ca.key" "$script_dir/tls/local-ca.key"
+        if ! (initialize_tls "$hostname_value" true); then
+            if [[ -f $script_dir/tls/server.crt && ! -L $script_dir/tls/server.crt ]]; then
+                cat "$tls_backup_tmp/server.crt" >"$script_dir/tls/server.crt"
+            else
+                cp -f "$tls_backup_tmp/server.crt" "$script_dir/tls/server.crt"
+            fi
+            if [[ -f $script_dir/tls/server.key && ! -L $script_dir/tls/server.key ]]; then
+                cat "$tls_backup_tmp/server.key" >"$script_dir/tls/server.key"
+            else
+                cp -f "$tls_backup_tmp/server.key" "$script_dir/tls/server.key"
+            fi
+            if [[ -f $tls_backup_tmp/local-ca.crt ]]; then
+                cp -f "$tls_backup_tmp/local-ca.crt" "$script_dir/tls/local-ca.crt"
+            else
+                rm -f "$script_dir/tls/local-ca.crt"
+            fi
+            if [[ -f $tls_backup_tmp/local-ca.key ]]; then
+                cp -f "$tls_backup_tmp/local-ca.key" "$script_dir/tls/local-ca.key"
+            else
+                rm -f "$script_dir/tls/local-ca.key"
+            fi
             protect_deployment_files
             rm -rf -- "$tls_backup_tmp"
             fail 'Failed to refresh TLS certificate; restored previous certificate/key.'

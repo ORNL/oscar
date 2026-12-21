@@ -14,6 +14,7 @@ param(
     [string]$PrivateKeyPath,
     [string[]]$TlsSan = @(),
     [switch]$NoAutoNetworkSans,
+    [switch]$RotateKey,
     [switch]$AddHostsEntry,
     [switch]$SkipHostsEntry,
     [switch]$NonInteractive,
@@ -1342,13 +1343,15 @@ function Prepare-DeploymentImages {
     if ($missingImages.Count -gt 0) { throw "Required container images are unavailable: $($missingImages -join ', ')" }
 }
 
-function Initialize-Tls([string]$Name, [string[]]$Names) {
+function Initialize-Tls([string]$Name, [string[]]$Names, [switch]$AllowExistingKey) {
     $tlsDirectory = Join-Path $ScriptRoot 'tls'
     $certificate = Join-Path $tlsDirectory 'server.crt'
     $privateKey = Join-Path $tlsDirectory 'server.key'
     $hasCertificate = Test-Path -LiteralPath $certificate
     $hasPrivateKey = Test-Path -LiteralPath $privateKey
-    if ($hasCertificate -xor $hasPrivateKey) {
+    $shouldRotate = [bool]$RotateKey
+    $allowKeyOnly = $AllowExistingKey -and ($TlsMode -ceq 'self-signed') -and (-not $shouldRotate)
+    if (($hasCertificate -and -not $hasPrivateKey) -or (-not $hasCertificate -and $hasPrivateKey -and -not $allowKeyOnly)) {
         throw 'TLS setup is incomplete. Remove the partial certificate/key pair or provide both files.'
     }
 
@@ -1367,9 +1370,20 @@ function Initialize-Tls([string]$Name, [string[]]$Names) {
         } elseif ($certInfo.Expired) {
             if ($certInfo.Origin -ceq 'self-signed') {
                 Write-Host 'Existing self-signed TLS certificate has expired; regenerating a new 10-year certificate.'
-                Remove-Item -LiteralPath $certificate, $privateKey -Force
+                if ($shouldRotate) {
+                    Remove-Item -LiteralPath $certificate, $privateKey -Force
+                    $hasPrivateKey = $false
+                } else {
+                    $existingKeyItem = Get-Item -LiteralPath $privateKey -Force
+                    if (($existingKeyItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                        Remove-Item -LiteralPath $certificate, $privateKey -Force
+                        $hasPrivateKey = $false
+                    } else {
+                        if ($existingKeyItem.IsReadOnly) { $existingKeyItem.IsReadOnly = $false }
+                        Remove-Item -LiteralPath $certificate -Force
+                    }
+                }
                 $hasCertificate = $false
-                $hasPrivateKey = $false
             } elseif ($TlsModeExplicit) {
                 Write-Host 'Existing CA-issued TLS certificate has expired; replacing with a new 10-year self-signed certificate per explicit -TlsMode self-signed.'
                 Remove-Item -LiteralPath $certificate, $privateKey -Force
@@ -1395,9 +1409,11 @@ function Initialize-Tls([string]$Name, [string[]]$Names) {
         } else {
             $image = Get-OscarImage
             $sanExt = Get-TlsSanExtension $Names
+            $rotateArg = if ($shouldRotate) { 'true' } else { 'false' }
             $tlsGenScript = @'
 cn=$1
 san_ext=$2
+rotate_leaf_key=${3:-false}
 reuse_ca=false
 if [ -f /out/local-ca.crt ] && [ -f /out/local-ca.key ] \
     && openssl x509 -in /out/local-ca.crt -noout -checkend 86400 >/dev/null 2>&1 \
@@ -1413,8 +1429,19 @@ if [ "$reuse_ca" != true ]; then
         -addext "keyUsage=critical,keyCertSign,cRLSign" \
         -keyout /out/local-ca.key -out /out/local-ca.crt
 fi
-openssl req -newkey rsa:3072 -sha256 -nodes -subj "/CN=$cn" \
-    -keyout /out/server.key -out /tmp/server.csr
+reuse_leaf_key=false
+if [ "$rotate_leaf_key" != true ] && [ -f /out/server.key ] && [ ! -L /out/server.key ] \
+    && openssl pkey -in /out/server.key -passin pass: -noout </dev/null >/dev/null 2>&1; then
+    reuse_leaf_key=true
+fi
+if [ "$reuse_leaf_key" = true ]; then
+    openssl req -new -key /out/server.key -sha256 -subj "/CN=$cn" \
+        -out /tmp/server.csr
+else
+    rm -f /out/server.key
+    openssl req -newkey rsa:3072 -sha256 -nodes -subj "/CN=$cn" \
+        -keyout /out/server.key -out /tmp/server.csr
+fi
 cat >/tmp/leaf.ext <<EOF
 basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
@@ -1427,7 +1454,7 @@ openssl x509 -req -in /tmp/server.csr -CA /out/local-ca.crt -CAkey /out/local-ca
 chmod 0644 /out/local-ca.crt
 chmod 0600 /out/local-ca.key
 '@
-            [void](Get-DockerShellInputOutput $tlsGenScript @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--workdir', '/', '--user', '0:0', '--entrypoint', 'sh', '--volume', "${tlsDirectory}:/out", $image, '-seu', '--', $Name, $sanExt))
+            [void](Get-DockerShellInputOutput $tlsGenScript @('run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--workdir', '/', '--user', '0:0', '--entrypoint', 'sh', '--volume', "${tlsDirectory}:/out", $image, '-seu', '--', $Name, $sanExt, $rotateArg))
         }
     }
 
@@ -2854,6 +2881,9 @@ function Invoke-RefreshTls {
     if ((-not [string]::IsNullOrWhiteSpace($CertificatePath) -or -not [string]::IsNullOrWhiteSpace($PrivateKeyPath)) -and ($TlsMode -cne 'import')) {
         throw '-CertificatePath and -PrivateKeyPath require -TlsMode import.'
     }
+    if ($RotateKey -and ($TlsMode -ceq 'import')) {
+        throw '-RotateKey cannot be used with -TlsMode import (provide the replacement key via -PrivateKeyPath).'
+    }
     Assert-Administrator
     Assert-DeploymentPathsSafe
     Assert-Docker
@@ -2917,9 +2947,13 @@ function Invoke-RefreshTls {
         }
     }
 
+    $tlsLocalCaCertFile = Join-Path $tlsDirectory 'local-ca.crt'
+    $tlsLocalCaKeyFile = Join-Path $tlsDirectory 'local-ca.key'
     $backupDirectory = Join-Path ([IO.Path]::GetTempPath()) ('oscar-tls-refresh-' + [Guid]::NewGuid().ToString('N'))
     $backupCertFile = Join-Path $backupDirectory 'server.crt'
     $backupKeyFile = Join-Path $backupDirectory 'server.key'
+    $backupLocalCaCertFile = Join-Path $backupDirectory 'local-ca.crt'
+    $backupLocalCaKeyFile = Join-Path $backupDirectory 'local-ca.key'
     try {
         if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
             $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -2940,16 +2974,40 @@ function Invoke-RefreshTls {
         }
         Copy-Item -LiteralPath $tlsCertFile -Destination $backupCertFile -Force
         Copy-Item -LiteralPath $tlsKeyFile -Destination $backupKeyFile -Force
+        if (Test-Path -LiteralPath $tlsLocalCaCertFile -PathType Leaf) {
+            Copy-Item -LiteralPath $tlsLocalCaCertFile -Destination $backupLocalCaCertFile -Force
+        }
+        if (Test-Path -LiteralPath $tlsLocalCaKeyFile -PathType Leaf) {
+            Copy-Item -LiteralPath $tlsLocalCaKeyFile -Destination $backupLocalCaKeyFile -Force
+        }
         Enable-SetupDockerFileAccess
         try {
-            Remove-Item -LiteralPath $tlsCertFile, $tlsKeyFile -Force
-            Initialize-Tls $effectiveHostname $resolvedTlsSans
+            $preserveLeafKey = ($TlsMode -ceq 'self-signed') -and (-not $RotateKey) -and (Test-Path -LiteralPath $tlsKeyFile -PathType Leaf)
+            if ($preserveLeafKey) {
+                $keyItem = Get-Item -LiteralPath $tlsKeyFile -Force
+                if (($keyItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    $preserveLeafKey = $false
+                } elseif ($keyItem.IsReadOnly) {
+                    $keyItem.IsReadOnly = $false
+                }
+            }
+            if ($preserveLeafKey) {
+                Remove-Item -LiteralPath $tlsCertFile -Force
+                Initialize-Tls $effectiveHostname $resolvedTlsSans -AllowExistingKey
+            } else {
+                Remove-Item -LiteralPath $tlsCertFile, $tlsKeyFile -Force
+                Initialize-Tls $effectiveHostname $resolvedTlsSans
+            }
         } catch {
             $refreshError = $_.Exception.Message
             if (Test-Path -LiteralPath $tlsCertFile) { Remove-Item -LiteralPath $tlsCertFile -Force -ErrorAction SilentlyContinue }
             if (Test-Path -LiteralPath $tlsKeyFile) { Remove-Item -LiteralPath $tlsKeyFile -Force -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $tlsLocalCaCertFile) { Remove-Item -LiteralPath $tlsLocalCaCertFile -Force -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $tlsLocalCaKeyFile) { Remove-Item -LiteralPath $tlsLocalCaKeyFile -Force -ErrorAction SilentlyContinue }
             if (Test-Path -LiteralPath $backupCertFile) { Copy-Item -LiteralPath $backupCertFile -Destination $tlsCertFile -Force }
             if (Test-Path -LiteralPath $backupKeyFile) { Copy-Item -LiteralPath $backupKeyFile -Destination $tlsKeyFile -Force }
+            if (Test-Path -LiteralPath $backupLocalCaCertFile) { Copy-Item -LiteralPath $backupLocalCaCertFile -Destination $tlsLocalCaCertFile -Force }
+            if (Test-Path -LiteralPath $backupLocalCaKeyFile) { Copy-Item -LiteralPath $backupLocalCaKeyFile -Destination $tlsLocalCaKeyFile -Force }
             try { Protect-DeploymentFiles } catch {}
             throw "Failed to refresh TLS certificate; restored previous certificate/key. $refreshError"
         }
@@ -2993,7 +3051,7 @@ OSCAR deployment administration
   .\oscar.bat site-reference [-Format html|json] [-Lang en] [-Destination PATH]
   .\oscar.bat refresh-tls [-Hostname oscar.local] [-TlsMode self-signed|import]
       [-CertificatePath FILE -PrivateKeyPath FILE] [-TlsSan DNS_OR_IP[,DNS_OR_IP...]]
-      [-NoAutoNetworkSans] [-AddHostsEntry] [-SkipHostsEntry]
+      [-NoAutoNetworkSans] [-RotateKey] [-AddHostsEntry] [-SkipHostsEntry]
   .\oscar.bat reset-admin-password [-User admin] [-MustChange] [-PasswordStdin]
   .\oscar.bat backup
   .\oscar.bat backup-verify -BackupId ID
@@ -3184,6 +3242,9 @@ try {
             $resolvedTlsSans = @(Get-TlsSubjectAlternativeNames $Hostname)
             if ((-not [string]::IsNullOrWhiteSpace($CertificatePath) -or -not [string]::IsNullOrWhiteSpace($PrivateKeyPath)) -and ($TlsMode -cne 'import')) {
                 throw '-CertificatePath and -PrivateKeyPath require -TlsMode import.'
+            }
+            if ($RotateKey -and ($TlsMode -ceq 'import')) {
+                throw '-RotateKey cannot be used with -TlsMode import (provide the replacement key via -PrivateKeyPath).'
             }
             if ($Port -eq 80) { throw 'Port 80 is reserved for the HTTP-to-HTTPS redirect.' }
             New-Item -ItemType Directory -Force -Path (Join-Path $ScriptRoot 'secrets'), (Join-Path $ScriptRoot 'tls'), (Join-Path $ScriptRoot 'ups'), (Join-Path $ScriptRoot 'host-health') | Out-Null

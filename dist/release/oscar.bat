@@ -177,6 +177,7 @@ echo   init -Hostname oscar.local -Port 443
 echo   init -Hostname oscar.local -Runtime wsl-native
 echo   init -Hostname oscar.local -TlsSan oscar-site.example.org
 echo   refresh-tls
+echo   refresh-tls -RotateKey
 echo   reset-admin-password
 echo   start
 echo   stop
