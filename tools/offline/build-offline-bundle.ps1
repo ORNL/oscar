@@ -168,6 +168,14 @@ foreach ($profile in $profiles) {
     if (Test-Path -LiteralPath $applicationBuildContext) {
         Remove-Item -LiteralPath $applicationBuildContext -Recurse -Force
     }
+    # Target-scope embedded oscar-ctl binaries to Windows host + WSL 2 Linux guest only (~5.7 MiB zipped)
+    # so windows-x86_64-offline-full.zip stays comfortably under GitHub's 2 GiB release asset ceiling.
+    $binDir = Join-Path $stagingPath 'bin'
+    if (Test-Path -LiteralPath $binDir) {
+        Get-ChildItem -LiteralPath $binDir -File -Filter 'oscar-ctl-*' | Where-Object {
+            $_.Name -notin @('oscar-ctl-windows-amd64.exe', 'oscar-ctl-linux-amd64')
+        } | Remove-Item -Force
+    }
 
     if ($profile -eq 'Full') {
         Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $stagingPath 'installers/components.windows-x86_64.json') -Force

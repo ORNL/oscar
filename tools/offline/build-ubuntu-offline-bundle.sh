@@ -217,6 +217,10 @@ cp -f "$image_tar" "${staging_dir}/offline-images.tar"
 
 # Remove duplicate osh-node-oscar Docker build context (already baked into oscar:<version> image)
 rm -rf -- "${staging_dir}/osh-node-oscar"
+# Target-scope embedded oscar-ctl binaries to linux-amd64 only (~2.8 MiB zipped)
+if [[ -d "${staging_dir}/bin" ]]; then
+    find "${staging_dir}/bin" -maxdepth 1 -type f -name 'oscar-ctl-*' ! -name 'oscar-ctl-linux-amd64' -delete
+fi
 
 # Populate Ubuntu 24.04 & 26.04 dual-LTS .deb directories and generated component manifests
 rm -rf -- "${staging_dir}/installers/windows-x86_64"

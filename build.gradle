@@ -412,6 +412,15 @@ distributions{
                     }
                 }
             }
+            // Pre-built static cross-platform oscar-ctl host binaries (staged by CI or local build)
+            into('bin') {
+                from('build/oscar-ctl/bin') {
+                    include 'oscar-ctl-*'
+                    permissions {
+                        unix('0755')
+                    }
+                }
+            }
 
         }
     }
