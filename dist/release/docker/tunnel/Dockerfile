@@ -1,4 +1,4 @@
-FROM docker.io/tailscale/tailscale:v1.106.5 AS tailscale-bin
+FROM docker.io/tailscale/tailscale:v1.106.6 AS tailscale-bin
 
 FROM nginx/nginx-unprivileged:1.31.11-alpine
 
@@ -11,7 +11,8 @@ ARG TUNNEL_GID=10002
 LABEL org.opencontainers.image.title="OSCAR Remote Access Tunnel (Headscale/WireGuard)" \
       org.opencontainers.image.version="${OSCAR_VERSION}"
 
-RUN apk add --no-cache ca-certificates tzdata \
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates tzdata \
     && addgroup -g "${TUNNEL_GID}" -S oscartunnel \
     && adduser -u "${TUNNEL_UID}" -G oscartunnel -H -D -s /sbin/nologin oscartunnel \
     && install -d -o "${TUNNEL_UID}" -g "${TUNNEL_GID}" -m 0700 /var/lib/tailscale

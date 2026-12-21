@@ -139,8 +139,7 @@ node tools/validate-architecture-invariants.js
   :sensorhub-security-basic-session:test \
   :sensorhub-driver-aspect:test \
   :sensorhub-driver-rs350:test \
-  :sensorhub-driver-kromek-d3s:test \
-  :sensorhub-driver-kromek-d5:test \
+  :sensorhub-driver-phone:test \
   :sensorhub-driver-rapiscan:test
 
 # 4. Validate OSCAR Viewer locales, TypeScript, production bundle, and Cypress component suite

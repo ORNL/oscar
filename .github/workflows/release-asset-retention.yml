@@ -1,0 +1,62 @@
+name: Release Binary Asset Retention
+
+on:
+  release:
+    # Fires when a Draft release is promoted to Published/Latest after soak certification.
+    types: [released]
+  schedule:
+    # Weekly safety sweep every Sunday at 05:30 UTC.
+    - cron: '30 5 * * 0'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Preview which older release binary assets would be pruned without deleting'
+        type: boolean
+        default: true
+      keep_count:
+        description: 'Number of newest stable releases (Latest + N-1) that keep full binary assets'
+        type: string
+        default: '2'
+
+concurrency:
+  group: release-asset-retention
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  prune-old-binaries:
+    name: Retain Latest + N-1 Release Binaries
+    runs-on: ubuntu-latest
+    if: github.repository == 'ORNL/oscar'
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Verify retention planner unit tests
+        run: node --test tools/prune-old-release-binaries.test.mjs
+
+      - name: Apply or preview Latest + N-1 binary retention
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+          KEEP_COUNT: ${{ github.event_name == 'workflow_dispatch' && inputs.keep_count || '2' }}
+        run: |
+          set -Eeuo pipefail
+          mode_flag="--apply"
+          if [ "${DRY_RUN}" = "true" ]; then
+            mode_flag="--dry-run"
+          fi
+          node tools/prune-old-release-binaries.mjs \
+            --repo "${GITHUB_REPOSITORY}" \
+            --keep "${KEEP_COUNT}" \
+            "${mode_flag}"

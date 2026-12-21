@@ -5,105 +5,39 @@ gradle.ext.oshOakridgeModules = "$rootDir/include/osh-oakridge-modules"
 
 includeBuild gradle.oshCoreDir
 
-//include 'sensorhub-comm-rxtx'
-//project(':sensorhub-comm-rxtx').projectDir = "$gradle.oshAddonsDir/comm/sensorhub-comm-rxtx" as File
-
-//include 'sensorhub-driver-sony-vb600'
-//project(':sensorhub-driver-sony-vb600').projectDir = "$gradle.oshAddonsDir/sensors/video/sensorhub-driver-sony-vb600" as File
-
-include 'sensorhub-driver-ffmpeg'
-project(':sensorhub-driver-ffmpeg').projectDir = "$gradle.oshAddonsDir/sensors/video/sensorhub-driver-ffmpeg" as File
-
-include 'sensorhub-process-ffmpeg'
-project(':sensorhub-process-ffmpeg').projectDir = "$gradle.oshAddonsDir/processing/sensorhub-process-ffmpeg" as File
-
-include 'sensorhub-driver-videocam'
-project(':sensorhub-driver-videocam').projectDir = "$gradle.oshAddonsDir/sensors/video/sensorhub-driver-videocam" as File
-
-include 'sensorhub-datastore-postgis'
-project(':sensorhub-datastore-postgis').projectDir = "$gradle.oshAddonsDir/persistence/sensorhub-datastore-postgis" as File
-
-include 'sensorhub-service-fileserver'
-project(':sensorhub-service-fileserver').projectDir = "$gradle.oshAddonsDir/services/sensorhub-service-fileserver" as File
-
-include 'sensorhub-service-mqtt-hivemq'
-project(':sensorhub-service-mqtt-hivemq').projectDir = "$gradle.oshAddonsDir/services/sensorhub-service-mqtt-hivemq" as File
-
-include 'sensorhub-service-consys-mqtt'
-project(':sensorhub-service-consys-mqtt').projectDir = "$gradle.oshAddonsDir/services/sensorhub-service-consys-mqtt" as File
-
-include 'sensorhub-comm-mqtt'
-project(':sensorhub-comm-mqtt').projectDir = "$gradle.oshAddonsDir/comm/sensorhub-comm-mqtt" as File
-
-include 'security-utils'
-project(':security-utils').projectDir = "$rootDir/security-utils" as File
-
-// include all folders with build.gradle as subprojects from osh-oakridge-modules
-FileTree subprojects = fileTree("$gradle.oshOakridgeModules/sensors").include('**/build.gradle')
-subprojects.files.each { File f ->
-    // To exclude a project use the following if by adding a new '&& !f.toString().contains('project-name')'
-    // To include a project using the following remove its corresponding '&& !f.toString().contains('project-name')'
-//    if (!f.toString().contains('rs350')) {
-        File projectFolder = f.parentFile
-        if (projectFolder != rootDir) {
-            String projectName = ':' + projectFolder.name
-            include projectName
-            project(projectName).projectDir = projectFolder
-        }
-//    }
+// Explicit active subproject allowlist (no wildcard fileTree auto-discovery).
+def includeProject = { String name, String dir ->
+    include name
+    project(name).projectDir = file(dir)
 }
 
-FileTree tools_subprojects = fileTree("$rootDir/tools").include('**/build.gradle')
-tools_subprojects.files.each { File f ->
-    // To exclude a project use the following if by adding a new '&& !f.toString().contains('project-name')'
-    // To include a project using the following remove its corresponding '&& !f.toString().contains('project-name')'
-//    if (!f.toString().contains('rs350')) {
-    File projectFolder = f.parentFile
-    if (projectFolder != rootDir) {
-        String projectName = ':' + projectFolder.name
-        include projectName
-        project(projectName).projectDir = projectFolder
-    }
-//    }
-}
+// OSH Add-ons
+includeProject(':sensorhub-process-ffmpeg', "$gradle.oshAddonsDir/processing/sensorhub-process-ffmpeg")
+includeProject(':sensorhub-driver-videocam', "$gradle.oshAddonsDir/sensors/video/sensorhub-driver-videocam")
+includeProject(':sensorhub-datastore-postgis', "$gradle.oshAddonsDir/persistence/sensorhub-datastore-postgis")
+includeProject(':sensorhub-service-fileserver', "$gradle.oshAddonsDir/services/sensorhub-service-fileserver")
+includeProject(':sensorhub-service-mqtt-hivemq', "$gradle.oshAddonsDir/services/sensorhub-service-mqtt-hivemq")
+includeProject(':sensorhub-service-consys-mqtt', "$gradle.oshAddonsDir/services/sensorhub-service-consys-mqtt")
+includeProject(':sensorhub-comm-mqtt', "$gradle.oshAddonsDir/comm/sensorhub-comm-mqtt")
 
+// Local OSCAR modules
+includeProject(':security-utils', "$rootDir/security-utils")
 
-FileTree process_submodules = fileTree("$gradle.oshOakridgeModules/processing").include('**/build.gradle')
-process_submodules.files.each { File f ->
-    File projectFolder = f.parentFile
-    if (projectFolder != rootDir) {
-        String projectName = ':' + projectFolder.name
-        include projectName
-        project(projectName).projectDir = projectFolder
-    }
-}
+// OSH Oak Ridge Modules — Active Sensors & Lane System
+includeProject(':sensorhub-utils-rad', "$gradle.oshOakridgeModules/sensors/sensorhub-utils-rad")
+includeProject(':sensorhub-driver-rapiscan', "$gradle.oshOakridgeModules/sensors/sensorhub-driver-rapiscan")
+includeProject(':sensorhub-driver-aspect', "$gradle.oshOakridgeModules/sensors/sensorhub-driver-aspect")
+includeProject(':sensorhub-driver-rs350', "$gradle.oshOakridgeModules/sensors/sensorhub-driver-rs350")
+includeProject(':sensorhub-driver-phone', "$gradle.oshOakridgeModules/sensors/sensorhub-driver-phone")
+includeProject(':sensorhub-driver-ffmpeg', "$gradle.oshOakridgeModules/sensors/sensorhub-driver-ffmpeg")
+includeProject(':sensorhub-system-lane', "$gradle.oshOakridgeModules/sensors/sensorhub-system-lane")
 
-FileTree service_submodules = fileTree("$gradle.oshOakridgeModules/services").include('**/build.gradle')
-service_submodules.files.each { File f ->
-    File projectFolder = f.parentFile
-    if (projectFolder != rootDir) {
-        String projectName = ':' + projectFolder.name
-        include projectName
-        project(projectName).projectDir = projectFolder
-    }
-}
+// OSH Oak Ridge Modules — Processing
+includeProject(':sensorhub-process-ocr', "$gradle.oshOakridgeModules/processing/sensorhub-process-ocr")
+includeProject(':sensorhub-process-rs350-occupancy', "$gradle.oshOakridgeModules/processing/sensorhub-process-rs350-occupancy")
 
-FileTree security_submodules = fileTree("$gradle.oshOakridgeModules/security").include('**/build.gradle')
-security_submodules.files.each { File f ->
-    File projectFolder = f.parentFile
-    if (projectFolder != rootDir) {
-        String projectName = ':' + projectFolder.name
-        include projectName
-        project(projectName).projectDir = projectFolder
-    }
-}
-
-FileTree tools_submodules = fileTree("$gradle.oshOakridgeModules/tools").include('**/build.gradle')
-tools_submodules.files.each { File f ->
-    File projectFolder = f.parentFile
-    if (projectFolder != rootDir) {
-        String projectName = ':' + projectFolder.name
-        include projectName
-        project(projectName).projectDir = projectFolder
-    }
-}
+// OSH Oak Ridge Modules — Services & Security
+includeProject(':sensorhub-service-oscar', "$gradle.oshOakridgeModules/services/sensorhub-service-oscar")
+includeProject(':sensorhub-service-bucket', "$gradle.oshOakridgeModules/services/sensorhub-service-bucket")
+includeProject(':sensorhub-service-dailyfile-journal', "$gradle.oshOakridgeModules/services/sensorhub-service-dailyfile-journal")
+includeProject(':sensorhub-security-basic-session', "$gradle.oshOakridgeModules/security/sensorhub-security-basic-session")

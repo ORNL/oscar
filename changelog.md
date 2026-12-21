@@ -1,6 +1,30 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.22 — 2026-12-21
+
+**OSCAR 4.5.22** completes **Track 1 (`ORNL/oscar#324`, Milestone `#17`)** of the Pre-Public-Test Modernization Program: retires unused/superseded sensor drivers and locks an explicit Gradle module allowlist, clears 100% of open Dependabot PRs across all 9 `ORNL/*` repositories (including atomic JAXB 3 → 4, OpenCSV 5, TypeScript 7, `redux-persist` 6, and Cypress 16.6), adds Java CodeQL, Dependency Review, CycloneDX SBOMs, Trivy container CVE scans, and automated `Latest + N-1` GitHub Release binary retention, adds the 1-table Detector Integration Decision Matrix, clarifies 16 GiB vs. 32 GiB hardware sizing and `continual` backup guidance, archives pre-`v4.5` ledgers, and refreshes Video `#33` and all 11 localized operator manuals.
+
+### Added, Fixed & Improved
+
+- **Dead & Superseded Sensor Subproject Retirement + Explicit Build Graph (`ORNL/osh-oakridge-modules`, `ORNL/oscar`, `ORNL/oscar-viewer`, `ORNL/oscar-regression`):**
+  - Retires `sensors/sensorhub-driver-proximity` (eliminating `com.pi4j:pi4j-core`), all 6 `sensors/zwave/*` subprojects, `sensors/sensorhub-driver-tstar`, `sensors/sensorhub-driver-kromek-d3s`, `sensors/sensorhub-driver-kromek-d5`, and `processing/sensorhub-process-d5-occupancy` (eliminating `com.fazecast:jSerialComm`), plus unused `tools/sensorhub-test`, `tools/postgis-test`, `tools/mobile-detector-mocks/d5_mock.py`, and live D5 UI branches so `/admin/` Mobile Detectors cleanly presents **RS-350 Backpack** and **OSCAR-MIKE Phone**.
+  - **Backward-Compatibility Preserved:** Retains `KromekDetectorRadiometricsV1Report` and `KromekSerialRadiometricStatusReport` in `TieredArchiveConfig` and diagnostics rollups so historical pre-`4.5.22` cold Parquet archives remain 100% readable; standalone handheld RIIDs (Kromek D5, RadComm Syclone, IdentiFINDER) continue uploading exported `.n42`/`.xml` files directly into Secondary Inspection, and Bluetooth Kromek D3S wearables continue running via OSCAR-MIKE Phone (`sensorhub-driver-phone`).
+  - Replaces wildcard `fileTree(...)` auto-discovery in `settings.gradle` with an explicit active subproject allowlist, enforced by `tools/validate-architecture-invariants.js`, `tools/validate-packaged-release.js`, and `ORNL/oscar-regression` `findForbiddenRetiredRuntimeJars`.
+- **Zero Open Dependabot PRs Across All 9 `ORNL/*` Repositories:**
+  - `ORNL/osh-oakridge-modules`: Atomic **Jakarta XML Bind / JAXB `3 → 4`** (`jakarta.xml.bind-api 3.0.1 → 4.0.6`, `jaxb-runtime 3.0.2 → 4.0.10`, `jaxb-xjc 4.0.10`) across `sensorhub-utils-rad` and `sensorhub-driver-rs350`; **`com.opencsv:opencsv 4.1 → 5.12.0`** in `sensorhub-driver-rapiscan` (catching checked `CsvException` with new CSV unit tests); removed obsolete `pi4j-core` and `opencsv` ignore rules from `.github/dependabot.yml`.
+  - `ORNL/oscar-viewer`: Upgraded **`TypeScript 5.9.3 → 7.1.2`** (removing deprecated `baseUrl` from `tsconfig.json` and `.github/dependabot.yml` ignore rule), **`redux-persist 5.10.0 → 6.0.0`** (verified with Redux Toolkit `2.16.0` via new `ReduxPersistHydration.cy.ts`), **`cypress 16.6.0`**, **`hls.js 1.7.5`**, **`stylis 4.4.0`**, and **`@fontsource/roboto 5.3.1`**.
+  - `ORNL/oscar`: Upgraded `tailscale/tailscale` in `dist/release/docker/tunnel/Dockerfile` from `v1.106.5` to `v1.106.6`.
+- **Security CI, CycloneDX SBOMs, Trivy Release Scans & Automated `Latest + N-1` Binary Retention:**
+  - Adds **Java CodeQL** (`codeql.yml`) and **`dependency-review.yml`** to `ORNL/oscar`, `ORNL/osh-oakridge-modules`, `ORNL/osh-addons`, and `ORNL/osh-core` (matching `ORNL/oscar-viewer`).
+  - Adds **CycloneDX SBOM** generation (`oscar-*-sbom.cdx.json`, checksummed in `OSCAR-4.5.22-SHA256SUMS.txt` and Ed25519-signed) and **Trivy CVE scans** for `oscar`, `oscar-postgis`, and `oscar-tunnel` in `.github/workflows/release.yml`.
+  - Adds automated **GitHub Release Binary Retention** (`.github/workflows/release-asset-retention.yml` + unit-tested `tools/prune-old-release-binaries.mjs`), retaining full binary assets on **Latest + `N-1`** stable releases while preserving 100% of git tags, release notes, and automatic Source Code archives.
+- **Documentation & Visual Media Hygiene (`ORNL/oscar`, `ORNL/osh-oakridge-modules`, `ORNL/oscar-viewer`, `ORNL/oscar-video-guides`):**
+  - Adds the 1-table **Detector Integration Decision Matrix** in `docs/RADIATION_DETECTOR_DRIVER_GUIDE.md` (cross-linked from `docs/PHONE_DETECTORS.md` and `README.md`).
+  - Clarifies hardware sizing (**`16 GiB`** for `<= 16` lanes / standard vs. **`32 GiB` recommended** for `50`-lane + OCR + Cargo UFF + multi-station grounded in `8.2 GiB` peak JVM+native RSS) and recommends **`continual`** USB NVMe backup over `single` for Year-3+ high-throughput sites.
+  - Archives pre-`v4.5` (`v3.x–v4.4`) historical ledgers out of `docs/RELEASE_NOTES_AND_UPGRADE_GUIDE.md` and `docs/ARCHITECTURAL_ROADMAP.md` into `docs/archive/`.
+  - Refreshes **Video `#33`** (`33-mobile-radiation-detectors.mp4` + 11-language captions) and synchronizes all 11 localized Operator Manuals and Viewer Help / What's New packs to `4.5.22`. Zero PostgreSQL DDL breaking changes (`4.0.0+` / `4.5.21` → `4.5.22` seamless in-place upgrade).
+
 ## 4.5.21 — 2026-12-20
 
 **OSCAR 4.5.21** hardens the dynamically loaded **EML Alarm Assessment runtime trust boundary** (`ORNL/osh-oakridge-modules#193`), polishes the **OSCAR-MIKE Pair Phone QR dialog** across all 11 languages (`ORNL/oscar-viewer#189`), refreshes the **Operator Manual screenshots (`#46`, `#55`, `#72`, new `#76`)** and **11-language NVENC Workflow Video Guides (`#25`, `#31`, `#43`)** (`ORNL/oscar-video-guides#35`, `ORNL/osh-oakridge-modules#192`, `ORNL/oscar#322`), updates sensor module JUnit test dependencies (`#195`, `#197`, `#199`), and documents scheduled dependency migrations and legacy prototype driver retirement on the roadmap.

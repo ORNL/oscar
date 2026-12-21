@@ -10,6 +10,8 @@ The phone dials the node over HTTPS; the node never dials the phone, so the phon
 cellular data or joined to an RS-350's own Wi-Fi. On the phone the link is off until it is set up
 (Settings → Data and map → OSCAR server); with it off, nothing leaves the phone.
 
+*(Not sure whether a detector belongs on a direct fixed/backpack driver, an OSCAR-MIKE phone lane, or offline `.n42`/`.xml` Secondary Inspection upload? See the 1-table [Detector Integration Decision Matrix](RADIATION_DETECTOR_DRIVER_GUIDE.md#1-detector-integration-decision-matrix).)*
+
 ## What the node needs
 
 The standard `config.json` (`dist/config/standard/config.json`) has both additions phones need:

@@ -22,7 +22,9 @@ ENV OSCAR_VERSION="${OSCAR_VERSION}"
 COPY --chown=root:root docker/oscar/atomic-publish.c /tmp/oscar-atomic-publish.c
 COPY --chown=root:root docker/oscar/tar-validate.c /tmp/oscar-tar-validate.c
 
-RUN apt-get update \
+RUN export DEBIAN_FRONTEND=noninteractive \
+    && apt-get update \
+    && apt-get upgrade --yes --no-install-recommends -o Dpkg::Options::="--force-confold" \
     && apt-get install --yes --no-install-recommends curl ca-certificates tzdata pigz libva-drm2 gcc libc6-dev \
     && gcc -O2 -Wall -Wextra -Werror -o /usr/local/bin/oscar-atomic-publish /tmp/oscar-atomic-publish.c \
     && gcc -O2 -Wall -Wextra -Werror -o /usr/local/bin/oscar-tar-validate /tmp/oscar-tar-validate.c \

@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.5.21'
+  RELEASE_VERSION: '4.5.22'
   RELEASE_CODENAME: 'Gelato'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
@@ -925,6 +925,104 @@ jobs:
             build/offline/oscar-*-windows-x86_64-offline-full \
             build/offline/oscar-*-windows-x86_64-offline-images
 
+      - name: Build oscar-tunnel image and verify container images for SBOM & CVE scanning
+        run: |
+          set -Eeuo pipefail
+          docker image inspect "oscar:${RELEASE_VERSION}" >/dev/null
+          docker image inspect "oscar-postgis:${RELEASE_VERSION}" >/dev/null
+          docker build \
+            --build-arg "OSCAR_VERSION=${RELEASE_VERSION}" \
+            -f dist/release/docker/tunnel/Dockerfile \
+            -t "oscar-tunnel:${RELEASE_VERSION}" \
+            dist/release
+
+      - name: Generate CycloneDX SBOM for oscar image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: 'oscar:${{ env.RELEASE_VERSION }}'
+          format: 'cyclonedx'
+          output: '${{ env.DIST_DIR }}/oscar-${{ env.RELEASE_VERSION }}-oscar-sbom.cdx.json'
+
+      - name: Generate CycloneDX SBOM for oscar-postgis image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: 'oscar-postgis:${{ env.RELEASE_VERSION }}'
+          format: 'cyclonedx'
+          output: '${{ env.DIST_DIR }}/oscar-${{ env.RELEASE_VERSION }}-postgis-sbom.cdx.json'
+
+      - name: Generate CycloneDX SBOM for oscar-tunnel image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: 'oscar-tunnel:${{ env.RELEASE_VERSION }}'
+          format: 'cyclonedx'
+          output: '${{ env.DIST_DIR }}/oscar-${{ env.RELEASE_VERSION }}-tunnel-sbom.cdx.json'
+
+      - name: Verify generated CycloneDX SBOM artifacts
+        run: |
+          set -Eeuo pipefail
+          for img in oscar postgis tunnel; do
+            sbom="${DIST_DIR}/oscar-${RELEASE_VERSION}-${img}-sbom.cdx.json"
+            test -s "$sbom"
+            node -e '
+              const fs = require("node:fs");
+              const bom = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              if (bom.bomFormat !== "CycloneDX") throw new Error(`Invalid bomFormat in ${process.argv[1]}: ${bom.bomFormat}`);
+              const count = Array.isArray(bom.components) ? bom.components.length : 0;
+              console.log(`${process.argv[1]}: CycloneDX ${bom.specVersion || "?"} (${count} components)`);
+              if (count === 0) throw new Error(`Empty component list in ${process.argv[1]}`);
+            ' "$sbom"
+          done
+
+      - name: Trivy OS CVE gate on oscar image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: 'oscar:${{ env.RELEASE_VERSION }}'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: 'os'
+          severity: 'CRITICAL,HIGH'
+
+      - name: Trivy application library CVE report on oscar image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: 'oscar:${{ env.RELEASE_VERSION }}'
+          format: 'table'
+          exit-code: '0'
+          ignore-unfixed: true
+          vuln-type: 'library'
+          severity: 'CRITICAL,HIGH'
+
+      - name: Trivy OS CVE gate on oscar-postgis image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: 'oscar-postgis:${{ env.RELEASE_VERSION }}'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: 'os'
+          severity: 'CRITICAL,HIGH'
+
+      - name: Trivy OS CVE gate on oscar-tunnel image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: 'oscar-tunnel:${{ env.RELEASE_VERSION }}'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: 'os'
+          severity: 'CRITICAL,HIGH'
+
+      - name: Trivy application library CVE report on oscar-tunnel image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: 'oscar-tunnel:${{ env.RELEASE_VERSION }}'
+          format: 'table'
+          exit-code: '0'
+          ignore-unfixed: true
+          vuln-type: 'library'
+          severity: 'CRITICAL,HIGH'
+
       - name: Boot packaged deployment and run Playwright + ConSys + backup regression checks
         run: ./tools/test-live-deployment-regression.sh "${GITHUB_REF_NAME#v}" "${DIST_DIR}/oscar-${GITHUB_REF_NAME#v}.zip"
 
@@ -960,6 +1058,7 @@ jobs:
           )
           {
             (cd "${DIST_DIR}" && sha256sum --binary oscar-*.zip)
+            (cd "${DIST_DIR}" && sha256sum --binary oscar-*-sbom.cdx.json)
             (cd "${DOCS_DIR}" && sha256sum --binary OSCAR-*-Administrator-Operator-Manual-*.pdf)
             (cd build/offline && sha256sum --binary oscar-*-offline-*.zip)
           } > "${DIST_DIR}/OSCAR-${RELEASE_VERSION}-SHA256SUMS.txt"
@@ -1090,6 +1189,7 @@ jobs:
           files: |
             ${{ env.DIST_DIR }}/oscar-*.zip
             ${{ env.DIST_DIR }}/oscar-*.zip.sha256
+            ${{ env.DIST_DIR }}/oscar-*-sbom.cdx.json
             ${{ env.DIST_DIR }}/OSCAR-*-SHA256SUMS.txt
             ${{ env.DOCS_DIR }}/OSCAR-*-Administrator-Operator-Manual-*.pdf
             build/offline/oscar-*-offline-*.zip
