@@ -71,6 +71,9 @@ func ResolveTunnelComposeOverlay(releaseDir string, composeFiles []string, compo
 			if ov.StateDir == "" {
 				ov.StateDir = filepath.Join(remoteAccessDir, "state")
 			}
+			// Match oscar-setup.ps1:1664-1665 forward-slash normalization for Docker Desktop bind mounts.
+			ov.AuthKeyFile = strings.ReplaceAll(ov.AuthKeyFile, `\`, "/")
+			ov.StateDir = strings.ReplaceAll(ov.StateDir, `\`, "/")
 			ov.AttachComposeFile = true
 			ov.ExtraEnv["TUNNEL_DOMAIN"] = ov.Domain
 			ov.ExtraEnv["TUNNEL_SERVICE"] = ov.Service

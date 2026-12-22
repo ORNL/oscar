@@ -303,6 +303,22 @@ if grep -Fq 'HOST_CTL' "$DARWIN_ROUTE_LOG"; then
     fail 'Darwin CLI ups status must NOT execute host oscar-ctl-darwin-*'
 fi
 
+for wave2_cmd in \
+    "check" \
+    "logs --service oscar --tail 5" \
+    "site-reference --format json" \
+    "reset-admin-password --help" \
+    "remote-access status" \
+    "host-admin status --json"; do
+    : >"$DARWIN_ROUTE_LOG"
+    # shellcheck disable=SC2086
+    PATH="$darwin_stage/fakebin:$PATH" bash "$darwin_stage/oscar.sh" $wave2_cmd
+    assert_file_contains "LIMA_VM delegate $wave2_cmd" "$DARWIN_ROUTE_LOG" "Darwin CLI $wave2_cmd delegates to Lima VM"
+    if grep -Fq 'HOST_CTL' "$DARWIN_ROUTE_LOG"; then
+        fail "Darwin CLI $wave2_cmd must NOT execute host oscar-ctl-darwin-*"
+    fi
+done
+
 # 8b. CLI: create-autoinstall-usb & version MUST execute on macOS host oscar-ctl-darwin-*
 : >"$DARWIN_ROUTE_LOG"
 PATH="$darwin_stage/fakebin:$PATH" bash "$darwin_stage/oscar.sh" create-autoinstall-usb --list-drives

@@ -59,17 +59,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdInternalExec(subArgs)
 	case "refresh-tls":
 		err = cmdRefreshTLS(subArgs, stdout, stderr)
+	case "check":
+		err = cmdCheck(subArgs, stdout)
+	case "logs":
+		err = cmdLogs(subArgs, stdout, stderr)
+	case "site-reference":
+		err = cmdSiteReference(subArgs, stdout)
+	case "reset-admin-password":
+		err = cmdResetAdminPassword(subArgs, stdout, stderr)
 	case "host-health":
 		err = cmdHostHealth(subArgs, stdout, stderr)
 	case "ups":
 		err = cmdUPS(subArgs, stdout, stderr)
-	case "init", "upgrade", "check", "host-check", "verify", "start", "stop", "restart", "status", "logs",
-		"reset-admin-password", "support-bundle", "site-reference",
+	case "remote-access":
+		err = cmdRemoteAccess(subArgs, stdout, stderr)
+	case "host-admin":
+		err = cmdHostAdmin(subArgs, stdout, stderr)
+	case "init", "upgrade", "host-check", "verify", "start", "stop", "restart", "status",
+		"support-bundle",
 		"backup", "backup-verify", "restore", "archive",
 		"usb-backup", "continual-backup",
-		"host-admin",
 		"update", "self-update",
-		"sandbox", "training-sandbox", "academy", "rpm-proxy", "remote-access",
+		"sandbox", "training-sandbox", "academy", "rpm-proxy",
 		"os-patch", "identify-nics", "macos":
 		err = fmt.Errorf("oscar-ctl %s is not yet ported from the host scripts; run 'oscar.sh %s' (Linux/macOS) or 'oscar.bat %s' (Windows) instead", cmd, cmd, cmd)
 	default:
@@ -91,15 +102,19 @@ Usage:
   oscar-ctl [--menu]
   oscar-ctl image [--list-drives | --render-user-data-only PATH | --iso FILE (--device DEV | --output-image IMG) --confirm ERASE-USB]
   oscar-ctl refresh-tls [--hostname HOST] [--tls-san SAN] [--tls-mode self-signed|import] [--rotate-key]
+  oscar-ctl check | logs | site-reference | reset-admin-password
   oscar-ctl host-health <snapshot|status> [--dir DIR] [--json] [--quiet]
   oscar-ctl ups <status|simulate|poll|configure|shutdown> [--dir DIR] [--json]
+  oscar-ctl remote-access <enable|status|logs|rotate-key|disable|sync|stop-if-enabled> [--dir DIR]
+  oscar-ctl host-admin <status|process-once|heartbeat|agent-watch> [--dir DIR] [--json]
   oscar-ctl tls-ensure | tls-inspect
   oscar-ctl verify-bundle | verify-signature
   oscar-ctl locales | version | help
 
 Other host lifecycle, storage, backup, and extension commands (init, upgrade,
-start, stop, status, backup, archive, usb-backup, host-admin, sandbox, academy,
-update, etc.) are invoked via oscar.sh (Linux/macOS) or oscar.bat (Windows).
+start, stop, status, backup, archive, usb-backup, sandbox, academy, update,
+and host-admin/ups/host-health agent installation) are invoked via oscar.sh
+(Linux/macOS) or oscar.bat (Windows).
 `, version.Version, runtime.GOOS, runtime.GOARCH)
 }
 

@@ -1,563 +1,985 @@
-// Package hostadmin implements OSCAR's detached bind-mounted host-admin IPC broker
-// (`./host-ipc/host-admin-control`) — eliminating any need to mount docker.sock
-// inside containers. Only strictly allowlisted actions with schema-validated
-// parameters are executed, results are redacted and pruned, and symlinks are refused.
 package hostadmin
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/ORNL/oscar/oscar-ctl/pkg/imager"
+	"github.com/ORNL/oscar/oscar-ctl/pkg/lifecycle"
 	oscarRt "github.com/ORNL/oscar/oscar-ctl/pkg/runtime"
-	oscartls "github.com/ORNL/oscar/oscar-ctl/pkg/tls"
 )
 
-const (
-	MaxRetainedResults = 50
-	MaxRecentTasks     = 12
-	MaxTLSRefreshSANs  = 16
-)
-
-// SupportedLinuxActions enumerates the 22 strictly allowlisted host-admin actions on Linux/macOS.
-var SupportedLinuxActions = []string{
-	"ups-status",
-	"ups-configure",
-	"ups-disable",
-	"ups-dry-run",
-	"tls-refresh",
-	"archive-status",
-	"archive-verify",
-	"archive-hold-list",
-	"archive-hold-create",
-	"archive-hold-release",
-	"host-check",
-	"host-health-refresh",
-	"container-logs",
-	"discover-devices",
-	"remote-access-status",
-	"remote-access-enroll",
-	"rpm-proxy-status",
-	"rpm-proxy-restart",
-	"rpm-proxy-stop",
-	"os-patch-check",
-	"os-patch-export-manifest",
-	"os-patch-apply",
-}
-
-// SupportedWindowsExtraActions adds Windows-specific cancelable WSL VHDX compaction.
-var SupportedWindowsExtraActions = []string{
-	"wsl-vhdx-compact",
-}
-
-// Request represents a JSON file dropped into host-ipc/host-admin-control/requests/<uuid>.json.
-type Request struct {
-	RequestID   string         `json:"requestId"`
-	Action      string         `json:"action"`
-	RequestedBy string         `json:"requestedBy,omitempty"`
-	SubmittedAt string         `json:"submittedAt,omitempty"`
-	Params      map[string]any `json:"params,omitempty"`
-}
-
-// TaskResult represents a completed or in-progress host-admin action persisted in results/<uuid>.json.
-type TaskResult struct {
-	SchemaVersion int            `json:"schemaVersion"`
-	RequestID     string         `json:"requestId"`
-	Action        string         `json:"action"`
-	RequestedBy   string         `json:"requestedBy,omitempty"`
-	State         string         `json:"state"` // running | succeeded | failed | rejected
-	ExitCode      int            `json:"exitCode"`
-	StartedUtc    string         `json:"startedUtc"`
-	CompletedUtc  string         `json:"completedUtc,omitempty"`
-	Summary       string         `json:"summary"`
-	Output        string         `json:"output,omitempty"`
-	Data          map[string]any `json:"data,omitempty"`
-}
-
-// TaskSummary is the compact view published in status.json.
-type TaskSummary struct {
-	RequestID    string `json:"requestId"`
-	Action       string `json:"action"`
-	State        string `json:"state"`
-	ExitCode     int    `json:"exitCode"`
-	StartedUtc   string `json:"startedUtc"`
-	CompletedUtc string `json:"completedUtc,omitempty"`
-	Summary      string `json:"summary"`
-}
-
-// StatusDoc matches OSCAR's exact host-admin status.json schemaVersion 1 contract.
-type StatusDoc struct {
-	SchemaVersion    int                    `json:"schemaVersion"`
-	AgentActive      bool                   `json:"agentActive"`
-	HostOS           string                 `json:"hostOs"`
-	HostArch         string                 `json:"hostArch"`
-	OscarVersion     string                 `json:"oscarVersion"`
-	LastHeartbeatUtc string                 `json:"lastHeartbeatUtc"`
-	Busy             bool                   `json:"busy"`
-	ActiveRequestID  *string                `json:"activeRequestId"`
-	ActiveAction     *string                `json:"activeAction"`
-	SupportedActions []string               `json:"supportedActions"`
-	RecentTasks      []TaskSummary          `json:"recentTasks"`
-	LatestByAction   map[string]TaskSummary `json:"latestByAction"`
-}
-
-// ActionExecutor executes an already-validated action and returns (stdout, exitCode, optionalData, err).
-type ActionExecutor func(ctx context.Context, action string, params map[string]any) (string, int, map[string]any, error)
-
-// Broker processes queued IPC requests from host-ipc/host-admin-control.
+// Broker processes OSCAR Detached Host-Agent Admin Bridge requests over the
+// single-file IPC directory (<ctrlDir>/request.json -> .claimed-<hex>).
 type Broker struct {
 	ReleaseDir   string
-	ControlDir   string
 	OscarVersion string
-	Executor     ActionExecutor
+	// ControlDir optionally pins the host-admin-control directory (bypassing env/IPC discovery).
+	ControlDir string
+	// LockPath optionally overrides the non-blocking exclusive lock file / mutex name.
+	LockPath string
+	// OSOverride optionally overrides runtime.GOOS for cross-OS unit tests ("linux", "windows").
+	OSOverride string
+	Runner     *oscarRt.Runner
+	Executor   ActionExecutor
+	Now        func() time.Time
 }
 
-// NewBroker constructs a host-admin IPC broker bound to releaseDir.
-func NewBroker(releaseDir, oscarVersion string, exec ActionExecutor) *Broker {
+// NewBroker constructs a production Broker for releaseDir. If executor is nil,
+// DefaultExecutor is installed automatically.
+func NewBroker(releaseDir, oscarVersion string, runner *oscarRt.Runner, lifecycleMgr *lifecycle.Manager, executor ActionExecutor) *Broker {
+	if runner == nil {
+		if r, err := oscarRt.NewRunner(releaseDir, "auto"); err == nil {
+			runner = r
+		}
+	}
+	if strings.TrimSpace(oscarVersion) == "" {
+		oscarVersion = detectOscarVersion(releaseDir)
+	}
+	if executor == nil {
+		executor = DefaultExecutor(releaseDir, runner, lifecycleMgr)
+	}
 	return &Broker{
 		ReleaseDir:   releaseDir,
-		ControlDir:   filepath.Join(releaseDir, "host-ipc", "host-admin-control"),
 		OscarVersion: oscarVersion,
-		Executor:     exec,
+		Runner:       runner,
+		Executor:     executor,
+		Now:          func() time.Time { return time.Now().UTC() },
 	}
 }
 
-func (b *Broker) requestsDir() string { return filepath.Join(b.ControlDir, "requests") }
-func (b *Broker) resultsDir() string  { return filepath.Join(b.ControlDir, "results") }
-func (b *Broker) statusPath() string  { return filepath.Join(b.ControlDir, "status.json") }
-
-// SupportedActions returns the platform-appropriate allowlist.
-func SupportedActions() []string {
-	out := append([]string(nil), SupportedLinuxActions...)
-	if runtime.GOOS == "windows" {
-		out = append(out, SupportedWindowsExtraActions...)
+func (b *Broker) targetOS() string {
+	if b.OSOverride != "" {
+		return b.OSOverride
 	}
-	return out
+	return runtime.GOOS
 }
 
-// IsActionSupported checks whether action is in the current platform allowlist.
-func IsActionSupported(action string) bool {
-	for _, a := range SupportedActions() {
-		if a == action {
-			return true
+func (b *Broker) nowUTC() time.Time {
+	if b.Now != nil {
+		return b.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (b *Broker) nowISO() string {
+	return b.nowUTC().Format(time.RFC3339)
+}
+
+func detectOscarVersion(releaseDir string) string {
+	for _, name := range []string{".env", ".env.example"} {
+		if ef, err := oscarRt.LoadEnvFile(filepath.Join(releaseDir, name)); err == nil {
+			if v := strings.TrimSpace(ef.Get("OSCAR_VERSION", "")); v != "" {
+				return v
+			}
 		}
+	}
+	return "local"
+}
+
+func resolveHostIPCDir(releaseDir string) string {
+	ipcRoot := strings.TrimSpace(os.Getenv("OSCAR_HOST_IPC_DIR"))
+	if ipcRoot == "" {
+		if ef, err := oscarRt.LoadEnvFile(filepath.Join(releaseDir, ".env")); err == nil {
+			ipcRoot = strings.TrimSpace(ef.Get("OSCAR_HOST_IPC_DIR", ""))
+		}
+	}
+	if ipcRoot == "" {
+		return filepath.Join(releaseDir, "host-ipc")
+	}
+	if filepath.IsAbs(ipcRoot) {
+		return ipcRoot
+	}
+	return filepath.Join(releaseDir, ipcRoot)
+}
+
+// ResolveControlDir resolves the host-admin-control directory with zero Docker API
+// polling whenever OSCAR_HOST_ADMIN_CONTROL_DIR or ./host-ipc exists, rejecting symlinks
+// fail-closed.
+func (b *Broker) ResolveControlDir(ctx context.Context) (dir string, localMode bool, err error) {
+	if strings.TrimSpace(b.ControlDir) != "" {
+		if err := oscarRt.CheckPathIsSafeDir(b.ControlDir); err != nil {
+			return "", false, err
+		}
+		return b.ControlDir, true, nil
+	}
+	if envDir := strings.TrimSpace(os.Getenv("OSCAR_HOST_ADMIN_CONTROL_DIR")); envDir != "" {
+		if err := oscarRt.CheckPathIsSafeDir(envDir); err != nil {
+			return "", false, err
+		}
+		return envDir, true, nil
+	}
+
+	ipcRoot := resolveHostIPCDir(b.ReleaseDir)
+	if fi, lerr := os.Lstat(ipcRoot); lerr == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", false, fmt.Errorf("refusing symlinked host IPC directory: %s", ipcRoot)
+		}
+		if err := oscarRt.CheckPathIsSafeDir(ipcRoot); err != nil {
+			return "", false, err
+		}
+		if fi.IsDir() {
+			ipcCtrl := filepath.Join(ipcRoot, "host-admin-control")
+			if cfi, cerr := os.Lstat(ipcCtrl); cerr == nil && cfi.Mode()&os.ModeSymlink != 0 {
+				return "", false, fmt.Errorf("refusing symlinked host IPC control directory: %s", ipcCtrl)
+			}
+			return ipcCtrl, true, nil
+		}
+	}
+
+	// Legacy pre-4.4.0 fallback: resolve volume mountpoint on Unix only.
+	if b.targetOS() != "windows" {
+		volName := strings.TrimSpace(os.Getenv("OSCAR_STATE_VOLUME"))
+		if volName == "" {
+			volName = "oscar_oscar_state"
+		}
+		if b.Runner != nil {
+			stdout, _, rerr := b.Runner.RunDocker(ctx, nil, "volume", "inspect", "--format", "{{.Mountpoint}}", volName)
+			if rerr == nil {
+				mp := strings.TrimSpace(stdout)
+				if mp != "" {
+					if fi, lerr := os.Lstat(mp); lerr == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+						if _, cerr := os.Lstat(filepath.Join(mp, "config.json")); cerr == nil {
+							return filepath.Join(mp, ".moduledata", "host-admin-control"), false, nil
+						}
+					}
+				}
+			}
+		}
+	}
+	return "", false, nil
+}
+
+// IsRunningOscarContainer implements PR #244 Windows stopped-stack quiescence using
+// exact compose service labels (never starts or execs into a stopped container).
+func (b *Broker) IsRunningOscarContainer(ctx context.Context) bool {
+	if b.Runner == nil {
+		return false
+	}
+	stdout, _, err := b.Runner.RunDocker(
+		ctx,
+		nil,
+		"ps", "--quiet",
+		"--filter", "label=com.docker.compose.project=oscar",
+		"--filter", "label=com.docker.compose.service=oscar",
+		"--filter", "status=running",
+	)
+	return err == nil && strings.TrimSpace(stdout) != ""
+}
+
+// SweepStaleSecrets deletes any symlinked, non-regular, future-skewed (>60s), or stale
+// (>300s) secrets/*.key files.
+func (b *Broker) SweepStaleSecrets(secretsDir string) {
+	entries, err := os.ReadDir(secretsDir)
+	if err != nil {
+		return
+	}
+	now := b.nowUTC()
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".key") {
+			continue
+		}
+		full := filepath.Join(secretsDir, name)
+		fi, lerr := os.Lstat(full)
+		if lerr != nil {
+			continue
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			_ = os.Remove(full)
+			continue
+		}
+		age := now.Sub(fi.ModTime()).Seconds()
+		if age > StaleSecretAgeSeconds || age < -60 {
+			shredAndUnlink(full)
+		}
+	}
+}
+
+// ConsumeSecretKey reads secrets/<reqID>.key safely (no symlinks, <= 4096 B, no control
+// chars) and IMMEDIATELY shreds + unlinks the file regardless of validation outcome.
+func ConsumeSecretKey(secretsDir, reqID string) (string, error) {
+	keyPath := filepath.Join(secretsDir, reqID+".key")
+	defer shredAndUnlink(keyPath)
+
+	fi, err := os.Lstat(keyPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", errors.New("missing ephemeral auth key file")
+		}
+		return "", err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return "", errors.New("refusing symlinked or non-regular ephemeral auth key file")
+	}
+	raw, err := readRegularNoFollowNonBlock(keyPath, MaxSecretKeyBytes)
+	if err != nil {
+		return "", fmt.Errorf("unsafe or oversized ephemeral auth key file: %w", err)
+	}
+	val := strings.TrimRight(string(raw), "\r\n")
+	if strings.TrimSpace(val) == "" {
+		return "", errors.New("ephemeral auth key file is empty")
+	}
+	for _, ch := range val {
+		if ch < 32 || ch == 127 {
+			return "", errors.New("ephemeral auth key contains illegal control characters")
+		}
+	}
+	return val, nil
+}
+
+// WriteHeartbeat acquires the non-blocking agent lock, ensures control storage,
+// sweeps stale secrets, and publishes an idle status.json heartbeat.
+func (b *Broker) WriteHeartbeat(ctx context.Context, agentActive, allowOfflineStatusWrite bool) error {
+	ctrlDir, localMode, err := b.ResolveControlDir(ctx)
+	if err != nil {
+		return err
+	}
+	if ctrlDir == "" {
+		return nil
+	}
+	if b.targetOS() == "windows" && !localMode && !allowOfflineStatusWrite && !b.IsRunningOscarContainer(ctx) {
+		return nil
+	}
+	release, acquired, err := acquireAgentLock(b.LockPath)
+	if err != nil {
+		return err
+	}
+	if !acquired {
+		return nil
+	}
+	defer release()
+
+	resultsDir, secretsDir, err := ensureControlStorage(ctrlDir)
+	if err != nil {
+		return err
+	}
+	b.SweepStaleSecrets(secretsDir)
+	return b.writeStatus(ctrlDir, resultsDir, agentActive, false, nil, nil)
+}
+
+// ProcessOnce runs one atomic host-admin bridge tick:
+//   - Acquires non-blocking exclusive lock (skips cleanly if another tick holds it).
+//   - Claims at most ONE <ctrlDir>/request.json atomically.
+//   - Validates schemaVersion, requestId, OS-scoped allowlist, and action parameters.
+//   - Executes the allowlisted action with live heartbeats & per-action timeouts.
+//   - Redacts secrets, caps output to 128 KiB, prunes results/ to 50, and updates status.json.
+func (b *Broker) ProcessOnce(ctx context.Context, agentActive bool) (bool, error) {
+	ctrlDir, localMode, err := b.ResolveControlDir(ctx)
+	if err != nil {
+		return false, err
+	}
+	if ctrlDir == "" {
+		return false, nil
+	}
+	if b.targetOS() == "windows" && !localMode && !b.IsRunningOscarContainer(ctx) {
+		return false, nil
+	}
+	release, acquired, err := acquireAgentLock(b.LockPath)
+	if err != nil {
+		return false, err
+	}
+	if !acquired {
+		return false, nil
+	}
+	defer release()
+
+	resultsDir, secretsDir, err := ensureControlStorage(ctrlDir)
+	if err != nil {
+		return false, err
+	}
+	b.SweepStaleSecrets(secretsDir)
+
+	popState, rawBytes := popRequestFile(ctrlDir)
+	if popState == "NONE" {
+		return false, b.writeStatus(ctrlDir, resultsDir, agentActive, false, nil, nil)
+	}
+	if popState == "UNSAFE" {
+		rejID := "rejected-" + newRandomUUIDv4()
+		return true, b.recordRejected(
+			ctrlDir, resultsDir, agentActive,
+			rejID, "unknown", "unknown", b.nowISO(),
+			126,
+			"Security boundary violation: rejected symlinked, non-regular, or oversized request.json.",
+			"unsafe_request_file",
+		)
+	}
+
+	var rawAny any
+	if err := json.Unmarshal(rawBytes, &rawAny); err != nil {
+		rejID := "rejected-" + newRandomUUIDv4()
+		return true, b.recordRejected(
+			ctrlDir, resultsDir, agentActive,
+			rejID, "unknown", "unknown", b.nowISO(),
+			2,
+			"Rejected malformed JSON host-admin request.",
+			"malformed_json",
+		)
+	}
+	reqMap, ok := rawAny.(map[string]any)
+	if !ok || reqMap == nil {
+		rejID := "rejected-" + newRandomUUIDv4()
+		return true, b.recordRejected(
+			ctrlDir, resultsDir, agentActive,
+			rejID, "unknown", "unknown", b.nowISO(),
+			2,
+			"Rejected non-object host-admin request payload.",
+			"malformed_request",
+		)
+	}
+
+	rawReqID, _ := reqMap["requestId"].(string)
+	validReqID := IsValidRequestID(rawReqID)
+	safeReqID := rawReqID
+	if !validReqID {
+		safeReqID = "rejected-" + newRandomUUIDv4()
+	}
+
+	actionDisplay := "invalid"
+	rawAction, actionIsStr := reqMap["action"].(string)
+	if actionIsStr && len(rawAction) <= 128 {
+		actionDisplay = stripControlChars(rawAction)
+	}
+
+	requestedBy := "unknown"
+	if u, uok := reqMap["requestedBy"].(string); uok && strings.TrimSpace(u) != "" {
+		cleanU := stripControlChars(strings.TrimSpace(u))
+		if len(cleanU) > 128 {
+			cleanU = cleanU[:128]
+		}
+		requestedBy = cleanU
+	}
+
+	requestedAt := b.nowISO()
+	if ts, tsok := reqMap["requestedAtUtc"].(string); tsok && strings.TrimSpace(ts) != "" {
+		cleanTS := stripControlChars(strings.TrimSpace(ts))
+		if len(cleanTS) > 64 {
+			cleanTS = cleanTS[:64]
+		}
+		requestedAt = cleanTS
+	}
+
+	if !validReqID {
+		return true, b.recordRejected(
+			ctrlDir, resultsDir, agentActive,
+			safeReqID, actionDisplay, requestedBy, requestedAt,
+			2,
+			"Rejected host-admin request: invalid or missing requestId.",
+			"invalid_request_id",
+		)
+	}
+
+	schemaVal, hasSchema := reqMap["schemaVersion"]
+	if !hasSchema {
+		schemaVal = 1
+	}
+	if !IsExactSchemaV1(schemaVal) {
+		shredAndUnlink(filepath.Join(secretsDir, safeReqID+".key"))
+		return true, b.recordRejected(
+			ctrlDir, resultsDir, agentActive,
+			safeReqID, actionDisplay, requestedBy, requestedAt,
+			2,
+			fmt.Sprintf("Rejected host-admin request: unsupported schemaVersion '%v'.", schemaVal),
+			"unsupported_schema",
+		)
+	}
+
+	if !actionIsStr || !IsActionSupportedForOS(rawAction, b.targetOS()) {
+		shredAndUnlink(filepath.Join(secretsDir, safeReqID+".key"))
+		msg := fmt.Sprintf("Security boundary violation: action '%s' is not in the allowlisted host-agent action set.", actionDisplay)
+		if actionIsStr && HostCLIOnlyActions[rawAction] {
+			msg = fmt.Sprintf("Security boundary violation: action '%s' is restricted to the host CLI and is strictly refused by the Detached Host-Agent Bridge.", actionDisplay)
+		}
+		return true, b.recordRejected(
+			ctrlDir, resultsDir, agentActive,
+			safeReqID, actionDisplay, requestedBy, requestedAt,
+			126,
+			msg,
+			"action_not_allowed",
+		)
+	}
+
+	var paramsMap map[string]any
+	if rawParams, exists := reqMap["params"]; exists && rawParams != nil {
+		pm, pmok := rawParams.(map[string]any)
+		if !pmok {
+			shredAndUnlink(filepath.Join(secretsDir, safeReqID+".key"))
+			return true, b.recordRejected(
+				ctrlDir, resultsDir, agentActive,
+				safeReqID, rawAction, requestedBy, requestedAt,
+				2,
+				fmt.Sprintf("Security validation failed for '%s': Request 'params' must be a JSON object.", rawAction),
+				"invalid_params",
+			)
+		}
+		paramsMap = pm
+	}
+
+	vp, valErr := ValidateActionParams(rawAction, paramsMap, requestedBy)
+	if valErr != nil {
+		shredAndUnlink(filepath.Join(secretsDir, safeReqID+".key"))
+		return true, b.recordRejected(
+			ctrlDir, resultsDir, agentActive,
+			safeReqID, rawAction, requestedBy, requestedAt,
+			2,
+			fmt.Sprintf("Security validation failed for '%s': %v", rawAction, valErr),
+			"invalid_params",
+		)
+	}
+
+	ephemeralSecret := ""
+	if rawAction == "remote-access-enroll" {
+		sec, kerr := ConsumeSecretKey(secretsDir, safeReqID)
+		if kerr != nil {
+			return true, b.recordRejected(
+				ctrlDir, resultsDir, agentActive,
+				safeReqID, rawAction, requestedBy, requestedAt,
+				2,
+				fmt.Sprintf("Enrollment rejected: %v", kerr),
+				"missing_or_invalid_auth_key",
+			)
+		}
+		ephemeralSecret = sec
+	} else {
+		shredAndUnlink(filepath.Join(secretsDir, safeReqID+".key"))
+	}
+
+	startedAt := b.nowISO()
+	runningDoc := TaskResult{
+		SchemaVersion:  SchemaVersion,
+		RequestID:      safeReqID,
+		Action:         rawAction,
+		State:          StateRunning,
+		RequestedBy:    requestedBy,
+		RequestedAtUTC: requestedAt,
+		StartedAtUTC:   startedAt,
+		CompletedAtUTC: nil,
+		ExitCode:       nil,
+		Summary:        fmt.Sprintf("Executing %s...", rawAction),
+		Data:           map[string]any{},
+		RedactedOutput: "",
+	}
+	_ = writeJSONAtomic(filepath.Join(resultsDir, safeReqID+".json"), runningDoc, 0o644)
+	_ = b.writeStatus(ctrlDir, resultsDir, agentActive, true, &safeReqID, &rawAction)
+
+	cancelFlagPath := filepath.Join(ctrlDir, "cancel-"+safeReqID+".flag")
+	progressFilePath := filepath.Join(ctrlDir, "progress-"+safeReqID+".json")
+	timeout := ActionTimeout(rawAction, vp.WaitForIdleSeconds)
+	hbInterval := HeartbeatInterval(rawAction)
+
+	onHeartbeat := func() {
+		if rawAction == "wsl-vhdx-compact" {
+			b.syncProgressFile(resultsDir, progressFilePath, safeReqID, rawAction, requestedBy, requestedAt, startedAt, vp.Meta)
+		}
+		_ = b.writeStatus(ctrlDir, resultsDir, agentActive, true, &safeReqID, &rawAction)
+	}
+
+	ec := &ExecContext{
+		RequestID:         safeReqID,
+		Action:            rawAction,
+		RequestedBy:       requestedBy,
+		Params:            vp,
+		EphemeralSecret:   ephemeralSecret,
+		ControlDir:        ctrlDir,
+		CancelFilePath:    cancelFlagPath,
+		ProgressFilePath:  progressFilePath,
+		Timeout:           timeout,
+		HeartbeatInterval: hbInterval,
+		OnHeartbeat:       onHeartbeat,
+	}
+
+	var outcome *ExecOutcome
+	var execErr error
+	func() {
+		defer func() {
+			shredAndUnlink(filepath.Join(secretsDir, safeReqID+".key"))
+			_ = os.Remove(cancelFlagPath)
+			_ = os.Remove(progressFilePath)
+		}()
+		outcome, execErr = b.Executor(ctx, ec)
+	}()
+
+	var extraSecrets []string
+	if ephemeralSecret != "" {
+		extraSecrets = append(extraSecrets, ephemeralSecret)
+		ephemeralSecret = ""
+	}
+
+	rawOut := ""
+	exitCode := 0
+	fallbackSummary := ""
+	mergedMeta := make(map[string]any, len(vp.Meta)+4)
+	for k, v := range vp.Meta {
+		mergedMeta[k] = v
+	}
+
+	if outcome != nil {
+		rawOut = outcome.Output
+		exitCode = outcome.ExitCode
+		fallbackSummary = outcome.Summary
+		for k, v := range outcome.Data {
+			mergedMeta[k] = v
+		}
+	}
+	if execErr != nil {
+		if exitCode == 0 {
+			exitCode = 1
+		}
+		if rawOut != "" {
+			rawOut += "\n"
+		}
+		rawOut += "ERROR: " + execErr.Error()
+		if fallbackSummary == "" {
+			fallbackSummary = fmt.Sprintf("Action '%s' failed: %v", rawAction, execErr)
+		}
+	}
+
+	redacted := RedactOutput(rawOut, extraSecrets...)
+	finalState := StateFailed
+	switch {
+	case exitCode == 0:
+		finalState = StateSucceeded
+	case exitCode == 130 && rawAction == "os-patch-apply":
+		finalState = StateCancelled
+		fallbackSummary = "OS patching was cancelled before stopping OSCAR."
+	case exitCode == 130 && rawAction == "wsl-vhdx-compact":
+		finalState = StateCancelled
+		fallbackSummary = "WSL 2 VHDX compaction was cancelled before OSCAR shutdown."
+	}
+
+	data := EnrichResultData(rawAction, mergedMeta, redacted)
+	if rawAction == "wsl-vhdx-compact" && finalState == StateSucceeded && fallbackSummary == "" {
+		bGiB, hasB := data["beforeGiB"]
+		aGiB, hasA := data["afterGiB"]
+		rGiB, hasR := data["reclaimedGiB"]
+		if hasB && hasA && hasR {
+			fallbackSummary = fmt.Sprintf("Compacted WSL 2 VHDX: %v GiB -> %v GiB (reclaimed %v GiB).", bGiB, aGiB, rGiB)
+		}
+	}
+	summary := SummarizeResult(rawAction, finalState, exitCode, redacted, fallbackSummary)
+
+	completedAt := b.nowISO()
+	finalExit := exitCode
+	finalDoc := TaskResult{
+		SchemaVersion:  SchemaVersion,
+		RequestID:      safeReqID,
+		Action:         rawAction,
+		State:          finalState,
+		RequestedBy:    requestedBy,
+		RequestedAtUTC: requestedAt,
+		StartedAtUTC:   startedAt,
+		CompletedAtUTC: &completedAt,
+		ExitCode:       &finalExit,
+		Summary:        summary,
+		Data:           data,
+		RedactedOutput: redacted,
+	}
+	if err := writeJSONAtomic(filepath.Join(resultsDir, safeReqID+".json"), finalDoc, 0o644); err != nil {
+		return true, err
+	}
+	return true, b.writeStatus(ctrlDir, resultsDir, agentActive, false, nil, nil)
+}
+
+func (b *Broker) syncProgressFile(resultsDir, progressPath, reqID, action, requestedBy, requestedAt, startedAt string, meta map[string]any) {
+	raw, err := readRegularNoFollowNonBlock(progressPath, 16384)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var pObj map[string]any
+	if err := json.Unmarshal(raw, &pObj); err != nil {
+		return
+	}
+	pState, _ := pObj["state"].(string)
+	if pState != StateWaitingForIdle && pState != StateRunning {
+		return
+	}
+	pSummary, _ := pObj["summary"].(string)
+	if strings.TrimSpace(pSummary) == "" {
+		pSummary = fmt.Sprintf("Executing %s...", action)
+	}
+	cancellable, _ := pObj["cancellable"].(bool)
+	doc := TaskResult{
+		SchemaVersion:  SchemaVersion,
+		RequestID:      reqID,
+		Action:         action,
+		State:          pState,
+		Cancellable:    &cancellable,
+		RequestedBy:    requestedBy,
+		RequestedAtUTC: requestedAt,
+		StartedAtUTC:   startedAt,
+		CompletedAtUTC: nil,
+		ExitCode:       nil,
+		Summary:        CapUTF8Bytes(pSummary, MaxSummaryBytes),
+		Data:           meta,
+		RedactedOutput: "",
+	}
+	_ = writeJSONAtomic(filepath.Join(resultsDir, reqID+".json"), doc, 0o644)
+}
+
+// AgentWatch runs a continuous detached polling loop (primarily for Windows Scheduled Task
+// `agent-watch`), stopping cleanly if context is cancelled or Windows host-admin-bridge.disabled appears.
+func (b *Broker) AgentWatch(ctx context.Context) error {
+	var lastHeartbeat time.Time
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		if isHostAdminBridgeDisabledWindows() {
+			return nil
+		}
+		ctrlDir, _, err := b.ResolveControlDir(ctx)
+		if err == nil && ctrlDir != "" {
+			reqPath := filepath.Join(ctrlDir, "request.json")
+			_, statErr := os.Lstat(reqPath)
+			hasReq := statErr == nil
+			needHeartbeat := time.Since(lastHeartbeat) >= 30*time.Second
+			if hasReq || needHeartbeat {
+				_, _ = b.ProcessOnce(ctx, true)
+				lastHeartbeat = time.Now()
+			}
+		} else if time.Since(lastHeartbeat) >= 5*time.Second {
+			_, _ = b.ProcessOnce(ctx, true)
+			lastHeartbeat = time.Now()
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// ReadStatus reads <ctrlDir>/status.json safely (rejecting symlinks and oversized files).
+// Returns (doc, rawJSON, found, ctrlDir, err).
+func (b *Broker) ReadStatus(ctx context.Context) (*StatusDocument, []byte, bool, string, error) {
+	ctrlDir, _, err := b.ResolveControlDir(ctx)
+	if err != nil {
+		return nil, nil, false, "", err
+	}
+	if ctrlDir == "" {
+		return nil, nil, false, "", nil
+	}
+	statusPath := filepath.Join(ctrlDir, "status.json")
+	raw, rerr := readRegularNoFollowNonBlock(statusPath, MaxOutputBytes+65536)
+	if rerr != nil {
+		if os.IsNotExist(rerr) {
+			return nil, nil, false, ctrlDir, nil
+		}
+		return nil, nil, false, ctrlDir, rerr
+	}
+	var doc StatusDocument
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, raw, true, ctrlDir, err
+	}
+	return &doc, raw, true, ctrlDir, nil
+}
+
+// IsAgentServiceActive performs a read-only check of the host's native bridge scheduler
+// (Linux systemd timer or Windows Scheduled Task).
+func IsAgentServiceActive(ctx context.Context) bool {
+	if runtime.GOOS == "windows" {
+		tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(tctx, "schtasks.exe", "/Query", "/TN", "OSCAR-HostAdminAgent", "/FO", "LIST").Output()
+		if err != nil {
+			return false
+		}
+		lower := strings.ToLower(string(out))
+		return strings.Contains(lower, "oscar-hostadminagent") && !strings.Contains(lower, "status:       disabled") && !strings.Contains(lower, "status:\tdisabled")
+	}
+	if runtime.GOOS == "linux" {
+		if _, err := exec.LookPath("systemctl"); err != nil {
+			return false
+		}
+		tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		err := exec.CommandContext(tctx, "systemctl", "--no-ask-password", "is-active", "--quiet", "oscar-host-admin-agent.timer").Run()
+		return err == nil
 	}
 	return false
 }
 
-var (
-	uuidRe     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	dnsSlugRe  = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
-	sanEntryRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,253}$`)
-)
-
-// ValidateActionParams strictly validates an IPC action and its parameter map,
-// rejecting unexpected keys, unsafe hosts, invalid UUIDs, or injection characters.
-func ValidateActionParams(action string, params map[string]any) error {
-	if !IsActionSupported(action) {
-		return fmt.Errorf("unsupported action: %s", action)
+// FormatHumanStatus formats human-readable `host-admin status` output matching
+// oscar-host-admin.{sh,ps1}.
+func FormatHumanStatus(doc *StatusDocument, ctrlDir string, serviceActive bool) string {
+	var sb strings.Builder
+	stateStr := "inactive"
+	if serviceActive {
+		stateStr = "active"
 	}
-	if params == nil {
-		params = map[string]any{}
-	}
-	checkAllowed := func(allowed ...string) error {
-		set := map[string]bool{}
-		for _, k := range allowed {
-			set[k] = true
-		}
-		for k := range params {
-			if !set[k] {
-				return fmt.Errorf("unexpected parameter %q for action %s", k, action)
-			}
-		}
-		return nil
-	}
-
-	switch action {
-	case "ups-status", "ups-disable", "ups-dry-run", "archive-status", "archive-verify",
-		"archive-hold-list", "host-check", "host-health-refresh", "remote-access-status",
-		"rpm-proxy-status", "rpm-proxy-restart", "rpm-proxy-stop", "os-patch-export-manifest",
-		"wsl-vhdx-compact":
-		return checkAllowed()
-	case "ups-configure":
-		if err := checkAllowed("driver", "upsName", "minBatteryPct", "minRuntimeSeconds", "autoShutdown", "powerOffHost"); err != nil {
-			return err
-		}
-		if target, ok := params["upsName"].(string); ok && target != "" {
-			if !isLoopbackUPSTarget(target) {
-				return fmt.Errorf("upsName must target a local loopback UPS host (received %q)", target)
-			}
-		}
-		return nil
-	case "tls-refresh":
-		if err := checkAllowed("sanList", "extraSans", "rotateKey"); err != nil {
-			return err
-		}
-		_, _, err := ParseTLSRefreshParams(params)
-		return err
-	case "archive-hold-create":
-		if err := checkAllowed("storeKey", "idScope", "generation", "reason"); err != nil {
-			return err
-		}
-		gen, _ := params["generation"].(string)
-		if !uuidRe.MatchString(gen) {
-			return errors.New("generation must be a valid UUID")
-		}
-		reason, _ := params["reason"].(string)
-		if strings.TrimSpace(reason) == "" || len(reason) > 256 {
-			return errors.New("reason must be 1..256 characters")
-		}
-		return nil
-	case "archive-hold-release":
-		if err := checkAllowed("id"); err != nil {
-			return err
-		}
-		id, _ := params["id"].(string)
-		if !uuidRe.MatchString(id) {
-			return errors.New("id must be a valid UUID")
-		}
-		return nil
-	case "container-logs":
-		if err := checkAllowed("service", "tail"); err != nil {
-			return err
-		}
-		if svc, ok := params["service"].(string); ok && svc != "" {
-			if !dnsSlugRe.MatchString(svc) {
-				return errors.New("service must be a lowercase DNS slug")
-			}
-		}
-		return nil
-	case "discover-devices":
-		return checkAllowed("interface")
-	case "remote-access-enroll":
-		if err := checkAllowed("service", "token", "hubUrl"); err != nil {
-			return err
-		}
-		if svc, ok := params["service"].(string); ok && svc != "" && !dnsSlugRe.MatchString(svc) {
-			return errors.New("service must be a lowercase DNS slug (1..63 chars)")
-		}
-		return nil
-	case "os-patch-check":
-		return checkAllowed("refreshApt")
-	case "os-patch-apply":
-		return checkAllowed("reboot", "securityOnly")
-	default:
-		return fmt.Errorf("unsupported action: %s", action)
-	}
-}
-
-// ProcessOnce drains all pending request files in host-ipc/host-admin-control/requests/
-// and publishes an updated atomic status.json heartbeat.
-func (b *Broker) ProcessOnce(ctx context.Context) (int, error) {
-	if err := os.MkdirAll(b.requestsDir(), 0o755); err != nil {
-		return 0, err
-	}
-	if err := os.MkdirAll(b.resultsDir(), 0o755); err != nil {
-		return 0, err
-	}
-
-	entries, err := os.ReadDir(b.requestsDir())
-	if err != nil {
-		return 0, err
-	}
-
-	processed := 0
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		reqPath := filepath.Join(b.requestsDir(), e.Name())
-		// Reject symlinks strictly
-		if fi, err := os.Lstat(reqPath); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-			_ = os.Remove(reqPath)
-			continue
-		}
-		raw, err := os.ReadFile(reqPath)
-		_ = os.Remove(reqPath)
-		if err != nil {
-			continue
-		}
-
-		var req Request
-		if err := json.Unmarshal(raw, &req); err != nil || !uuidRe.MatchString(req.RequestID) {
-			continue
-		}
-		processed++
-		b.executeOne(ctx, req)
-	}
-
-	if err := b.WriteStatus(true, false, nil, nil); err != nil {
-		return processed, err
-	}
-	return processed, nil
-}
-
-func (b *Broker) executeOne(ctx context.Context, req Request) {
-	started := time.Now().UTC().Format(time.RFC3339)
-	reqID := req.RequestID
-	act := req.Action
-
-	if err := ValidateActionParams(act, req.Params); err != nil {
-		res := TaskResult{
-			SchemaVersion: 1,
-			RequestID:     reqID,
-			Action:        act,
-			RequestedBy:   req.RequestedBy,
-			State:         "rejected",
-			ExitCode:      2,
-			StartedUtc:    started,
-			CompletedUtc:  time.Now().UTC().Format(time.RFC3339),
-			Summary:       err.Error(),
-		}
-		_ = b.writeResult(res)
-		return
-	}
-
-	_ = b.WriteStatus(true, true, &reqID, &act)
-
-	var out string
-	var exitCode int
-	var data map[string]any
-	var execErr error
-	if b.Executor != nil {
-		out, exitCode, data, execErr = b.Executor(ctx, act, req.Params)
+	if runtime.GOOS == "windows" {
+		sb.WriteString("OSCAR Detached Host-Agent Admin Bridge (Windows)\n")
+		sb.WriteString("================================================\n")
+		fmt.Fprintf(&sb, "Scheduled Task:  %s (OSCAR-HostAdminAgent)\n", stateStr)
 	} else {
-		execErr = errors.New("no host-admin action executor configured")
-		exitCode = 1
-	}
-
-	state := "succeeded"
-	summary := fmt.Sprintf("Action '%s' completed successfully.", act)
-	if execErr != nil || exitCode != 0 {
-		state = "failed"
-		if exitCode == 0 {
-			exitCode = 1
+		sb.WriteString("OSCAR Detached Host-Agent Admin Bridge\n")
+		sb.WriteString("======================================\n")
+		fmt.Fprintf(&sb, "Systemd Timer:   %s (oscar-host-admin-agent.timer)\n", stateStr)
+		dirLabel := ctrlDir
+		if dirLabel == "" {
+			dirLabel = "not initialized"
 		}
-		if execErr != nil {
-			summary = imager.RedactLogLine(execErr.Error())
+		fmt.Fprintf(&sb, "Control Dir:     %s\n", dirLabel)
+	}
+	if doc == nil {
+		if runtime.GOOS == "windows" {
+			sb.WriteString("Status Snapshot: not yet published (run '.\\oscar.bat host-admin install-agent')\n")
 		} else {
-			summary = fmt.Sprintf("Action '%s' failed with exit code %d.", act, exitCode)
+			sb.WriteString("Status Snapshot: not yet published (run `sudo ./oscar.sh host-admin install-agent`)\n")
 		}
+		return sb.String()
 	}
-
-	res := TaskResult{
-		SchemaVersion: 1,
-		RequestID:     reqID,
-		Action:        act,
-		RequestedBy:   req.RequestedBy,
-		State:         state,
-		ExitCode:      exitCode,
-		StartedUtc:    started,
-		CompletedUtc:  time.Now().UTC().Format(time.RFC3339),
-		Summary:       summary,
-		Output:        imager.RedactLogLine(out),
-		Data:          data,
+	activeAct := "None"
+	if doc.ActiveAction != nil && *doc.ActiveAction != "" {
+		activeAct = *doc.ActiveAction
 	}
-	_ = b.writeResult(res)
+	fmt.Fprintf(&sb, "Agent Active:    %s\n", titleBool(doc.AgentActive))
+	fmt.Fprintf(&sb, "OSCAR Version:   %s\n", doc.OscarVersion)
+	fmt.Fprintf(&sb, "Last Heartbeat:  %s\n", doc.LastHeartbeatUTC)
+	fmt.Fprintf(&sb, "Busy:            %s (activeAction=%s)\n", titleBool(doc.Busy), activeAct)
+	fmt.Fprintf(&sb, "Allowlisted Ops: %d\n", len(doc.SupportedActions))
+	fmt.Fprintf(&sb, "Recent Tasks:    %d\n", len(doc.RecentTasks))
+	limit := len(doc.RecentTasks)
+	if limit > 5 {
+		limit = 5
+	}
+	for _, t := range doc.RecentTasks[:limit] {
+		rcStr := "None"
+		if t.ExitCode != nil {
+			rcStr = fmt.Sprintf("%d", *t.ExitCode)
+		}
+		fmt.Fprintf(&sb, "  - [%s] %s (%s) rc=%s: %s\n", t.State, t.Action, t.RequestID, rcStr, t.Summary)
+	}
+	return sb.String()
 }
 
-func (b *Broker) writeResult(res TaskResult) error {
-	raw, err := json.MarshalIndent(res, "", "  ")
+func titleBool(b bool) string {
+	if b {
+		return "True"
+	}
+	return "False"
+}
+
+func ensureControlStorage(ctrlDir string) (resultsDir, secretsDir string, err error) {
+	if err := ensureDirContainerOwned(ctrlDir, 0o755); err != nil {
+		return "", "", err
+	}
+	resultsDir = filepath.Join(ctrlDir, "results")
+	if err := ensureDirContainerOwned(resultsDir, 0o755); err != nil {
+		return "", "", err
+	}
+	secretsDir = filepath.Join(ctrlDir, "secrets")
+	if err := ensureDirContainerOwned(secretsDir, 0o700); err != nil {
+		return "", "", err
+	}
+	return resultsDir, secretsDir, nil
+}
+
+func popRequestFile(ctrlDir string) (state string, raw []byte) {
+	reqPath := filepath.Join(ctrlDir, "request.json")
+	fi, err := os.Lstat(reqPath)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return "NONE", nil
+		}
+		return "UNSAFE", nil
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() || fi.Size() > MaxRequestBytes {
+		_ = os.Remove(reqPath)
+		return "UNSAFE", nil
+	}
+	var rb [8]byte
+	_, _ = rand.Read(rb[:])
+	claimedPath := filepath.Join(ctrlDir, ".claimed-"+hex.EncodeToString(rb[:]))
+	if err := os.Rename(reqPath, claimedPath); err != nil {
+		if os.IsNotExist(err) {
+			return "NONE", nil
+		}
+		return "UNSAFE", nil
+	}
+	defer func() { _ = os.Remove(claimedPath) }()
+	data, rerr := readRegularNoFollowNonBlock(claimedPath, MaxRequestBytes)
+	if rerr != nil {
+		return "UNSAFE", nil
+	}
+	return "OK", data
+}
+
+func (b *Broker) recordRejected(
+	ctrlDir, resultsDir string,
+	agentActive bool,
+	reqID, action, requestedBy, requestedAt string,
+	exitCode int,
+	message, reasonCode string,
+) error {
+	ts := b.nowISO()
+	cleanMsg := RedactOutput(message)
+	rc := exitCode
+	doc := TaskResult{
+		SchemaVersion:  SchemaVersion,
+		RequestID:      reqID,
+		Action:         action,
+		State:          StateFailed,
+		RequestedBy:    requestedBy,
+		RequestedAtUTC: requestedAt,
+		StartedAtUTC:   ts,
+		CompletedAtUTC: &ts,
+		ExitCode:       &rc,
+		Summary:        CapUTF8Bytes(cleanMsg, MaxSummaryBytes),
+		Data:           map[string]any{"rejected": true, "reason": reasonCode},
+		RedactedOutput: cleanMsg,
+	}
+	if err := writeJSONAtomic(filepath.Join(resultsDir, reqID+".json"), doc, 0o644); err != nil {
 		return err
 	}
-	dst := filepath.Join(b.resultsDir(), res.RequestID+".json")
-	return oscarRt.AtomicWriteFile(dst, append(raw, '\n'), 0o644)
+	return b.writeStatus(ctrlDir, resultsDir, agentActive, false, nil, nil)
 }
 
-// WriteStatus prunes old results (> MaxRetainedResults) and atomically publishes status.json.
-func (b *Broker) WriteStatus(agentActive, busy bool, activeReqID, activeAction *string) error {
-	recent, latest := b.scanAndPruneResults(activeReqID)
-	doc := StatusDoc{
-		SchemaVersion:    1,
+func (b *Broker) writeStatus(
+	ctrlDir, resultsDir string,
+	agentActive, busy bool,
+	activeRequestID, activeAction *string,
+) error {
+	protectID := ""
+	if activeRequestID != nil {
+		protectID = *activeRequestID
+	}
+	recentTasks, latestByAction := scanAndPruneResults(resultsDir, protectID)
+	doc := StatusDocument{
+		SchemaVersion:    SchemaVersion,
 		AgentActive:      agentActive,
-		HostOS:           runtime.GOOS,
-		HostArch:         runtime.GOARCH,
+		HostOS:           b.targetOS(),
+		HostArch:         NormalizedArch(),
 		OscarVersion:     b.OscarVersion,
-		LastHeartbeatUtc: time.Now().UTC().Format(time.RFC3339),
+		LastHeartbeatUTC: b.nowISO(),
 		Busy:             busy,
-		ActiveRequestID:  activeReqID,
+		ActiveRequestID:  activeRequestID,
 		ActiveAction:     activeAction,
-		SupportedActions: SupportedActions(),
-		RecentTasks:      recent,
-		LatestByAction:   latest,
+		SupportedActions: SupportedActionsForOS(b.targetOS()),
+		RecentTasks:      recentTasks,
+		LatestByAction:   latestByAction,
 	}
-	raw, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
-	return oscarRt.AtomicWriteFile(b.statusPath(), append(raw, '\n'), 0o644)
+	return writeJSONAtomic(filepath.Join(ctrlDir, "status.json"), doc, 0o644)
 }
 
-// ReadStatus reads the latest status.json or synthesizes an inactive StatusDoc.
-func (b *Broker) ReadStatus() StatusDoc {
-	if raw, err := os.ReadFile(b.statusPath()); err == nil {
-		var doc StatusDoc
-		if json.Unmarshal(raw, &doc) == nil && doc.SchemaVersion == 1 {
-			return doc
-		}
+func scanAndPruneResults(resultsDir, protectRequestID string) ([]TaskSummary, map[string]TaskSummary) {
+	type rec struct {
+		sortTS  string
+		mtimeNS int64
+		name    string
+		doc     TaskResult
 	}
-	return StatusDoc{
-		SchemaVersion:    1,
-		AgentActive:      false,
-		HostOS:           runtime.GOOS,
-		HostArch:         runtime.GOARCH,
-		OscarVersion:     b.OscarVersion,
-		SupportedActions: SupportedActions(),
-		RecentTasks:      []TaskSummary{},
-		LatestByAction:   map[string]TaskSummary{},
-	}
-}
-
-func (b *Broker) scanAndPruneResults(protectID *string) ([]TaskSummary, map[string]TaskSummary) {
-	entries, err := os.ReadDir(b.resultsDir())
+	entries, err := os.ReadDir(resultsDir)
 	if err != nil {
 		return []TaskSummary{}, map[string]TaskSummary{}
 	}
-	type loaded struct {
-		name string
-		ts   string
-		res  TaskResult
+	var records []rec
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		full := filepath.Join(resultsDir, name)
+		fi, lerr := os.Lstat(full)
+		if lerr != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() || fi.Size() > MaxOutputBytes+65536 {
+			continue
+		}
+		raw, rerr := readRegularNoFollowNonBlock(full, MaxOutputBytes+65536)
+		if rerr != nil {
+			continue
+		}
+		var doc TaskResult
+		if err := json.Unmarshal(raw, &doc); err != nil || doc.RequestID == "" {
+			continue
+		}
+		sortTS := ""
+		if doc.CompletedAtUTC != nil && *doc.CompletedAtUTC != "" {
+			sortTS = *doc.CompletedAtUTC
+		} else if doc.StartedAtUTC != "" {
+			sortTS = doc.StartedAtUTC
+		} else {
+			sortTS = doc.RequestedAtUTC
+		}
+		records = append(records, rec{
+			sortTS:  sortTS,
+			mtimeNS: fi.ModTime().UnixNano(),
+			name:    name,
+			doc:     doc,
+		})
 	}
-	var all []loaded
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(b.resultsDir(), e.Name()))
-		if err != nil {
-			continue
-		}
-		var res TaskResult
-		if json.Unmarshal(raw, &res) != nil {
-			continue
-		}
-		ts := res.CompletedUtc
-		if ts == "" {
-			ts = res.StartedUtc
-		}
-		all = append(all, loaded{name: e.Name(), ts: ts, res: res})
-	}
-	sort.Slice(all, func(i, j int) bool { return all[i].ts > all[j].ts })
 
-	if len(all) > MaxRetainedResults {
-		for _, old := range all[MaxRetainedResults:] {
-			if protectID != nil && old.res.RequestID == *protectID {
+	sort.Slice(records, func(i, j int) bool {
+		if records[i].sortTS != records[j].sortTS {
+			return records[i].sortTS > records[j].sortTS
+		}
+		if records[i].mtimeNS != records[j].mtimeNS {
+			return records[i].mtimeNS > records[j].mtimeNS
+		}
+		return records[i].name > records[j].name
+	})
+
+	if len(records) > MaxRetainedResults {
+		for _, old := range records[MaxRetainedResults:] {
+			if protectRequestID != "" && old.doc.RequestID == protectRequestID {
 				continue
 			}
-			_ = os.Remove(filepath.Join(b.resultsDir(), old.name))
+			_ = os.Remove(filepath.Join(resultsDir, old.name))
 		}
-		all = all[:MaxRetainedResults]
+		records = records[:MaxRetainedResults]
 	}
 
-	recent := make([]TaskSummary, 0, min(MaxRecentTasks, len(all)))
-	latest := map[string]TaskSummary{}
-	for idx, item := range all {
-		sum := TaskSummary{
-			RequestID:    item.res.RequestID,
-			Action:       item.res.Action,
-			State:        item.res.State,
-			ExitCode:     item.res.ExitCode,
-			StartedUtc:   item.res.StartedUtc,
-			CompletedUtc: item.res.CompletedUtc,
-			Summary:      item.res.Summary,
+	recent := make([]TaskSummary, 0, MaxRecentTasks)
+	latest := make(map[string]TaskSummary)
+	for i, r := range records {
+		sv := r.doc.SummaryView()
+		if i < MaxRecentTasks {
+			recent = append(recent, sv)
 		}
-		if idx < MaxRecentTasks {
-			recent = append(recent, sum)
-		}
-		if _, exists := latest[item.res.Action]; !exists && item.res.Action != "" {
-			latest[item.res.Action] = sum
+		if r.doc.Action != "" {
+			if _, exists := latest[r.doc.Action]; !exists {
+				latest[r.doc.Action] = sv
+			}
 		}
 	}
 	return recent, latest
 }
 
-// ParseTLSRefreshParams validates and extracts SAN entries (supporting both OSCAR Viewer's
-// canonical `sanList` and `extraSans`) and optional `rotateKey` boolean for `tls-refresh`.
-func ParseTLSRefreshParams(params map[string]any) (sans []string, rotateKey bool, err error) {
-	if params == nil {
-		return nil, false, nil
+func writeJSONAtomic(dstPath string, v any, mode os.FileMode) error {
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
 	}
-	if rawRotate, ok := params["rotateKey"]; ok && rawRotate != nil {
-		b, ok := rawRotate.(bool)
-		if !ok {
-			return nil, false, errors.New("rotateKey must be a boolean")
-		}
-		rotateKey = b
-	}
-
-	seen := map[string]struct{}{}
-	parseList := func(field string) error {
-		raw, ok := params[field]
-		if !ok || raw == nil {
-			return nil
-		}
-		var items []string
-		switch list := raw.(type) {
-		case []any:
-			items = make([]string, 0, len(list))
-			for _, elem := range list {
-				s, ok := elem.(string)
-				if !ok {
-					return fmt.Errorf("%s must be an array of DNS/IP strings", field)
-				}
-				items = append(items, s)
-			}
-		case []string:
-			items = list
-		default:
-			return fmt.Errorf("%s must be an array of DNS/IP strings", field)
-		}
-		if len(items) > MaxTLSRefreshSANs {
-			return fmt.Errorf("%s must contain at most %d entries", field, MaxTLSRefreshSANs)
-		}
-		for _, entry := range items {
-			if strings.HasPrefix(entry, "-") || strings.Contains(entry, "..") || !sanEntryRe.MatchString(entry) {
-				return fmt.Errorf("each %s entry must match ^[A-Za-z0-9._:-]{1,253}$ and not start with '-'", field)
-			}
-			if err := oscartls.ValidateHostname(entry); err != nil {
-				return fmt.Errorf("invalid %s entry %q: %w", field, entry, err)
-			}
-			key := strings.ToLower(entry)
-			if _, dup := seen[key]; !dup {
-				seen[key] = struct{}{}
-				sans = append(sans, entry)
-			}
-		}
-		return nil
-	}
-
-	if err := parseList("sanList"); err != nil {
-		return nil, false, err
-	}
-	if err := parseList("extraSans"); err != nil {
-		return nil, false, err
-	}
-	if len(sans) > MaxTLSRefreshSANs {
-		return nil, false, fmt.Errorf("combined SAN list must contain at most %d entries", MaxTLSRefreshSANs)
-	}
-	return sans, rotateKey, nil
+	raw = append(raw, '\n')
+	return atomicWriteFileReplaceSymlink(dstPath, raw, mode)
 }
 
-func isLoopbackUPSTarget(target string) bool {
-	host := target
-	if _, after, ok := strings.Cut(target, "@"); ok {
-		host = after
+func stripControlChars(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range s {
+		if r < 32 || r == 127 {
+			continue
+		}
+		sb.WriteRune(r)
 	}
-	host = strings.ToLower(strings.TrimSpace(host))
-	if strings.HasPrefix(host, "[") && strings.Contains(host, "]") {
-		host = host[1:strings.Index(host, "]")]
-	} else if strings.Count(host, ":") == 1 {
-		host, _, _ = strings.Cut(host, ":")
-	}
-	return host == "" || host == "localhost" || host == "127.0.0.1" || host == "::1"
+	return sb.String()
+}
+
+func newRandomUUIDv4() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }

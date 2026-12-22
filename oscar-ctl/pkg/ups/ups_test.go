@@ -261,7 +261,7 @@ func TestUPSFirstCrossingPollAndOrdered6StepShutdown(t *testing.T) {
 		forbids  []string
 	}{
 		{0, []string{"--project-name oscar-sandbox", "compose.sandbox.yaml", "stop"}, []string{"--project-name oscar "}},
-		{1, []string{"compose.tunnel.yaml", "stop tunnel"}, nil},
+		{1, []string{"docker stop tunnel123"}, nil},
 		{2, []string{"stop gateway"}, nil},
 		{3, []string{"stop oscar"}, nil},
 		{4, []string{"exec -T postgres", "IFS= read -r PGPASSWORD </run/secrets/postgres_bootstrap_password", "--username oscar_bootstrap --dbname gis", "CHECKPOINT;"}, []string{"-U oscar"}},

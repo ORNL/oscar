@@ -762,6 +762,50 @@ fi
 rm -f "$rel_dir/host-ipc"
 pass "Bind-mounted ./host-ipc/host-admin-control runs idle ticks with ZERO docker calls and rejects symlinked host-ipc"
 
+# 8c. Verify os-patch-check / os-patch-apply param validation (require_bool / require_int_range regression test)
+cat >"$rel_dir/oscar-os-patch.sh" <<EOF
+#!/usr/bin/env bash
+printf 'oscar-os-patch.sh|%s\n' "\$*" >> "$inv_log"
+printf '{"ok":true,"pendingSecurity":0}\n'
+EOF
+chmod 0755 "$rel_dir/oscar-os-patch.sh"
+enqueue_req '{"schemaVersion":1,"requestId":"req-patch-chk","action":"os-patch-check","requestedBy":"admin","requestedAtUtc":"2026-12-05T15:04:00Z","params":{"refreshApt":false}}'
+run_ha process-once
+assert_result req-patch-chk SUCCEEDED 'd["exitCode"] == 0 and d["data"].get("refreshApt") is False and d["data"].get("ok") is True'
+enqueue_req '{"schemaVersion":1,"requestId":"req-patch-bad-wait","action":"os-patch-apply","requestedBy":"admin","requestedAtUtc":"2026-12-05T15:04:01Z","params":{"confirm":"PATCH","waitForIdleSeconds":9999}}'
+run_ha process-once
+assert_result req-patch-bad-wait FAILED 'd["exitCode"] == 2 and d["data"].get("rejected") is True'
+pass "os-patch-check & os-patch-apply require_bool/require_int_range parameter validation verified"
+
+# 8d. Verify oscar.sh Wave 2A native oscar-ctl dispatch boundary (status/process-once/heartbeat -> oscar-ctl; install-agent/uninstall-agent/help & LEGACY opt-out -> oscar-host-admin.sh)
+ctl_arch=$(uname -m)
+case "$ctl_arch" in
+    x86_64|amd64) ctl_arch=amd64 ;;
+    aarch64|arm64) ctl_arch=arm64 ;;
+esac
+mkdir -p "$rel_dir/bin"
+ctl_log="$work_dir/ctl-dispatch.log"
+: > "$ctl_log"
+cat >"$rel_dir/bin/oscar-ctl-linux-${ctl_arch}" <<EOF
+#!/usr/bin/env bash
+printf 'CTL|%s\n' "\$*" >> "$ctl_log"
+EOF
+chmod 0755 "$rel_dir/bin/oscar-ctl-linux-${ctl_arch}"
+bash "$rel_dir/oscar.sh" host-admin status --json >/dev/null
+bash "$rel_dir/oscar.sh" host-admin process-once >/dev/null
+bash "$rel_dir/oscar.sh" host-admin heartbeat >/dev/null
+grep -Fq 'CTL|host-admin status --json' "$ctl_log" || fail "oscar.sh host-admin status did not route to oscar-ctl"
+grep -Fq 'CTL|host-admin process-once' "$ctl_log" || fail "oscar.sh host-admin process-once did not route to oscar-ctl"
+grep -Fq 'CTL|host-admin heartbeat' "$ctl_log" || fail "oscar.sh host-admin heartbeat did not route to oscar-ctl"
+: > "$ctl_log"
+OSCAR_HOST_ADMIN_ALLOW_NONROOT=1 OSCAR_HOST_ADMIN_CONTROL_DIR="$ctrl_dir" OSCAR_HOST_ADMIN_SYSTEMD_DIR="$systemd_dir" OSCAR_HOST_ADMIN_SKIP_SYSTEMD=1 OSCAR_HOST_ADMIN_LOCK_FILE="$lock_file" \
+    bash "$rel_dir/oscar.sh" host-admin help >/dev/null
+OSCAR_USE_LEGACY_SCRIPTS=1 OSCAR_HOST_ADMIN_CONTROL_DIR="$ctrl_dir" \
+    bash "$rel_dir/oscar.sh" host-admin status --json >/dev/null
+[[ ! -s "$ctl_log" ]] || fail "host-admin help or OSCAR_USE_LEGACY_SCRIPTS=1 unexpectedly invoked oscar-ctl: $(cat "$ctl_log")"
+rm -rf "$rel_dir/bin"
+pass "oscar.sh Wave 2A host-admin oscar-ctl dispatch boundary and OSCAR_USE_LEGACY_SCRIPTS=1 fallback verified"
+
 # 9. Verify release packaging & CI wiring
 for f in "$repo_root/build.gradle" "$repo_root/tools/validate-packaged-release.js" "$repo_root/.github/workflows/release.yml"; do
     grep -Fq "oscar-host-admin.sh" "$f" || fail "Missing oscar-host-admin.sh in $f"
