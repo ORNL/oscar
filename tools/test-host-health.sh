@@ -558,4 +558,39 @@ assert b"\n" not in raw.replace(b"\r\n", b""), "oscar.bat has bare LF line endin
 PY
 pass "Compose mount, Dockerfile mountpoint, packaging allowlists, CLI wiring, CRLF oscar.bat, and Windows parity verified"
 
+# 8. Wave 1 oscar.sh -> oscar-ctl dispatch & fallback boundary (snapshot/status -> Go; install/remove/legacy -> script)
+dispatch_stage="$work_dir/wave1-dispatch"
+mkdir -p "$dispatch_stage/bin"
+cp "$repo_root/dist/release/oscar.sh" "$dispatch_stage/oscar.sh"
+chmod 0755 "$dispatch_stage/oscar.sh"
+ctl_arch=$(uname -m)
+case "$ctl_arch" in
+    x86_64|amd64) ctl_arch=amd64 ;;
+    aarch64|arm64) ctl_arch=arm64 ;;
+esac
+dispatch_log="$work_dir/wave1-hh-dispatch.log"
+cat > "$dispatch_stage/bin/oscar-ctl-linux-$ctl_arch" <<'EOF'
+#!/usr/bin/env bash
+printf 'GO_CTL dir=%s args=%s\n' "${OSCAR_RELEASE_DIR:-}" "$*" >> "${WAVE1_DISPATCH_LOG:?}"
+EOF
+cat > "$dispatch_stage/oscar-setup.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'SCRIPT args=%s\n' "$*" >> "${WAVE1_DISPATCH_LOG:?}"
+EOF
+chmod 0755 "$dispatch_stage/bin/oscar-ctl-linux-$ctl_arch" "$dispatch_stage/oscar-setup.sh"
+: > "$dispatch_log"
+WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health status --json
+WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health snapshot --quiet
+WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health
+WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health install
+WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health remove --purge-snapshot
+WAVE1_DISPATCH_LOG="$dispatch_log" OSCAR_USE_LEGACY_SCRIPTS=1 bash "$dispatch_stage/oscar.sh" host-health status --json
+grep -Fq "GO_CTL dir=$dispatch_stage args=host-health status --json" "$dispatch_log" || fail "oscar.sh host-health status did not route to oscar-ctl"
+grep -Fq "GO_CTL dir=$dispatch_stage args=host-health snapshot --quiet" "$dispatch_log" || fail "oscar.sh host-health snapshot did not route to oscar-ctl"
+grep -Fq "GO_CTL dir=$dispatch_stage args=host-health" "$dispatch_log" || fail "oscar.sh host-health default did not route to oscar-ctl"
+grep -Fq "SCRIPT args=host-health install" "$dispatch_log" || fail "oscar.sh host-health install must stay on native script"
+grep -Fq "SCRIPT args=host-health remove --purge-snapshot" "$dispatch_log" || fail "oscar.sh host-health remove must stay on native script"
+grep -Fq "SCRIPT args=host-health status --json" "$dispatch_log" || fail "OSCAR_USE_LEGACY_SCRIPTS=1 must fall back to native script"
+pass "Wave 1 oscar.sh host-health dispatch, installer retention, and legacy fallback verified"
+
 echo "PASS: All OSCAR Read-Only Host Health Telemetry Agent tests succeeded."

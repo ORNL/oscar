@@ -59,11 +59,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdInternalExec(subArgs)
 	case "refresh-tls":
 		err = cmdRefreshTLS(subArgs, stdout, stderr)
+	case "host-health":
+		err = cmdHostHealth(subArgs, stdout, stderr)
+	case "ups":
+		err = cmdUPS(subArgs, stdout, stderr)
 	case "init", "upgrade", "check", "host-check", "verify", "start", "stop", "restart", "status", "logs",
 		"reset-admin-password", "support-bundle", "site-reference",
 		"backup", "backup-verify", "restore", "archive",
 		"usb-backup", "continual-backup",
-		"ups", "host-health", "host-admin",
+		"host-admin",
 		"update", "self-update",
 		"sandbox", "training-sandbox", "academy", "rpm-proxy", "remote-access",
 		"os-patch", "identify-nics", "macos":
@@ -87,14 +91,15 @@ Usage:
   oscar-ctl [--menu]
   oscar-ctl image [--list-drives | --render-user-data-only PATH | --iso FILE (--device DEV | --output-image IMG) --confirm ERASE-USB]
   oscar-ctl refresh-tls [--hostname HOST] [--tls-san SAN] [--tls-mode self-signed|import] [--rotate-key]
+  oscar-ctl host-health <snapshot|status> [--dir DIR] [--json] [--quiet]
+  oscar-ctl ups <status|simulate|poll|configure|shutdown> [--dir DIR] [--json]
   oscar-ctl tls-ensure | tls-inspect
   oscar-ctl verify-bundle | verify-signature
   oscar-ctl locales | version | help
 
-Host lifecycle, storage, backup, and extension commands (init, upgrade, start,
-stop, status, backup, archive, usb-backup, ups, host-health, host-admin,
-sandbox, academy, update, etc.) are invoked via oscar.sh (Linux/macOS) or
-oscar.bat (Windows).
+Other host lifecycle, storage, backup, and extension commands (init, upgrade,
+start, stop, status, backup, archive, usb-backup, host-admin, sandbox, academy,
+update, etc.) are invoked via oscar.sh (Linux/macOS) or oscar.bat (Windows).
 `, version.Version, runtime.GOOS, runtime.GOARCH)
 }
 
@@ -123,13 +128,17 @@ func cmdVersion(args []string, stdout io.Writer) error {
 func cmdVerifyBundle(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("verify-bundle", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	dir := fs.String("dir", ".", "bundle root directory")
+	dir := fs.String("dir", "", "bundle root directory")
 	noReceipt := fs.Bool("no-receipt", false, "skip writing .bundle-verified receipt")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(stdout, "Usage: oscar-ctl verify-bundle [--dir DIR] [--no-receipt] [--json]")
+			return nil
+		}
 		return err
 	}
-	res, err := bundle.VerifyBundleDirectory(*dir, bundle.VerifyOptions{
+	res, err := bundle.VerifyBundleDirectory(resolveReleaseDir(*dir), bundle.VerifyOptions{
 		WriteReceipt: !*noReceipt,
 	})
 	if err != nil {

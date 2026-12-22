@@ -5,63 +5,424 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/ORNL/oscar/oscar-ctl/pkg/runtime"
+	oscarRt "github.com/ORNL/oscar/oscar-ctl/pkg/runtime"
 )
 
-func TestUPSSimulateAndControlledShutdown(t *testing.T) {
-	dir := t.TempDir()
-	r, err := runtime.NewRunner(dir, runtime.BackendNativeDocker)
+func TestUPSParsersAndSysfsProbe(t *testing.T) {
+	// 1. NUT parser
+	nutRaw := "ups.status: OL\nbattery.charge: 100\nbattery.runtime: 2700\nups.load: 19\ninput.voltage: 121.2\nups.mfr: Eaton\nups.model: 5P 1500\n"
+	nr, err := ParseNUTOutput("ups@localhost", nutRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nr.Status != "ONLINE" || nr.Model != "Eaton 5P 1500" || *nr.BatteryPct != 100 || *nr.RuntimeSeconds != 2700 || *nr.LoadPct != 19 || *nr.InputVoltage != 121.2 {
+		t.Fatalf("unexpected NUT reading: %+v", nr)
+	}
+	nrFSD, err := ParseNUTOutput("ups@localhost", "ups.status: OB LB FSD\nbattery.charge: 8\n")
+	if err != nil || !nrFSD.FSD || nrFSD.Status != "SHUTTING_DOWN" {
+		t.Fatalf("unexpected NUT FSD reading: %+v err=%v", nrFSD, err)
+	}
+
+	// 2. apcupsd parser (minutes -> seconds rounding)
+	apcRaw := "UPSNAME  : portal-ups\nMODEL    : Smart-UPS C 1500\nSTATUS   : ONBATT\nBCHARGE  : 58.0 Percent\nTIMELEFT : 12.5 Minutes\nLOADPCT  : 31.0 Percent\nLINEV    : 0.0 Volts\n"
+	ar, err := ParseApcupsdOutput("127.0.0.1:3551", apcRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ar.Status != "ON_BATTERY" || !ar.OnBattery || ar.UPSName != "portal-ups" || *ar.BatteryPct != 58 || *ar.RuntimeSeconds != 750 || *ar.LoadPct != 31 {
+		t.Fatalf("unexpected apcupsd reading: %+v", ar)
+	}
+
+	// 3. macOS pmset parser (discharging UPS + charged AC internal battery parity)
+	pmRaw := "Now drawing from 'UPS Power'\n -UPS Backup (id=1234)\t48%; discharging; 0:15 remaining present: true\n"
+	pr, err := ParsePmsetOutput(pmRaw)
+	if err != nil || !pr.OnBattery || pr.Status != "ON_BATTERY" || pr.UPSName != "UPS Backup" || pr.Model != "macOS USB HID UPS" || pr.RawStatus != "battery:discharging" || *pr.BatteryPct != 48 || *pr.RuntimeSeconds != 900 {
+		t.Fatalf("unexpected pmset discharging reading: %+v err=%v", pr, err)
+	}
+	pmCharged := "Now drawing from 'AC Power'\n -InternalBattery-0 (id=35651683)\t100%; charged; 0:00 remaining present: true\n"
+	prc, err := ParsePmsetOutput(pmCharged)
+	if err != nil || prc.OnBattery || prc.Status != "ONLINE" || prc.UPSName != "InternalBattery-0" || prc.Model != "Apple Built-In Battery UPS" || prc.RawStatus != "ac:charged" || prc.BatteryPct == nil || *prc.BatteryPct != 100 || prc.RuntimeSeconds != nil {
+		t.Fatalf("unexpected pmset AC charged reading (0:00 remaining must map to nil runtime): %+v err=%v", prc, err)
+	}
+
+	// 4. Linux sysfs probe (cross-OS temp fixture)
+	sysfs := t.TempDir()
+	devDir := filepath.Join(sysfs, "hid-ups0")
+	_ = os.MkdirAll(devDir, 0o755)
+	_ = os.WriteFile(filepath.Join(devDir, "type"), []byte("UPS\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(devDir, "status"), []byte("Charging\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(devDir, "capacity"), []byte("96\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(devDir, "time_to_empty_now"), []byte("3600\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(devDir, "manufacturer"), []byte("APC\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(devDir, "model_name"), []byte("Smart-UPS 1500\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(devDir, "input_voltage_now"), []byte("120500000\n"), 0o644)
+
+	sr, err := ProbeSysfsDir(sysfs, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sr.Status != "ONLINE" || sr.Model != "APC Smart-UPS 1500" || *sr.BatteryPct != 96 || *sr.RuntimeSeconds != 3600 || *sr.InputVoltage != 120.5 {
+		t.Fatalf("unexpected sysfs reading: %+v", sr)
+	}
+	// Path traversal escape rejected
+	if _, err := ProbeSysfsDir(sysfs, "../outside"); err == nil {
+		t.Fatal("expected sysfs traversal target to be rejected")
+	}
+}
+
+func TestUPSConfigOutsideBindMountAndValidation(t *testing.T) {
+	tmp := t.TempDir()
+	relDir := filepath.Join(tmp, "rel")
+	_ = os.MkdirAll(relDir, 0o755)
+
+	// Invalid configs fail closed
+	badCfgs := []Config{
+		{Driver: "invalid", MinBatteryPct: 20, MinRuntimeSeconds: 300},
+		{Driver: "auto", MinBatteryPct: 99, MinRuntimeSeconds: 300},
+		{Driver: "auto", MinBatteryPct: 20, MinRuntimeSeconds: 10},
+		{Driver: "auto", Target: "ups@host;id", MinBatteryPct: 20, MinRuntimeSeconds: 300},
+		{Driver: "auto", Target: "../escape", MinBatteryPct: 20, MinRuntimeSeconds: 300},
+	}
+	for _, bc := range badCfgs {
+		if err := ValidateConfig(bc, "linux"); err == nil {
+			t.Fatalf("expected invalid config to fail: %+v", bc)
+		}
+	}
+
+	// Round-trip both Linux ups.env and Windows ups.json OUTSIDE ./ups/
+	envCfgPath := filepath.Join(tmp, "etc", "ups.env")
+	jsonCfgPath := filepath.Join(tmp, "programdata", "ups.json")
+	want := Config{
+		Enabled:           true,
+		Driver:            "nut",
+		Target:            "ups@localhost",
+		AutoShutdown:      true,
+		MinBatteryPct:     25,
+		MinRuntimeSeconds: 420,
+		PowerOffHost:      false,
+	}
+	for _, p := range []string{envCfgPath, jsonCfgPath} {
+		if err := SaveConfigFile(p, want); err != nil {
+			t.Fatalf("SaveConfigFile(%s): %v", p, err)
+		}
+		if runtime.GOOS != "windows" {
+			fi, _ := os.Stat(p)
+			if fi.Mode().Perm() != 0o600 {
+				t.Fatalf("expected 0600 on %s, got %o", p, fi.Mode().Perm())
+			}
+		}
+		got, exists, err := LoadConfigFile(p)
+		if err != nil || !exists || got != want {
+			t.Fatalf("LoadConfigFile(%s) mismatch: got=%+v exists=%v err=%v", p, got, exists, err)
+		}
+	}
+
+	// Configure via Manager MUST NOT write config.json inside ./ups/ (which is mounted :ro into oscar!)
+	mgr := NewManager(relDir, nil)
+	mgr.ConfigPath = envCfgPath
+	mgr.ProbeOverride = func(context.Context, Config) (ProbeReading, error) {
+		pct := 100.0
+		return ProbeReading{Driver: "nut", UPSName: "ups@localhost", Status: "ONLINE", BatteryPct: &pct, Message: "UPS is online (AC utility power)."}, nil
+	}
+	if _, err := mgr.Configure(context.Background(), want); err != nil {
+		t.Fatalf("Configure failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(relDir, "ups", "config.json")); !os.IsNotExist(err) {
+		t.Fatal("SECURITY VIOLATION: config file must NEVER be written inside ./ups/ bind mount!")
+	}
+}
+
+func TestUPSFirstCrossingPollAndOrdered6StepShutdown(t *testing.T) {
+	// First verify non-root fail-closed guard BEFORE status.json mutation when OSCAR_UPS_ALLOW_NONROOT is unset.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		t.Setenv("OSCAR_UPS_ALLOW_NONROOT", "")
+		unprivDir := t.TempDir()
+		unprivMgr := NewManager(unprivDir, nil)
+		unprivMgr.ConfigPath = filepath.Join(unprivDir, "ups.env")
+		if _, err := unprivMgr.ControlledShutdown(context.Background(), ShutdownOptions{DryRun: false}); err == nil {
+			t.Fatal("expected non-root non-dry-run ControlledShutdown to fail closed")
+		}
+		if _, err := os.Stat(unprivMgr.StatusPath()); !os.IsNotExist(err) {
+			t.Fatal("non-root fail-closed shutdown must NOT create or mutate ./ups/status.json")
+		}
+	}
+	t.Setenv("OSCAR_UPS_ALLOW_NONROOT", "1")
+
+	tmp := t.TempDir()
+	relDir := filepath.Join(tmp, "rel")
+	_ = os.MkdirAll(relDir, 0o755)
+	_ = os.WriteFile(filepath.Join(relDir, "compose.yaml"), []byte("services: {}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(relDir, "compose.tunnel.yaml"), []byte("services: {}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(relDir, ".env"), []byte("OSCAR_VERSION=4.6.0\n"), 0o600)
+
+	r, err := oscarRt.NewRunner(relDir, oscarRt.BackendNativeDocker)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var calls []string
 	r.ExecOverride = func(_ context.Context, name string, args []string, stdin io.Reader) (string, string, int, error) {
 		if stdin != nil {
-			t.Fatalf("expected nil stdin on UPS shutdown docker call")
+			t.Fatalf("expected nil stdin on UPS docker call: %s %v", name, args)
 		}
-		calls = append(calls, name+" "+strings.Join(args, " "))
+		joined := name + " " + strings.Join(args, " ")
+		if strings.Contains(joined, "ps --status running --services") {
+			return "gateway\noscar\npostgres\n", "", 0, nil
+		}
+		if strings.Contains(joined, "label=com.docker.compose.project=oscar-sandbox") {
+			return "sandbox123\n", "", 0, nil
+		}
+		if strings.Contains(joined, "label=com.docker.compose.service=tunnel") {
+			return "tunnel123\n", "", 0, nil
+		}
+		calls = append(calls, joined)
 		return "", "", 0, nil
 	}
-	mgr := NewManager(dir, r)
 
-	snap, err := mgr.Simulate("ON_BATTERY")
-	if err != nil || !snap.OnBattery || snap.Status != "ON_BATTERY" {
-		t.Fatalf("Simulate ON_BATTERY failed: %+v err=%v", snap, err)
+	mgr := NewManager(relDir, r)
+	mgr.ConfigPath = filepath.Join(tmp, "ups.env")
+	mgr.LockDir = filepath.Join(tmp, "ups-shutdown.lock")
+	mgr.SkipGatewayDrain = true
+	powerOffCalled := false
+	mgr.PowerOffFunc = func(context.Context) error {
+		powerOffCalled = true
+		return nil
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "ups", "status.json"))
+
+	// First-crossing-poll threshold check (preserving exact oscar-ups.{sh,ps1} behavior)
+	cfg := Config{
+		Enabled:           true,
+		Driver:            "nut",
+		Target:            "ups@localhost",
+		AutoShutdown:      true,
+		MinBatteryPct:     25,
+		MinRuntimeSeconds: 300,
+		PowerOffHost:      false,
+	}
+	_ = SaveConfigFile(mgr.ConfigPath, cfg)
+
+	mgr.ProbeOverride = func(context.Context, Config) (ProbeReading, error) {
+		pct := 18.0
+		rt := 1800
+		return ProbeReading{
+			Driver:         "nut",
+			UPSName:        "ups@localhost",
+			Model:          "Eaton 5P",
+			Status:         "ON_BATTERY",
+			RawStatus:      "OB DISCHRG",
+			OnBattery:      true,
+			BatteryPct:     &pct,
+			RuntimeSeconds: &rt,
+		}, nil
+	}
+
+	// Dry-run poll breaches threshold on FIRST poll without invoking docker
+	dryRes, err := mgr.Poll(context.Background(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var parsed StatusSnapshot
-	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.SchemaVersion != 1 {
-		t.Fatalf("invalid status.json: %s", string(raw))
+	if !dryRes.ShouldShutdown || dryRes.ShutdownRan || dryRes.Snapshot.Status != "LOW_BATTERY" || !dryRes.Snapshot.LowBattery {
+		t.Fatalf("expected first-poll LOW_BATTERY breach under dry-run, got: %+v", dryRes)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("dry-run poll must not stop containers: %v", calls)
 	}
 
-	// Dry-run does not call docker
-	plan, err := mgr.ControlledShutdown(context.Background(), true)
-	if err != nil || len(plan) != 6 || len(calls) != 0 {
-		t.Fatalf("unexpected dry-run result: len(plan)=%d len(calls)=%d err=%v", len(plan), len(calls), err)
+	// Live ControlledShutdown executes exact 6-step order
+	plan, err := mgr.ControlledShutdown(context.Background(), ShutdownOptions{NoHostPowerOff: true, Reason: "ordered-test"})
+	if err != nil || len(plan) != 6 {
+		t.Fatalf("ControlledShutdown failed: plan=%d err=%v", len(plan), err)
+	}
+	if powerOffCalled {
+		t.Fatal("PowerOffFunc must NOT run when NoHostPowerOff=true / PowerOffHost=false")
 	}
 
-	// Live controlled shutdown publishes SHUTTING_DOWN and executes ordered stops + PG CHECKPOINT
-	if _, err := mgr.ControlledShutdown(context.Background(), false); err != nil {
-		t.Fatalf("ControlledShutdown failed: %v", err)
-	}
 	after := mgr.ReadStatus()
-	if after.Status != "SHUTTING_DOWN" || !after.ShutdownInProgress {
-		t.Fatalf("expected SHUTTING_DOWN snapshot, got %+v", after)
+	if after.Status != "SHUTTING_DOWN" || !after.ShutdownInProgress || !strings.Contains(after.Message, "ordered-test") {
+		t.Fatalf("unexpected post-shutdown status: %+v", after)
 	}
-	joined := strings.Join(calls, "\n")
-	if !strings.Contains(joined, "stop oscar") ||
-		!strings.Contains(joined, "CHECKPOINT;") ||
-		!strings.Contains(joined, "--username oscar_bootstrap --dbname gis") ||
-		!strings.Contains(joined, "/run/secrets/postgres_bootstrap_password") ||
-		strings.Contains(joined, "-U oscar") ||
-		!strings.Contains(joined, "stop postgres") {
-		t.Fatalf("missing or unsafe ordered shutdown steps in docker calls:\n%s", joined)
+	// Previous model & battery carried forward into SHUTTING_DOWN snapshot
+	if after.Model == nil || *after.Model != "Eaton 5P" || after.BatteryChargePct == nil || *after.BatteryChargePct != 18 {
+		t.Fatalf("expected prior telemetry carried forward into SHUTTING_DOWN: %+v", after)
+	}
+
+	// Verify exact call order: sandbox(--project-name oscar-sandbox) -> tunnel -> gateway -> oscar -> PG CHECKPOINT -> postgres
+	if len(calls) != 6 {
+		t.Fatalf("expected 6 ordered container shutdown steps, got %d:\n%s", len(calls), strings.Join(calls, "\n"))
+	}
+	checks := []struct {
+		idx      int
+		contains []string
+		forbids  []string
+	}{
+		{0, []string{"--project-name oscar-sandbox", "compose.sandbox.yaml", "stop"}, []string{"--project-name oscar "}},
+		{1, []string{"compose.tunnel.yaml", "stop tunnel"}, nil},
+		{2, []string{"stop gateway"}, nil},
+		{3, []string{"stop oscar"}, nil},
+		{4, []string{"exec -T postgres", "IFS= read -r PGPASSWORD </run/secrets/postgres_bootstrap_password", "--username oscar_bootstrap --dbname gis", "CHECKPOINT;"}, []string{"-U oscar"}},
+		{5, []string{"stop postgres"}, nil},
+	}
+	for _, c := range checks {
+		for _, want := range c.contains {
+			if !strings.Contains(calls[c.idx], want) {
+				t.Errorf("step %d missing %q in %q", c.idx, want, calls[c.idx])
+			}
+		}
+		for _, bad := range c.forbids {
+			if strings.Contains(calls[c.idx], bad) {
+				t.Errorf("step %d contains forbidden %q in %q", c.idx, bad, calls[c.idx])
+			}
+		}
+	}
+
+	// Symlink refusal on ups/status.json and ups/ directory
+	if runtime.GOOS != "windows" {
+		sentinel := filepath.Join(tmp, "sentinel.txt")
+		_ = os.WriteFile(sentinel, []byte("UNTOUCHED\n"), 0o600)
+		_ = os.Remove(filepath.Join(relDir, "ups", "status.json"))
+		_ = os.Symlink(sentinel, filepath.Join(relDir, "ups", "status.json"))
+		if _, err := mgr.Simulate(SimulateOptions{State: "ONLINE"}); err == nil {
+			t.Fatal("expected Simulate to reject symlinked ups/status.json")
+		}
+		if got, _ := os.ReadFile(sentinel); string(got) != "UNTOUCHED\n" {
+			t.Fatalf("sentinel modified via symlinked status.json!")
+		}
+	}
+}
+
+// TestShadowParityAgainstUpsSh compares Go ups.Manager directly against dist/release/oscar-ups.sh
+// across all 6 simulate states and sysfs ONLINE/ON_BATTERY/LOW_BATTERY poll cycles.
+func TestShadowParityAgainstUpsSh(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux shadow parity test runs against oscar-ups.sh")
+	}
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	upsScript := filepath.Join(repoRoot, "dist", "release", "oscar-ups.sh")
+	if _, err := os.Stat(upsScript); err != nil {
+		t.Skipf("oscar-ups.sh not found at %s", upsScript)
+	}
+
+	work := t.TempDir()
+	relBash := filepath.Join(work, "rel-bash")
+	relGo := filepath.Join(work, "rel-go")
+	sysfsDir := filepath.Join(work, "sysfs")
+	devDir := filepath.Join(sysfsDir, "hid-ups0")
+	_ = os.MkdirAll(relBash, 0o755)
+	_ = os.MkdirAll(relGo, 0o755)
+	_ = os.MkdirAll(devDir, 0o755)
+
+	rawScript, err := os.ReadFile(upsScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(relBash, "oscar-ups.sh"), rawScript, 0o755)
+
+	bashCfg := filepath.Join(work, "bash-ups.env")
+	goCfg := filepath.Join(work, "go-ups.env")
+	t.Setenv("OSCAR_UPS_SYSFS_ROOT", sysfsDir)
+
+	runBash := func(args ...string) string {
+		cmd := exec.Command("bash", append([]string{filepath.Join(relBash, "oscar-ups.sh")}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"OSCAR_UPS_CONFIG_FILE="+bashCfg,
+			"OSCAR_UPS_SYSFS_ROOT="+sysfsDir,
+			"OSCAR_UPS_SKIP_SYSTEMD=1",
+			"OSCAR_UPS_ALLOW_NONROOT=1",
+			"OSCAR_UPS_LOCK_DIR="+filepath.Join(work, "bash.lock"),
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("oscar-ups.sh %v failed: %v\n%s", args, err, string(out))
+		}
+		return string(out)
+	}
+
+	mgr := NewManager(relGo, nil)
+	mgr.ConfigPath = goCfg
+	mgr.LockDir = filepath.Join(work, "go.lock")
+
+	// 1. Compare all 6 simulate states key-for-key and value-for-value
+	for _, st := range []string{"ONLINE", "ON_BATTERY", "LOW_BATTERY", "SHUTTING_DOWN", "COMMS_LOST", "UNCONFIGURED"} {
+		runBash("simulate", "--state", st)
+		if _, err := mgr.Simulate(SimulateOptions{State: st}); err != nil {
+			t.Fatalf("Go Simulate(%s): %v", st, err)
+		}
+		assertUPSJSONParity(t, "simulate "+st, filepath.Join(relBash, "ups", "status.json"), filepath.Join(relGo, "ups", "status.json"))
+	}
+
+	// 2. Compare sysfs configure + poll ONLINE -> ON_BATTERY -> LOW_BATTERY
+	_ = os.WriteFile(filepath.Join(devDir, "type"), []byte("UPS\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(devDir, "status"), []byte("Charging\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(devDir, "capacity"), []byte("96\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(devDir, "time_to_empty_now"), []byte("3600\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(devDir, "manufacturer"), []byte("APC\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(devDir, "model_name"), []byte("Smart-UPS 1500\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(devDir, "input_voltage_now"), []byte("120500000\n"), 0o644)
+
+	runBash("configure", "--driver", "sysfs", "--target", "hid-ups0", "--min-battery-pct", "25", "--min-runtime-seconds", "420", "--auto-shutdown", "true", "--poweroff-host", "false")
+	if _, err := mgr.Configure(context.Background(), Config{
+		Enabled:           true,
+		Driver:            "sysfs",
+		Target:            "hid-ups0",
+		AutoShutdown:      true,
+		MinBatteryPct:     25,
+		MinRuntimeSeconds: 420,
+		PowerOffHost:      false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertUPSJSONParity(t, "sysfs ONLINE", filepath.Join(relBash, "ups", "status.json"), filepath.Join(relGo, "ups", "status.json"))
+
+	// ON_BATTERY
+	_ = os.WriteFile(filepath.Join(devDir, "status"), []byte("Discharging\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(devDir, "capacity"), []byte("65\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(devDir, "time_to_empty_now"), []byte("1800\n"), 0o644)
+	runBash("poll", "--dry-run")
+	if _, err := mgr.Poll(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	assertUPSJSONParity(t, "sysfs ON_BATTERY", filepath.Join(relBash, "ups", "status.json"), filepath.Join(relGo, "ups", "status.json"))
+
+	// LOW_BATTERY threshold breach
+	_ = os.WriteFile(filepath.Join(devDir, "capacity"), []byte("18\n"), 0o644)
+	runBash("poll", "--dry-run")
+	res, err := mgr.Poll(context.Background(), true)
+	if err != nil || !res.ShouldShutdown {
+		t.Fatalf("expected Go Poll breach, got res=%+v err=%v", res, err)
+	}
+	assertUPSJSONParity(t, "sysfs LOW_BATTERY", filepath.Join(relBash, "ups", "status.json"), filepath.Join(relGo, "ups", "status.json"))
+}
+
+func assertUPSJSONParity(t *testing.T, label, bashFile, goFile string) {
+	t.Helper()
+	bRaw, err := os.ReadFile(bashFile)
+	if err != nil {
+		t.Fatalf("%s read bash: %v", label, err)
+	}
+	gRaw, err := os.ReadFile(goFile)
+	if err != nil {
+		t.Fatalf("%s read go: %v", label, err)
+	}
+	var bm, gm map[string]any
+	if err := json.Unmarshal(bRaw, &bm); err != nil {
+		t.Fatalf("%s unmarshal bash: %v", label, err)
+	}
+	if err := json.Unmarshal(gRaw, &gm); err != nil {
+		t.Fatalf("%s unmarshal go: %v", label, err)
+	}
+	delete(bm, "updatedAt")
+	delete(gm, "updatedAt")
+	bj, _ := json.Marshal(bm)
+	gj, _ := json.Marshal(gm)
+	if string(bj) != string(gj) {
+		t.Errorf("UPS shadow parity mismatch for %s:\n  bash: %s\n  go:   %s", label, string(bj), string(gj))
 	}
 }

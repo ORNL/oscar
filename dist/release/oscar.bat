@@ -132,6 +132,13 @@ for /f "tokens=1* delims= " %%A in ("%OSCAR_SUBARGS%") do (
 exit /b %errorlevel%
 
 :ups_monitor
+if not "%OSCAR_USE_LEGACY_SCRIPTS%"=="1" if exist "%OSCAR_CTL%" (
+    if "%~2"=="" goto run_oscar_ctl
+    if /I "%~2"=="status" goto run_oscar_ctl
+    if /I "%~2"=="simulate" goto run_oscar_ctl
+    if /I "%~2"=="poll" goto run_oscar_ctl
+    if /I "%~2"=="shutdown" goto run_oscar_ctl
+)
 if "%~2"=="" (
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-ups.ps1"
     exit /b %errorlevel%
@@ -143,6 +150,11 @@ for /f "tokens=1* delims= " %%A in ("%OSCAR_SUBARGS%") do (
 exit /b %errorlevel%
 
 :host_health
+if not "%OSCAR_USE_LEGACY_SCRIPTS%"=="1" if exist "%OSCAR_CTL%" (
+    if "%~2"=="" goto run_oscar_ctl
+    if /I "%~2"=="snapshot" goto run_oscar_ctl
+    if /I "%~2"=="status" goto run_oscar_ctl
+)
 if "%~2"=="" (
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-host-health.ps1"
     exit /b %errorlevel%

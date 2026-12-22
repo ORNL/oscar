@@ -125,14 +125,17 @@ func (e *EnvFile) SaveAtomic() error {
 }
 
 // AtomicWriteFile writes data to a sibling temp file, fsyncs, sets mode, checks that
-// dst is not a symlink, and atomically renames into place.
+// neither dir ancestors nor dst are symlinks/reparse points, and atomically renames into place.
 func AtomicWriteFile(dst string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(dst)
+	if err := CheckPathIsSafeDir(dir); err != nil {
+		return fmt.Errorf("refusing unsafe destination directory %s: %w", dir, err)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	if fi, err := os.Lstat(dst); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing to overwrite symlink destination: %s", dst)
+	if err := CheckPathIsSafeFile(dst); err != nil {
+		return fmt.Errorf("refusing unsafe destination %s: %w", dst, err)
 	}
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".tmp-*")
 	if err != nil {
@@ -159,6 +162,9 @@ func AtomicWriteFile(dst string, data []byte, perm os.FileMode) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if err := CheckPathIsSafeFile(dst); err != nil {
+		return fmt.Errorf("destination became unsafe before atomic publish %s: %w", dst, err)
 	}
 	if err := os.Rename(tmpName, dst); err != nil {
 		return err

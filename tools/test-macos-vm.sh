@@ -289,6 +289,20 @@ if grep -Fq 'HOST_CTL' "$DARWIN_ROUTE_LOG"; then
     fail 'Darwin CLI OSCAR_USE_GO_CTL=1 deployment command must NOT execute host oscar-ctl-darwin-*'
 fi
 
+: >"$DARWIN_ROUTE_LOG"
+PATH="$darwin_stage/fakebin:$PATH" bash "$darwin_stage/oscar.sh" host-health status --json
+assert_file_contains 'LIMA_VM delegate host-health status --json' "$DARWIN_ROUTE_LOG" 'Darwin CLI host-health status delegates to Lima VM'
+if grep -Fq 'HOST_CTL' "$DARWIN_ROUTE_LOG"; then
+    fail 'Darwin CLI host-health status must NOT execute host oscar-ctl-darwin-*'
+fi
+
+: >"$DARWIN_ROUTE_LOG"
+PATH="$darwin_stage/fakebin:$PATH" bash "$darwin_stage/oscar.sh" ups status --json
+assert_file_contains 'LIMA_VM delegate ups status --json' "$DARWIN_ROUTE_LOG" 'Darwin CLI ups status delegates to Lima VM'
+if grep -Fq 'HOST_CTL' "$DARWIN_ROUTE_LOG"; then
+    fail 'Darwin CLI ups status must NOT execute host oscar-ctl-darwin-*'
+fi
+
 # 8b. CLI: create-autoinstall-usb & version MUST execute on macOS host oscar-ctl-darwin-*
 : >"$DARWIN_ROUTE_LOG"
 PATH="$darwin_stage/fakebin:$PATH" bash "$darwin_stage/oscar.sh" create-autoinstall-usb --list-drives
