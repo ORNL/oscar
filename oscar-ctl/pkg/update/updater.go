@@ -405,6 +405,32 @@ func (m *Manager) WriteCompletedStatus(ctx context.Context, targetVer, reqID, ac
 		})
 }
 
+// WriteIdleStatus publishes an IDLE bridge status document (used by native OS
+// bridge installers enable-ui-bridge / install-agent / disable-ui-bridge).
+// When preserveTerminal is true, an existing RUNNING/COMPLETED/FAILED/ROLLED_BACK
+// status.json is preserved untouched.
+func (m *Manager) WriteIdleStatus(ctx context.Context, preserveTerminal bool, action, msg string) error {
+	ctrlDir, _, err := m.ResolveControlDir(ctx)
+	if err != nil {
+		return err
+	}
+	if ctrlDir == "" {
+		ctrlDir = filepath.Join(m.resolveHostIPCDir(), "update-control")
+	}
+	if preserveTerminal {
+		if existing, _, _, rerr := m.ReadStatus(ctx); rerr == nil && existing != nil {
+			switch existing.State {
+			case StateRunning, StateCompleted, StateFailed, StateRolledBack:
+				return nil
+			}
+		}
+	}
+	if strings.TrimSpace(msg) == "" {
+		msg = "Ready for system updates."
+	}
+	return m.writeStatus(ctx, ctrlDir, StateIdle, StageIdle, 0, msg, statusExtra{Action: action})
+}
+
 // PollBridge processes at most one queued <ctrlDir>/request.json from SystemUpdateHostBridge,
 // enforcing non-blocking lock, Windows #244 stopped-stack quiescence, and strict bridge locks
 // (allowUnsigned=false, allowDowngrade=false, compactVhdx=false).
@@ -522,7 +548,7 @@ func (m *Manager) PollBridge(ctx context.Context) error {
 			// Bridge cancel returns exit 0 cleanly
 			return nil
 		}
-		return err
+		return &BridgeRequestError{Err: err}
 	}
 	return nil
 }
@@ -727,7 +753,7 @@ func (m *Manager) applyUnlocked(ctx context.Context, ctrlDir string, opts ApplyO
 			return failUpdate(err.Error(), targetVer)
 		}
 		if ValidateSemVer(curVer) && ValidateSemVer40(curVer) == nil && CompareSemver(curVer, targetVer) > 0 && !opts.AllowDowngrade {
-			return failUpdate(fmt.Sprintf("refusing downgrade from v%s to v%s (pass --allow-downgrade on host CLI to override)", curVer, targetVer), targetVer)
+			return failUpdate(fmt.Sprintf("Refusing downgrade from v%s to v%s (pass --allow-downgrade on host CLI to override)", curVer, targetVer), targetVer)
 		}
 
 		dlURL = fmt.Sprintf("%s/releases/download/v%s/oscar-%s.zip", baseURL, targetVer, targetVer)
@@ -787,16 +813,16 @@ func (m *Manager) applyUnlocked(ctx context.Context, ctrlDir string, opts ApplyO
 	}
 	if requireSigned {
 		if pubkeyPath == "" {
-			return failUpdate("release signature verification required (OSCAR_REQUIRE_SIGNED_UPDATES=true), but no pinned release-signing-pubkey.pem was found", targetVer)
+			return failUpdate("Cryptographic release signature verification failed: no pinned release-signing-pubkey.pem was found (OSCAR_REQUIRE_SIGNED_UPDATES=true)", targetVer)
 		}
 		if err := VerifyReleaseSignature(ctx, localZip, localSig, pubkeyPath); err != nil {
-			return failUpdate(err.Error(), targetVer)
+			return failUpdate("Cryptographic release signature verification failed: "+err.Error(), targetVer)
 		}
 		m.logf("Verified Ed25519 release signature against pinned key %s.", pubkeyPath)
 	} else if pubkeyPath != "" && localSig != "" {
 		// Even when unsigned is allowed, if both key and sig are present, verify cryptographically!
 		if err := VerifyReleaseSignature(ctx, localZip, localSig, pubkeyPath); err != nil {
-			return failUpdate(err.Error(), targetVer)
+			return failUpdate("Cryptographic release signature verification failed: "+err.Error(), targetVer)
 		}
 	}
 
@@ -813,7 +839,7 @@ func (m *Manager) applyUnlocked(ctx context.Context, ctrlDir string, opts ApplyO
 	}
 	targetVer = embeddedVer
 	if ValidateSemVer(curVer) && ValidateSemVer40(curVer) == nil && CompareSemver(curVer, targetVer) > 0 && !opts.AllowDowngrade {
-		return failUpdate(fmt.Sprintf("refusing downgrade from v%s to v%s (pass --allow-downgrade on host CLI to override)", curVer, targetVer), targetVer)
+		return failUpdate(fmt.Sprintf("Refusing downgrade from v%s to v%s (pass --allow-downgrade on host CLI to override)", curVer, targetVer), targetVer)
 	}
 
 	// 6. Optional pre-upgrade backup with attached USB NVMe precedence (PR #67)

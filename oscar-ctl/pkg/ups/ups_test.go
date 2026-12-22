@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	oscarRt "github.com/ORNL/oscar/oscar-ctl/pkg/runtime"
 )
@@ -422,7 +423,57 @@ func assertUPSJSONParity(t *testing.T, label, bashFile, goFile string) {
 	delete(gm, "updatedAt")
 	bj, _ := json.Marshal(bm)
 	gj, _ := json.Marshal(gm)
+	// Verify valid JSON encoding
 	if string(bj) != string(gj) {
 		t.Errorf("UPS shadow parity mismatch for %s:\n  bash: %s\n  go:   %s", label, string(bj), string(gj))
+	}
+}
+
+func TestUPSAgentWatchDisabledAndCancelled(t *testing.T) {
+	t.Setenv("OSCAR_UPS_ALLOW_NONROOT", "1")
+	tmp := t.TempDir()
+	relDir := filepath.Join(tmp, "rel")
+	_ = os.MkdirAll(relDir, 0o755)
+	cfgPath := filepath.Join(tmp, "ups.env")
+
+	mgr := NewManager(relDir, nil)
+	mgr.ConfigPath = cfgPath
+
+	// 1. Disabled config exits cleanly without polling
+	polled := 0
+	mgr.ProbeOverride = func(context.Context, Config) (ProbeReading, error) {
+		polled++
+		return ProbeReading{Status: "ONLINE"}, nil
+	}
+	if err := mgr.AgentWatch(context.Background(), 10*time.Millisecond); err != nil {
+		t.Fatalf("AgentWatch with disabled config failed: %v", err)
+	}
+	if polled != 0 {
+		t.Fatalf("expected 0 polls when disabled, got %d", polled)
+	}
+
+	// 2. Enabled config polls at least once and exits cleanly when context is cancelled
+	_ = SaveConfigFile(cfgPath, Config{
+		Enabled:           true,
+		Driver:            "auto",
+		AutoShutdown:      false,
+		MinBatteryPct:     20,
+		MinRuntimeSeconds: 300,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	mgr.ProbeOverride = func(context.Context, Config) (ProbeReading, error) {
+		polled++
+		cancel()
+		pct := 100.0
+		return ProbeReading{Driver: "nut", UPSName: "ups@localhost", Status: "ONLINE", BatteryPct: &pct, Message: "Online."}, nil
+	}
+	if err := mgr.AgentWatch(ctx, 10*time.Millisecond); err != nil {
+		t.Fatalf("AgentWatch with enabled config failed: %v", err)
+	}
+	if polled != 1 {
+		t.Fatalf("expected 1 poll before context cancel, got %d", polled)
+	}
+	if got := mgr.ReadStatus(); got.Status != "ONLINE" {
+		t.Fatalf("expected ONLINE status written by AgentWatch, got %+v", got)
 	}
 }

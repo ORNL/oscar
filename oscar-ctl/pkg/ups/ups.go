@@ -364,6 +364,35 @@ func (m *Manager) Poll(ctx context.Context, dryRun bool) (PollResult, error) {
 	return res, nil
 }
 
+// AgentWatch runs the persistent UPS polling loop (default 10s interval), exiting
+// cleanly when UPS monitoring is disabled in config or when ctx is cancelled.
+// Matches oscar-ups.ps1 Invoke-AgentWatch (invoked by Windows Scheduled Task OSCAR-UPS-Monitor).
+func (m *Manager) AgentWatch(ctx context.Context, interval time.Duration) error {
+	if os.Getenv("OSCAR_UPS_ALLOW_NONROOT") != "1" && !isPrivilegedHost() {
+		if runtime.GOOS == "windows" {
+			return fmt.Errorf("UPS agent-watch requires an Administrator PowerShell window (or OSCAR_UPS_ALLOW_NONROOT=1 for isolated tests)")
+		}
+		return fmt.Errorf("UPS agent-watch requires root privileges (use sudo, or OSCAR_UPS_ALLOW_NONROOT=1 for isolated tests)")
+	}
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	for {
+		cfg, _, err := m.LoadConfig()
+		if err != nil || !cfg.Enabled {
+			return nil
+		}
+		_, _ = m.Poll(ctx, false)
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
+	}
+}
+
 // Simulate publishes a deterministic simulated UPS state without triggering shutdown,
 // preserving exact defaults and override semantics from oscar-ups.sh:1077-1168 & .ps1:1057-1175.
 func (m *Manager) Simulate(opts SimulateOptions) (StatusSnapshot, error) {

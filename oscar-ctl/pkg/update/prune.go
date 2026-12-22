@@ -358,7 +358,7 @@ func (m *Manager) pruneUnusedDockerArtifacts(ctx context.Context, retainedDirs [
 		if _, err := os.Lstat(cf); err != nil {
 			continue
 		}
-		args := []string{"compose", "--file", cf}
+		args := []string{"compose", "--project-name", "oscar", "--project-directory", rd, "--file", cf}
 		if _, err := os.Lstat(ef); err == nil {
 			args = append(args, "--env-file", ef)
 		}
@@ -452,6 +452,9 @@ func (m *Manager) pruneUnusedDockerArtifacts(ctx context.Context, retainedDirs [
 				if time.Since(ts).Seconds() < float64(maxAgeSec) {
 					continue
 				}
+			}
+			if attachedOut, _, aerr := m.Runner.RunDocker(ctx, nil, "ps", "-a", "--quiet", "--filter", "volume="+vname); aerr == nil && strings.TrimSpace(attachedOut) != "" {
+				continue
 			}
 			_, _, _ = m.Runner.RunDocker(ctx, nil, "volume", "rm", vname)
 		}

@@ -379,6 +379,27 @@ func TestWaitingForBackupCancelWaitTimeoutAndPruneGuards(t *testing.T) {
 	if strings.Join(removedImgs, ",") != "oscar:4.4.0" {
 		t.Fatalf("expected only oscar:4.4.0 pruned (preserving 4.6.0, 4.5.0, baseline-v1), got: %v", removedImgs)
 	}
+
+	// 4. Belt-and-suspenders orphan volume guard: attached volume is never removed even if old
+	var removedVols []string
+	runner.ExecOverride = func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, int, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case strings.Contains(joined, "volume ls"):
+			return "oscar_usb_pgstage_old_orphan\noscar_usb_pgstage_attached\n", "", 0, nil
+		case strings.Contains(joined, "volume inspect"):
+			return "2020-01-01T00:00:00Z\n", "", 0, nil
+		case strings.Contains(joined, "ps -a --quiet --filter volume=oscar_usb_pgstage_attached"):
+			return "ctr-123\n", "", 0, nil
+		case strings.Contains(joined, "volume rm"):
+			removedVols = append(removedVols, args[len(args)-1])
+		}
+		return "", "", 0, nil
+	}
+	mgr.PruneAfterUpgrade(context.Background(), relDir, dir450, nil)
+	if strings.Join(removedVols, ",") != "oscar_usb_pgstage_old_orphan" {
+		t.Fatalf("expected only unattached orphan volume removed, got: %v", removedVols)
+	}
 }
 
 func TestBridgeDowngradeLockAndStagedShaRequirement(t *testing.T) {

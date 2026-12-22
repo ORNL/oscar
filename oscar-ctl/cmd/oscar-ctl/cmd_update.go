@@ -225,7 +225,34 @@ func cmdUpdate(args []string, stdout, stderr io.Writer) error {
 		mgr := update.NewManager(relDir, runner)
 		mgr.Stdout = stdout
 		mgr.Stderr = stderr
-		return mgr.PollBridge(context.Background())
+		err = mgr.PollBridge(context.Background())
+		var bre *update.BridgeRequestError
+		if errors.As(err, &bre) {
+			// Request was consumed and status.json already reflects FAILED/ROLLED_BACK;
+			// exit 0 so systemd/Scheduled-Task bridge workers remain healthy.
+			fmt.Fprintf(stderr, "WARNING: update request did not complete: %v\n", bre.Err)
+			return nil
+		}
+		return err
+
+	case "write-idle-status":
+		fs := flag.NewFlagSet("update write-idle-status", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		dir := fs.String("dir", "", "release directory")
+		rtMode := fs.String("runtime", "auto", "container runtime")
+		preserveTerminal := fs.Bool("preserve-terminal", false, "preserve existing RUNNING/COMPLETED/FAILED/ROLLED_BACK status")
+		action := fs.String("action", "", "optional bridge action label")
+		message := fs.String("message", "", "status message")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		relDir := resolveReleaseDir(*dir)
+		runner, err := oscarRt.NewRunner(relDir, oscarRt.BackendMode(*rtMode))
+		if err != nil {
+			return err
+		}
+		mgr := update.NewManager(relDir, runner)
+		return mgr.WriteIdleStatus(context.Background(), *preserveTerminal, *action, *message)
 
 	case "write-completed-status":
 		fs := flag.NewFlagSet("update write-completed-status", flag.ContinueOnError)
