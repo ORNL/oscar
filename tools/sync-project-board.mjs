@@ -561,6 +561,7 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 216, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 205, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 206, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 207, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-video-guides', kind: 'pr', number: 38, targetColumn: 'Done' },
     { repo: 'ORNL/oscar-regression', kind: 'pr', number: 145, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 332, targetColumn: 'Done' },
