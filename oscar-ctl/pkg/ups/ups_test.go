@@ -39,11 +39,16 @@ func TestUPSParsersAndSysfsProbe(t *testing.T) {
 		t.Fatalf("unexpected apcupsd reading: %+v", ar)
 	}
 
-	// 3. macOS pmset parser
+	// 3. macOS pmset parser (discharging UPS + charged AC internal battery parity)
 	pmRaw := "Now drawing from 'UPS Power'\n -UPS Backup (id=1234)\t48%; discharging; 0:15 remaining present: true\n"
 	pr, err := ParsePmsetOutput(pmRaw)
-	if err != nil || !pr.OnBattery || pr.Status != "ON_BATTERY" || *pr.BatteryPct != 48 || *pr.RuntimeSeconds != 900 {
-		t.Fatalf("unexpected pmset reading: %+v err=%v", pr, err)
+	if err != nil || !pr.OnBattery || pr.Status != "ON_BATTERY" || pr.UPSName != "UPS Backup" || pr.Model != "macOS USB HID UPS" || pr.RawStatus != "battery:discharging" || *pr.BatteryPct != 48 || *pr.RuntimeSeconds != 900 {
+		t.Fatalf("unexpected pmset discharging reading: %+v err=%v", pr, err)
+	}
+	pmCharged := "Now drawing from 'AC Power'\n -InternalBattery-0 (id=35651683)\t100%; charged; 0:00 remaining present: true\n"
+	prc, err := ParsePmsetOutput(pmCharged)
+	if err != nil || prc.OnBattery || prc.Status != "ONLINE" || prc.UPSName != "InternalBattery-0" || prc.Model != "Apple Built-In Battery UPS" || prc.RawStatus != "ac:charged" || prc.BatteryPct == nil || *prc.BatteryPct != 100 || prc.RuntimeSeconds != nil {
+		t.Fatalf("unexpected pmset AC charged reading (0:00 remaining must map to nil runtime): %+v err=%v", prc, err)
 	}
 
 	// 4. Linux sysfs probe (cross-OS temp fixture)

@@ -225,37 +225,110 @@ func ParseApcupsdOutput(target, output string) (ProbeReading, error) {
 	return r, nil
 }
 
-// ParsePmsetOutput parses `pmset -g batt` output on macOS (internal battery or USB-HID UPS).
+// ParsePmsetOutput parses `pmset -g batt` output on macOS (internal battery or USB-HID UPS),
+// matching parse_pmset_batt / build_macos_ups_json in oscar-macos-vm.sh:749-885.
 func ParsePmsetOutput(output string) (ProbeReading, error) {
 	if !strings.Contains(output, "InternalBattery") && !strings.Contains(output, "UPS") {
 		return ProbeReading{}, errors.New("no internal battery or USB-HID UPS reported by pmset")
 	}
+	source := "unknown"
+	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
+	if len(lines) > 0 {
+		hdr := lines[0]
+		switch {
+		case strings.Contains(hdr, "AC Power"):
+			source = "ac"
+		case strings.Contains(hdr, "Battery Power") || strings.Contains(hdr, "UPS Power"):
+			source = "battery"
+		}
+	}
+
+	var battLine string
+	for i, ln := range lines {
+		if i == 0 && strings.Contains(ln, "Now drawing from") {
+			continue
+		}
+		if strings.Contains(ln, "InternalBattery") || strings.Contains(ln, "UPS") {
+			battLine = ln
+			break
+		}
+	}
+	if battLine == "" {
+		return ProbeReading{}, errors.New("no internal battery or USB-HID UPS reported by pmset")
+	}
+
+	kind := "internal-battery"
+	model := "Apple Built-In Battery UPS"
+	if strings.Contains(battLine, "UPS") {
+		kind = "ups"
+		model = "macOS USB HID UPS"
+	}
+
+	upsName := strings.TrimSpace(battLine)
+	upsName = strings.TrimPrefix(upsName, "-")
+	if idx := strings.Index(upsName, "("); idx >= 0 {
+		upsName = upsName[:idx]
+	}
+	if idx := strings.Index(upsName, "\t"); idx >= 0 {
+		upsName = upsName[:idx]
+	}
+	upsName = strings.TrimSpace(upsName)
+	if upsName == "" {
+		upsName = "macos-power"
+	}
+
+	stateRaw := ""
+	switch {
+	case strings.Contains(battLine, "discharging"):
+		stateRaw = "discharging"
+	case strings.Contains(battLine, "charging"):
+		stateRaw = "charging"
+	case strings.Contains(battLine, "charged"):
+		stateRaw = "charged"
+	case strings.Contains(battLine, "finishing charge"):
+		stateRaw = "finishing-charge"
+	case strings.Contains(battLine, "AC attached"):
+		stateRaw = "ac-attached"
+	}
+
+	onBattery := source == "battery" || stateRaw == "discharging"
+	rawStatus := source + ":" + stateRaw
+	if source == "unknown" && stateRaw == "" {
+		rawStatus = strings.TrimSpace(output)
+	}
+
 	r := ProbeReading{
 		Driver:    "pmset",
-		UPSName:   "macos-power",
-		Model:     "macOS Power / USB-HID UPS",
-		RawStatus: strings.TrimSpace(output),
+		UPSName:   upsName,
+		Model:     model,
+		RawStatus: rawStatus,
+		OnBattery: onBattery,
 		Status:    "ONLINE",
 		Message:   "UPS is online (AC utility power).",
 	}
-	if strings.Contains(output, "Battery Power") || strings.Contains(output, "UPS Power") {
-		r.OnBattery = true
+	if onBattery {
 		r.Status = "ON_BATTERY"
 		r.Message = "macOS power running on battery/UPS."
 	}
-	if m := pmsetPctRe.FindStringSubmatch(output); len(m) == 2 {
+	if m := pmsetPctRe.FindStringSubmatch(battLine); len(m) == 2 {
 		if f, err := strconv.ParseFloat(m[1], 64); err == nil {
 			r.BatteryPct = &f
 		}
 	}
-	if m := pmsetRemainRe.FindStringSubmatch(output); len(m) == 3 {
+	// Match oscar-macos-vm.sh:787 — on AC Power when charged, `0:00 remaining` means
+	// 0:00 until full charge, NOT 0 seconds of battery runtime! Only report 0:00 when
+	// actively on battery/discharging, or when remaining > 0.
+	if m := pmsetRemainRe.FindStringSubmatch(battLine); len(m) == 3 {
 		hh, err1 := strconv.Atoi(m[1])
 		mm, err2 := strconv.Atoi(m[2])
 		if err1 == nil && err2 == nil {
 			sec := hh*3600 + mm*60
-			r.RuntimeSeconds = &sec
+			if sec > 0 || onBattery {
+				r.RuntimeSeconds = &sec
+			}
 		}
 	}
+	_ = kind
 	return r, nil
 }
 

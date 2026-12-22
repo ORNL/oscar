@@ -176,3 +176,49 @@ func TestBackupMetadataWindowsJSONFormat(t *testing.T) {
 		t.Fatalf("unexpected verify receipt: passed=%v msg=%v", snap.BackupVerifyPassed, snap.BackupVerifyMessage)
 	}
 }
+
+func TestWindowsHelpersAndParsers(t *testing.T) {
+	// Windows 11 registry build >= 22000 fixup
+	if got := FormatWindowsOSPrettyName("Windows 10 Enterprise", "26300"); got != "Microsoft Windows 11 Enterprise" {
+		t.Fatalf("expected Microsoft Windows 11 Enterprise, got %q", got)
+	}
+	if got := FormatWindowsOSPrettyName("Windows 10 Pro", "19045"); got != "Microsoft Windows 10 Pro" {
+		t.Fatalf("expected Microsoft Windows 10 Pro, got %q", got)
+	}
+	if got := FormatWindowsOSPrettyName("Microsoft Windows Server 2022 Standard", "20348"); got != "Microsoft Windows Server 2022 Standard" {
+		t.Fatalf("expected Server 2022 preserved, got %q", got)
+	}
+
+	// WSL inode + ext4 + guest patch parser (with UTF-16 NUL bytes)
+	wslOut := "\ufeffINODE\nFilesystem       Inodes   IUsed    IFree IUse% Mounted on\n/dev/sdc       67108864 4731089 62377775    8% /\nBLOCK\nFilesystem     1024-blocks     Used Available Capacity Mounted on\n/dev/sdc        1055762868 96160720 905900000      10% /\nGUEST\nREBOOT=0\nLASTPATCH=2026-12-11T13:07:54Z\nSECUPDATES=0\n"
+	st := ParseWSLInodeAndGuestOutput(wslOut)
+	if st.InodeTotalCount == nil || *st.InodeTotalCount != 67108864 || st.InodeUsedCount == nil || *st.InodeUsedCount != 4731089 || st.InodeUsedPct == nil || *st.InodeUsedPct != 7.05 {
+		t.Fatalf("unexpected WSL inode stats: %+v", st)
+	}
+	if st.Ext4UsedBytes == nil || *st.Ext4UsedBytes != 96160720*1024 {
+		t.Fatalf("unexpected WSL ext4 used bytes: %+v", st)
+	}
+	if st.GuestRebootRequired == nil || *st.GuestRebootRequired != false || st.GuestPendingSecurityUpdates == nil || *st.GuestPendingSecurityUpdates != 0 || st.GuestLastPatchedAt == nil || *st.GuestLastPatchedAt != "2026-12-11T13:07:54Z" {
+		t.Fatalf("unexpected WSL guest patch stats: %+v", st)
+	}
+
+	// Raw 512-byte NVMe SMART Health Log Page (0x02) parser
+	buf := make([]byte, 512)
+	// Composite temp = 323 K (49.9 C), sensor 1 = 356 K (82.9 C)
+	buf[1], buf[2] = byte(323&0xff), byte(323>>8)
+	buf[3] = 100 // available spare 100%
+	buf[5] = 4   // percentage used 4%
+	// PowerOnHours = 4380 (0.5 yr) at offset 128
+	buf[128], buf[129] = byte(4380&0xff), byte(4380>>8)
+	// UnsafeShutdowns = 7 at offset 144
+	buf[144] = 7
+	// MediaErrors = 2 at offset 160
+	buf[160] = 2
+	// Sensor 1 at offset 200 = 356 K
+	buf[200], buf[201] = byte(356&0xff), byte(356>>8)
+
+	sm, ok := ParseNVMeSmartLogBytes(buf)
+	if !ok || sm.WearPct == nil || *sm.WearPct != 4 || sm.SparePct == nil || *sm.SparePct != 100 || sm.TempCMax == nil || *sm.TempCMax != 82.9 || sm.UnsafeShutdowns == nil || *sm.UnsafeShutdowns != 7 || sm.MediaErrors == nil || *sm.MediaErrors != 2 || sm.ProjectedEnduranceYrs == nil || *sm.ProjectedEnduranceYrs != 12.0 {
+		t.Fatalf("unexpected NVMe log parse: ok=%v sm=%+v", ok, sm)
+	}
+}

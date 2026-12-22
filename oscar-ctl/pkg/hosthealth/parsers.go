@@ -1,6 +1,7 @@
 package hosthealth
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"math"
 	"os"
@@ -27,6 +28,8 @@ var (
 	w32tmStratumRe    = regexp.MustCompile(`^\s*Stratum\s*:\s*([0-9]+)`)
 	w32tmSourceRe     = regexp.MustCompile(`^\s*Source\s*:\s*(.+)$`)
 	w32tmLocalClockRe = regexp.MustCompile(`(?i)Local CMOS Clock|Free-running System Clock|Unspecified`)
+	wslUpdAvailSecRe  = regexp.MustCompile(`^UPDAVAIL=(\d+)\s+.*security`)
+	wslDigitsRe       = regexp.MustCompile(`^\d+$`)
 )
 
 // SmartMetrics holds parsed NVMe or SATA SMART reliability metrics.
@@ -624,4 +627,185 @@ func parseEnvKV(raw string) map[string]string {
 		}
 	}
 	return out
+}
+
+// FormatWindowsOSPrettyName converts Registry ProductName + CurrentBuildNumber into
+// the exact Win32_OperatingSystem.Caption format (fixing Microsoft's Windows 11
+// registry compatibility quirk where ProductName stays "Windows 10 ..." for builds >= 22000).
+func FormatWindowsOSPrettyName(productName, buildNumberStr string) string {
+	name := collapseSpaces(productName)
+	if name == "" {
+		return "Microsoft Windows"
+	}
+	if build, err := strconv.Atoi(strings.TrimSpace(buildNumberStr)); err == nil && build >= 22000 {
+		if strings.Contains(name, "Windows 10") {
+			name = strings.Replace(name, "Windows 10", "Windows 11", 1)
+		}
+	}
+	if !strings.HasPrefix(strings.ToLower(name), "microsoft ") {
+		name = "Microsoft " + name
+	}
+	return name
+}
+
+// WSLGuestStats holds inode, ext4 block utilization, and Linux guest maintenance state
+// parsed from the single quote-free POSIX probe executed inside an already-running WSL distro.
+type WSLGuestStats struct {
+	InodeUsedPct                *float64
+	InodeUsedCount              *uint64
+	InodeTotalCount             *uint64
+	Ext4UsedBytes               *uint64
+	Ext4TotalBytes              *uint64
+	GuestRebootRequired         *bool
+	GuestPendingSecurityUpdates *int
+	GuestLastPatchedAt          *string
+}
+
+// ParseWSLInodeAndGuestOutput parses the stdout of Get-OscarWslInodeStats's POSIX probe
+// (oscar-windows-runtime.ps1:1211-1299), stripping UTF-16 NUL bytes and BOM markers.
+func ParseWSLInodeAndGuestOutput(raw string) WSLGuestStats {
+	var out WSLGuestStats
+	clean := strings.ReplaceAll(strings.ReplaceAll(raw, "\x00", ""), "\ufeff", "")
+	section := ""
+	for _, rawLine := range strings.Split(strings.ReplaceAll(clean, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		switch line {
+		case "INODE", "BLOCK", "GUEST":
+			section = line
+			continue
+		}
+		if section == "GUEST" {
+			switch {
+			case line == "REBOOT=1":
+				v := true
+				out.GuestRebootRequired = &v
+			case line == "REBOOT=0":
+				v := false
+				out.GuestRebootRequired = &v
+			case strings.HasPrefix(line, "LASTPATCH="):
+				cand := strings.TrimSpace(strings.TrimPrefix(line, "LASTPATCH="))
+				for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05"} {
+					if t, err := time.Parse(layout, cand); err == nil {
+						s := t.UTC().Format(time.RFC3339)
+						out.GuestLastPatchedAt = &s
+						break
+					}
+				}
+			case strings.HasPrefix(line, "LASTPATCH_EPOCH="):
+				rawEp := strings.TrimSpace(strings.TrimPrefix(line, "LASTPATCH_EPOCH="))
+				if ep, err := strconv.ParseInt(rawEp, 10, 64); err == nil && ep > 946684800 {
+					s := time.Unix(ep, 0).UTC().Format(time.RFC3339)
+					out.GuestLastPatchedAt = &s
+				}
+			case strings.HasPrefix(line, "SECUPDATES="):
+				rawN := strings.TrimSpace(strings.TrimPrefix(line, "SECUPDATES="))
+				if n, err := strconv.Atoi(rawN); err == nil && n >= 0 {
+					out.GuestPendingSecurityUpdates = &n
+				}
+			default:
+				if m := wslUpdAvailSecRe.FindStringSubmatch(line); len(m) == 2 {
+					if n, err := strconv.Atoi(m[1]); err == nil && n >= 0 {
+						if out.GuestPendingSecurityUpdates == nil || n > *out.GuestPendingSecurityUpdates {
+							v := n
+							out.GuestPendingSecurityUpdates = &v
+						}
+					}
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "Filesystem") {
+			continue
+		}
+		cols := strings.Fields(line)
+		if len(cols) < 4 || !wslDigitsRe.MatchString(cols[1]) || !wslDigitsRe.MatchString(cols[2]) {
+			continue
+		}
+		if section == "INODE" && out.InodeTotalCount == nil {
+			tInodes, err1 := strconv.ParseUint(cols[1], 10, 64)
+			uInodes, err2 := strconv.ParseUint(cols[2], 10, 64)
+			if err1 == nil && err2 == nil && tInodes > 0 {
+				out.InodeTotalCount = &tInodes
+				out.InodeUsedCount = &uInodes
+				pct := roundTo((float64(uInodes)/float64(tInodes))*100.0, 2)
+				out.InodeUsedPct = &pct
+			}
+		} else if section == "BLOCK" && out.Ext4TotalBytes == nil {
+			tKib, err1 := strconv.ParseUint(cols[1], 10, 64)
+			uKib, err2 := strconv.ParseUint(cols[2], 10, 64)
+			if err1 == nil && err2 == nil && tKib > 0 {
+				tb := tKib * 1024
+				ub := uKib * 1024
+				out.Ext4TotalBytes = &tb
+				out.Ext4UsedBytes = &ub
+			}
+		}
+	}
+	return out
+}
+
+// ParseNVMeSmartLogBytes parses a raw 512-byte NVMe SMART / Health Information Log Page (0x02)
+// returned by Win32 IOCTL_STORAGE_QUERY_PROPERTY (NVMeDataTypeLogPage) per NVMe Base Spec.
+func ParseNVMeSmartLogBytes(buf []byte) (SmartMetrics, bool) {
+	if len(buf) < 216 {
+		return SmartMetrics{}, false
+	}
+	var m SmartMetrics
+
+	// Byte 3: Available Spare (%)
+	spare := float64(buf[3])
+	if spare >= 0 && spare <= 100 {
+		v := roundTo(spare, 1)
+		m.SparePct = &v
+	}
+	// Byte 5: Percentage Used (0..255)
+	wear := float64(buf[5])
+	if wear >= 0 && wear <= 255 {
+		v := roundTo(wear, 1)
+		m.WearPct = &v
+	}
+
+	// Bytes 1..2: Composite Temperature (Kelvin, uint16 LE)
+	// Bytes 200..215: Temperature Sensors 1..8 (Kelvin, 8 x uint16 LE)
+	var maxC *float64
+	considerKelvin := func(k uint16) {
+		if k == 0 {
+			return
+		}
+		c := float64(k) - 273.15
+		if c >= -40.0 && c <= 150.0 {
+			if maxC == nil || c > *maxC {
+				v := roundTo(c, 1)
+				maxC = &v
+			}
+		}
+	}
+	considerKelvin(binary.LittleEndian.Uint16(buf[1:3]))
+	for off := 200; off <= 214; off += 2 {
+		considerKelvin(binary.LittleEndian.Uint16(buf[off : off+2]))
+	}
+	m.TempCMax = maxC
+
+	// Bytes 128..135: Power On Hours (low 64 bits of 128-bit LE counter)
+	pohVal := binary.LittleEndian.Uint64(buf[128:136])
+	var poh *float64
+	if pohVal > 0 {
+		v := float64(pohVal)
+		poh = &v
+	}
+	// Bytes 144..151: Unsafe Shutdowns
+	unsafeSD := int64(binary.LittleEndian.Uint64(buf[144:152]))
+	if unsafeSD >= 0 {
+		m.UnsafeShutdowns = &unsafeSD
+	}
+	// Bytes 160..167: Media and Data Integrity Errors
+	mediaErr := int64(binary.LittleEndian.Uint64(buf[160:168]))
+	if mediaErr >= 0 {
+		m.MediaErrors = &mediaErr
+	}
+	m.ProjectedEnduranceYrs = computeProjectedEnduranceYrs(m.WearPct, poh)
+	return m, true
 }
