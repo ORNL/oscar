@@ -126,12 +126,18 @@ func (m *Manager) Apply(ctx context.Context, opts ApplyOptions) (string, error) 
 		}
 		archivePath = verified.Path
 	} else {
-		// Verify local archive Ed25519 signature if companion .sig exists (or pubKey provided)
-		if _, err := os.Stat(archivePath + ".sig"); err == nil && pubKey != "" {
-			ok, err := crypto.VerifyEd25519File(archivePath, archivePath+".sig", pubKey)
-			if err != nil || !ok {
-				return "", errors.New("Ed25519 signature verification failed for local update archive")
-			}
+		// Fail closed: every local update archive MUST carry a valid detached Ed25519 .sig
+		// verified against the release signing public key.
+		sigPath := archivePath + ".sig"
+		if _, err := os.Stat(sigPath); err != nil {
+			return "", fmt.Errorf("detached Ed25519 signature required for local update archive (missing %s)", sigPath)
+		}
+		if strings.TrimSpace(pubKey) == "" {
+			return "", errors.New("Ed25519 release signing public key (--pubkey or release-signing-pubkey.pem) is required to verify local update archive")
+		}
+		ok, err := crypto.VerifyEd25519File(archivePath, sigPath, pubKey)
+		if err != nil || !ok {
+			return "", errors.New("Ed25519 signature verification failed for local update archive")
 		}
 		if opts.DryRun {
 			return fmt.Sprintf("dry-run: would extract verified archive %s and upgrade in place", archivePath), nil

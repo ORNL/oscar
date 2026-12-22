@@ -31,4 +31,11 @@ func TestCompareSemverAndPre40Gate(t *testing.T) {
 	if err != nil || !strings.Contains(msg, "4.5.21 -> 4.5.24") {
 		t.Fatalf("unexpected dry-run message: %q err=%v", msg, err)
 	}
+
+	// Local archive without detached .sig MUST fail closed (never silently skip Ed25519 verification!)
+	unsignedZip := filepath.Join(dir, "oscar-4.5.24.zip")
+	_ = os.WriteFile(unsignedZip, []byte("PK\x05\x06"+strings.Repeat("\x00", 18)), 0o644)
+	if _, err := mgr.Apply(context.Background(), ApplyOptions{FromArchive: unsignedZip, DryRun: true}); err == nil || !strings.Contains(err.Error(), "signature required") {
+		t.Fatalf("expected missing .sig on local archive to fail closed, got: %v", err)
+	}
 }

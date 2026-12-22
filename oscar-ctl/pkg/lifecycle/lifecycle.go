@@ -244,10 +244,12 @@ func (m *Manager) InitOrUpgrade(ctx context.Context, opts InitOptions) error {
 	}
 	if opts.BackupMode != "" {
 		switch opts.BackupMode {
-		case "disabled", "single", "continual":
+		case "disabled", "single":
 			_ = ef.Set("OSCAR_BACKUP_MODE", opts.BackupMode)
+		case "continual":
+			return errors.New("unsupported --backup-mode \"continual\" for init/upgrade; configure continual USB backup via 'oscar.sh usb-backup mode continual' (or 'oscar.bat usb-backup mode continual')")
 		default:
-			return fmt.Errorf("unsupported backup mode %q (expected disabled, single, or continual)", opts.BackupMode)
+			return fmt.Errorf("unsupported backup mode %q (expected disabled or single)", opts.BackupMode)
 		}
 	}
 	if opts.BackupDir != "" {
@@ -339,10 +341,26 @@ func (m *Manager) Start(ctx context.Context) error {
 
 // Stop gracefully stops the OSCAR Compose stack (flushing PostgreSQL CHECKPOINT first).
 func (m *Manager) Stop(ctx context.Context) error {
-	// Best-effort PostgreSQL CHECKPOINT before stopping services
-	_, _, _ = m.Runner.ComposeExec(ctx, "postgres", nil, "sh", "-c", "psql -U oscar -d oscar -c 'CHECKPOINT;' >/dev/null 2>&1 || true")
-	_, _, err := m.Runner.Compose(ctx, nil, nil, "stop")
-	return err
+	const pgCheckpointCmd = `IFS= read -r PGPASSWORD </run/secrets/postgres_bootstrap_password && export PGPASSWORD && exec psql --set=ON_ERROR_STOP=1 --username oscar_bootstrap --dbname gis -c 'CHECKPOINT;'`
+	var checkpointErr error
+	if psOut, _, psErr := m.Runner.Compose(ctx, nil, nil, "ps", "--status", "running", "postgres"); psErr == nil && strings.Contains(psOut, "postgres") {
+		if _, stderr, err := m.Runner.ComposeExec(ctx, "postgres", nil, "sh", "-eu", "-c", pgCheckpointCmd); err != nil {
+			detail := strings.TrimSpace(stderr)
+			if detail != "" {
+				checkpointErr = fmt.Errorf("PostgreSQL CHECKPOINT failed: %w (%s)", err, detail)
+			} else {
+				checkpointErr = fmt.Errorf("PostgreSQL CHECKPOINT failed: %w", err)
+			}
+		}
+	}
+	_, _, stopErr := m.Runner.Compose(ctx, nil, nil, "stop")
+	if stopErr != nil && checkpointErr != nil {
+		return fmt.Errorf("%v; docker compose stop also failed: %w", checkpointErr, stopErr)
+	}
+	if stopErr != nil {
+		return stopErr
+	}
+	return checkpointErr
 }
 
 // Restart gracefully restarts the OSCAR Compose stack.

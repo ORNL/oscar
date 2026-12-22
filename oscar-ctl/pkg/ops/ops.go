@@ -35,16 +35,23 @@ func NewController(releaseDir string, r *oscarRt.Runner) *Controller {
 // --- Training Sandbox (ephemeral :8444, zero production residue) ---
 
 func (c *Controller) Sandbox(ctx context.Context, action string) (string, error) {
+	if c.Runner == nil {
+		return "", errors.New("sandbox runner is not configured")
+	}
+	// CRITICAL SAFETY INVARIANT: NEVER run sandbox Compose commands (especially `down -v`)
+	// against the default "oscar" production Compose project!
+	sbRunner := *c.Runner
+	sbRunner.ProjectName = "oscar-sandbox"
 	files := []string{"compose.sandbox.yaml"}
 	switch strings.ToLower(action) {
 	case "start":
-		out, _, err := c.Runner.Compose(ctx, files, nil, "up", "-d")
+		out, _, err := sbRunner.Compose(ctx, files, nil, "up", "-d")
 		return out, err
 	case "stop", "reset":
-		out, _, err := c.Runner.Compose(ctx, files, nil, "down", "-v", "--remove-orphans")
+		out, _, err := sbRunner.Compose(ctx, files, nil, "down", "-v", "--remove-orphans")
 		return out, err
 	case "status":
-		out, _, err := c.Runner.Compose(ctx, files, nil, "ps")
+		out, _, err := sbRunner.Compose(ctx, files, nil, "ps")
 		return out, err
 	default:
 		return "", fmt.Errorf("unknown sandbox action %q (expected start, stop, status, reset)", action)

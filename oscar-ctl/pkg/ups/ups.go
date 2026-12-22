@@ -357,7 +357,8 @@ func (m *Manager) ControlledShutdown(ctx context.Context, dryRun bool) ([]string
 		// Step 3: stop OSCAR application cleanly
 		_, _, _ = m.Runner.Compose(ctx, nil, nil, "stop", "oscar")
 		// Step 4: explicit PostgreSQL CHECKPOINT (stdin strictly detached!)
-		_, _, _ = m.Runner.ComposeExec(ctx, "postgres", nil, "sh", "-c", "psql -U oscar -d oscar -c 'CHECKPOINT;' >/dev/null 2>&1 || true")
+		const pgCheckpointCmd = `IFS= read -r PGPASSWORD </run/secrets/postgres_bootstrap_password && export PGPASSWORD && exec psql --set=ON_ERROR_STOP=1 --username oscar_bootstrap --dbname gis -c 'CHECKPOINT;'`
+		_, _, _ = m.Runner.ComposeExec(ctx, "postgres", nil, "sh", "-eu", "-c", pgCheckpointCmd)
 		// Step 5: stop PostgreSQL cleanly
 		_, _, _ = m.Runner.Compose(ctx, nil, nil, "stop", "postgres")
 	}

@@ -82,4 +82,32 @@ func TestInitUpgradePre40FailClosedAndSupportBundleRedaction(t *testing.T) {
 	if err := mgr.InitOrUpgrade(context.Background(), InitOptions{IsUpgrade: true, SkipVerify: true}); err == nil {
 		t.Fatal("expected pre-4.0 in-place upgrade to fail closed")
 	}
+
+	// 5. Reject --backup-mode continual in InitOrUpgrade
+	_ = ef.Set("OSCAR_VERSION", "4.5.24")
+	_ = ef.SaveAtomic()
+	if err := mgr.InitOrUpgrade(context.Background(), InitOptions{BackupMode: "continual", SkipVerify: true}); err == nil || !strings.Contains(err.Error(), "usb-backup mode continual") {
+		t.Fatalf("expected BackupMode=continual rejection pointing to usb-backup mode continual, got: %v", err)
+	}
+
+	// 6. Stop() runs CHECKPOINT via oscar_bootstrap/gis with /run/secrets/postgres_bootstrap_password and never swallows errors with || true
+	calls = nil
+	mgr.Runner.ExecOverride = func(_ context.Context, name string, args []string, _ io.Reader) (string, string, int, error) {
+		joined := name + " " + strings.Join(args, " ")
+		calls = append(calls, joined)
+		if strings.Contains(joined, "ps --status running postgres") {
+			return "oscar-postgres-1 running postgres\n", "", 0, nil
+		}
+		return "ok", "", 0, nil
+	}
+	if err := mgr.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	joinedCalls := strings.Join(calls, "\n")
+	if !strings.Contains(joinedCalls, "--username oscar_bootstrap --dbname gis") ||
+		!strings.Contains(joinedCalls, "/run/secrets/postgres_bootstrap_password") ||
+		strings.Contains(joinedCalls, "-U oscar") ||
+		strings.Contains(joinedCalls, "|| true") {
+		t.Fatalf("Stop() used unsafe postgres CHECKPOINT command:\n%s", joinedCalls)
+	}
 }

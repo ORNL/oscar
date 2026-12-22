@@ -56,7 +56,12 @@ func TestUPSSimulateAndControlledShutdown(t *testing.T) {
 		t.Fatalf("expected SHUTTING_DOWN snapshot, got %+v", after)
 	}
 	joined := strings.Join(calls, "\n")
-	if !strings.Contains(joined, "stop oscar") || !strings.Contains(joined, "CHECKPOINT;") || !strings.Contains(joined, "stop postgres") {
-		t.Fatalf("missing ordered shutdown steps in docker calls:\n%s", joined)
+	if !strings.Contains(joined, "stop oscar") ||
+		!strings.Contains(joined, "CHECKPOINT;") ||
+		!strings.Contains(joined, "--username oscar_bootstrap --dbname gis") ||
+		!strings.Contains(joined, "/run/secrets/postgres_bootstrap_password") ||
+		strings.Contains(joined, "-U oscar") ||
+		!strings.Contains(joined, "stop postgres") {
+		t.Fatalf("missing or unsafe ordered shutdown steps in docker calls:\n%s", joined)
 	}
 }

@@ -57,30 +57,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdImage(subArgs, stdout, stderr)
 	case "internal-exec":
 		err = cmdInternalExec(subArgs)
-	case "init":
-		err = cmdInitOrUpgrade(false, subArgs, stdout)
-	case "upgrade":
-		err = cmdInitOrUpgrade(true, subArgs, stdout)
-	case "check", "host-check", "verify", "start", "stop", "restart", "status", "logs",
-		"reset-admin-password", "support-bundle", "site-reference":
-		err = cmdLifecycleSimple(cmd, subArgs, stdout, stderr)
 	case "refresh-tls":
 		err = cmdRefreshTLS(subArgs, stdout, stderr)
-	case "ups":
-		err = cmdUPS(subArgs, stdout)
-	case "host-health":
-		err = cmdHostHealth(subArgs, stdout)
-	case "host-admin":
-		err = cmdHostAdmin(subArgs, stdout)
-	case "backup", "backup-verify", "archive":
-		err = cmdStorage(cmd, subArgs, stdout)
-	case "usb-backup", "continual-backup":
-		err = cmdUSBBackup(subArgs, stdout)
-	case "update", "self-update":
-		err = cmdUpdate(subArgs, stdout)
-	case "sandbox", "training-sandbox", "academy", "rpm-proxy", "remote-access",
+	case "init", "upgrade", "check", "host-check", "verify", "start", "stop", "restart", "status", "logs",
+		"reset-admin-password", "support-bundle", "site-reference",
+		"backup", "backup-verify", "restore", "archive",
+		"usb-backup", "continual-backup",
+		"ups", "host-health", "host-admin",
+		"update", "self-update",
+		"sandbox", "training-sandbox", "academy", "rpm-proxy", "remote-access",
 		"os-patch", "identify-nics", "macos":
-		err = cmdOpsExtension(cmd, subArgs, stdout)
+		err = fmt.Errorf("oscar-ctl %s is not yet ported from the host scripts; run 'oscar.sh %s' (Linux/macOS) or 'oscar.bat %s' (Windows) instead", cmd, cmd, cmd)
 	default:
 		fmt.Fprintf(stderr, "ERROR: unknown command %q (run `oscar-ctl help`)\n", cmd)
 		return 2
@@ -94,18 +81,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintf(w, `oscar-ctl %s (%s/%s) — Unified OSCAR Host & Imager Engine
+	fmt.Fprintf(w, `oscar-ctl %s (%s/%s) — OSCAR Imager & Certified Host Engine
 
 Usage:
   oscar-ctl [--menu]
   oscar-ctl image [--list-drives | --render-user-data-only PATH | --iso FILE (--device DEV | --output-image IMG) --confirm ERASE-USB]
   oscar-ctl refresh-tls [--hostname HOST] [--tls-san SAN] [--tls-mode self-signed|import] [--rotate-key]
-  oscar-ctl verify-bundle | verify-signature | tls-ensure | tls-inspect | locales | version
-  oscar-ctl archive <status|verify> | usb-backup <list-drives|status>
-  oscar-ctl ups <configure|status|poll|simulate|shutdown|disable>
-  oscar-ctl host-health <snapshot|status> | host-admin <status|process-once>
-  oscar-ctl init | upgrade | check | verify | start | stop | restart | status | logs | reset-admin-password | support-bundle | site-reference
-  oscar-ctl update <check|apply> | sandbox | academy | rpm-proxy | remote-access | os-patch | identify-nics | macos
+  oscar-ctl tls-ensure | tls-inspect
+  oscar-ctl verify-bundle | verify-signature
+  oscar-ctl locales | version | help
+
+Host lifecycle, storage, backup, and extension commands (init, upgrade, start,
+stop, status, backup, archive, usb-backup, ups, host-health, host-admin,
+sandbox, academy, update, etc.) are invoked via oscar.sh (Linux/macOS) or
+oscar.bat (Windows).
 `, version.Version, runtime.GOOS, runtime.GOARCH)
 }
 

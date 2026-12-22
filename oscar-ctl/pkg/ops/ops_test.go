@@ -30,6 +30,17 @@ func TestOpsSandboxAcademyRPMProxyAndLimaConfig(t *testing.T) {
 	if _, err := ctrl.Sandbox(context.Background(), "stop"); err != nil {
 		t.Fatal(err)
 	}
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 sandbox compose calls, got %d: %v", len(calls), calls)
+	}
+	for _, c := range calls {
+		if !strings.Contains(c, "--project-name oscar-sandbox") {
+			t.Fatalf("sandbox compose call MUST use --project-name oscar-sandbox, got: %s", c)
+		}
+		if strings.Contains(c, "--project-name oscar ") {
+			t.Fatalf("sandbox compose call targeted production project 'oscar': %s", c)
+		}
+	}
 	if msg, err := ctrl.Academy(context.Background(), "init", "standalone", 6); err != nil || !strings.Contains(msg, "maxSessions=6") {
 		t.Fatalf("Academy init failed: %q err=%v", msg, err)
 	}

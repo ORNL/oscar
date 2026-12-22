@@ -71,79 +71,15 @@ func TestCLIEndToEndM0Commands(t *testing.T) {
 	}
 }
 
-func TestCLIEndToEndM3ConsolidatedCommandsAndPowerShellFlags(t *testing.T) {
-	dir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("OSCAR_VERSION=4.5.24\nOSCAR_HOSTNAME=oscar-gate.local\nOSCAR_HTTPS_PORT=443\nOSCAR_BACKUP_MODE=disabled\n"), 0o600)
-
-	runOK := func(args ...string) string {
-		t.Helper()
-		var out, errBuf bytes.Buffer
-		if code := run(args, &out, &errBuf); code != 0 {
-			t.Fatalf("oscar-ctl %v failed (%d): %s", args, code, errBuf.String())
-		}
-		return out.String()
-	}
-
-	// PowerShell -PascalCase flag parity on UPS simulate & shutdown -DryRun
-	upsOut := runOK("ups", "simulate", "-Dir", dir, "-State", "ON_BATTERY")
-	if !strings.Contains(upsOut, `"status": "ON_BATTERY"`) {
-		t.Fatalf("unexpected ups simulate output: %s", upsOut)
-	}
-	sdOut := runOK("ups", "shutdown", "-Dir", dir, "-DryRun")
-	if !strings.Contains(sdOut, "CHECKPOINT;") {
-		t.Fatalf("unexpected ups dry-run output: %s", sdOut)
-	}
-
-	// host-health snapshot & status
-	hhOut := runOK("host-health", "snapshot", "--dir", dir)
-	if !strings.Contains(hhOut, `"schemaVersion": 1`) {
-		t.Fatalf("unexpected host-health output: %s", hhOut)
-	}
-
-	// host-admin status & process-once
-	haOut := runOK("host-admin", "process-once", "--dir", dir)
-	if !strings.Contains(haOut, `"processed": 0`) {
-		t.Fatalf("unexpected host-admin process-once output: %s", haOut)
-	}
-	stOut := runOK("host-admin", "status", "--dir", dir)
-	if !strings.Contains(stOut, `"agentActive": true`) {
-		t.Fatalf("unexpected host-admin status output: %s", stOut)
-	}
-
-	// archive status & verify
-	arOut := runOK("archive", "status", "--dir", dir)
-	if !strings.Contains(arOut, `"generationCount": 0`) {
-		t.Fatalf("unexpected archive status output: %s", arOut)
-	}
-	avOut := runOK("archive", "verify", "--dir", dir)
-	if !strings.Contains(avOut, `"ok": true`) {
-		t.Fatalf("unexpected archive verify output: %s", avOut)
-	}
-
-	// site-reference JSON with PowerShell -Format & -Destination parity
-	srOut := runOK("site-reference", "-Dir", dir, "-Format", "json")
-	if !strings.Contains(srOut, "https://oscar-gate.local/") {
-		t.Fatalf("unexpected site-reference output: %s", srOut)
-	}
-
-	// update apply --dry-run
-	updOut := runOK("update", "apply", "--dir", dir, "--version", "4.5.25", "--dry-run")
-	if !strings.Contains(updOut, "4.5.24 -> 4.5.25") {
-		t.Fatalf("unexpected update apply dry-run output: %s", updOut)
-	}
-
-	// macos render-lima-config & identify-nics
-	limaOut := runOK("macos", "render-lima-config")
-	if !strings.Contains(limaOut, "mounts: []") {
-		t.Fatalf("unexpected lima config output: %s", limaOut)
-	}
-	_ = runOK("identify-nics")
-
-	// Interactive menu REPL parser & exit
+func TestCLIInteractiveMenuREPL(t *testing.T) {
+	// Interactive menu REPL parser executes certified commands and exits cleanly
 	var menuOut, menuErr bytes.Buffer
 	rc := runInteractiveMenu(strings.NewReader("version --json\nexit\n"), &menuOut, &menuErr)
 	if rc != 0 || !strings.Contains(menuOut.String(), `"goVersion"`) {
 		t.Fatalf("interactive menu failed (rc=%d): out=%s err=%s", rc, menuOut.String(), menuErr.String())
+	}
+	if !strings.Contains(menuOut.String(), "oscar.sh") || !strings.Contains(menuOut.String(), "oscar.bat") {
+		t.Fatalf("interactive menu banner missing host-script guidance:\n%s", menuOut.String())
 	}
 }
 
@@ -362,42 +298,97 @@ func TestCLIImageRenderUserDataAndOneSheetPDF(t *testing.T) {
 	}
 }
 
-func TestUnportedMutatingBackupCommandsFailClosed(t *testing.T) {
+func TestAllUnportedTier2CommandsFailClosed(t *testing.T) {
 	cases := [][]string{
+		{"init"},
+		{"upgrade"},
+		{"check"},
+		{"host-check"},
+		{"verify"},
+		{"start"},
+		{"stop"},
+		{"restart"},
+		{"status"},
+		{"logs"},
+		{"reset-admin-password"},
+		{"support-bundle"},
+		{"site-reference"},
 		{"backup"},
 		{"backup-verify", "20261222T000000Z"},
+		{"restore"},
+		{"archive", "status"},
+		{"archive", "verify"},
 		{"archive", "shard-legacy-buckets"},
 		{"archive", "shard-legacy-buckets", "--dry-run"},
+		{"usb-backup", "list-drives"},
+		{"usb-backup", "status"},
 		{"usb-backup", "sync"},
 		{"usb-backup", "restore", "--confirm", "RESTORE"},
 		{"usb-backup", "mode", "continual"},
 		{"usb-backup", "verify"},
+		{"continual-backup", "status"},
+		{"ups", "status"},
+		{"ups", "simulate", "-State", "ON_BATTERY"},
+		{"ups", "shutdown", "-DryRun"},
+		{"host-health", "snapshot"},
+		{"host-health", "status"},
+		{"host-admin", "status"},
+		{"host-admin", "process-once"},
+		{"update", "check"},
+		{"update", "apply", "--dry-run"},
+		{"self-update", "check"},
+		{"sandbox", "start"},
+		{"sandbox", "stop"},
+		{"training-sandbox", "status"},
+		{"academy", "status"},
+		{"rpm-proxy", "status"},
+		{"remote-access", "status"},
+		{"os-patch", "status"},
+		{"identify-nics"},
+		{"macos", "render-lima-config"},
 	}
 	for _, argv := range cases {
 		var out, errBuf bytes.Buffer
 		code := run(argv, &out, &errBuf)
 		if code == 0 {
-			t.Fatalf("expected unported command %v to fail closed, but succeeded: %s", argv, out.String())
+			t.Fatalf("expected unported Tier 2 command %v to fail closed, but succeeded: %s", argv, out.String())
 		}
 		if !strings.Contains(errBuf.String(), "oscar.sh") || !strings.Contains(errBuf.String(), "oscar.bat") {
 			t.Fatalf("expected guidance pointing to oscar.sh / oscar.bat for %v, got: %s", argv, errBuf.String())
 		}
 	}
 
-	// Usage output must not advertise fail-closed unported stubs
+	// Usage output must advertise ONLY certified active commands and point Tier 2 users to oscar.sh / oscar.bat
 	var helpOut, helpErr bytes.Buffer
 	if code := run([]string{"help"}, &helpOut, &helpErr); code != 0 {
 		t.Fatalf("help failed (%d): %s", code, helpErr.String())
 	}
 	helpStr := helpOut.String()
-	for _, forbidden := range []string{"backup-verify", "shard-legacy-buckets", "usb-backup <list-drives|mode"} {
+	for _, forbidden := range []string{
+		"oscar-ctl init",
+		"oscar-ctl backup",
+		"oscar-ctl archive",
+		"oscar-ctl usb-backup",
+		"oscar-ctl ups",
+		"oscar-ctl host-health",
+		"oscar-ctl update",
+		"shard-legacy-buckets",
+	} {
 		if strings.Contains(helpStr, forbidden) {
-			t.Fatalf("printUsage still advertises fail-closed stub %q:\n%s", forbidden, helpStr)
+			t.Fatalf("printUsage still advertises fail-closed Tier 2 command %q:\n%s", forbidden, helpStr)
 		}
 	}
-	for _, expected := range []string{"archive <status|verify>", "usb-backup <list-drives|status>", "refresh-tls", "image"} {
+	for _, expected := range []string{
+		"oscar-ctl image",
+		"oscar-ctl refresh-tls",
+		"oscar-ctl tls-ensure | tls-inspect",
+		"oscar-ctl verify-bundle | verify-signature",
+		"oscar-ctl locales | version | help",
+		"oscar.sh",
+		"oscar.bat",
+	} {
 		if !strings.Contains(helpStr, expected) {
-			t.Fatalf("printUsage missing expected command %q:\n%s", expected, helpStr)
+			t.Fatalf("printUsage missing expected certified command/guidance %q:\n%s", expected, helpStr)
 		}
 	}
 }
