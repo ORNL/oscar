@@ -87,6 +87,7 @@ func TestCLIInteractiveMenuREPL(t *testing.T) {
 
 func TestCLIRefreshTLSAndHostAdminTLSRefreshWiring(t *testing.T) {
 	t.Setenv("OSCAR_LIFECYCLE_ALLOW_NONROOT", "1")
+	t.Setenv("OSCAR_LIFECYCLE_ALLOW_DARWIN", "1")
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services:\n  oscar: {}\n  gateway: {}\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("OSCAR_VERSION=4.5.24\nOSCAR_HOSTNAME=oscar-gate.local\nOSCAR_HTTPS_PORT=443\nOSCAR_BACKUP_MODE=disabled\n"), 0o600)

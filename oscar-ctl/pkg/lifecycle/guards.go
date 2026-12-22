@@ -35,7 +35,7 @@ func (m *Manager) AssertAdmin() error {
 // AssertSupportedHost refuses direct execution on macOS outside the Lima Linux VM
 // (matching oscar-setup.sh:require_supported_storage_host).
 func (m *Manager) AssertSupportedHost() error {
-	if m.AllowDarwinTest {
+	if m.AllowDarwinTest || os.Getenv("OSCAR_LIFECYCLE_ALLOW_DARWIN") == "1" {
 		return nil
 	}
 	if goruntime.GOOS == "darwin" {
