@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.5.24'
-  RELEASE_CODENAME: 'Gelato'
+  RELEASE_VERSION: '4.6.0'
+  RELEASE_CODENAME: 'Empanada'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
   GO_VERSION: '1.26'
