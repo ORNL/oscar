@@ -90,8 +90,9 @@ func TestCLIRefreshTLSAndHostAdminTLSRefreshWiring(t *testing.T) {
 	t.Setenv("OSCAR_LIFECYCLE_ALLOW_DARWIN", "1")
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services:\n  oscar: {}\n  gateway: {}\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("OSCAR_VERSION=4.5.24\nOSCAR_HOSTNAME=oscar-gate.local\nOSCAR_HTTPS_PORT=443\nOSCAR_BACKUP_MODE=disabled\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("OSCAR_VERSION=4.5.24\nOSCAR_DEPLOYMENT_ID=11111111-2222-4333-8444-555555555555\nOSCAR_HOSTNAME=oscar-gate.local\nOSCAR_HTTPS_PORT=443\nOSCAR_BACKUP_MODE=disabled\n"), 0o600)
 	_ = os.MkdirAll(filepath.Join(dir, "secrets"), 0o700)
+	_ = os.WriteFile(filepath.Join(dir, "secrets", "oscar-admin-password.txt"), []byte("admin-pw\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "secrets", "oscar-db-password.txt"), []byte("db-pw\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "secrets", "postgres-bootstrap-password.txt"), []byte("pg-pw\n"), 0o600)
 
@@ -327,10 +328,7 @@ func TestAllUnportedTier2CommandsFailClosed(t *testing.T) {
 		{"host-check"},
 		{"verify"},
 		{"start"},
-		{"stop"},
 		{"restart"},
-		{"status"},
-		{"support-bundle"},
 		{"backup"},
 		{"backup-verify", "20261222T000000Z"},
 		{"restore"},
@@ -351,9 +349,10 @@ func TestAllUnportedTier2CommandsFailClosed(t *testing.T) {
 		{"host-health", "uninstall"},
 		{"host-admin", "install-agent"},
 		{"host-admin", "uninstall-agent"},
-		{"update", "check"},
-		{"update", "apply", "--dry-run"},
-		{"self-update", "check"},
+		{"update", "enable-ui-bridge"},
+		{"update", "install-agent"},
+		{"update", "disable-ui-bridge"},
+		{"self-update", "install-agent"},
 		{"sandbox", "start"},
 		{"sandbox", "stop"},
 		{"training-sandbox", "status"},
@@ -385,7 +384,6 @@ func TestAllUnportedTier2CommandsFailClosed(t *testing.T) {
 		"oscar-ctl backup",
 		"oscar-ctl archive",
 		"oscar-ctl usb-backup",
-		"oscar-ctl update",
 		"shard-legacy-buckets",
 	} {
 		if strings.Contains(helpStr, forbidden) {
@@ -399,6 +397,7 @@ func TestAllUnportedTier2CommandsFailClosed(t *testing.T) {
 		"oscar-ctl ups",
 		"oscar-ctl remote-access",
 		"oscar-ctl host-admin",
+		"oscar-ctl update",
 		"oscar-ctl tls-ensure | tls-inspect",
 		"oscar-ctl verify-bundle | verify-signature",
 		"oscar-ctl locales | version | help",

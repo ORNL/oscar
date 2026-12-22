@@ -23,9 +23,10 @@ var winDrivePrefixRe = regexp.MustCompile(`^[A-Za-z]:`)
 
 // ExtractOptions configures Zip-Slip and symlink-safe archive extraction.
 type ExtractOptions struct {
-	MaxEntries      int
-	MaxTotalBytes   int64
-	ProgressHandler func(extractedFiles, totalFiles int)
+	MaxEntries               int
+	MaxTotalBytes            int64
+	RequireSingleTopLevelDir bool
+	ProgressHandler          func(extractedFiles, totalFiles int)
 }
 
 // ExtractZipSafe validates every archive entry BEFORE writing a single byte to disk
@@ -66,6 +67,7 @@ func ExtractZipSafe(zipPath, dstDir string, opts ExtractOptions) (string, error)
 	// Pass 1: Strict pre-flight validation of every entry before mutating disk.
 	var declaredTotal uint64
 	seenLower := make(map[string]string, len(zr.File))
+	topRoots := make(map[string]bool)
 	for _, zf := range zr.File {
 		raw := zf.Name
 		if raw == "" || strings.ContainsRune(raw, 0) || strings.Contains(raw, `\`) ||
@@ -77,6 +79,10 @@ func ExtractZipSafe(zipPath, dstDir string, opts ExtractOptions) (string, error)
 			return "", fmt.Errorf("rejected empty archive path: %q", raw)
 		}
 		parts := strings.Split(trimmed, "/")
+		topRoots[parts[0]] = true
+		if opts.RequireSingleTopLevelDir && len(parts) == 1 && !zf.FileInfo().IsDir() && !strings.HasSuffix(raw, "/") {
+			return "", fmt.Errorf("rejected top-level file outside single release root directory: %q", raw)
+		}
 		for _, p := range parts {
 			if p == "" || p == "." || p == ".." {
 				return "", fmt.Errorf("rejected Zip-Slip or empty path segment: %q", raw)
@@ -105,6 +111,9 @@ func ExtractZipSafe(zipPath, dstDir string, opts ExtractOptions) (string, error)
 				return "", fmt.Errorf("archive uncompressed size exceeds safety limit (%d bytes)", maxBytes)
 			}
 		}
+	}
+	if opts.RequireSingleTopLevelDir && len(topRoots) != 1 {
+		return "", fmt.Errorf("release archive must contain exactly one top-level directory (found %d)", len(topRoots))
 	}
 
 	// Pass 2: Safe bounded extraction.

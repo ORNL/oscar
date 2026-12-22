@@ -6,11 +6,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	goruntime "runtime"
 	"strings"
 	"time"
 
 	"github.com/ORNL/oscar/oscar-ctl/pkg/runtime"
+)
+
+var (
+	winLocalDriveAbsRe = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
+	managedEnvUnsafeRe = regexp.MustCompile(`[\$#"'\s]`)
 )
 
 // AssertAdmin verifies root (Unix) or Administrator (Windows) privileges,
@@ -104,11 +110,13 @@ func (m *Manager) AssertDeploymentPathsSafe() error {
 	return nil
 }
 
-// IsBaseConfigured reports whether .env, core DB secrets, and TLS server cert/key exist.
+// IsBaseConfigured reports whether .env, core admin/DB secrets (non-empty), and TLS
+// server cert/key (non-empty) exist as regular files, matching oscar-setup.{sh,ps1}.
 func (m *Manager) IsBaseConfigured() bool {
 	dir := m.Runner.ReleaseDir
 	for _, rel := range []string{
 		".env",
+		filepath.Join("secrets", "oscar-admin-password.txt"),
 		filepath.Join("secrets", "oscar-db-password.txt"),
 		filepath.Join("secrets", "postgres-bootstrap-password.txt"),
 		filepath.Join("tls", "server.crt"),
@@ -116,33 +124,40 @@ func (m *Manager) IsBaseConfigured() bool {
 	} {
 		p := filepath.Join(dir, rel)
 		fi, err := os.Lstat(p)
-		if err != nil || !fi.Mode().IsRegular() {
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 {
 			return false
 		}
 	}
 	return true
 }
 
-// IsConfigured checks IsBaseConfigured plus secrets/backup-key.txt when OSCAR_BACKUP_MODE=single.
+// IsConfigured checks IsBaseConfigured plus explicit OSCAR_BACKUP_MODE in {disabled, single}
+// and non-empty secrets/backup-key.txt when OSCAR_BACKUP_MODE=single.
 func (m *Manager) IsConfigured() bool {
 	if !m.IsBaseConfigured() {
 		return false
 	}
 	dir := m.Runner.ReleaseDir
-	if ef, err := runtime.LoadEnvFile(filepath.Join(dir, ".env")); err == nil {
-		if strings.EqualFold(strings.TrimSpace(ef.Get("OSCAR_BACKUP_MODE", "disabled")), "single") {
-			p := filepath.Join(dir, "secrets", "backup-key.txt")
-			fi, err := os.Lstat(p)
-			if err != nil || !fi.Mode().IsRegular() {
-				return false
-			}
-		}
+	ef, err := runtime.LoadEnvFile(filepath.Join(dir, ".env"))
+	if err != nil {
+		return false
 	}
-	return true
+	mode := strings.TrimSpace(ef.Get("OSCAR_BACKUP_MODE", ""))
+	switch mode {
+	case "disabled":
+		return true
+	case "single":
+		p := filepath.Join(dir, "secrets", "backup-key.txt")
+		fi, err := os.Lstat(p)
+		return err == nil && fi.Mode().IsRegular() && fi.Size() > 0
+	default:
+		return false
+	}
 }
 
-// AssertManagedEnvironmentBindings enforces canonical secret/TLS bindings and unique literal
-// .env keys (matching oscar-setup.sh:require_managed_environment_bindings).
+// AssertManagedEnvironmentBindings enforces canonical secret/TLS bindings, unique literal
+// .env keys without Compose-interpreted characters, and valid absolute archive/backup paths
+// (matching oscar-setup.sh:509-606 and oscar-setup.ps1:787-908).
 func (m *Manager) AssertManagedEnvironmentBindings() error {
 	envPath := filepath.Join(m.Runner.ReleaseDir, ".env")
 	raw, err := runtime.ReadRegularFileBounded(envPath, 256*1024)
@@ -165,46 +180,106 @@ func (m *Manager) AssertManagedEnvironmentBindings() error {
 			return fmt.Errorf(".env contains duplicate key %q; remove duplicate definitions before proceeding", k)
 		}
 		seen[k] = true
-		kv[k] = strings.TrimSpace(v)
+		kv[k] = strings.TrimRight(v, "\r")
 	}
-	if secDir := kv["OSCAR_SECRETS_DIR"]; secDir != "" && secDir != "./secrets" {
+
+	for _, reqKey := range []string{"OSCAR_VERSION", "OSCAR_DEPLOYMENT_ID", "OSCAR_BACKUP_MODE"} {
+		val := strings.TrimSpace(kv[reqKey])
+		if val == "" {
+			return fmt.Errorf(".env is missing required key %s", reqKey)
+		}
+		if managedEnvUnsafeRe.MatchString(val) {
+			return fmt.Errorf(".env key %s contains unsupported Compose-interpreted characters or whitespace", reqKey)
+		}
+	}
+
+	mode := strings.TrimSpace(kv["OSCAR_BACKUP_MODE"])
+	if mode != "disabled" && mode != "single" {
+		return fmt.Errorf("OSCAR_BACKUP_MODE must be 'disabled' or 'single' (got %q)", mode)
+	}
+
+	if secDir := strings.TrimSpace(kv["OSCAR_SECRETS_DIR"]); secDir != "" && secDir != "./secrets" {
 		return fmt.Errorf("OSCAR_SECRETS_DIR must be ./secrets (got %q)", secDir)
 	}
-	if tlsDir := kv["OSCAR_TLS_DIR"]; tlsDir != "" && tlsDir != "./tls" {
+	if tlsDir := strings.TrimSpace(kv["OSCAR_TLS_DIR"]); tlsDir != "" && tlsDir != "./tls" {
 		return fmt.Errorf("OSCAR_TLS_DIR must be ./tls (got %q)", tlsDir)
 	}
-	if strings.EqualFold(kv["OSCAR_BACKUP_MODE"], "single") {
-		if bk := kv["OSCAR_BACKUP_KEY_FILE"]; bk != "" && bk != "./secrets/backup-key.txt" {
+	for _, pathKey := range []string{"OSCAR_ARCHIVE_DIR", "OSCAR_BACKUP_DIR", "OSCAR_WAL_ARCHIVE_DIR"} {
+		val := strings.TrimSpace(kv[pathKey])
+		if val == "" {
+			continue
+		}
+		if strings.ContainsAny(val, `$#"`) || strings.Contains(val, "'") {
+			return fmt.Errorf(".env key %s contains unsupported Compose-interpreted characters", pathKey)
+		}
+		if pathKey == "OSCAR_ARCHIVE_DIR" || (pathKey == "OSCAR_BACKUP_DIR" && mode == "single") {
+			if err := assertAbsoluteHostStoragePath(pathKey, val); err != nil {
+				return err
+			}
+		}
+	}
+	if mode == "single" {
+		if bk := strings.TrimSpace(kv["OSCAR_BACKUP_KEY_FILE"]); bk != "" && bk != "./secrets/backup-key.txt" {
 			return fmt.Errorf("OSCAR_BACKUP_KEY_FILE must be ./secrets/backup-key.txt (got %q)", bk)
+		}
+		if strings.TrimSpace(kv["OSCAR_BACKUP_DIR"]) == "" {
+			return errors.New("OSCAR_BACKUP_DIR must be set when OSCAR_BACKUP_MODE=single")
 		}
 	}
 	return nil
 }
 
-// AssertDeploymentVolumeOwnership verifies that an existing oscar_oscar_state Docker volume
-// belongs to the oscar compose project and matches .env OSCAR_DEPLOYMENT_ID when labeled.
+func assertAbsoluteHostStoragePath(key, val string) error {
+	if goruntime.GOOS == "windows" {
+		if strings.HasPrefix(val, `\\`) || strings.HasPrefix(val, "//") {
+			return fmt.Errorf("%s must be a local drive path, not a UNC share (%q)", key, val)
+		}
+		if !winLocalDriveAbsRe.MatchString(val) {
+			return fmt.Errorf("%s must be an absolute local drive path (got %q)", key, val)
+		}
+		return nil
+	}
+	if !strings.HasPrefix(val, "/") {
+		return fmt.Errorf("%s must be an absolute host path (got %q)", key, val)
+	}
+	return nil
+}
+
+// AssertDeploymentVolumeOwnership verifies that BOTH oscar_oscar_state and oscar_postgres_data
+// Docker volumes exist and carry matching com.botts.oscar.deployment-id labels (failing closed
+// if either volume is missing, unlabeled, or belongs to another deployment, matching
+// oscar-setup.sh:691-703,767 and oscar-setup.ps1:992-1004,1055).
 func (m *Manager) AssertDeploymentVolumeOwnership(ctx context.Context) error {
 	if m.Runner == nil {
 		return nil
 	}
+	ef, err := runtime.LoadEnvFile(filepath.Join(m.Runner.ReleaseDir, ".env"))
+	if err != nil {
+		return fmt.Errorf("cannot load .env for volume ownership verification: %w", err)
+	}
+	depID := strings.TrimSpace(ef.Get("OSCAR_DEPLOYMENT_ID", ""))
+	if depID == "" {
+		return errors.New(".env is missing OSCAR_DEPLOYMENT_ID for volume ownership verification")
+	}
+
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, _, err := m.Runner.RunDocker(cctx, nil, "volume", "inspect", "--format",
-		`{{index .Labels "com.docker.compose.project"}}|{{index .Labels "org.ornl.oscar.deployment_id"}}`,
-		"oscar_oscar_state")
-	if err != nil {
-		// Volume may not exist yet or docker inspect may return not found; handled by caller.
-		return nil
-	}
-	parts := strings.SplitN(strings.TrimSpace(out), "|", 2)
-	if len(parts) > 0 && parts[0] != "" && parts[0] != "oscar" {
-		return fmt.Errorf("volume oscar_oscar_state belongs to unexpected Compose project %q (expected oscar)", parts[0])
-	}
-	if len(parts) == 2 && parts[1] != "" && parts[1] != "<no value>" {
-		if ef, err := runtime.LoadEnvFile(filepath.Join(m.Runner.ReleaseDir, ".env")); err == nil {
-			if depID := strings.TrimSpace(ef.Get("OSCAR_DEPLOYMENT_ID", "")); depID != "" && !strings.EqualFold(depID, parts[1]) {
-				return fmt.Errorf("volume oscar_oscar_state deployment ID (%s) does not match .env OSCAR_DEPLOYMENT_ID (%s)", parts[1], depID)
-			}
+	for _, vol := range []string{"oscar_oscar_state", "oscar_postgres_data"} {
+		out, _, derr := m.Runner.RunDocker(cctx, nil, "volume", "inspect", "--format",
+			`{{index .Labels "com.docker.compose.project"}}|{{index .Labels "com.botts.oscar.deployment-id"}}`,
+			vol)
+		if derr != nil {
+			return fmt.Errorf("required Docker volume %s is missing or unreadable: %w", vol, derr)
+		}
+		parts := strings.SplitN(strings.TrimSpace(out), "|", 2)
+		if len(parts) > 0 && parts[0] != "" && parts[0] != "<no value>" && parts[0] != "oscar" {
+			return fmt.Errorf("volume %s belongs to unexpected Compose project %q (expected oscar)", vol, parts[0])
+		}
+		if len(parts) < 2 || parts[1] == "" || parts[1] == "<no value>" {
+			return fmt.Errorf("volume %s is missing required label com.botts.oscar.deployment-id (expected %s)", vol, depID)
+		}
+		if !strings.EqualFold(depID, parts[1]) {
+			return fmt.Errorf("volume %s deployment ID (%s) does not match .env OSCAR_DEPLOYMENT_ID (%s)", vol, parts[1], depID)
 		}
 	}
 	return nil

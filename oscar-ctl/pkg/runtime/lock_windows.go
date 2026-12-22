@@ -17,14 +17,22 @@ var (
 	deploymentUUIDRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	procLockFileEx   = modKernel32Runtime.NewProc("LockFileEx")
 	procUnlockFileEx = modKernel32Runtime.NewProc("UnlockFileEx")
+	procCreateFileW  = modKernel32Runtime.NewProc("CreateFileW")
 )
 
 const (
 	lockfileFailImmediately = 0x00000001
 	lockfileExclusiveLock   = 0x00000002
+	winGenericRead          = 0x80000000
+	winGenericWrite         = 0x40000000
+	winOpenExisting         = 3
+	winFileAttrNormal       = 0x80
+	winErrSharingViolation  = 32
+	winErrLockViolation     = 33
 )
 
-// DefaultStorageLockDir returns the Windows deployment lock directory.
+// DefaultStorageLockDir returns the Windows deployment lock directory
+// matching oscar-storage.ps1, oscar-usb-backup.ps1, oscar-setup.ps1, and oscar-update.ps1.
 func DefaultStorageLockDir() string {
 	if env := strings.TrimSpace(os.Getenv("OSCAR_STORAGE_LOCK_DIR")); env != "" {
 		return env
@@ -33,7 +41,7 @@ func DefaultStorageLockDir() string {
 	if progData == "" {
 		progData = `C:\ProgramData`
 	}
-	return filepath.Join(progData, "OSCAR", "locks")
+	return filepath.Join(progData, "OSCAR", "StorageLocks")
 }
 
 // StorageLock holds an exclusive Windows LockFileEx lock on <lockDir>/<deploymentID>.lock.
@@ -97,7 +105,9 @@ func (l *StorageLock) Release() {
 	l.file = nil
 }
 
-// IsStorageLockHeld performs a non-blocking exclusive lock probe on <lockDir>/<deploymentID>.lock.
+// IsStorageLockHeld performs a non-blocking exclusive share-mode + LockFileEx probe on
+// <lockDir>/<deploymentID>.lock so it interoperates with BOTH PowerShell's
+// [IO.File]::Open(..., FileShare.None) (ERROR_SHARING_VIOLATION=32) and Win32 LockFileEx.
 func IsStorageLockHeld(lockDir, deploymentID string) bool {
 	if deploymentID == "" || strings.ContainsAny(deploymentID, `/\`) || strings.Contains(deploymentID, "..") {
 		return false
@@ -109,14 +119,33 @@ func IsStorageLockHeld(lockDir, deploymentID string) bool {
 	if err := CheckPathIsSafeFile(lockPath); err != nil {
 		return false
 	}
-	f, err := os.OpenFile(lockPath, os.O_RDWR, 0)
+	if _, err := os.Lstat(lockPath); err != nil {
+		return false
+	}
+	ptr, err := syscall.UTF16PtrFromString(lockPath)
 	if err != nil {
 		return false
 	}
-	defer f.Close()
+	// Open with dwShareMode=0 (FileShare.None) to detect PowerShell exclusive FileStream locks.
+	h, _, callErr := procCreateFileW.Call(
+		uintptr(unsafe.Pointer(ptr)),
+		uintptr(winGenericRead|winGenericWrite),
+		0, // dwShareMode = 0 (exclusive)
+		0,
+		uintptr(winOpenExisting),
+		uintptr(winFileAttrNormal),
+		0,
+	)
+	if syscall.Handle(h) == syscall.InvalidHandle {
+		if errno, ok := callErr.(syscall.Errno); ok {
+			return errno == winErrSharingViolation || errno == winErrLockViolation
+		}
+		return false
+	}
+	defer syscall.CloseHandle(syscall.Handle(h))
 	var ov syscall.Overlapped
 	r1, _, _ := procLockFileEx.Call(
-		f.Fd(),
+		h,
 		uintptr(lockfileExclusiveLock|lockfileFailImmediately),
 		0,
 		1,
@@ -126,6 +155,6 @@ func IsStorageLockHeld(lockDir, deploymentID string) bool {
 	if r1 == 0 {
 		return true
 	}
-	_, _, _ = procUnlockFileEx.Call(f.Fd(), 0, 1, 0, uintptr(unsafe.Pointer(&ov)))
+	_, _, _ = procUnlockFileEx.Call(h, 0, 1, 0, uintptr(unsafe.Pointer(&ov)))
 	return false
 }
