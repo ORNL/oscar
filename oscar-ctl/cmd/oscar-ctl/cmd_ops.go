@@ -15,7 +15,6 @@ import (
 	"github.com/ORNL/oscar/oscar-ctl/pkg/hosthealth"
 	"github.com/ORNL/oscar/oscar-ctl/pkg/lifecycle"
 	oscarRt "github.com/ORNL/oscar/oscar-ctl/pkg/runtime"
-	"github.com/ORNL/oscar/oscar-ctl/pkg/storage"
 	"github.com/ORNL/oscar/oscar-ctl/pkg/ups"
 )
 
@@ -144,16 +143,6 @@ func buildHostAdminExecutor(relDir string, lifecycleMgr *lifecycle.Manager) host
 				data["warnings"] = res.Warnings
 			}
 			return res.Message, 0, data, nil
-		case "archive-status":
-			sm, err := storage.NewManager(relDir, nil)
-			if err != nil {
-				return "", 1, nil, err
-			}
-			st, err := sm.ArchiveStatus()
-			if err != nil {
-				return "", 1, nil, err
-			}
-			return fmt.Sprintf("generations=%d files=%d", st.GenerationCount, st.TotalFiles), 0, map[string]any{"generationCount": st.GenerationCount}, nil
 		default:
 			return "", 1, nil, fmt.Errorf("unsupported host-admin action %q", action)
 		}
