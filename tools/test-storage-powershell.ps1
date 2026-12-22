@@ -3931,8 +3931,9 @@ public static class ZeroPollMockDocker {
         Assert-True ($setupTxtV442.Contains('prune-after-upgrade') -and $setupTxtV442.Contains('OSCAR_UPDATE_MANAGED')) `
             'oscar-setup.ps1 upgrade must invoke oscar-update.ps1 prune-after-upgrade on direct CLI upgrades.'
         $updTxtV442 = [IO.File]::ReadAllText($updateScript)
+        $goUpdCmd442 = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\cmd\oscar-ctl\cmd_update.go'))
         $goUpdMgr442 = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\update\updater.go'))
-        Assert-True ($updTxtV442.Contains("'prune-after-upgrade'") -and $goUpdMgr442.Contains('OSCAR_UPDATE_MANAGED')) `
+        Assert-True ($updTxtV442.Contains('Invoke-UpdateCtl') -and $goUpdCmd442.Contains('"prune-after-upgrade"') -and $goUpdMgr442.Contains('OSCAR_UPDATE_MANAGED')) `
             'oscar-update.ps1 and Go updater must expose prune-after-upgrade and set OSCAR_UPDATE_MANAGED around oscar-setup upgrade.'
         Assert-True ($goPruneSrc.Contains('"--entrypoint", "find"') -and $goPruneSrc.Contains('"--reserved-space"') -and $goPruneSrc.Contains('"until=24h"') -and $goPruneSrc.Contains('"dangling=true"')) `
             'Go oscar-ctl/pkg/update/prune.go must use shell-free --entrypoint find for the PostgreSQL rollback guard and enforce immediate dangling prune plus 4GB-capped BuildKit cache pruning.'
