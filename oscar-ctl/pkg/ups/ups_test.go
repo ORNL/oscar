@@ -139,6 +139,21 @@ func TestUPSConfigOutsideBindMountAndValidation(t *testing.T) {
 }
 
 func TestUPSFirstCrossingPollAndOrdered6StepShutdown(t *testing.T) {
+	// First verify non-root fail-closed guard BEFORE status.json mutation when OSCAR_UPS_ALLOW_NONROOT is unset.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		t.Setenv("OSCAR_UPS_ALLOW_NONROOT", "")
+		unprivDir := t.TempDir()
+		unprivMgr := NewManager(unprivDir, nil)
+		unprivMgr.ConfigPath = filepath.Join(unprivDir, "ups.env")
+		if _, err := unprivMgr.ControlledShutdown(context.Background(), ShutdownOptions{DryRun: false}); err == nil {
+			t.Fatal("expected non-root non-dry-run ControlledShutdown to fail closed")
+		}
+		if _, err := os.Stat(unprivMgr.StatusPath()); !os.IsNotExist(err) {
+			t.Fatal("non-root fail-closed shutdown must NOT create or mutate ./ups/status.json")
+		}
+	}
+	t.Setenv("OSCAR_UPS_ALLOW_NONROOT", "1")
+
 	tmp := t.TempDir()
 	relDir := filepath.Join(tmp, "rel")
 	_ = os.MkdirAll(relDir, 0o755)

@@ -10,6 +10,10 @@ import (
 	"syscall"
 )
 
+func isPrivilegedHost() bool {
+	return os.Geteuid() == 0
+}
+
 func checkProcessAlive(_ *os.Process, pid int) bool {
 	if pid <= 0 {
 		return false

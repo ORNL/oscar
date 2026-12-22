@@ -11,7 +11,16 @@ import (
 	"unsafe"
 )
 
-var procGetExitCodeProcessUPS = modKernel32UPS.NewProc("GetExitCodeProcess")
+var (
+	procGetExitCodeProcessUPS = modKernel32UPS.NewProc("GetExitCodeProcess")
+	modShell32UPS             = syscall.NewLazyDLL("shell32.dll")
+	procIsUserAnAdminUPS      = modShell32UPS.NewProc("IsUserAnAdmin")
+)
+
+func isPrivilegedHost() bool {
+	r1, _, _ := procIsUserAnAdminUPS.Call()
+	return r1 != 0
+}
 
 func checkProcessAlive(_ *os.Process, pid int) bool {
 	if pid <= 0 {

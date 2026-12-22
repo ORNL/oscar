@@ -375,4 +375,43 @@ if grep -Fq '$(cat /run/secrets' "$repo_root/dist/release/oscar-ups.ps1"; then
 fi
 pass "Packaging allowlist, compose mount, Dockerfile mountpoint, CLI wiring, and Windows parity verified"
 
+# 10. Wave 1 oscar.sh -> oscar-ctl dispatch & fallback boundary (status/simulate/poll/shutdown -> Go; configure/install-agent/remove-agent/legacy -> script)
+dispatch_stage="$work_dir/wave1-dispatch"
+mkdir -p "$dispatch_stage/bin"
+cp "$repo_root/dist/release/oscar.sh" "$dispatch_stage/oscar.sh"
+chmod 0755 "$dispatch_stage/oscar.sh"
+ctl_arch=$(uname -m)
+case "$ctl_arch" in
+    x86_64|amd64) ctl_arch=amd64 ;;
+    aarch64|arm64) ctl_arch=arm64 ;;
+esac
+dispatch_log="$work_dir/wave1-ups-dispatch.log"
+cat > "$dispatch_stage/bin/oscar-ctl-linux-$ctl_arch" <<'EOF'
+#!/usr/bin/env bash
+printf 'GO_CTL dir=%s args=%s\n' "${OSCAR_RELEASE_DIR:-}" "$*" >> "${WAVE1_DISPATCH_LOG:?}"
+EOF
+cat > "$dispatch_stage/oscar-setup.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'SCRIPT args=%s\n' "$*" >> "${WAVE1_DISPATCH_LOG:?}"
+EOF
+chmod 0755 "$dispatch_stage/bin/oscar-ctl-linux-$ctl_arch" "$dispatch_stage/oscar-setup.sh"
+: > "$dispatch_log"
+WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups status --json
+WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups poll --dry-run
+WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups simulate --state ONLINE
+WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups shutdown --dry-run
+WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups configure --driver auto
+WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups install-agent
+WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups remove-agent
+WAVE1_DISPATCH_LOG="$dispatch_log" OSCAR_USE_LEGACY_SCRIPTS=1 bash "$dispatch_stage/oscar.sh" ups status --json
+grep -Fq "GO_CTL dir=$dispatch_stage args=ups status --json" "$dispatch_log" || fail "oscar.sh ups status did not route to oscar-ctl"
+grep -Fq "GO_CTL dir=$dispatch_stage args=ups poll --dry-run" "$dispatch_log" || fail "oscar.sh ups poll did not route to oscar-ctl"
+grep -Fq "GO_CTL dir=$dispatch_stage args=ups simulate --state ONLINE" "$dispatch_log" || fail "oscar.sh ups simulate did not route to oscar-ctl"
+grep -Fq "GO_CTL dir=$dispatch_stage args=ups shutdown --dry-run" "$dispatch_log" || fail "oscar.sh ups shutdown did not route to oscar-ctl"
+grep -Fq "SCRIPT args=ups configure --driver auto" "$dispatch_log" || fail "oscar.sh ups configure MUST stay on oscar-ups.sh to manage systemd timer"
+grep -Fq "SCRIPT args=ups install-agent" "$dispatch_log" || fail "oscar.sh ups install-agent must stay on native script"
+grep -Fq "SCRIPT args=ups remove-agent" "$dispatch_log" || fail "oscar.sh ups remove-agent must stay on native script"
+grep -Fq "SCRIPT args=ups status --json" "$dispatch_log" || fail "OSCAR_USE_LEGACY_SCRIPTS=1 must fall back to native script"
+pass "Wave 1 oscar.sh ups dispatch, configure/installer retention, and legacy fallback verified"
+
 echo "PASS: All OSCAR Native UPS Monitoring & Controlled Shutdown tests succeeded."

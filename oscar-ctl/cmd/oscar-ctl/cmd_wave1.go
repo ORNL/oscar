@@ -35,6 +35,10 @@ func cmdHostHealth(args []string, stdout, stderr io.Writer) error {
 		asJSON := fs.Bool("json", false, "output JSON")
 		quiet := fs.Bool("quiet", false, "suppress human summary output")
 		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(stdout, "Usage: oscar-ctl host-health snapshot [--dir DIR] [--json] [--quiet]")
+				return nil
+			}
 			return err
 		}
 		if fs.NArg() > 0 {
@@ -75,6 +79,10 @@ func cmdHostHealth(args []string, stdout, stderr io.Writer) error {
 		dir := fs.String("dir", "", "release directory")
 		asJSON := fs.Bool("json", false, "output JSON")
 		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(stdout, "Usage: oscar-ctl host-health status [--dir DIR] [--json]")
+				return nil
+			}
 			return err
 		}
 		if fs.NArg() > 0 {
@@ -132,6 +140,10 @@ func cmdUPS(args []string, stdout, stderr io.Writer) error {
 		dir := fs.String("dir", "", "release directory")
 		asJSON := fs.Bool("json", false, "output JSON")
 		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(stdout, "Usage: oscar-ctl ups status [--dir DIR] [--json]")
+				return nil
+			}
 			return err
 		}
 		relDir, err := oscarRt.ResolvePhysicalReleaseDir(resolveReleaseDir(*dir))
@@ -177,6 +189,10 @@ func cmdUPS(args []string, stdout, stderr io.Writer) error {
 		message := fs.String("message", "", "custom status message")
 		asJSON := fs.Bool("json", false, "output JSON")
 		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(stdout, "Usage: oscar-ctl ups simulate --state STATE [--dir DIR] [--battery-pct N] [--runtime-seconds N] [--load-pct N] [--input-voltage V] [--model STR] [--ups-name STR] [--driver STR] [--replace-battery] [--overload] [--message STR] [--json]")
+				return nil
+			}
 			return err
 		}
 		opts := ups.SimulateOptions{
@@ -238,6 +254,10 @@ func cmdUPS(args []string, stdout, stderr io.Writer) error {
 		dryRun := fs.Bool("dry-run", false, "evaluate thresholds without triggering shutdown")
 		asJSON := fs.Bool("json", false, "output JSON")
 		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(stdout, "Usage: oscar-ctl ups poll [--dir DIR] [--dry-run] [--json]")
+				return nil
+			}
 			return err
 		}
 		relDir, err := oscarRt.ResolvePhysicalReleaseDir(resolveReleaseDir(*dir))
@@ -273,6 +293,10 @@ func cmdUPS(args []string, stdout, stderr io.Writer) error {
 		powerOffAlias := fs.String("power-off-host", "", "alias for --poweroff-host")
 		asJSON := fs.Bool("json", false, "output JSON")
 		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(stdout, "Usage: oscar-ctl ups configure [--dir DIR] [--disable] [--driver DRV] [--target TGT] [--min-battery-pct N] [--min-runtime-seconds N] [--auto-shutdown true|false] [--poweroff-host true|false] [--json]")
+				return nil
+			}
 			return err
 		}
 		relDir, err := oscarRt.ResolvePhysicalReleaseDir(resolveReleaseDir(*dir))
@@ -344,6 +368,10 @@ func cmdUPS(args []string, stdout, stderr io.Writer) error {
 		reason := fs.String("reason", "", "shutdown reason")
 		asJSON := fs.Bool("json", false, "output JSON")
 		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(stdout, "Usage: oscar-ctl ups shutdown [--dir DIR] [--dry-run] [--no-host-poweroff] [--reason STR] [--json]")
+				return nil
+			}
 			return err
 		}
 		relDir, err := oscarRt.ResolvePhysicalReleaseDir(resolveReleaseDir(*dir))

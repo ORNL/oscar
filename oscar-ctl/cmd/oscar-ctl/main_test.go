@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
@@ -437,5 +439,38 @@ func TestCLIWave1HostHealthAndUPSShadowCommands(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "CHECKPOINT;") || !strings.Contains(out.String(), "power-off skipped") {
 		t.Fatalf("unexpected ups shutdown dry-run output:\n%s", out.String())
+	}
+
+	// 4. --help exits 0 with usage on Wave 1 subcommands and verify-bundle
+	for _, helpArgs := range [][]string{
+		{"host-health", "snapshot", "--help"},
+		{"host-health", "status", "--help"},
+		{"ups", "status", "--help"},
+		{"ups", "poll", "--help"},
+		{"ups", "simulate", "--help"},
+		{"ups", "shutdown", "--help"},
+		{"verify-bundle", "--help"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(helpArgs, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Usage:") {
+			t.Fatalf("expected exit 0 + Usage for %v, got code=%d out=%q err=%q", helpArgs, code, out.String(), errBuf.String())
+		}
+	}
+
+	// 5. verify-bundle honors OSCAR_RELEASE_DIR when --dir is omitted
+	bundleDir := t.TempDir()
+	payload := []byte("hello-oscar\n")
+	sum := sha256.Sum256(payload)
+	_ = os.WriteFile(filepath.Join(bundleDir, "sample.txt"), payload, 0o644)
+	_ = os.WriteFile(filepath.Join(bundleDir, "SHA256SUMS"), []byte(hex.EncodeToString(sum[:])+" *sample.txt\n"), 0o644)
+	t.Setenv("OSCAR_RELEASE_DIR", bundleDir)
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"verify-bundle", "--no-receipt", "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("verify-bundle via OSCAR_RELEASE_DIR failed (%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"verifiedFiles": 1`) {
+		t.Fatalf("unexpected verify-bundle JSON output: %s", out.String())
 	}
 }

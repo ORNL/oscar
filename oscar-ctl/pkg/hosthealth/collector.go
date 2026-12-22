@@ -345,6 +345,13 @@ func FormatHumanStatus(snap Snapshot, statusFile string) string {
 		fmt.Fprintf(&b, "WARNING (Backup):   %s\n", *snap.USBBackupTimerWarning)
 	}
 	fmt.Fprintf(&b, "Runtime / Watchdog: runtime=%s, hostWatchdogActive=%v\n", fmtStr(snap.ContainerRuntime), snap.HostWatchdogActive)
+	if strings.HasPrefix(snap.ContainerRuntime, "windows-") {
+		fmt.Fprintf(&b, "WSL VHDX:           bytes=%s, sparse=%s, ext4Used=%s, slack=%s\n",
+			fmtUint64Ptr(snap.WSLVhdxBytes), fmtBoolPtr(snap.WSLVhdxSparse),
+			fmtUint64Ptr(snap.WSLVhdxExt4UsedBytes), fmtUint64Ptr(snap.WSLVhdxSlackBytes))
+		fmt.Fprintf(&b, "WSL / Backend Mem:  vmmemWslBytes=%s, dockerBackendRssBytes=%s\n",
+			fmtUint64Ptr(snap.VmmemWSLBytes), fmtUint64Ptr(snap.DockerBackendRSSBytes))
+	}
 	return b.String()
 }
 

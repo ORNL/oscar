@@ -329,6 +329,22 @@ if oscar_ctl_bin=$(resolve_oscar_ctl); then
         refresh-tls)
             OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
             ;;
+        host-health)
+            case "${2:-}" in
+                ''|snapshot|status)
+                    OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
+                    ;;
+            esac
+            ;;
+        ups)
+            # Keep configure (which installs/removes the 10s systemd timer) and
+            # install-agent/remove-agent/help on oscar-ups.sh in Wave 1.
+            case "${2:-}" in
+                ''|status|simulate|poll|shutdown)
+                    OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
+                    ;;
+            esac
+            ;;
         *)
             if [[ ${OSCAR_USE_GO_CTL:-0} == 1 ]]; then
                 OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"

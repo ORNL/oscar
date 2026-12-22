@@ -542,6 +542,15 @@ func (m *Manager) ControlledShutdown(ctx context.Context, opts ShutdownOptions) 
 		return plan, nil
 	}
 
+	// Match oscar-ups.sh:809-811 (require_root) and oscar-ups.ps1:766 (Assert-Administrator):
+	// fail closed BEFORE mutating ./ups/status.json to SHUTTING_DOWN.
+	if os.Getenv("OSCAR_UPS_ALLOW_NONROOT") != "1" && !isPrivilegedHost() {
+		if runtime.GOOS == "windows" {
+			return plan, fmt.Errorf("controlled UPS shutdown requires an Administrator PowerShell window (or OSCAR_UPS_ALLOW_NONROOT=1 for isolated tests)")
+		}
+		return plan, fmt.Errorf("controlled UPS shutdown requires root privileges (use sudo, or OSCAR_UPS_ALLOW_NONROOT=1 for isolated tests)")
+	}
+
 	releaseLock, acquired, err := m.acquireShutdownLock()
 	if err != nil {
 		return plan, err

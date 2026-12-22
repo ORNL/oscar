@@ -128,13 +128,17 @@ func cmdVersion(args []string, stdout io.Writer) error {
 func cmdVerifyBundle(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("verify-bundle", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	dir := fs.String("dir", ".", "bundle root directory")
+	dir := fs.String("dir", "", "bundle root directory")
 	noReceipt := fs.Bool("no-receipt", false, "skip writing .bundle-verified receipt")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(stdout, "Usage: oscar-ctl verify-bundle [--dir DIR] [--no-receipt] [--json]")
+			return nil
+		}
 		return err
 	}
-	res, err := bundle.VerifyBundleDirectory(*dir, bundle.VerifyOptions{
+	res, err := bundle.VerifyBundleDirectory(resolveReleaseDir(*dir), bundle.VerifyOptions{
 		WriteReceipt: !*noReceipt,
 	})
 	if err != nil {
