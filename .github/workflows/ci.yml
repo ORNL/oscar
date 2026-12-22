@@ -101,6 +101,48 @@ jobs:
             CGO_ENABLED=0 go build -tags purego -trimpath -ldflags="-s -w" -o "${RUNNER_TEMP}/oscar-imager" .
           fi
 
+      - name: Smoke-compile Windows NSIS installer (oscar-imager.nsi)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Find-Makensis {
+            $cmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            foreach ($candidate in @(
+              'C:\Program Files (x86)\NSIS\makensis.exe',
+              'C:\Program Files\NSIS\makensis.exe'
+            )) {
+              if (Test-Path -LiteralPath $candidate) { return $candidate }
+            }
+            return $null
+          }
+          $makensisPath = Find-Makensis
+          if (-not $makensisPath) {
+            choco install nsis --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed with exit code $LASTEXITCODE" }
+            $makensisPath = Find-Makensis
+          }
+          if (-not $makensisPath) {
+            throw 'makensis.exe not found after NSIS installation'
+          }
+          $stage = Join-Path $env:RUNNER_TEMP 'imager-nsis-stage'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'oscar-imager.exe') (Join-Path $stage 'oscar-imager.exe') -Force
+          Copy-Item 'oscar-imager\packaging\windows\oscar-imager.exe.manifest' (Join-Path $stage 'oscar-imager.exe.manifest') -Force
+          Copy-Item 'dist\release\release-signing-pubkey.pem' (Join-Path $stage 'release-signing-pubkey.pem') -Force
+          Push-Location oscar-ctl
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags='-s -w' -o (Join-Path $stage 'oscar-ctl.exe') ./cmd/oscar-ctl
+          if ($LASTEXITCODE -ne 0) { throw "go build oscar-ctl.exe failed with exit code $LASTEXITCODE" }
+          Pop-Location
+          $outExe = Join-Path $env:RUNNER_TEMP 'OSCAR-Imager-ci-windows-x86_64-setup.exe'
+          & $makensisPath '/DOSCAR_VERSION=4.6.0-ci' "/DSTAGE_DIR=$stage" "/DOUT_FILE=$outExe" 'oscar-imager\packaging\windows\installer\oscar-imager.nsi'
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
+          $info = Get-Item -LiteralPath $outExe -ErrorAction Stop
+          if ($info.Length -lt 1048576) { throw "NSIS setup.exe unexpectedly small: $($info.Length) bytes" }
+          Write-Host "Verified NSIS installer compilation: $($info.FullName) ($($info.Length) bytes)"
+
   windows-storage-powershell:
     name: Windows PowerShell 5.1 storage safety
     runs-on: windows-latest
