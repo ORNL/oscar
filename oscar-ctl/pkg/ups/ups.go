@@ -698,19 +698,30 @@ func (m *Manager) stopSandboxIfRunning(ctx context.Context) {
 }
 
 func (m *Manager) stopTunnelIfRunning(ctx context.Context) {
-	tunnelFile := filepath.Join(m.ReleaseDir, "compose.tunnel.yaml")
-	if _, err := os.Stat(tunnelFile); err != nil {
+	// Match PR #244 label-based stop-if-enabled (never invoke compose.tunnel.yaml
+	// stop without TUNNEL_* env vars, and stop running tunnel even if tunnel.env is absent).
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	out, _, err := m.Runner.RunDocker(cctx, nil, "ps", "--quiet",
+		"--filter", "label=com.docker.compose.project=oscar",
+		"--filter", "label=com.docker.compose.service=tunnel",
+		"--filter", "status=running")
+	cancel()
+	if err != nil {
 		return
 	}
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	out, _, err := m.Runner.RunDocker(cctx, nil, "ps", "-q", "--filter", "label=com.docker.compose.project=oscar", "--filter", "label=com.docker.compose.service=tunnel")
-	cancel()
-	if err != nil || strings.TrimSpace(out) == "" {
+	var ids []string
+	for _, ln := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		if id := strings.TrimSpace(ln); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
 		return
 	}
 	tctx, tcancel := context.WithTimeout(ctx, 20*time.Second)
 	defer tcancel()
-	_, _, _ = m.Runner.Compose(tctx, []string{"compose.yaml", "compose.tunnel.yaml"}, nil, "stop", "tunnel")
+	args := append([]string{"stop"}, ids...)
+	_, _, _ = m.Runner.RunDocker(tctx, nil, args...)
 }
 
 func (m *Manager) acquireShutdownLock() (func(), bool, error) {

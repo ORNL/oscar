@@ -63,13 +63,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdHostHealth(subArgs, stdout, stderr)
 	case "ups":
 		err = cmdUPS(subArgs, stdout, stderr)
+	case "remote-access":
+		err = cmdRemoteAccess(subArgs, stdout, stderr)
 	case "init", "upgrade", "check", "host-check", "verify", "start", "stop", "restart", "status", "logs",
 		"reset-admin-password", "support-bundle", "site-reference",
 		"backup", "backup-verify", "restore", "archive",
 		"usb-backup", "continual-backup",
 		"host-admin",
 		"update", "self-update",
-		"sandbox", "training-sandbox", "academy", "rpm-proxy", "remote-access",
+		"sandbox", "training-sandbox", "academy", "rpm-proxy",
 		"os-patch", "identify-nics", "macos":
 		err = fmt.Errorf("oscar-ctl %s is not yet ported from the host scripts; run 'oscar.sh %s' (Linux/macOS) or 'oscar.bat %s' (Windows) instead", cmd, cmd, cmd)
 	default:
@@ -93,6 +95,7 @@ Usage:
   oscar-ctl refresh-tls [--hostname HOST] [--tls-san SAN] [--tls-mode self-signed|import] [--rotate-key]
   oscar-ctl host-health <snapshot|status> [--dir DIR] [--json] [--quiet]
   oscar-ctl ups <status|simulate|poll|configure|shutdown> [--dir DIR] [--json]
+  oscar-ctl remote-access <enable|status|logs|rotate-key|disable|sync|stop-if-enabled> [--dir DIR]
   oscar-ctl tls-ensure | tls-inspect
   oscar-ctl verify-bundle | verify-signature
   oscar-ctl locales | version | help

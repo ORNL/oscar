@@ -163,12 +163,38 @@ func HasWSLDistro(name string) bool {
 // RunDocker executes a `docker` CLI command via the active runtime backend.
 // Stdin is ALWAYS detached (nil -> /dev/null) unless stdin != nil.
 func (r *Runner) RunDocker(ctx context.Context, stdin io.Reader, args ...string) (string, string, error) {
+	return r.RunDockerWithEnv(ctx, nil, stdin, args...)
+}
+
+// RunDockerWithEnv executes a `docker` CLI command with optional extra environment
+// variables (for example DOCKER_BUILDKIT=0 on Windows Docker Desktop fallback)
+// without mutating the process environment.
+func (r *Runner) RunDockerWithEnv(ctx context.Context, extraEnv map[string]string, stdin io.Reader, args ...string) (string, string, error) {
 	effArgs := args
 	if r.Backend == BackendWSLDistro {
 		effArgs = ConvertDockerArgsForWsl(args)
 	}
+	var env []string
+	if len(extraEnv) > 0 {
+		env = appendExtraEnv(os.Environ(), extraEnv)
+	}
 	name, fullArgs := r.wrapCommand("docker", effArgs...)
-	stdout, stderr, code, err := r.exec(ctx, name, fullArgs, stdin)
+	if r.Backend == BackendWSLDistro && len(extraEnv) > 0 {
+		// Pass extraEnv inside WSL via `env KEY=VAL ... docker ...`
+		keys := make([]string, 0, len(extraEnv))
+		for k := range extraEnv {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		wslArgs := []string{"-d", r.effectiveWSLDistro(), "-u", "root", "--", "env"}
+		for _, k := range keys {
+			wslArgs = append(wslArgs, k+"="+extraEnv[k])
+		}
+		wslArgs = append(wslArgs, "docker")
+		wslArgs = append(wslArgs, effArgs...)
+		name, fullArgs = "wsl.exe", wslArgs
+	}
+	stdout, stderr, code, err := r.execWithEnv(ctx, name, fullArgs, stdin, env)
 	if err != nil || code != 0 {
 		if err == nil {
 			err = fmt.Errorf("docker %s exited with status %d: %s", strings.Join(args, " "), code, strings.TrimSpace(stderr))
@@ -183,6 +209,13 @@ func (r *Runner) RunDocker(ctx context.Context, stdin io.Reader, args ...string)
 // overlay parity (oscar-setup.{sh,ps1}) and Windows wsl-native .env path translation
 // (Get-WslComposeEnvOverrides in oscar-windows-runtime.ps1).
 func (r *Runner) BuildComposeInvocation(composeFiles []string, args ...string) (string, []string, []string) {
+	return r.BuildComposeInvocationWithEnv(composeFiles, nil, args...)
+}
+
+// BuildComposeInvocationWithEnv is BuildComposeInvocation with explicit extra environment
+// overrides merged AFTER sanitizedComposeEnv and forwarded into WSLComposeEnvOverrides
+// (required for explicit compose.tunnel.yaml invocations such as remote-access).
+func (r *Runner) BuildComposeInvocationWithEnv(composeFiles []string, extraEnv map[string]string, args ...string) (string, []string, []string) {
 	ov := ResolveTunnelComposeOverlay(r.ReleaseDir, composeFiles, args)
 	effFiles := append([]string(nil), composeFiles...)
 	if len(effFiles) == 0 {
@@ -196,11 +229,19 @@ func (r *Runner) BuildComposeInvocation(composeFiles []string, args ...string) (
 		effArgs = append(effArgs, "postgres", "oscar", "gateway")
 	}
 
+	mergedExtra := make(map[string]string, len(ov.ExtraEnv)+len(extraEnv))
+	for k, v := range ov.ExtraEnv {
+		mergedExtra[k] = v
+	}
+	for k, v := range extraEnv {
+		mergedExtra[k] = v
+	}
+
 	rawDockerArgs := r.buildRawComposeArgs(effFiles, effArgs...)
-	hostEnv := appendExtraEnv(sanitizedComposeEnv(os.Environ()), ov.ExtraEnv)
+	hostEnv := appendExtraEnv(sanitizedComposeEnv(os.Environ()), mergedExtra)
 
 	if r.Backend == BackendWSLDistro {
-		overrides := WSLComposeEnvOverrides(rawDockerArgs, ov.ExtraEnv)
+		overrides := WSLComposeEnvOverrides(rawDockerArgs, mergedExtra)
 		translated := ConvertDockerArgsForWsl(rawDockerArgs)
 		wslArgs := []string{"-d", r.effectiveWSLDistro(), "-u", "root", "--"}
 		if len(overrides) > 0 {
@@ -220,7 +261,12 @@ func (r *Runner) BuildComposeInvocation(composeFiles []string, args ...string) (
 // cannot hijack Compose (matching oscar-setup.sh:1683-1688).
 // All compose exec -T calls without an explicit stdin stream automatically detach stdin.
 func (r *Runner) Compose(ctx context.Context, composeFiles []string, stdin io.Reader, args ...string) (string, string, error) {
-	name, fullArgs, env := r.BuildComposeInvocation(composeFiles, args...)
+	return r.ComposeWithEnv(ctx, composeFiles, nil, stdin, args...)
+}
+
+// ComposeWithEnv runs `docker compose` with explicit sanitized extraEnv overrides.
+func (r *Runner) ComposeWithEnv(ctx context.Context, composeFiles []string, extraEnv map[string]string, stdin io.Reader, args ...string) (string, string, error) {
+	name, fullArgs, env := r.BuildComposeInvocationWithEnv(composeFiles, extraEnv, args...)
 	stdout, stderr, code, err := r.execWithEnv(ctx, name, fullArgs, stdin, env)
 	if err != nil || code != 0 {
 		if err == nil {
@@ -276,9 +322,30 @@ func (r *Runner) ComposeExec(ctx context.Context, service string, stdin io.Reade
 	return r.Compose(ctx, nil, stdin, args...)
 }
 
-// ComposeExecStreaming runs `docker compose` streaming directly to stdout/stderr (for `logs --follow`).
+// ComposeStreaming runs `docker compose` streaming directly to stdout/stderr (for `logs --follow`).
 func (r *Runner) ComposeStreaming(ctx context.Context, composeFiles []string, stdout, stderr io.Writer, args ...string) error {
-	name, fullArgs, env := r.BuildComposeInvocation(composeFiles, args...)
+	return r.ComposeStreamingWithEnv(ctx, composeFiles, nil, stdout, stderr, args...)
+}
+
+// ComposeStreamingWithEnv runs `docker compose` with explicit extraEnv overrides, streaming to stdout/stderr.
+func (r *Runner) ComposeStreamingWithEnv(ctx context.Context, composeFiles []string, extraEnv map[string]string, stdout, stderr io.Writer, args ...string) error {
+	name, fullArgs, env := r.BuildComposeInvocationWithEnv(composeFiles, extraEnv, args...)
+	if r.ExecOverride != nil {
+		outStr, errStr, code, err := r.ExecOverride(ctx, name, fullArgs, nil)
+		if stdout != nil && outStr != "" {
+			_, _ = io.WriteString(stdout, outStr)
+		}
+		if stderr != nil && errStr != "" {
+			_, _ = io.WriteString(stderr, errStr)
+		}
+		if err != nil {
+			return err
+		}
+		if code != 0 {
+			return fmt.Errorf("%s %s exited with status %d", name, strings.Join(fullArgs, " "), code)
+		}
+		return nil
+	}
 	cmd := exec.CommandContext(ctx, name, fullArgs...)
 	cmd.Dir = r.ReleaseDir
 	cmd.Env = env
