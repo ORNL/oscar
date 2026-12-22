@@ -301,3 +301,39 @@ func TestWindowsDockerDesktopAnonConfigRetry(t *testing.T) {
 		t.Fatal("expected Windows Docker Desktop anon --config retry to execute")
 	}
 }
+
+func TestGetStatusCapturesNonZeroTailscaleDiagnostics(t *testing.T) {
+	relDir := t.TempDir()
+	storageRoot := filepath.Join(t.TempDir(), "oscar-storage")
+	_ = os.MkdirAll(filepath.Join(storageRoot, "remote-access"), 0o700)
+	_ = os.WriteFile(filepath.Join(relDir, ".env"), []byte("OSCAR_ARCHIVE_DIR="+filepath.Join(storageRoot, "archive")+"\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(storageRoot, "remote-access", "tunnel.env"), []byte(
+		"TUNNEL_ENABLED=true\nTUNNEL_DOMAIN=hub.example.org\nTUNNEL_SERVICE=site-a\nTUNNEL_LOGIN_URL=https://vpn.hub.example.org\n",
+	), 0o600)
+	r, err := oscarRt.NewRunner(relDir, oscarRt.BackendNativeDocker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ExecOverride = func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, int, error) {
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "ps --filter") {
+			return "Tunnel Container:                    oscar-tunnel-1 (Up 2 hours (unhealthy))\n", "", 0, nil
+		}
+		if strings.Contains(joined, "ps -q") {
+			return "abc123\n", "", 0, nil
+		}
+		if strings.Contains(joined, "tailscale") && strings.Contains(joined, "status") {
+			return "# Health check:\n#     - You are logged out.\n", "unexpected state: NoState\n", 1, errors.New("exit 1")
+		}
+		return "", "", 0, nil
+	}
+	mgr := NewManager(relDir, r)
+	st, err := mgr.GetStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	formatted := FormatStatus(st)
+	if !strings.Contains(formatted, "# Health check:") || !strings.Contains(formatted, "unexpected state: NoState") {
+		t.Fatalf("expected non-zero tailscale diagnostics in FormatStatus, got:\n%s", formatted)
+	}
+}

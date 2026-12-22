@@ -326,7 +326,7 @@ fi
 
 if oscar_ctl_bin=$(resolve_oscar_ctl); then
     case "${1:-}" in
-        refresh-tls)
+        refresh-tls|check|logs|site-reference|reset-admin-password|remote-access)
             OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
             ;;
         host-health)
@@ -338,9 +338,18 @@ if oscar_ctl_bin=$(resolve_oscar_ctl); then
             ;;
         ups)
             # Keep configure (which installs/removes the 10s systemd timer) and
-            # install-agent/remove-agent/help on oscar-ups.sh in Wave 1.
+            # install-agent/remove-agent/help on oscar-ups.sh.
             case "${2:-}" in
                 ''|status|simulate|poll|shutdown)
+                    OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
+                    ;;
+            esac
+            ;;
+        host-admin)
+            # Keep bare help, install-agent, and uninstall-agent (systemd timer setup)
+            # on oscar-host-admin.sh.
+            case "${2:-}" in
+                status|process-once|heartbeat)
                     OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
                     ;;
             esac

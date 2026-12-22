@@ -3,7 +3,7 @@
 // oscar-host-admin.{sh,ps1}, and ORNL/oscar-regression).
 //
 // Security & operational invariants:
-//   - Zero docker.sock inside any container; host daemon communicates exclusively
+//   - Zero container daemon socket inside any container; host daemon communicates exclusively
 //     via <ctrlDir>/request.json -> .claimed-<hex>, status.json, results/<id>.json,
 //     and 0700 secrets/<id>.key (zero-shredded immediately upon consumption).
 //   - Single-file atomic claim (max 1 request per process-once tick), non-blocking

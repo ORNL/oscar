@@ -2,6 +2,8 @@ package lifecycle
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -141,13 +143,31 @@ func FormatCheckReport(rep CheckReport) string {
 }
 
 func offlineVerificationStatus(dir string) string {
+	tarPath := filepath.Join(dir, "offline-images.tar")
 	sumsPath := filepath.Join(dir, "SHA256SUMS")
-	if fi, err := os.Lstat(sumsPath); err != nil || !fi.Mode().IsRegular() {
-		return "not applicable"
+	tfi, terr := os.Lstat(tarPath)
+	sfi, serr := os.Lstat(sumsPath)
+	if terr != nil || !tfi.Mode().IsRegular() || serr != nil || !sfi.Mode().IsRegular() {
+		return "not an offline bundle"
 	}
 	receiptPath := filepath.Join(dir, ".bundle-verified")
-	if fi, err := os.Lstat(receiptPath); err == nil && fi.Mode().IsRegular() {
+	rfi, rerr := os.Lstat(receiptPath)
+	if rerr != nil || !rfi.Mode().IsRegular() {
+		return "not verified"
+	}
+	sumsBytes, err := os.ReadFile(sumsPath)
+	if err != nil {
+		return "not verified"
+	}
+	h := sha256.Sum256(sumsBytes)
+	manifestHash := hex.EncodeToString(h[:])
+	recBytes, err := os.ReadFile(receiptPath)
+	if err != nil {
+		return "not verified"
+	}
+	firstLine, _, _ := strings.Cut(string(recBytes), "\n")
+	if strings.TrimSpace(firstLine) == manifestHash {
 		return "verified"
 	}
-	return "not verified"
+	return "verification required (bundle changed)"
 }

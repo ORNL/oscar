@@ -664,9 +664,16 @@ func (m *Manager) GetStatus(ctx context.Context) (Status, error) {
 		}
 		if idOut, _, derr := m.Runner.RunDocker(ctx, nil, "ps", "-q", "--filter", "name=^/oscar-tunnel-1$"); derr == nil && strings.TrimSpace(idOut) != "" {
 			st.ContainerRunning = true
-			if meshOut, _, merr := m.Runner.RunDocker(ctx, nil, "exec", "oscar-tunnel-1", "tailscale", "--socket=/tmp/tunnel/tailscaled.sock", "status"); merr == nil {
-				st.WireGuardMeshState = strings.TrimRight(meshOut, "\r\n")
+			meshOut, meshErr, _ := m.Runner.RunDocker(ctx, nil, "exec", "oscar-tunnel-1", "tailscale", "--socket=/tmp/tunnel/tailscaled.sock", "status")
+			combined := strings.TrimRight(meshOut, "\r\n")
+			if trimmedErr := strings.TrimRight(meshErr, "\r\n"); trimmedErr != "" {
+				if combined != "" {
+					combined += "\n" + trimmedErr
+				} else {
+					combined = trimmedErr
+				}
 			}
+			st.WireGuardMeshState = combined
 		}
 	}
 	return st, nil

@@ -112,11 +112,11 @@ func TestWave2CCheckAndLogs(t *testing.T) {
 
 	// 1. Check report & human parity
 	rep := mgr.Check(context.Background())
-	if !rep.OK || !rep.Configured || !rep.DockerAvailable || rep.BundleVerification != "not applicable" {
+	if !rep.OK || !rep.Configured || !rep.DockerAvailable || rep.BundleVerification != "not an offline bundle" {
 		t.Fatalf("unexpected CheckReport: %+v", rep)
 	}
 	human := FormatCheckReport(rep)
-	for _, want := range []string{"Administrator: true", "Docker CLI: true", "Docker ready: true", "Offline bundle: false", "Bundle verification: not applicable", "Configured: true"} {
+	for _, want := range []string{"Administrator: true", "Docker CLI: true", "Docker ready: true", "Offline bundle: false", "Bundle verification: not an offline bundle", "Configured: true"} {
 		if !strings.Contains(human, want) {
 			t.Fatalf("FormatCheckReport missing %q:\n%s", want, human)
 		}

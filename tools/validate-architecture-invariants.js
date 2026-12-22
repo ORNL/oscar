@@ -576,13 +576,12 @@ function checkCliSubcommandParity() {
         }
     }
 
-    // 2b. Native oscar-ctl dispatch commands in oscar.sh (create-autoinstall-usb + resolve_oscar_ctl block)
+    // 2b. Native oscar-ctl dispatch commands in oscar.sh (create-autoinstall-usb + all resolve_oscar_ctl blocks)
     const shCtlCmds = new Set();
     if (/if \[\[ \$\{1:-\} == create-autoinstall-usb \]\]; then[\s\S]*?exec "\$oscar_ctl_bin" image/.test(oscarSh)) {
         shCtlCmds.add('create-autoinstall-usb');
     }
-    const shCtlBlock = oscarSh.match(/if oscar_ctl_bin=\$\(resolve_oscar_ctl\); then([\s\S]*?)^\s*fi\b/m);
-    if (shCtlBlock) {
+    for (const shCtlBlock of oscarSh.matchAll(/if oscar_ctl_bin=\$\(resolve_oscar_ctl\); then([\s\S]*?)^fi\b/gm)) {
         for (const m of shCtlBlock[1].matchAll(/^\s{8}([a-z0-9|-]+)\)/gm)) {
             for (const cmd of m[1].split('|')) {
                 if (!cmd.startsWith('-') && cmd !== '*') shCtlCmds.add(cmd);
@@ -605,12 +604,22 @@ function checkCliSubcommandParity() {
     // 3. Windows commands (oscar.bat dispatch + oscar-setup.ps1 ValidateSet)
     const winCmds = new Set();
     const batCtlCmds = new Set();
+    const batLabelDispatchesCtl = (labelName) => {
+        if (!labelName) return false;
+        const re = new RegExp(`(?:^|\\r?\\n):${labelName}\\r?\\n([\\s\\S]*?)(?=\\r?\\n:\\w|$)`, 'i');
+        const lm = oscarBat.match(re);
+        return Boolean(lm && /goto\s+run_oscar_ctl\b/i.test(lm[1]));
+    };
     for (const m of oscarBat.matchAll(/if \/I "%~1"=="([^"]+)"(?:\s+goto\s+(\w+))?/g)) {
         const cmd = m[1].toLowerCase();
         const target = (m[2] || '').toLowerCase();
         if (cmd === '--menu') continue;
         winCmds.add(cmd);
-        if (target === 'run_oscar_ctl' || (cmd === 'create-autoinstall-usb' && target === 'autoinstall_usb' && /:autoinstall_usb[\s\S]*?"%OSCAR_CTL%"/.test(oscarBat))) {
+        if (
+            target === 'run_oscar_ctl'
+            || (cmd === 'create-autoinstall-usb' && target === 'autoinstall_usb' && /:autoinstall_usb[\s\S]*?"%OSCAR_CTL%"/.test(oscarBat))
+            || batLabelDispatchesCtl(target)
+        ) {
             batCtlCmds.add(cmd);
         }
     }

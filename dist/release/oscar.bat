@@ -41,6 +41,11 @@ if not "%OSCAR_USE_LEGACY_SCRIPTS%"=="1" if exist "%OSCAR_CTL%" (
     if /I "%~1"=="locales" goto run_oscar_ctl
     if /I "%~1"=="image" goto run_oscar_ctl
     if /I "%~1"=="internal-exec" goto run_oscar_ctl
+    if /I "%~1"=="refresh-tls" goto run_oscar_ctl
+    if /I "%~1"=="check" goto run_oscar_ctl
+    if /I "%~1"=="logs" goto run_oscar_ctl
+    if /I "%~1"=="site-reference" goto run_oscar_ctl
+    if /I "%~1"=="reset-admin-password" goto run_oscar_ctl
     if "%OSCAR_USE_GO_CTL%"=="1" goto run_oscar_ctl
 )
 if /I "%~1"=="remote-access" goto remote_access
@@ -77,6 +82,7 @@ set "OSCAR_RELEASE_DIR=%OSCAR_DIRECTORY%"
 exit /b %errorlevel%
 
 :remote_access
+if not "%OSCAR_USE_LEGACY_SCRIPTS%"=="1" if exist "%OSCAR_CTL%" goto run_oscar_ctl
 if "%~2"=="" (
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-remote-access.ps1"
     exit /b %errorlevel%
@@ -166,6 +172,12 @@ for /f "tokens=1* delims= " %%A in ("%OSCAR_SUBARGS%") do (
 exit /b %errorlevel%
 
 :host_admin
+if not "%OSCAR_USE_LEGACY_SCRIPTS%"=="1" if exist "%OSCAR_CTL%" (
+    if /I "%~2"=="status" goto run_oscar_ctl
+    if /I "%~2"=="process-once" goto run_oscar_ctl
+    if /I "%~2"=="heartbeat" goto run_oscar_ctl
+    if /I "%~2"=="agent-watch" goto run_oscar_ctl
+)
 if "%~2"=="" (
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-host-admin.ps1"
     exit /b %errorlevel%
