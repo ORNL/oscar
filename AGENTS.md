@@ -4,7 +4,10 @@ Welcome to **OSCAR** (Oak Ridge National Laboratory's OpenSensorHub-based Radiat
 
 This document is the canonical architectural contract for **both human contributors and AI coding agents** (`Antigravity` / `Gemini`, `Codex`, `Claude Code`, `Cursor`, `GitHub Copilot`). Read this file and [`docs/ARCHITECTURAL_ROADMAP.md`](docs/ARCHITECTURAL_ROADMAP.md) **before** designing, editing, or reviewing changes in `ORNL/oscar` or any of its linked repositories.
 
-Workspace skills for AI agents are also checked into [`.agents/skills/`](.agents/skills/):
+> **Mandatory Standard Practice — Delegated Subagent PR-History & Strategy Reflection Gate (Always-On):** Before proposing a strategy, adding a roadmap item/issue, or writing code for any non-trivial architectural, storage, backup, query, security, UI, dependency, or operational change, **delegate a fresh, skeptical, read-only subagent** to audit git/PR history across the affected `ORNL/*` repositories and verify: (1) whether a prior PR already solved or superseded it, (2) whether it risks reopening a previously closed security/cross-OS/50-lane hazard, (3) whether any observed symptom is hardware/test-harness/batch-window noise rather than a product bug, (4) full cross-surface blast radius, and (5) a YAGNI / minimal-scope verdict (`PROCEED` / `NARROW_SCOPE` / `DO_NOT_DO`). See [`.agents/rules/pr-history-subagent-review.md`](.agents/rules/pr-history-subagent-review.md).
+
+Workspace rules & skills for AI agents are also checked into [`.agents/`](.agents/):
+- [`.agents/rules/pr-history-subagent-review.md`](.agents/rules/pr-history-subagent-review.md) — Always-on delegated subagent PR-history & strategy reflection gate.
 - [`.agents/skills/oscar-contributor-scale-guardrails/SKILL.md`](.agents/skills/oscar-contributor-scale-guardrails/SKILL.md) — 50-lane PostgreSQL/Parquet/DuckDB, 1 Hz driver, HLS, security, and localization verification runbook.
 - [`.agents/skills/oscar-v312-feature-blueprints/SKILL.md`](.agents/skills/oscar-v312-feature-blueprints/SKILL.md) — File-by-file implementation blueprints for `v3.12.0` (`MobileDetectorSystem` and Opt-In Custom Widget Dashboards).
 
