@@ -640,6 +640,24 @@ def check_allowed_keys(params: dict, allowed: set):
     return None
 
 
+def require_bool(params: dict, key: str, default: bool = False):
+    val = params.get(key, default)
+    if val is None:
+        return default, None
+    if not isinstance(val, bool):
+        return False, f"Parameter '{key}' must be a boolean."
+    return val, None
+
+
+def require_int_range(params: dict, key: str, min_val: int, max_val: int, default: int):
+    val = params.get(key, default)
+    if val is None:
+        return default, None
+    if not is_exact_int(val) or val < min_val or val > max_val:
+        return default, f"Parameter '{key}' must be an integer between {min_val} and {max_val}."
+    return val, None
+
+
 def is_loopback_ups_host(host: str) -> bool:
     h = host.strip().lower()
     if h.startswith("[") and "]" in h:

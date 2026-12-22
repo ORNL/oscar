@@ -73,11 +73,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdUPS(subArgs, stdout, stderr)
 	case "remote-access":
 		err = cmdRemoteAccess(subArgs, stdout, stderr)
+	case "host-admin":
+		err = cmdHostAdmin(subArgs, stdout, stderr)
 	case "init", "upgrade", "host-check", "verify", "start", "stop", "restart", "status",
 		"support-bundle",
 		"backup", "backup-verify", "restore", "archive",
 		"usb-backup", "continual-backup",
-		"host-admin",
 		"update", "self-update",
 		"sandbox", "training-sandbox", "academy", "rpm-proxy",
 		"os-patch", "identify-nics", "macos":
@@ -105,13 +106,15 @@ Usage:
   oscar-ctl host-health <snapshot|status> [--dir DIR] [--json] [--quiet]
   oscar-ctl ups <status|simulate|poll|configure|shutdown> [--dir DIR] [--json]
   oscar-ctl remote-access <enable|status|logs|rotate-key|disable|sync|stop-if-enabled> [--dir DIR]
+  oscar-ctl host-admin <status|process-once|heartbeat|agent-watch> [--dir DIR] [--json]
   oscar-ctl tls-ensure | tls-inspect
   oscar-ctl verify-bundle | verify-signature
   oscar-ctl locales | version | help
 
 Other host lifecycle, storage, backup, and extension commands (init, upgrade,
-start, stop, status, backup, archive, usb-backup, host-admin, sandbox, academy,
-update, etc.) are invoked via oscar.sh (Linux/macOS) or oscar.bat (Windows).
+start, stop, status, backup, archive, usb-backup, sandbox, academy, update,
+and host-admin/ups/host-health agent installation) are invoked via oscar.sh
+(Linux/macOS) or oscar.bat (Windows).
 `, version.Version, runtime.GOOS, runtime.GOARCH)
 }
 

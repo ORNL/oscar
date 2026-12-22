@@ -13,11 +13,8 @@ import (
 	"time"
 
 	"github.com/ORNL/oscar/oscar-ctl/pkg/cli"
-	"github.com/ORNL/oscar/oscar-ctl/pkg/hostadmin"
-	"github.com/ORNL/oscar/oscar-ctl/pkg/hosthealth"
 	"github.com/ORNL/oscar/oscar-ctl/pkg/lifecycle"
 	oscarRt "github.com/ORNL/oscar/oscar-ctl/pkg/runtime"
-	"github.com/ORNL/oscar/oscar-ctl/pkg/ups"
 )
 
 func resolveReleaseDir(flagVal string) string {
@@ -105,69 +102,10 @@ func cmdRefreshTLS(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-func buildHostAdminExecutor(relDir string, lifecycleMgr *lifecycle.Manager) hostadmin.ActionExecutor {
-	return func(ctx context.Context, action string, params map[string]any) (string, int, map[string]any, error) {
-		switch action {
-		case "host-health-refresh":
-			snap, err := hosthealth.NewCollector(relDir).CollectAndPublish(ctx)
-			if err != nil {
-				return "", 1, nil, err
-			}
-			return "host-health refreshed", 0, map[string]any{"updatedAt": snap.UpdatedAt}, nil
-		case "ups-status":
-			snap := ups.NewManager(relDir, nil).ReadStatus()
-			return snap.Status, 0, map[string]any{"status": snap.Status}, nil
-		case "ups-dry-run":
-			plan, err := ups.NewManager(relDir, nil).ControlledShutdown(ctx, ups.ShutdownOptions{DryRun: true})
-			return strings.Join(plan, "\n"), 0, nil, err
-		case "tls-refresh":
-			sans, rotateKey, err := hostadmin.ParseTLSRefreshParams(params)
-			if err != nil {
-				return "", 2, nil, err
-			}
-			mgr := lifecycleMgr
-			if mgr == nil {
-				mgr, err = lifecycle.NewManager(relDir, "auto")
-				if err != nil {
-					return "", 1, nil, err
-				}
-			}
-			res, err := mgr.RefreshTLS(ctx, lifecycle.RefreshTLSOptions{
-				ExtraSANs: sans,
-				RotateKey: rotateKey,
-			})
-			if err != nil {
-				return "", 1, nil, err
-			}
-			sanOut := sans
-			if sanOut == nil {
-				sanOut = []string{}
-			}
-			data := map[string]any{
-				"sanList":          sanOut,
-				"hostname":         res.Hostname,
-				"preservedCa":      res.PreservedCA,
-				"gatewayRecreated": res.GatewayRecreated,
-			}
-			if res.Inspection != nil {
-				data["spkiSha256"] = res.Inspection.SPKISHA256Base64
-				data["notAfter"] = res.Inspection.NotAfter.Format(time.RFC3339)
-				data["origin"] = res.Inspection.Origin
-			}
-			if len(res.Warnings) > 0 {
-				data["warnings"] = res.Warnings
-			}
-			return res.Message, 0, data, nil
-		default:
-			return "", 1, nil, fmt.Errorf("unsupported host-admin action %q", action)
-		}
-	}
-}
-
 func runInteractiveMenu(stdin io.Reader, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, "OSCAR Imager & Host Utility (oscar-ctl)")
 	fmt.Fprintln(stdout, "=======================================")
-	fmt.Fprintln(stdout, "Certified commands: image, refresh-tls, host-health, ups, tls-ensure, tls-inspect, verify-bundle, verify-signature, locales, version, help, exit.")
+	fmt.Fprintln(stdout, "Certified commands: image, refresh-tls, check, logs, site-reference, reset-admin-password, host-health, ups, remote-access, host-admin, tls-ensure, tls-inspect, verify-bundle, verify-signature, locales, version, help, exit.")
 	fmt.Fprintln(stdout, "For remaining host lifecycle, storage, backup, and agent commands, use oscar.sh (Linux/macOS) or oscar.bat (Windows).")
 	sc := bufio.NewScanner(stdin)
 	for {

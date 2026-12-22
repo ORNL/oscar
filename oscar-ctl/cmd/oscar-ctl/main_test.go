@@ -128,7 +128,7 @@ func TestCLIRefreshTLSAndHostAdminTLSRefreshWiring(t *testing.T) {
 		t.Fatalf("CLI planned refresh-tls broke SPKI continuity: %+v", cliRes)
 	}
 
-	// 3. Real hostadmin broker wired via buildHostAdminExecutor executes lifecycle.Manager.RefreshTLS
+	// 3. Real hostadmin broker with DefaultExecutor executes lifecycle.Manager.RefreshTLS
 	mgr, err := lifecycle.NewManager(dir, oscarRt.BackendNativeDocker)
 	if err != nil {
 		t.Fatal(err)
@@ -147,36 +147,28 @@ func TestCLIRefreshTLSAndHostAdminTLSRefreshWiring(t *testing.T) {
 	_ = os.WriteFile(mgr.HostsFilePath, []byte("127.0.0.1 localhost\n"), 0o644)
 	mgr.FirefoxPoliciesDir = filepath.Join(t.TempDir(), "firefox-policies")
 
-	broker := hostadmin.NewBroker(dir, "4.5.24", buildHostAdminExecutor(dir, mgr))
-	reqDir := filepath.Join(dir, "host-ipc", "host-admin-control", "requests")
-	_ = os.MkdirAll(reqDir, 0o755)
+	ctrlDir := filepath.Join(dir, "host-ipc", "host-admin-control")
+	_ = os.MkdirAll(ctrlDir, 0o755)
+	broker := hostadmin.NewBroker(dir, "4.5.24", mgr.Runner, mgr, nil)
+	broker.ControlDir = ctrlDir
+	broker.LockPath = filepath.Join(t.TempDir(), "ha.lock")
 
 	// 3a. Valid Viewer `sanList` request preserves SPKI and adds requested SANs
 	reqID1 := "aaaaaaaa-bbbb-4ccc-8ddd-111111111111"
-	req1, _ := json.Marshal(hostadmin.Request{
-		RequestID:   reqID1,
-		Action:      "tls-refresh",
-		RequestedBy: "admin",
-		Params:      map[string]any{"sanList": []string{"oscar-site.example.org", "192.0.2.10"}},
+	req1, _ := json.Marshal(map[string]any{
+		"schemaVersion":  1,
+		"requestId":      reqID1,
+		"action":         "tls-refresh",
+		"requestedBy":    "admin",
+		"requestedAtUtc": "2026-12-22T10:00:00Z",
+		"params":         map[string]any{"sanList": []string{"oscar-site.example.org", "192.0.2.10"}},
 	})
-	_ = os.WriteFile(filepath.Join(reqDir, reqID1+".json"), req1, 0o644)
-
-	// 3b. Invalid SAN injection request is rejected
-	reqID2 := "bbbbbbbb-cccc-4ddd-8eee-222222222222"
-	req2, _ := json.Marshal(hostadmin.Request{
-		RequestID:   reqID2,
-		Action:      "tls-refresh",
-		RequestedBy: "admin",
-		Params:      map[string]any{"sanList": []string{"ok.local", "; rm -rf /"}},
-	})
-	_ = os.WriteFile(filepath.Join(reqDir, reqID2+".json"), req2, 0o644)
-
-	n, err := broker.ProcessOnce(context.Background())
-	if err != nil || n != 2 {
-		t.Fatalf("ProcessOnce returned n=%d err=%v", n, err)
+	_ = os.WriteFile(filepath.Join(ctrlDir, "request.json"), req1, 0o644)
+	if processed, err := broker.ProcessOnce(context.Background(), true); err != nil || !processed {
+		t.Fatalf("ProcessOnce(1) returned processed=%v err=%v", processed, err)
 	}
 
-	rawRes1, err := os.ReadFile(filepath.Join(dir, "host-ipc", "host-admin-control", "results", reqID1+".json"))
+	rawRes1, err := os.ReadFile(filepath.Join(ctrlDir, "results", reqID1+".json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,11 +176,8 @@ func TestCLIRefreshTLSAndHostAdminTLSRefreshWiring(t *testing.T) {
 	if err := json.Unmarshal(rawRes1, &tr1); err != nil {
 		t.Fatal(err)
 	}
-	if tr1.State != "succeeded" || tr1.ExitCode != 0 {
-		t.Fatalf("expected succeeded tls-refresh result, got %+v", tr1)
-	}
-	if strings.Contains(tr1.Output, "dispatched tls-refresh") {
-		t.Fatalf("tls-refresh returned stub output instead of executing RefreshTLS: %s", tr1.Output)
+	if tr1.State != hostadmin.StateSucceeded || tr1.ExitCode == nil || *tr1.ExitCode != 0 {
+		t.Fatalf("expected SUCCEEDED tls-refresh result, got %+v", tr1)
 	}
 	if tr1.Data["spkiSha256"] != initial.SPKISHA256Base64 {
 		t.Fatalf("hostadmin tls-refresh broke SPKI continuity: got %v want %s", tr1.Data["spkiSha256"], initial.SPKISHA256Base64)
@@ -210,33 +199,59 @@ func TestCLIRefreshTLSAndHostAdminTLSRefreshWiring(t *testing.T) {
 		t.Fatalf("expected hostadmin tls-refresh to force-recreate gateway, got %v", composeCalls)
 	}
 
-	rawRes2, err := os.ReadFile(filepath.Join(dir, "host-ipc", "host-admin-control", "results", reqID2+".json"))
+	// 3b. Invalid SAN injection request is rejected (state=FAILED, exitCode=2, data.rejected=true)
+	reqID2 := "bbbbbbbb-cccc-4ddd-8eee-222222222222"
+	req2, _ := json.Marshal(map[string]any{
+		"schemaVersion":  1,
+		"requestId":      reqID2,
+		"action":         "tls-refresh",
+		"requestedBy":    "admin",
+		"requestedAtUtc": "2026-12-22T10:00:01Z",
+		"params":         map[string]any{"sanList": []string{"ok.local", "; rm -rf /"}},
+	})
+	_ = os.WriteFile(filepath.Join(ctrlDir, "request.json"), req2, 0o644)
+	if processed, err := broker.ProcessOnce(context.Background(), true); err != nil || !processed {
+		t.Fatalf("ProcessOnce(2) returned processed=%v err=%v", processed, err)
+	}
+	rawRes2, err := os.ReadFile(filepath.Join(ctrlDir, "results", reqID2+".json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var tr2 hostadmin.TaskResult
 	_ = json.Unmarshal(rawRes2, &tr2)
-	if tr2.State != "rejected" || tr2.ExitCode != 2 {
-		t.Fatalf("expected malicious sanList to be rejected (exitCode=2), got %+v", tr2)
+	if tr2.State != hostadmin.StateFailed || tr2.ExitCode == nil || *tr2.ExitCode != 2 || tr2.Data["rejected"] != true {
+		t.Fatalf("expected malicious sanList to be rejected (FAILED, exitCode=2), got %+v", tr2)
 	}
 
-	// 3c. rotateKey=true through hostadmin rotates leaf SPKI
+	// 3c. Security boundary: rotateKey / extraSans are strictly REFUSED over browser bridge
 	reqID3 := "cccccccc-dddd-4eee-8fff-333333333333"
-	req3, _ := json.Marshal(hostadmin.Request{
-		RequestID:   reqID3,
-		Action:      "tls-refresh",
-		RequestedBy: "admin",
-		Params:      map[string]any{"extraSans": []string{"rotated.local"}, "rotateKey": true},
+	req3, _ := json.Marshal(map[string]any{
+		"schemaVersion":  1,
+		"requestId":      reqID3,
+		"action":         "tls-refresh",
+		"requestedBy":    "admin",
+		"requestedAtUtc": "2026-12-22T10:00:02Z",
+		"params":         map[string]any{"extraSans": []string{"rotated.local"}, "rotateKey": true},
 	})
-	_ = os.WriteFile(filepath.Join(reqDir, reqID3+".json"), req3, 0o644)
-	if n, err := broker.ProcessOnce(context.Background()); err != nil || n != 1 {
-		t.Fatalf("ProcessOnce rotateKey returned n=%d err=%v", n, err)
+	_ = os.WriteFile(filepath.Join(ctrlDir, "request.json"), req3, 0o644)
+	if processed, err := broker.ProcessOnce(context.Background(), true); err != nil || !processed {
+		t.Fatalf("ProcessOnce(3) returned processed=%v err=%v", processed, err)
 	}
-	rawRes3, _ := os.ReadFile(filepath.Join(dir, "host-ipc", "host-admin-control", "results", reqID3+".json"))
+	rawRes3, _ := os.ReadFile(filepath.Join(ctrlDir, "results", reqID3+".json"))
 	var tr3 hostadmin.TaskResult
 	_ = json.Unmarshal(rawRes3, &tr3)
-	if tr3.State != "succeeded" || tr3.Data["spkiSha256"] == initial.SPKISHA256Base64 {
-		t.Fatalf("expected rotateKey=true via hostadmin to rotate leaf SPKI, got %+v", tr3)
+	if tr3.State != hostadmin.StateFailed || tr3.ExitCode == nil || *tr3.ExitCode != 2 || tr3.Data["rejected"] != true {
+		t.Fatalf("expected rotateKey/extraSans over browser bridge to be rejected, got %+v", tr3)
+	}
+	// Verify CLI `host-admin status --json` reads the published status.json cleanly
+	t.Setenv("OSCAR_HOST_ADMIN_CONTROL_DIR", ctrlDir)
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"host-admin", "status", "--dir", dir, "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("host-admin status --json failed (%d): %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"oscarVersion": "4.5.24"`) || !strings.Contains(out.String(), reqID1) {
+		t.Fatalf("unexpected host-admin status --json output:\n%s", out.String())
 	}
 }
 
@@ -333,8 +348,8 @@ func TestAllUnportedTier2CommandsFailClosed(t *testing.T) {
 		{"ups", "remove-agent"},
 		{"host-health", "install"},
 		{"host-health", "uninstall"},
-		{"host-admin", "status"},
-		{"host-admin", "process-once"},
+		{"host-admin", "install-agent"},
+		{"host-admin", "uninstall-agent"},
 		{"update", "check"},
 		{"update", "apply", "--dry-run"},
 		{"self-update", "check"},
@@ -382,6 +397,7 @@ func TestAllUnportedTier2CommandsFailClosed(t *testing.T) {
 		"oscar-ctl host-health",
 		"oscar-ctl ups",
 		"oscar-ctl remote-access",
+		"oscar-ctl host-admin",
 		"oscar-ctl tls-ensure | tls-inspect",
 		"oscar-ctl verify-bundle | verify-signature",
 		"oscar-ctl locales | version | help",
