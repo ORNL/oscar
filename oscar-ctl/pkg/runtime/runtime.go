@@ -42,6 +42,8 @@ type Runner struct {
 	ProjectName string
 	// ExecOverride allows unit tests to intercept command invocations deterministically.
 	ExecOverride func(ctx context.Context, name string, args []string, stdin io.Reader) (string, string, int, error)
+	// ExecEnvOverride optionally intercepts command invocations along with the resolved environment slice.
+	ExecEnvOverride func(ctx context.Context, name string, args []string, stdin io.Reader, env []string) (string, string, int, error)
 }
 
 // NewRunner resolves the physical release directory (rejecting symlinked release paths)
@@ -175,7 +177,9 @@ func (r *Runner) RunDockerWithEnv(ctx context.Context, extraEnv map[string]strin
 		effArgs = ConvertDockerArgsForWsl(args)
 	}
 	var env []string
-	if len(extraEnv) > 0 {
+	if detectDockerSubcommand(args) == "compose" {
+		env = appendExtraEnv(sanitizedComposeEnv(os.Environ()), extraEnv)
+	} else if len(extraEnv) > 0 {
 		env = appendExtraEnv(os.Environ(), extraEnv)
 	}
 	name, fullArgs := r.wrapCommand("docker", effArgs...)
@@ -384,7 +388,7 @@ func sanitizedComposeEnv(environ []string) []string {
 func (r *Runner) wrapCommand(bin string, args ...string) (string, []string) {
 	switch r.Backend {
 	case BackendWSLDistro:
-		wslArgs := append([]string{"-d", r.WSLDistro, "-u", "root", "--", bin}, args...)
+		wslArgs := append([]string{"-d", r.effectiveWSLDistro(), "-u", "root", "--", bin}, args...)
 		return "wsl.exe", wslArgs
 	case BackendLimaVM:
 		limaArgs := append([]string{"shell", r.LimaVM, "--", bin}, args...)
@@ -399,6 +403,9 @@ func (r *Runner) exec(ctx context.Context, name string, args []string, stdin io.
 }
 
 func (r *Runner) execWithEnv(ctx context.Context, name string, args []string, stdin io.Reader, env []string) (string, string, int, error) {
+	if r.ExecEnvOverride != nil {
+		return r.ExecEnvOverride(ctx, name, args, stdin, env)
+	}
 	if r.ExecOverride != nil {
 		return r.ExecOverride(ctx, name, args, stdin)
 	}

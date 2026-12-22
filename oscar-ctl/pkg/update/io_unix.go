@@ -138,6 +138,20 @@ func atomicWriteReplaceSymlink(dstPath string, data []byte, mode os.FileMode, co
 	return nil
 }
 
+func ensureHostIPCRoot(ipcDir string) error {
+	if err := oscarRt.CheckPathIsSafeDir(ipcDir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(ipcDir, 0o750); err != nil {
+		return err
+	}
+	_ = os.Chmod(ipcDir, 0o750)
+	if os.Geteuid() == 0 {
+		_ = os.Chown(ipcDir, ContainerUID, ContainerGID)
+	}
+	return nil
+}
+
 func ensureUpdateControlDir(ctrlDir string) error {
 	if err := oscarRt.CheckPathIsSafeDir(ctrlDir); err != nil {
 		return err
@@ -235,11 +249,20 @@ func assertPubkeyHostPermissions(path string) error {
 	return nil
 }
 
+func systemdRuntimeDirAvailable() bool {
+	dir := strings.TrimSpace(os.Getenv("OSCAR_UPDATE_SYSTEMD_RUNTIME_DIR"))
+	if dir == "" {
+		dir = "/run/systemd/system"
+	}
+	fi, err := os.Stat(dir)
+	return err == nil && fi.IsDir()
+}
+
 func isBridgeAgentActive(ctx context.Context) bool {
 	if os.Getenv("OSCAR_UPDATE_FORCE_BRIDGE_ACTIVE") == "1" {
 		return true
 	}
-	if runtime.GOOS != "linux" || os.Getenv("OSCAR_UPDATE_SKIP_SYSTEMD") == "1" {
+	if runtime.GOOS != "linux" || os.Getenv("OSCAR_UPDATE_SKIP_SYSTEMD") == "1" || !systemdRuntimeDirAvailable() {
 		return false
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
@@ -258,7 +281,7 @@ func isBridgeAgentActive(ctx context.Context) bool {
 
 // isContinualBackupRunning implements PR #241 Type=oneshot ActiveState inspection.
 func isContinualBackupRunning(ctx context.Context) bool {
-	if runtime.GOOS != "linux" || os.Getenv("OSCAR_UPDATE_SKIP_SYSTEMD") == "1" {
+	if runtime.GOOS != "linux" || os.Getenv("OSCAR_UPDATE_SKIP_SYSTEMD") == "1" || !systemdRuntimeDirAvailable() {
 		return false
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
@@ -317,7 +340,7 @@ func readUSBBackupEnvValue(key string) string {
 
 // pauseContinualBackup implements PR #318 oscar-common.sh-compatible crash-safe maintenance pause.
 func pauseContinualBackup(ctx context.Context) func() {
-	if runtime.GOOS != "linux" || os.Getenv("OSCAR_UPDATE_SKIP_SYSTEMD") == "1" {
+	if runtime.GOOS != "linux" || os.Getenv("OSCAR_UPDATE_SKIP_SYSTEMD") == "1" || !systemdRuntimeDirAvailable() {
 		return func() {}
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
@@ -442,7 +465,7 @@ func postUpgradeHostHousekeeping(ctx context.Context, targetDir string, isDryRun
 }
 
 func checkAcademyRefreshNotice(ctx context.Context) bool {
-	if runtime.GOOS != "linux" || os.Getenv("OSCAR_UPDATE_SKIP_SYSTEMD") == "1" {
+	if runtime.GOOS != "linux" || os.Getenv("OSCAR_UPDATE_SKIP_SYSTEMD") == "1" || !systemdRuntimeDirAvailable() {
 		return false
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {

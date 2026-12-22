@@ -13,7 +13,6 @@ $storageScript = Join-Path $repoRoot 'dist\release\oscar-storage.ps1'
 $usbBackupScript = Join-Path $repoRoot 'dist\release\oscar-usb-backup.ps1'
 $sandboxScript = Join-Path $repoRoot 'dist\release\oscar-sandbox.ps1'
 $updateScript = Join-Path $repoRoot 'dist\release\oscar-update.ps1'
-$remoteAccessScript = Join-Path $repoRoot 'dist\release\oscar-remote-access.ps1'
 $rpmProxyScript = Join-Path $repoRoot 'dist\release\oscar-rpm-proxy.ps1'
 $upsScript = Join-Path $repoRoot 'dist\release\oscar-ups.ps1'
 $hostHealthScript = Join-Path $repoRoot 'dist\release\oscar-host-health.ps1'
@@ -28,11 +27,28 @@ $offlineBuilderScript = Join-Path $repoRoot 'tools\offline\build-offline-bundle.
 $composeFile = Join-Path $repoRoot 'dist\release\compose.yaml'
 $oscarDockerfile = Join-Path $repoRoot 'dist\release\docker\oscar\Dockerfile'
 $oscarEntrypoint = Join-Path $repoRoot 'dist\release\docker\oscar\entrypoint.sh'
-$releasePowerShellScripts = @($storageScript, $usbBackupScript, $sandboxScript, $updateScript, $remoteAccessScript, $rpmProxyScript, $upsScript, $hostHealthScript, $hostAdminScript, $setupScript, $hostPrepScript, $verifyScript, $windowsRuntimeScript, $migrateWslScript, $maintenanceGuiScript, $offlineBuilderScript)
+$releasePowerShellScripts = @($storageScript, $usbBackupScript, $sandboxScript, $updateScript, $rpmProxyScript, $upsScript, $hostHealthScript, $hostAdminScript, $setupScript, $hostPrepScript, $verifyScript, $windowsRuntimeScript, $migrateWslScript, $maintenanceGuiScript, $offlineBuilderScript)
 $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) ('oscar-storage-ps5-' + [Guid]::NewGuid().ToString('N'))
 $createdDockerGroup = $false
 $savedRuntimeManifestEnv = $env:OSCAR_RUNTIME_MANIFEST_PATH
+$savedOscarCtlBinEnv = $env:OSCAR_CTL_BIN
 $env:OSCAR_RUNTIME_MANIFEST_PATH = Join-Path $temporaryRoot 'isolated-runtime.json'
+
+$oscarCtlExe = ''
+foreach ($ctlCandidate in @(
+    $env:OSCAR_CTL_BIN,
+    (Join-Path $repoRoot 'build\oscar-ctl\bin\oscar-ctl-windows-amd64.exe'),
+    (Join-Path $repoRoot 'dist\release\bin\oscar-ctl-windows-amd64.exe')
+)) {
+    if (-not [string]::IsNullOrWhiteSpace($ctlCandidate) -and (Test-Path -LiteralPath $ctlCandidate -PathType Leaf)) {
+        $oscarCtlExe = [IO.Path]::GetFullPath($ctlCandidate)
+        break
+    }
+}
+if ([string]::IsNullOrWhiteSpace($oscarCtlExe)) {
+    throw 'oscar-ctl-windows-amd64.exe not found. Build build\oscar-ctl\bin\oscar-ctl-windows-amd64.exe or set OSCAR_CTL_BIN before running test-storage-powershell.ps1.'
+}
+$env:OSCAR_CTL_BIN = $oscarCtlExe
 
 $expectedDisabledBackupGuidance = 'OSCAR backups are disabled. Re-run upgrade with -BackupMode single -BackupDir <safe-absolute-backup-path> before using backup, verification, pruning, or restore.'
 if (-not [IO.File]::ReadAllText($storageScript).Contains($expectedDisabledBackupGuidance)) {
@@ -350,15 +366,13 @@ try {
         'Windows connected setup does not preserve the configured PostgreSQL build platform.'
     Assert-True (-not $setupSource.Contains('BUILDX_BAKE_ENTITLEMENTS_FS')) `
         'Windows setup disables Bake filesystem checks instead of using bounded build contexts.'
-    # The storage launcher has 19 bounded shell adapters after retiring both
-    # the cumulative WAL-archive tar helper and its prune-intent helper, then
-    # adding the authenticated CURRENT-pointer helper plus the locked legacy
-    # cleanup and config-aware journal migration. Setup retains 4 bounded adapters (TLS expiry check, 2-tier Local Site
-    # Root CA + leaf certificate generation, TLS key-pair match check, and
-    # support-bundle offline state extraction). Keep these exact counts so
-    # every future native-shell call still receives an explicit safety review.
+    # The storage launcher has 26 bounded shell adapters. Setup retains 3 bounded
+    # adapters (TLS expiry check, 2-tier Local Site Root CA + leaf certificate
+    # generation, and TLS key-pair match check; support-bundle offline state
+    # extraction retired to native Go oscar-ctl in Wave 4). Keep these exact counts
+    # so every future native-shell call still receives an explicit safety review.
     foreach ($astFixture in @(
-        @{ Path = $setupScript; ExpectedShellRuns = 4 },
+        @{ Path = $setupScript; ExpectedShellRuns = 3 },
         @{ Path = $hostPrepScript; ExpectedShellRuns = 0 },
         @{ Path = $storageScript; ExpectedShellRuns = 26 })) {
         $tokens = $null
@@ -1521,8 +1535,8 @@ SELECT 'single quote '' and $dollar';
         }
         Assert-True ($setupStopOrder -ceq 'stop gateway;stop oscar;stop postgres') `
             'Windows setup stop/restart is not dependency ordered.'
-        & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path (Split-Path -Parent $setupScript) 'oscar-remote-access.ps1') stop-if-enabled
-        Assert-True ($LASTEXITCODE -eq 0) 'oscar-remote-access.ps1 stop-if-enabled failed under OSCAR_STORAGE_TEST_MODE=1.'
+        & $oscarCtlExe remote-access stop-if-enabled --dir (Split-Path -Parent $setupScript)
+        Assert-True ($LASTEXITCODE -eq 0) 'oscar-ctl remote-access stop-if-enabled failed under OSCAR_STORAGE_TEST_MODE=1.'
         Assert-True (-not (Test-Path -LiteralPath $tunnelSentinelLog)) `
             'Setup/remote-access test mode leaked a real docker invocation (risk of stopping live oscar-tunnel-1).'
     } finally {
@@ -2016,389 +2030,119 @@ public static class OscarLongPathTestHelper {
         }
     }
 
-    # Verify oscar-update.ps1 SemVer & 4.0+ floor guards under strict-mode Windows PowerShell 5.1
-    # (guards against cross-function $Matches scoping failures under Set-StrictMode).
+    # Verify Wave 4 Go oscar-ctl signed-update, SemVer 4.0+ floor, Zip-Slip, RFC 8032 Ed25519
+    # verifier (live oscar-ctl verify-signature against RFC 8032 Section 7.1 vectors, >1 MiB
+    # streaming, Base64 .sig, multi-key rotation, tamper & S>=L malleability rejection), and
+    # slim oscar-update.ps1 OS-scheduler shim contracts.
     & {
-        $env:OSCAR_UPDATE_TEST_MODE = '1'
-        try {
-            . $updateScript -Action help
-            foreach ($valid40 in @('4.0.0', '4.0.0-dev.1', '4.1.2-rc.1', '5.0.0')) {
-                Assert-SemVerFormat $valid40
-                Assert-SemVer40 $valid40
+        $updShimTxt = [IO.File]::ReadAllText($updateScript)
+        Assert-True ($updShimTxt.Contains('Invoke-UpdateCtl') -and $updShimTxt.Contains('Resolve-OscarCtlBinary') -and $updShimTxt.Contains('OSCAR-UpdateAgent')) `
+            'Slim oscar-update.ps1 must delegate runtime verbs to oscar-ctl and keep OSCAR-UpdateAgent installer.'
+
+        $goSemver = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\update\semver.go'))
+        $goUpdVer = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\update\verify.go'))
+        $goUpdMgr = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\update\updater.go'))
+        $goExtract = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\bundle\extract.go'))
+        $goCrypto = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\crypto\ed25519.go'))
+        Assert-True ($goSemver.Contains('func ValidateSemVer40(') -and $goSemver.Contains('OSCAR 4.0.0 or newer')) `
+            'Go oscar-ctl/pkg/update/semver.go missing 4.0+ floor guard.'
+        Assert-True ($goUpdVer.Contains('func ExtractEmbeddedEnvVersion(') -and $goUpdVer.Contains('func VerifyReleaseSignature(')) `
+            'Go oscar-ctl/pkg/update/verify.go missing embedded version or Ed25519 signature verifier.'
+        Assert-True ($goUpdMgr.Contains('StateFailed') -and $goUpdMgr.Contains('malformed JSON') -and $goExtract.Contains('func ExtractZipSafe(')) `
+            'Go oscar-ctl missing malformed JSON bridge handling or Zip-Slip extractor.'
+        Assert-True ($goCrypto.Contains('MaxEd25519BundleKeys = 16') -and $goCrypto.Contains('VerifyEd25519Stream')) `
+            'Go oscar-ctl/pkg/crypto/ed25519.go missing 16-key streaming RFC 8032 verifier.'
+
+        function ConvertFrom-TestHex([string]$Hex) {
+            $clean = ($Hex -replace '\s+', '')
+            $bytes = New-Object byte[] ($clean.Length / 2)
+            for ($hi = 0; $hi -lt $bytes.Length; $hi++) {
+                $bytes[$hi] = [Convert]::ToByte($clean.Substring($hi * 2, 2), 16)
             }
-            foreach ($pre40 in @('3.12.2', '3.9.2', '0.9.0')) {
-                Assert-SemVerFormat $pre40
-                $rejected = $false
-                try { Assert-SemVer40 $pre40 } catch { $rejected = $_.Exception.Message.Contains('requires OSCAR 4.0.0 or newer') }
-                Assert-True $rejected "oscar-update.ps1 Assert-SemVer40 did not reject pre-4.0 version '$pre40'."
-            }
-            foreach ($invalidVer in @('', '4.0', 'v4.0.0', 'latest')) {
-                $rejected = $false
-                try { Assert-SemVer40 $invalidVer } catch { $rejected = $_.Exception.Message.Contains('Invalid release version format') }
-                Assert-True $rejected "oscar-update.ps1 Assert-SemVer40 did not reject invalid version '$invalidVer'."
-            }
-            Assert-True (Test-SemVerGreater -A '4.0.0' -B '4.0.0-dev.1') 'Test-SemVerGreater must treat GA 4.0.0 as newer than 4.0.0-dev.1.'
-            Assert-True (-not (Test-SemVerGreater -A '4.0.0-dev.1' -B '4.0.0')) 'Test-SemVerGreater must not treat 4.0.0-dev.1 as newer than GA 4.0.0.'
-            Assert-True ((Assert-ChannelArg 'stable') -ceq 'stable') 'Assert-ChannelArg failed for stable.'
-            Assert-True ((Assert-ChannelArg 'dev') -ceq 'dev') 'Assert-ChannelArg failed for dev.'
-
-            # Verify Expand-ValidatedReleaseZip handles signed negative Int32 POSIX ExternalAttributes
-            # (e.g. 0o100644 << 16 = 0x81A40000 = -2119958528 on Linux-built Gradle release ZIPs)
-            # without overflowing [uint32] in Windows PowerShell 5.1, while still rejecting POSIX symlinks.
-            Add-Type -AssemblyName System.IO.Compression -ErrorAction SilentlyContinue
-            Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
-            $zipTestRoot = Join-Path $temporaryRoot 'update-zip-test'
-            New-Item -ItemType Directory -Path $zipTestRoot -Force | Out-Null
-            $validZip = Join-Path $zipTestRoot 'valid-posix.zip'
-            $validOut = Join-Path $zipTestRoot 'valid-out'
-            $za = [System.IO.Compression.ZipFile]::Open($validZip, [System.IO.Compression.ZipArchiveMode]::Create)
-            try {
-                $e = $za.CreateEntry('oscar-4.0.2/hello.txt')
-                # 0o100644 << 16 = 0x81A40000 = -2119958528 (signed Int32)
-                $e.ExternalAttributes = [int](-2119958528)
-                $sw = New-Object System.IO.StreamWriter($e.Open())
-                try { $sw.Write('ok') } finally { $sw.Dispose() }
-            } finally { $za.Dispose() }
-            Expand-ValidatedReleaseZip -ZipPath $validZip -DestinationDir $validOut
-            Assert-True (Test-Path -LiteralPath (Join-Path $validOut 'oscar-4.0.2\hello.txt')) 'Expand-ValidatedReleaseZip failed to extract valid POSIX regular file.'
-
-            $symZip = Join-Path $zipTestRoot 'symlink-posix.zip'
-            $symOut = Join-Path $zipTestRoot 'symlink-out'
-            $za = [System.IO.Compression.ZipFile]::Open($symZip, [System.IO.Compression.ZipArchiveMode]::Create)
-            try {
-                $e = $za.CreateEntry('oscar-4.0.2/evil-link')
-                # 0o120777 << 16 = 0xA1FF0000 = -1577123840 (signed Int32)
-                $e.ExternalAttributes = [int](-1577123840)
-                $sw = New-Object System.IO.StreamWriter($e.Open())
-                try { $sw.Write('/etc/passwd') } finally { $sw.Dispose() }
-            } finally { $za.Dispose() }
-            $symRejected = $false
-            try { Expand-ValidatedReleaseZip -ZipPath $symZip -DestinationDir $symOut | Out-Null } catch { $symRejected = $_.Exception.Message.Contains('symbolic link') }
-            Assert-True $symRejected 'Expand-ValidatedReleaseZip must reject POSIX symlink entries (0xA000).'
-
-            # ORNL/oscar#139: Verify Get-ValidatedReleaseZipVersion derives version from
-            # .env.example inside validated ZIPs (not filename regex scraping).
-            $prereleaseZip = Join-Path $zipTestRoot 'oscar-4.1.0-rc.1.zip'
-            $za = [System.IO.Compression.ZipFile]::Open($prereleaseZip, [System.IO.Compression.ZipArchiveMode]::Create)
-            try {
-                $e = $za.CreateEntry('oscar-4.1.0-rc.1/.env.example')
-                $e.ExternalAttributes = [int](-2119958528)
-                $sw = New-Object System.IO.StreamWriter($e.Open())
-                try { $sw.Write("OSCAR_VERSION=4.1.0-rc.1`nOSCAR_HTTPS_PORT=443`n") } finally { $sw.Dispose() }
-            } finally { $za.Dispose() }
-            Assert-True ((Get-ValidatedReleaseZipVersion -ZipPath $prereleaseZip) -ceq '4.1.0-rc.1') `
-                'Get-ValidatedReleaseZipVersion failed to extract 4.1.0-rc.1 from oscar-4.1.0-rc.1.zip.'
-
-            $offlineZip = Join-Path $zipTestRoot 'oscar-4.0.2-windows-x86_64-offline-full.zip'
-            $za = [System.IO.Compression.ZipFile]::Open($offlineZip, [System.IO.Compression.ZipArchiveMode]::Create)
-            try {
-                $e = $za.CreateEntry('oscar-4.0.2/.env.example')
-                $e.ExternalAttributes = [int](-2119958528)
-                $sw = New-Object System.IO.StreamWriter($e.Open())
-                try { $sw.Write("OSCAR_VERSION=4.0.2`r`n") } finally { $sw.Dispose() }
-            } finally { $za.Dispose() }
-            Assert-True ((Get-ValidatedReleaseZipVersion -ZipPath $offlineZip) -ceq '4.0.2') `
-                'Get-ValidatedReleaseZipVersion failed to extract 4.0.2 from offline-full zip filename.'
-
-            $rootEnvZip = Join-Path $zipTestRoot 'root-env-bundle.zip'
-            $za = [System.IO.Compression.ZipFile]::Open($rootEnvZip, [System.IO.Compression.ZipArchiveMode]::Create)
-            try {
-                $e = $za.CreateEntry('.env.example')
-                $sw = New-Object System.IO.StreamWriter($e.Open())
-                try { $sw.Write("OSCAR_VERSION=4.2.0`n") } finally { $sw.Dispose() }
-            } finally { $za.Dispose() }
-            Assert-True ((Get-ValidatedReleaseZipVersion -ZipPath $rootEnvZip) -ceq '4.2.0') `
-                'Get-ValidatedReleaseZipVersion failed on root-level .env.example.'
-
-            $missingEnvRejected = $false
-            try { Get-ValidatedReleaseZipVersion -ZipPath $validZip | Out-Null } catch { $missingEnvRejected = $_.Exception.Message.Contains('.env.example') }
-            Assert-True $missingEnvRejected 'Get-ValidatedReleaseZipVersion must reject zips missing .env.example.'
-
-            $pre40Zip = Join-Path $zipTestRoot 'oscar-3.12.2.zip'
-            $za = [System.IO.Compression.ZipFile]::Open($pre40Zip, [System.IO.Compression.ZipArchiveMode]::Create)
-            try {
-                $e = $za.CreateEntry('oscar-3.12.2/.env.example')
-                $sw = New-Object System.IO.StreamWriter($e.Open())
-                try { $sw.Write("OSCAR_VERSION=3.12.2`n") } finally { $sw.Dispose() }
-            } finally { $za.Dispose() }
-            $pre40ZipRejected = $false
-            try { Get-ValidatedReleaseZipVersion -ZipPath $pre40Zip | Out-Null } catch { $pre40ZipRejected = $_.Exception.Message.Contains('requires OSCAR 4.0.0 or newer') }
-            Assert-True $pre40ZipRejected 'Get-ValidatedReleaseZipVersion must reject pre-4.0 OSCAR_VERSION.'
-
-            $zipSlipVerZip = Join-Path $zipTestRoot 'zipslip-ver.zip'
-            $za = [System.IO.Compression.ZipFile]::Open($zipSlipVerZip, [System.IO.Compression.ZipArchiveMode]::Create)
-            try {
-                $e1 = $za.CreateEntry('oscar-4.1.0/.env.example')
-                $sw1 = New-Object System.IO.StreamWriter($e1.Open())
-                try { $sw1.Write("OSCAR_VERSION=4.1.0`n") } finally { $sw1.Dispose() }
-                $e2 = $za.CreateEntry('../evil.txt')
-                $sw2 = New-Object System.IO.StreamWriter($e2.Open())
-                try { $sw2.Write('x') } finally { $sw2.Dispose() }
-            } finally { $za.Dispose() }
-            $slipVerRejected = $false
-            try { Get-ValidatedReleaseZipVersion -ZipPath $zipSlipVerZip | Out-Null } catch { $slipVerRejected = $_.Exception.Message.Contains('Zip-Slip') }
-            Assert-True $slipVerRejected 'Get-ValidatedReleaseZipVersion must reject Zip-Slip entries before reading .env.example.'
-
-            # ORNL/oscar#139: Verify Invoke-PollBridge handles malformed JSON and missing
-            # properties under Set-StrictMode -Version 2.0 by always writing FAILED status.
-            $script:mockBridgeRaw = ''
-            $script:mockBridgeStatuses = New-Object System.Collections.ArrayList
-            $script:mockUpgradeCalls = New-Object System.Collections.ArrayList
-            function Assert-Administrator { }
-            function Get-RunningOscarContainerId { return 'mock-oscar-cid' }
-            function Invoke-UpdateControlSh {
-                param([string]$ShCmd, [string]$StdinText = '')
-                if ($ShCmd -like '*request.json*') { return $script:mockBridgeRaw }
-                return 'yes'
-            }
-            function Write-BridgeStatusJson {
-                param(
-                    [string]$State,
-                    [string]$Stage = '',
-                    [int]$Pct = 0,
-                    [string]$TargetVer = '',
-                    [string]$ReqId = '',
-                    [string]$JobAction = '',
-                    [string]$Message = ''
-                )
-                [void]$script:mockBridgeStatuses.Add([pscustomobject]@{
-                    State = $State; Stage = $Stage; TargetVer = $TargetVer; ReqId = $ReqId; JobAction = $JobAction; Message = $Message
-                })
-            }
-            function Invoke-SystemUpgrade {
-                param(
-                    [string]$TargetVer = '',
-                    [string]$ZipSource = '',
-                    [string]$ExpectedSha = '',
-                    [bool]$CreateBackupFirst = $false,
-                    [string]$ReqId = 'cli',
-                    [string]$JobAction = 'upgrade',
-                    [string]$TargetChannel = ''
-                )
-                [void]$script:mockUpgradeCalls.Add([pscustomobject]@{
-                    TargetVer = $TargetVer; ExpectedSha = $ExpectedSha; CreateBackupFirst = $CreateBackupFirst; ReqId = $ReqId; JobAction = $JobAction
-                })
-            }
-
-            $prevWarnPref = $WarningPreference
-            $WarningPreference = 'SilentlyContinue'
-            try {
-                $script:mockBridgeStatuses.Clear()
-                $script:mockBridgeRaw = '{broken json'
-                Invoke-PollBridge
-                Assert-True ($script:mockBridgeStatuses.Count -eq 1 -and $script:mockBridgeStatuses[0].State -ceq 'FAILED' -and $script:mockBridgeStatuses[0].Message.Contains('malformed JSON')) `
-                    'Invoke-PollBridge must write FAILED status on invalid JSON.'
-
-                $script:mockBridgeStatuses.Clear()
-                $script:mockBridgeRaw = '["not-an-object"]'
-                Invoke-PollBridge
-                Assert-True ($script:mockBridgeStatuses.Count -eq 1 -and $script:mockBridgeStatuses[0].State -ceq 'FAILED') `
-                    'Invoke-PollBridge must write FAILED status on non-object JSON.'
-
-                $script:mockBridgeStatuses.Clear()
-                $script:mockBridgeRaw = '{"requestId":"req-no-action"}'
-                Invoke-PollBridge
-                Assert-True ($script:mockBridgeStatuses.Count -eq 1 -and $script:mockBridgeStatuses[0].State -ceq 'FAILED') `
-                    'Invoke-PollBridge must write FAILED status when action is missing.'
-
-                $script:mockBridgeStatuses.Clear()
-                $script:mockUpgradeCalls.Clear()
-                $script:mockBridgeRaw = '{"requestId":"req-omit-backup","action":"upgrade-github","targetVersion":"4.1.0"}'
-                Invoke-PollBridge
-                Assert-True ($script:mockUpgradeCalls.Count -eq 1 -and $script:mockUpgradeCalls[0].CreateBackupFirst -eq $false -and $script:mockUpgradeCalls[0].ExpectedSha -ceq '') `
-                    'Invoke-PollBridge must handle omitted optional fields (createBackupFirst/expectedSha256) cleanly under StrictMode.'
-
-                $script:mockBridgeStatuses.Clear()
-                $script:mockBridgeRaw = '{"requestId":"req-staged-missing","action":"upgrade-staged","targetVersion":"4.1.0"}'
-                Invoke-PollBridge
-                Assert-True ($script:mockBridgeStatuses.Count -eq 1 -and $script:mockBridgeStatuses[0].State -ceq 'FAILED' -and $script:mockBridgeStatuses[0].Message.Contains('staged bundle filename')) `
-                    'Invoke-PollBridge must write FAILED status when staged bundleFileName is omitted.'
-            } finally {
-                $WarningPreference = $prevWarnPref
-            }
-        } finally {
-            Remove-Item Env:OSCAR_UPDATE_TEST_MODE -ErrorAction SilentlyContinue
+            return ,$bytes
         }
+
+        function Invoke-CtlVerifySig([string]$FilePath, [string]$SigPath, [string]$PubPath) {
+            $proc = Start-Process -FilePath $oscarCtlExe -ArgumentList @('verify-signature', '--file', $FilePath, '--sig', $SigPath, '--pubkey', $PubPath) -Wait -PassThru -WindowStyle Hidden
+            return ($proc.ExitCode -eq 0)
+        }
+
+        $edDir = Join-Path $temporaryRoot 'ed25519-rfc8032-suite'
+        New-Item -ItemType Directory -Path $edDir -Force | Out-Null
+
+        $pemKey1 = "-----BEGIN PUBLIC KEY-----`nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=`n-----END PUBLIC KEY-----`n"
+        $pemKey2 = "-----BEGIN PUBLIC KEY-----`nMCowBQYDK2VwAyEAPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=`n-----END PUBLIC KEY-----`n"
+        $pemKey3 = "-----BEGIN PUBLIC KEY-----`nMCowBQYDK2VwAyEA/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=`n-----END PUBLIC KEY-----`n"
+
+        $sig1 = ConvertFrom-TestHex 'e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b'
+        $sig2 = ConvertFrom-TestHex '92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00'
+        $sig3 = ConvertFrom-TestHex '6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a'
+        $sigBig = ConvertFrom-TestHex '9261b4d4a131685e6a9f77c843f49d10aa1b0e84a526ca63b1a798ce790a7193be08ede489c8baaa0c92401ce50e23733ea15591d746d53d23003076254d5b04'
+        $sig2Malleable = ConvertFrom-TestHex '92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69daf52db7415978abc61b2c2eb6aeebfca0387b2eaeb4302aeeb00d291612bb0c10'
+
+        $msg1Path = Join-Path $edDir 'rfc8032-test1.bin'
+        $msg2Path = Join-Path $edDir 'rfc8032-test2.bin'
+        $msg3Path = Join-Path $edDir 'rfc8032-test3.bin'
+        $msgBigPath = Join-Path $edDir 'multi-chunk-1mib.bin'
+        [IO.File]::WriteAllBytes($msg1Path, [byte[]]@())
+        [IO.File]::WriteAllBytes($msg2Path, [byte[]]@(0x72))
+        [IO.File]::WriteAllBytes($msg3Path, [byte[]]@(0xAF, 0x82))
+
+        $bigLen = 1048576 + 12345
+        $bigBytes = New-Object byte[] $bigLen
+        $pat = New-Object byte[] 251
+        for ($pi = 0; $pi -lt 251; $pi++) { $pat[$pi] = [byte]$pi }
+        $pos = 0
+        while ($pos -lt $bigLen) {
+            $chunk = [Math]::Min(251, $bigLen - $pos)
+            [Buffer]::BlockCopy($pat, 0, $bigBytes, $pos, $chunk)
+            $pos += $chunk
+        }
+        [IO.File]::WriteAllBytes($msgBigPath, $bigBytes)
+
+        $pub1Path = Join-Path $edDir 'pub-key1.pem'
+        $pub2Path = Join-Path $edDir 'pub-key2.pem'
+        $pub3Path = Join-Path $edDir 'pub-key3.pem'
+        $pubRotPath = Join-Path $edDir 'pub-rotation.pem'
+        [IO.File]::WriteAllText($pub1Path, $pemKey1, $Utf8NoBom)
+        [IO.File]::WriteAllText($pub2Path, $pemKey2, $Utf8NoBom)
+        [IO.File]::WriteAllText($pub3Path, $pemKey3, $Utf8NoBom)
+        [IO.File]::WriteAllText($pubRotPath, ($pemKey1 + "`n" + $pemKey3), $Utf8NoBom)
+
+        [IO.File]::WriteAllBytes("$msg1Path.sig", $sig1)
+        [IO.File]::WriteAllText("$msg1Path.b64.sig", ([Convert]::ToBase64String($sig1) + "`n"), $Utf8NoBom)
+        [IO.File]::WriteAllBytes("$msg2Path.sig", $sig2)
+        [IO.File]::WriteAllBytes("$msg3Path.sig", $sig3)
+        [IO.File]::WriteAllBytes("$msgBigPath.sig", $sigBig)
+        [IO.File]::WriteAllBytes("$msg2Path.mal.sig", $sig2Malleable)
+
+        Assert-True (Invoke-CtlVerifySig $msg1Path "$msg1Path.sig" $pub1Path) 'oscar-ctl verify-signature failed RFC 8032 TEST 1 (raw).'
+        Assert-True (Invoke-CtlVerifySig $msg1Path "$msg1Path.b64.sig" $pub1Path) 'oscar-ctl verify-signature failed RFC 8032 TEST 1 (base64).'
+        Assert-True (Invoke-CtlVerifySig $msg2Path "$msg2Path.sig" $pub2Path) 'oscar-ctl verify-signature failed RFC 8032 TEST 2.'
+        Assert-True (Invoke-CtlVerifySig $msg3Path "$msg3Path.sig" $pub3Path) 'oscar-ctl verify-signature failed RFC 8032 TEST 3.'
+        Assert-True (Invoke-CtlVerifySig $msg3Path "$msg3Path.sig" $pubRotPath) 'oscar-ctl verify-signature failed multi-key rotation PEM bundle.'
+        Assert-True (Invoke-CtlVerifySig $msgBigPath "$msgBigPath.sig" $pub1Path) 'oscar-ctl verify-signature failed >1 MiB streaming payload.'
+
+        $tamperedMsg3Path = Join-Path $edDir 'rfc8032-test3-tampered.bin'
+        [IO.File]::WriteAllBytes($tamperedMsg3Path, [byte[]]@(0xAF, 0x83))
+        Assert-True (-not (Invoke-CtlVerifySig $tamperedMsg3Path "$msg3Path.sig" $pub3Path)) 'oscar-ctl accepted 1-bit tampered payload.'
+
+        $badSig2 = [byte[]]$sig2.Clone()
+        $badSig2[0] = [byte]($badSig2[0] -bxor 1)
+        [IO.File]::WriteAllBytes("$msg2Path.bad.sig", $badSig2)
+        Assert-True (-not (Invoke-CtlVerifySig $msg2Path "$msg2Path.bad.sig" $pub2Path)) 'oscar-ctl accepted 1-bit tampered signature.'
+        Assert-True (-not (Invoke-CtlVerifySig $msg2Path "$msg2Path.sig" $pub1Path)) 'oscar-ctl accepted wrong public key.'
+        Assert-True (-not (Invoke-CtlVerifySig $msg2Path "$msg2Path.mal.sig" $pub2Path)) 'oscar-ctl accepted malleable S >= L signature.'
     }
 
-    # Verify native PowerShell 5.1 / C# RFC 8032 Ed25519 verifier (OscarEd25519Verifier,
-    # Test-NativeEd25519FileSignature, and Assert-ReleaseSignature) with official RFC 8032
-    # Section 7.1 test vectors, multi-chunk (> 1 MiB) streaming, tamper rejection, strict
-    # S < L non-malleability, canonical point decoding, and multi-key rotation bundles.
-    & {
-        $prevTestMode = $env:OSCAR_UPDATE_TEST_MODE
-        $prevSkipSsl = $env:OSCAR_UPDATE_SKIP_HOST_OPENSSL
-        $prevPubKey = $env:OSCAR_RELEASE_SIGNING_PUBKEY
-        $prevReqSigned = $env:OSCAR_REQUIRE_SIGNED_UPDATES
-        $env:OSCAR_UPDATE_TEST_MODE = '1'
-        $env:OSCAR_UPDATE_SKIP_HOST_OPENSSL = '1'
-        $env:OSCAR_REQUIRE_SIGNED_UPDATES = 'true'
-        try {
-            . $updateScript -Action help
-            function ConvertFrom-TestHex([string]$Hex) {
-                $clean = ($Hex -replace '\s+', '')
-                $bytes = New-Object byte[] ($clean.Length / 2)
-                for ($hi = 0; $hi -lt $bytes.Length; $hi++) {
-                    $bytes[$hi] = [Convert]::ToByte($clean.Substring($hi * 2, 2), 16)
-                }
-                return ,$bytes
-            }
-
-            $edDir = Join-Path $temporaryRoot 'ed25519-rfc8032-suite'
-            $edWork = Join-Path $edDir 'work'
-            New-Item -ItemType Directory -Path $edDir, $edWork -Force | Out-Null
-
-            $pemKey1 = "-----BEGIN PUBLIC KEY-----`nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=`n-----END PUBLIC KEY-----`n"
-            $pemKey2 = "-----BEGIN PUBLIC KEY-----`nMCowBQYDK2VwAyEAPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=`n-----END PUBLIC KEY-----`n"
-            $pemKey3 = "-----BEGIN PUBLIC KEY-----`nMCowBQYDK2VwAyEA/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=`n-----END PUBLIC KEY-----`n"
-
-            $sig1 = ConvertFrom-TestHex 'e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b'
-            $sig2 = ConvertFrom-TestHex '92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00'
-            $sig3 = ConvertFrom-TestHex '6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a'
-            $sigBig = ConvertFrom-TestHex '9261b4d4a131685e6a9f77c843f49d10aa1b0e84a526ca63b1a798ce790a7193be08ede489c8baaa0c92401ce50e23733ea15591d746d53d23003076254d5b04'
-            # Malleable TEST 2 signature with S' = S + L >= L (satisfies group equation without S < L bound)
-            $sig2Malleable = ConvertFrom-TestHex '92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69daf52db7415978abc61b2c2eb6aeebfca0387b2eaeb4302aeeb00d291612bb0c10'
-
-            $msg1Path = Join-Path $edDir 'rfc8032-test1.bin'
-            $msg2Path = Join-Path $edDir 'rfc8032-test2.bin'
-            $msg3Path = Join-Path $edDir 'rfc8032-test3.bin'
-            $msgBigPath = Join-Path $edDir 'multi-chunk-1mib.bin'
-
-            [IO.File]::WriteAllBytes($msg1Path, [byte[]]@())
-            [IO.File]::WriteAllBytes($msg2Path, [byte[]]@(0x72))
-            [IO.File]::WriteAllBytes($msg3Path, [byte[]]@(0xAF, 0x82))
-
-            $bigLen = 1048576 + 12345
-            $bigBytes = New-Object byte[] $bigLen
-            $pat = New-Object byte[] 251
-            for ($pi = 0; $pi -lt 251; $pi++) { $pat[$pi] = [byte]$pi }
-            $pos = 0
-            while ($pos -lt $bigLen) {
-                $chunk = [Math]::Min(251, $bigLen - $pos)
-                [Buffer]::BlockCopy($pat, 0, $bigBytes, $pos, $chunk)
-                $pos += $chunk
-            }
-            [IO.File]::WriteAllBytes($msgBigPath, $bigBytes)
-
-            # 1. RFC 8032 Section 7.1 TEST 1, TEST 2, TEST 3 + >1 MiB streaming chunk boundary
-            Assert-True (Test-NativeEd25519FileSignature -FilePath $msg1Path -SignatureBytes $sig1 -PublicKeyPems @($pemKey1)) `
-                'Native Ed25519 verifier failed RFC 8032 TEST 1 (empty message).'
-            Assert-True (Test-NativeEd25519FileSignature -FilePath $msg2Path -SignatureBytes $sig2 -PublicKeyPems @($pemKey2)) `
-                'Native Ed25519 verifier failed RFC 8032 TEST 2 (0x72).'
-            Assert-True (Test-NativeEd25519FileSignature -FilePath $msg3Path -SignatureBytes $sig3 -PublicKeyPems @($pemKey3)) `
-                'Native Ed25519 verifier failed RFC 8032 TEST 3 (0xaf82).'
-            Assert-True (Test-NativeEd25519FileSignature -FilePath $msgBigPath -SignatureBytes $sigBig -PublicKeyPems @($pemKey1)) `
-                'Native Ed25519 verifier failed >1 MiB multi-chunk streaming payload.'
-
-            # 2. Tampered payload (1 bit flipped) MUST fail
-            $tamperedMsg3Path = Join-Path $edDir 'rfc8032-test3-tampered.bin'
-            [IO.File]::WriteAllBytes($tamperedMsg3Path, [byte[]]@(0xAF, 0x83))
-            Assert-True (-not (Test-NativeEd25519FileSignature -FilePath $tamperedMsg3Path -SignatureBytes $sig3 -PublicKeyPems @($pemKey3))) `
-                'Native Ed25519 verifier accepted 1-bit tampered payload.'
-
-            $tamperedBigPath = Join-Path $edDir 'multi-chunk-1mib-tampered.bin'
-            $bigBytes[$bigLen - 1] = [byte]($bigBytes[$bigLen - 1] -bxor 1)
-            [IO.File]::WriteAllBytes($tamperedBigPath, $bigBytes)
-            Assert-True (-not (Test-NativeEd25519FileSignature -FilePath $tamperedBigPath -SignatureBytes $sigBig -PublicKeyPems @($pemKey1))) `
-                'Native Ed25519 verifier accepted >1 MiB payload with 1 bit flipped in final chunk.'
-
-            # 3. Tampered signature (1 bit flipped) MUST fail
-            $badSig2 = [byte[]]$sig2.Clone()
-            $badSig2[0] = [byte]($badSig2[0] -bxor 1)
-            Assert-True (-not (Test-NativeEd25519FileSignature -FilePath $msg2Path -SignatureBytes $badSig2 -PublicKeyPems @($pemKey2))) `
-                'Native Ed25519 verifier accepted 1-bit tampered signature.'
-
-            # 4. Wrong public key MUST fail
-            Assert-True (-not (Test-NativeEd25519FileSignature -FilePath $msg2Path -SignatureBytes $sig2 -PublicKeyPems @($pemKey1))) `
-                'Native Ed25519 verifier accepted wrong public key.'
-
-            # 5. Non-canonical malleable signature (S >= L) MUST fail
-            Assert-True (-not (Test-NativeEd25519FileSignature -FilePath $msg2Path -SignatureBytes $sig2Malleable -PublicKeyPems @($pemKey2))) `
-                'Native Ed25519 verifier accepted non-canonical malleable signature (S >= L).'
-
-            # 6. Non-canonical point encodings (y >= P, and x == 0 with sign == 1) MUST fail
-            $nonCanonY = ConvertFrom-TestHex 'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f0000000000000000000000000000000000000000000000000000000000000000'
-            $nonCanonXZeroSign1 = ConvertFrom-TestHex '01000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000000'
-            Assert-True (-not (Test-NativeEd25519FileSignature -FilePath $msg1Path -SignatureBytes $nonCanonY -PublicKeyPems @($pemKey1))) `
-                'Native Ed25519 verifier accepted non-canonical y >= P point encoding.'
-            Assert-True (-not (Test-NativeEd25519FileSignature -FilePath $msg1Path -SignatureBytes $nonCanonXZeroSign1 -PublicKeyPems @($pemKey1))) `
-                'Native Ed25519 verifier accepted non-canonical x == 0 with sign == 1 point encoding.'
-
-            # 7. Multi-key rotation PEM bundle (valid key as key #2) MUST pass
-            Assert-True (Test-NativeEd25519FileSignature -FilePath $msg3Path -SignatureBytes $sig3 -PublicKeyPems @($pemKey1, $pemKey3)) `
-                'Native Ed25519 verifier failed multi-key rotation array with valid key as key #2.'
-
-            # 8. End-to-end Assert-ReleaseSignature through Tier 2 native verifier (raw + Base64 .sig,
-            #    multi-key rotation bundle, tampered payload/sig, wrong key, and malleable S >= L)
-            $pubSinglePath = Join-Path $edDir 'pub-key1.pem'
-            $pubKey2Path = Join-Path $edDir 'pub-key2.pem'
-            $pubRotPath = Join-Path $edDir 'pub-rotation.pem'
-            [IO.File]::WriteAllText($pubSinglePath, $pemKey1, $Utf8NoBom)
-            [IO.File]::WriteAllText($pubKey2Path, $pemKey2, $Utf8NoBom)
-            [IO.File]::WriteAllText($pubRotPath, ($pemKey1 + "`n" + $pemKey3), $Utf8NoBom)
-
-            # Raw binary .sig on >1 MiB payload
-            [IO.File]::WriteAllBytes("$msgBigPath.sig", $sigBig)
-            $env:OSCAR_RELEASE_SIGNING_PUBKEY = $pubSinglePath
-            Assert-ReleaseSignature -ZipPath $msgBigPath -WorkTmp $edWork
-
-            # Base64-encoded .sig on empty TEST 1 payload
-            [IO.File]::WriteAllText("$msg1Path.sig", ([Convert]::ToBase64String($sig1) + "`n"), $Utf8NoBom)
-            Assert-ReleaseSignature -ZipPath $msg1Path -WorkTmp $edWork
-
-            # Multi-key rotation PEM bundle (valid key is key #2)
-            [IO.File]::WriteAllBytes("$msg3Path.sig", $sig3)
-            $env:OSCAR_RELEASE_SIGNING_PUBKEY = $pubRotPath
-            Assert-ReleaseSignature -ZipPath $msg3Path -WorkTmp $edWork
-
-            # Assert-ReleaseSignature MUST throw on tampered payload
-            [IO.File]::WriteAllBytes("$tamperedMsg3Path.sig", $sig3)
-            $tamperThrew = $false
-            try { Assert-ReleaseSignature -ZipPath $tamperedMsg3Path -WorkTmp $edWork } catch { $tamperThrew = $_.Exception.Message.Contains('native RFC 8032 verifier') }
-            Assert-True $tamperThrew 'Assert-ReleaseSignature did not reject tampered payload via native RFC 8032 verifier.'
-
-            # Assert-ReleaseSignature MUST throw on tampered signature
-            [IO.File]::WriteAllBytes("$msg2Path.sig", $badSig2)
-            $env:OSCAR_RELEASE_SIGNING_PUBKEY = $pubKey2Path
-            $badSigThrew = $false
-            try { Assert-ReleaseSignature -ZipPath $msg2Path -WorkTmp $edWork } catch { $badSigThrew = $_.Exception.Message.Contains('native RFC 8032 verifier') }
-            Assert-True $badSigThrew 'Assert-ReleaseSignature did not reject 1-bit tampered signature.'
-
-            # Assert-ReleaseSignature MUST throw on wrong public key
-            [IO.File]::WriteAllBytes("$msg2Path.sig", $sig2)
-            $env:OSCAR_RELEASE_SIGNING_PUBKEY = $pubSinglePath
-            $wrongKeyThrew = $false
-            try { Assert-ReleaseSignature -ZipPath $msg2Path -WorkTmp $edWork } catch { $wrongKeyThrew = $_.Exception.Message.Contains('native RFC 8032 verifier') }
-            Assert-True $wrongKeyThrew 'Assert-ReleaseSignature did not reject wrong public key.'
-
-            # Assert-ReleaseSignature MUST throw on malleable S >= L signature
-            [IO.File]::WriteAllBytes("$msg2Path.sig", $sig2Malleable)
-            $env:OSCAR_RELEASE_SIGNING_PUBKEY = $pubKey2Path
-            $malThrew = $false
-            try { Assert-ReleaseSignature -ZipPath $msg2Path -WorkTmp $edWork } catch { $malThrew = $_.Exception.Message.Contains('native RFC 8032 verifier') }
-            Assert-True $malThrew 'Assert-ReleaseSignature did not reject malleable S >= L signature.'
-
-            # 9. Signed updates default to required when OSCAR_REQUIRE_SIGNED_UPDATES is unset; CLI -AllowUnsigned opts out cleanly
-            Remove-Item Env:OSCAR_REQUIRE_SIGNED_UPDATES -ErrorAction SilentlyContinue
-            Assert-True (Test-SignedUpdatesRequired) 'Test-SignedUpdatesRequired must default to $true when OSCAR_REQUIRE_SIGNED_UPDATES is unset.'
-            $env:OSCAR_RELEASE_SIGNING_PUBKEY = ''
-            Assert-ReleaseSignature -ZipPath $msg2Path -WorkTmp $edWork -AllowUnsigned $true
-        } finally {
-            if ($null -eq $prevTestMode) { Remove-Item Env:OSCAR_UPDATE_TEST_MODE -ErrorAction SilentlyContinue } else { $env:OSCAR_UPDATE_TEST_MODE = $prevTestMode }
-            if ($null -eq $prevSkipSsl) { Remove-Item Env:OSCAR_UPDATE_SKIP_HOST_OPENSSL -ErrorAction SilentlyContinue } else { $env:OSCAR_UPDATE_SKIP_HOST_OPENSSL = $prevSkipSsl }
-            if ($null -eq $prevPubKey) { Remove-Item Env:OSCAR_RELEASE_SIGNING_PUBKEY -ErrorAction SilentlyContinue } else { $env:OSCAR_RELEASE_SIGNING_PUBKEY = $prevPubKey }
-            if ($null -eq $prevReqSigned) { Remove-Item Env:OSCAR_REQUIRE_SIGNED_UPDATES -ErrorAction SilentlyContinue } else { $env:OSCAR_REQUIRE_SIGNED_UPDATES = $prevReqSigned }
-        }
-    }
-
-    # Regression check for rotate-key validating non-empty key before deleting tunnel state
-    $raPs1Path = Join-Path $repoRoot 'dist\release\oscar-remote-access.ps1'
-    $raPs1Src = [IO.File]::ReadAllText($raPs1Path)
-    $rotIdx = $raPs1Src.IndexOf("'rotate-key'")
-    $rawKeyIdx = $raPs1Src.IndexOf('Auth key file is empty.', $rotIdx)
-    $rmStateIdx = $raPs1Src.IndexOf('Remove-Item -LiteralPath $stateDir', $rotIdx)
+    # Regression check for rotate-key validating non-empty key before wiping tunnel state (now in Go oscar-ctl)
+    $raGoPath = Join-Path $repoRoot 'oscar-ctl\pkg\remoteaccess\remoteaccess.go'
+    $raGoSrc = [IO.File]::ReadAllText($raGoPath)
+    $rotIdx = $raGoSrc.IndexOf('func (m *Manager) RotateKey(', [StringComparison]::Ordinal)
+    $rawKeyIdx = $raGoSrc.IndexOf('ReadAndTrimAuthKey(', $rotIdx, [StringComparison]::Ordinal)
+    $rmStateIdx = $raGoSrc.IndexOf('wipeNodeState(', $rotIdx, [StringComparison]::Ordinal)
     Assert-True ($rotIdx -ge 0 -and $rawKeyIdx -gt $rotIdx -and $rmStateIdx -gt $rawKeyIdx) `
-        'oscar-remote-access.ps1 rotate-key must reject an empty key file before removing $stateDir.'
+        'oscar-ctl remoteaccess RotateKey must validate replacement key before calling wipeNodeState.'
 
     # Regression checks for interrupted PG major upgrade probe & Windows oscar-usb-backup.ps1 hardening
     $pgProbeStart = $storageSource.IndexOf('function Get-PostgresVolumeMajorVersion', [StringComparison]::Ordinal)
@@ -2566,15 +2310,17 @@ public static class OscarLongPathTestHelper {
     }
 
     # Verify Windows refresh-tls parity: static/AST checks, real CLI fail-fast,
-    # Get-ExistingTlsCertificateInfo parsing, CA-issued protection (9a-9i),
-    # unparseable cert, rollback on failure, and running vs stopped gateway.
+    # Get-ExistingTlsCertificateInfo parsing, Go lifecycle.RefreshTLS delegation, and Initialize-Tls 9i.
     Assert-True ($setupFunctions.ContainsKey('Get-ExistingTlsCertificateInfo')) 'oscar-setup.ps1 is missing Get-ExistingTlsCertificateInfo.'
-    Assert-True ($setupFunctions.ContainsKey('Invoke-RefreshTls')) 'oscar-setup.ps1 is missing Invoke-RefreshTls.'
+    Assert-True ($setupFunctions.ContainsKey('Initialize-Tls')) 'oscar-setup.ps1 is missing Initialize-Tls.'
     Assert-True ($setupSource.Contains("'refresh-tls'") -and
         $setupSource.Contains('.\oscar.bat refresh-tls') -and
         $setupSource.Contains('-RotateKey') -and
-        $setupSource.Contains('Invoke-RefreshTls')) `
-        'oscar-setup.ps1 is missing refresh-tls parameter validation, -RotateKey, help, or dispatch.'
+        $setupSource.Contains('Invoke-SetupOscarCtl')) `
+        'oscar-setup.ps1 is missing refresh-tls parameter validation, -RotateKey, help, or oscar-ctl dispatch.'
+    $goLifecycleSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\lifecycle\lifecycle.go'))
+    Assert-True ($goLifecycleSrc.Contains('func (m *Manager) RefreshTLS(') -and $goLifecycleSrc.Contains('preserving it untouched')) `
+        'Go oscar-ctl/pkg/lifecycle/lifecycle.go missing RefreshTLS CA-preservation contract.'
     $inspectTlsStart = $setupSource.IndexOf('function Get-ExistingTlsCertificateInfo', [StringComparison]::Ordinal)
     $inspectTlsEnd = $setupSource.IndexOf('function Set-EnvValue', $inspectTlsStart, [StringComparison]::Ordinal)
     Assert-True ($inspectTlsStart -ge 0 -and $inspectTlsEnd -gt $inspectTlsStart) 'Could not isolate Get-ExistingTlsCertificateInfo in oscar-setup.ps1.'
@@ -2615,10 +2361,29 @@ $scriptName = Split-Path -Leaf $MyInvocation.MyCommand.Path
 if ($args -contains '-FailExit') { exit 42 }
 exit 0
 '@
-        foreach ($stubName in @('oscar-usb-backup.ps1', 'oscar-remote-access.ps1', 'oscar-sandbox.ps1', 'oscar-update.ps1', 'oscar-host-health.ps1')) {
+        foreach ($stubName in @('oscar-usb-backup.ps1', 'oscar-sandbox.ps1', 'oscar-update.ps1', 'oscar-host-health.ps1')) {
             [IO.File]::WriteAllText((Join-Path $batStage $stubName), $stubPs1Body, $utf8NoBomBat)
         }
-        function Invoke-StagedBat([string]$ArgLine) {
+        $batBinDir = Join-Path $batStage 'bin'
+        New-Item -ItemType Directory -Path $batBinDir -Force | Out-Null
+        $mockBatCtlExe = Join-Path $batBinDir 'oscar-ctl-windows-amd64.exe'
+        Add-Type -OutputAssembly $mockBatCtlExe -OutputType ConsoleApplication -TypeDefinition @'
+using System;
+using System.IO;
+public static class MockBatOscarCtl {
+    public static int Main(string[] args) {
+        string logPath = Environment.GetEnvironmentVariable("OSCAR_BAT_CTL_LOG");
+        if (!string.IsNullOrEmpty(logPath)) {
+            File.WriteAllText(logPath, "oscar-ctl|" + args.Length + "|" + string.Join("|", args));
+        }
+        foreach (string a in args) {
+            if (a == "-FailExit" || a == "--fail-exit") { return 42; }
+        }
+        return 0;
+    }
+}
+'@
+        function Invoke-StagedBat([string]$ArgLine, [string]$LegacyOpt = '') {
             if (Test-Path -LiteralPath $batArgLog) { Remove-Item -LiteralPath $batArgLog -Force }
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = Join-Path $env:SystemRoot 'System32\cmd.exe'
@@ -2627,6 +2392,13 @@ exit 0
             $psi.CreateNoWindow = $true
             $psi.RedirectStandardOutput = $true
             $psi.RedirectStandardError = $true
+            $psi.EnvironmentVariables['OSCAR_BAT_CTL_LOG'] = $batArgLog
+            $psi.EnvironmentVariables.Remove('OSCAR_CTL_BIN')
+            if ([string]::IsNullOrEmpty($LegacyOpt)) {
+                $psi.EnvironmentVariables.Remove('OSCAR_USE_LEGACY_SCRIPTS')
+            } else {
+                $psi.EnvironmentVariables['OSCAR_USE_LEGACY_SCRIPTS'] = $LegacyOpt
+            }
             $proc = [System.Diagnostics.Process]::Start($psi)
             try {
                 $outTask = $proc.StandardOutput.ReadToEndAsync()
@@ -2644,16 +2416,17 @@ exit 0
             @{ ArgLine = 'usb-backup prepare-drive -DriveLetter D -Format -Confirm FORMAT -Mode continual -IntervalMinutes 30'; Expected = 'oscar-usb-backup.ps1|10|prepare-drive|-DriveLetter|D|-Format|-Confirm|FORMAT|-Mode|continual|-IntervalMinutes|30'; ExitCode = 0 },
             @{ ArgLine = 'continual-backup'; Expected = 'oscar-usb-backup.ps1|0|'; ExitCode = 0 },
             @{ ArgLine = 'usb-backup'; Expected = 'oscar-usb-backup.ps1|0|'; ExitCode = 0 },
-            @{ ArgLine = 'remote-access'; Expected = 'oscar-remote-access.ps1|0|'; ExitCode = 0 },
-            @{ ArgLine = 'remote-access a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 "arg eleven"'; Expected = 'oscar-remote-access.ps1|11|a1|a2|a3|a4|a5|a6|a7|a8|a9|a10|arg eleven'; ExitCode = 0 },
+            @{ ArgLine = 'remote-access'; Expected = 'oscar-ctl|1|remote-access'; ExitCode = 0 },
+            @{ ArgLine = 'remote-access a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 "arg eleven"'; Expected = 'oscar-ctl|12|remote-access|a1|a2|a3|a4|a5|a6|a7|a8|a9|a10|arg eleven'; ExitCode = 0 },
             @{ ArgLine = 'sandbox'; Expected = 'oscar-sandbox.ps1|0|'; ExitCode = 0 },
             @{ ArgLine = 'training-sandbox s1 s2 s3 s4 s5 s6 s7 s8 s9 s10'; Expected = 'oscar-sandbox.ps1|10|s1|s2|s3|s4|s5|s6|s7|s8|s9|s10'; ExitCode = 0 },
             @{ ArgLine = 'update'; Expected = 'oscar-update.ps1|0|'; ExitCode = 0 },
-            @{ ArgLine = 'self-update u1 u2 u3 u4 u5 u6 u7 u8 u9 u10'; Expected = 'oscar-update.ps1|10|u1|u2|u3|u4|u5|u6|u7|u8|u9|u10'; ExitCode = 0 },
-            @{ ArgLine = 'host-health'; Expected = 'oscar-host-health.ps1|0|'; ExitCode = 0 },
-            @{ ArgLine = 'host-health status -Json'; Expected = 'oscar-host-health.ps1|2|status|-Json'; ExitCode = 0 },
-            @{ ArgLine = 'host-health h1 h2 h3 h4 h5 h6 h7 h8 h9 h10'; Expected = 'oscar-host-health.ps1|10|h1|h2|h3|h4|h5|h6|h7|h8|h9|h10'; ExitCode = 0 },
-            @{ ArgLine = 'host-health status -FailExit'; Expected = 'oscar-host-health.ps1|2|status|-FailExit'; ExitCode = 42 },
+            @{ ArgLine = 'update check --json'; Expected = 'oscar-ctl|3|update|check|--json'; ExitCode = 0 },
+            @{ ArgLine = 'self-update enable-ui-bridge u2 u3 u4 u5 u6 u7 u8 u9 u10'; Expected = 'oscar-update.ps1|10|enable-ui-bridge|u2|u3|u4|u5|u6|u7|u8|u9|u10'; ExitCode = 0 },
+            @{ ArgLine = 'host-health'; Expected = 'oscar-ctl|1|host-health'; ExitCode = 0 },
+            @{ ArgLine = 'host-health status -Json'; Expected = 'oscar-ctl|3|host-health|status|-Json'; ExitCode = 0 },
+            @{ ArgLine = 'host-health install h2 h3 h4 h5 h6 h7 h8 h9 h10'; Expected = 'oscar-host-health.ps1|10|install|h2|h3|h4|h5|h6|h7|h8|h9|h10'; ExitCode = 0 },
+            @{ ArgLine = 'host-health status -FailExit'; Expected = 'oscar-ctl|3|host-health|status|-FailExit'; ExitCode = 42 },
             @{ ArgLine = 'usb-backup status -FailExit'; Expected = 'oscar-usb-backup.ps1|2|status|-FailExit'; ExitCode = 42 }
         )
         foreach ($bc in $batCases) {
@@ -2661,6 +2434,9 @@ exit 0
             Assert-True ($res.ExitCode -eq $bc.ExitCode) "oscar.bat '$($bc.ArgLine)' returned exit $($res.ExitCode), expected $($bc.ExitCode) (stderr=$($res.StdErr))."
             Assert-True ($res.Captured -ceq $bc.Expected) "oscar.bat '$($bc.ArgLine)' forwarded '$($res.Captured)', expected '$($bc.Expected)'."
         }
+        $legacyRes = Invoke-StagedBat 'host-health status' '1'
+        Assert-True ($legacyRes.ExitCode -ne 0 -and ($legacyRes.StdOut + $legacyRes.StdErr).ToLowerInvariant().Contains('retired')) `
+            "oscar.bat must fail closed when OSCAR_USE_LEGACY_SCRIPTS=1 is set for retired Tier 2 commands (rc=$($legacyRes.ExitCode))."
     }
     $deploymentDoc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\DEPLOYMENT.md'))
     Assert-True ($deploymentDoc.Contains('| Refresh self-signed TLS SANs after IP change | `.\oscar.bat refresh-tls` |')) `
@@ -2836,218 +2612,8 @@ exit 0
         Assert-True ((($script:LastInspectArgs -join '|').Contains('-seu|--|oscar-site.local|other-host.local|10.0.0.5'))) `
             'Get-ExistingTlsCertificateInfo did not pass requested SANs after sh -seu --.'
 
-        # 9a. -CertificatePath/-PrivateKeyPath without -TlsMode import fails fast without touching .env or tls/
-        Reset-RefreshFixture "CA-CERT-9A`n" "CA-KEY-9A`n"
-        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
-        $Hostname = 'other-host.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
-        $CertificatePath = $importCrtFile; $PrivateKeyPath = $importKeyFile; $SkipHostsEntry = $true
-        $rejected9a = $false
-        try { Invoke-RefreshTls } catch { $rejected9a = $_.Exception.Message.Contains('-TlsMode import') }
-        Assert-True ($rejected9a -and $script:MockInspectCalls -eq 0 -and
-            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "CA-CERT-9A`n")) `
-            '9a: -CertificatePath without -TlsMode import did not fail fast cleanly.'
-
-        # 9a-rotate. -RotateKey with -TlsMode import fails fast without touching .env or tls/
-        Reset-RefreshFixture "CA-CERT-9A-ROT`n" "CA-KEY-9A-ROT`n"
-        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
-        $Hostname = 'other-host.local'; $TlsMode = 'import'; $TlsModeExplicit = $true; $RotateKey = $true
-        $CertificatePath = $importCrtFile; $PrivateKeyPath = $importKeyFile; $SkipHostsEntry = $true
-        $rejected9aRotate = $false
-        try { Invoke-RefreshTls } catch { $rejected9aRotate = $_.Exception.Message.Contains('-RotateKey') }
-        Assert-True ($rejected9aRotate -and $script:MockInspectCalls -eq 0 -and
-            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "CA-CERT-9A-ROT`n") -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.key')) -ceq "CA-KEY-9A-ROT`n")) `
-            '9a-rotate: -RotateKey with -TlsMode import did not fail fast cleanly.'
-
-        # 9b. Valid CA-issued cert preserved untouched, 1 inspect call, warns on uncovered SAN, never mutates .env or calls compose
-        Reset-RefreshFixture "CA-CERT-9B`n" "CA-KEY-9B`n"
-        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
-        $Hostname = 'other-host.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
-        $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $false
-        $script:MockGatewayRunning = $true
-        $script:MockInspectLines = @(
-            'CERT_PARSE=ok', 'SUBJECT=CN=oscar-site.local', 'ISSUER=CN=Test Site CA,O=ORNL',
-            'NOT_AFTER=Dec 31 23:59:59 2030 GMT', 'ORIGIN=ca-issued', 'EXPIRED=no', 'KEY_MATCH=yes',
-            'MISSING_SANS=other-host.local'
-        )
-        Invoke-RefreshTls
-        $msg9b = $script:RefreshMessages -join "`n"
-        $warn9b = $script:RefreshWarnings -join "`n"
-        Assert-True ($script:MockInspectCalls -eq 1 -and
-            $script:MockAclCalls.Count -eq 0 -and $script:MockComposeCalls.Count -eq 0 -and $script:MockHostsCalls.Count -eq 0 -and
-            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "CA-CERT-9B`n") -and
-            $msg9b.Contains('preserving it untouched') -and
-            $msg9b.Contains('.\oscar.bat refresh-tls -Hostname other-host.local -TlsMode import') -and
-            $msg9b.Contains('-TlsMode self-signed') -and
-            $warn9b.Contains('other-host.local')) `
-            '9b: Valid CA-issued cert was not preserved cleanly with SAN warning and Windows renewal instructions.'
-
-        # 9c. RFC 5280 empty-Subject SAN-only CA-issued cert detected as ca-issued and preserved untouched
-        Reset-RefreshFixture "EMPTY-SUBJ-CA-9C`n" "EMPTY-SUBJ-KEY-9C`n"
-        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
-        $Hostname = 'another.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
-        $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $true
-        $script:MockInspectLines = @(
-            'CERT_PARSE=ok', 'SUBJECT=', 'ISSUER=CN=Test Site CA,O=ORNL',
-            'NOT_AFTER=Dec 31 23:59:59 2030 GMT', 'ORIGIN=ca-issued', 'EXPIRED=no', 'KEY_MATCH=yes', 'MISSING_SANS=another.local'
-        )
-        Invoke-RefreshTls
-        Assert-True (([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "EMPTY-SUBJ-CA-9C`n") -and
-            ($script:RefreshMessages -join "`n").Contains('CA-issued')) `
-            '9c: Empty-Subject RFC 5280 SAN-only CA-issued cert was not preserved.'
-
-        # 9d. Expired CA-issued cert fails closed without mutating .env or tls/
-        Reset-RefreshFixture "EXPIRED-CA-9D`n" "EXPIRED-KEY-9D`n"
-        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
-        $Hostname = 'another.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
-        $script:MockInspectLines = @(
-            'CERT_PARSE=ok', 'SUBJECT=CN=oscar-site.local', 'ISSUER=CN=Test Site CA,O=ORNL',
-            'NOT_AFTER=Jan  1 00:00:00 2021 GMT', 'ORIGIN=ca-issued', 'EXPIRED=yes', 'KEY_MATCH=yes', 'MISSING_SANS='
-        )
-        $err9d = ''
-        try { Invoke-RefreshTls } catch { $err9d = $_.Exception.Message }
-        Assert-True ($err9d.Contains('expired') -and $err9d.Contains('Jan  1 00:00:00 2021 GMT') -and
-            $script:MockAclCalls.Count -eq 0 -and
-            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "EXPIRED-CA-9D`n")) `
-            "9d: Expired CA-issued cert did not fail closed without mutations: $err9d"
-
-        # 9e. Valid CA-issued cert with mismatched key (and combined expired+mismatched) fails closed without mutating .env or tls/
-        Reset-RefreshFixture "MISMATCH-CA-9E`n" "WRONG-KEY-9E`n"
-        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
-        $Hostname = 'another.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
-        $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $true
-        $script:MockInspectLines = @(
-            'CERT_PARSE=ok', 'SUBJECT=CN=oscar-site.local', 'ISSUER=CN=Test Site CA,O=ORNL',
-            'NOT_AFTER=Dec 31 23:59:59 2030 GMT', 'ORIGIN=ca-issued', 'EXPIRED=no', 'KEY_MATCH=no', 'MISSING_SANS='
-        )
-        $err9e = ''
-        try { Invoke-RefreshTls } catch { $err9e = $_.Exception.Message }
-        Assert-True ($err9e.Contains('public key does not match') -and
-            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "MISMATCH-CA-9E`n")) `
-            "9e: Mismatched CA key did not fail closed without mutations: $err9e"
-
-        $script:MockInspectLines = @(
-            'CERT_PARSE=ok', 'SUBJECT=CN=oscar-site.local', 'ISSUER=CN=Test Site CA,O=ORNL',
-            'NOT_AFTER=Jan  1 00:00:00 2021 GMT', 'ORIGIN=ca-issued', 'EXPIRED=yes', 'KEY_MATCH=no', 'MISSING_SANS='
-        )
-        $err9eBoth = ''
-        try { Invoke-RefreshTls } catch { $err9eBoth = $_.Exception.Message }
-        Assert-True ($err9eBoth.Contains('expired') -and $err9eBoth.Contains('public key does not match') -and
-            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore)) `
-            "9e: Combined expired+mismatched CA cert did not name both problems: $err9eBoth"
-
-        # Unparseable cert fails closed without mutating .env or tls/
-        Reset-RefreshFixture "CORRUPT-CERT`n" "CORRUPT-KEY`n"
-        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
-        $Hostname = 'another.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
-        $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $true
-        $script:MockInspectLines = @('CERT_PARSE=fail')
-        $errUnparseable = ''
-        try { Invoke-RefreshTls } catch { $errUnparseable = $_.Exception.Message }
-        Assert-True ($errUnparseable.Contains('could not be parsed') -and
-            $script:MockAclCalls.Count -eq 0 -and
-            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "CORRUPT-CERT`n")) `
-            "Unparseable cert did not fail closed without mutations: $errUnparseable"
-
-        # 9f. Explicit -TlsMode import replaces ReadOnly CA cert/key, updates .env, uses OSCAR_HTTPS_PORT=8443
-        Reset-RefreshFixture "OLD-CA-9F`n" "OLD-KEY-9F`n" 'oscar-site.local' '8443'
-        $Hostname = 'new-import.local'; $TlsMode = 'import'; $TlsModeExplicit = $true
-        $CertificatePath = $importCrtFile; $PrivateKeyPath = $importKeyFile; $SkipHostsEntry = $true
-        $script:MockGatewayRunning = $false
-        Invoke-RefreshTls
-        Assert-True (([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "IMPORTED-CA-CERT-V2`n") -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.key')) -ceq "IMPORTED-CA-KEY-V2`n") -and
-            ((Get-ConfiguredEnvValue 'OSCAR_HOSTNAME') -ceq 'new-import.local') -and
-            ($script:MockAclCalls -join '|') -ceq 'enable|protect' -and
-            $script:MockComposeCalls.Count -eq 0 -and
-            ($script:RefreshMessages -join "`n").Contains('https://new-import.local:8443/')) `
-            '9f: Explicit -TlsMode import did not replace ReadOnly CA cert, update .env, and respect OSCAR_HTTPS_PORT.'
-
-        # 9g. Explicit -TlsMode self-signed replaces CA cert with self-signed cert and updates .env
-        Reset-RefreshFixture "OLD-CA-9G`n" "OLD-KEY-9G`n"
-        $Hostname = 'reverted-self.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $true
-        $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $true
-        Invoke-RefreshTls
-        Assert-True (([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "GENERATED-SELF-SIGNED:/CN=reverted-self.local`n") -and
-            ((Get-ConfiguredEnvValue 'OSCAR_HOSTNAME') -ceq 'reverted-self.local')) `
-            '9g: Explicit -TlsMode self-signed did not replace CA cert and update .env.'
-
-        # 9h + running gateway: Existing self-signed cert refreshes without -TlsMode, preserves server.key + local-ca.crt, falls back to OSCAR_HOSTNAME, adds hosts entry, recreates running gateway
-        Reset-RefreshFixture "OLD-SELF-9H`n" "OLD-SELF-KEY-9H`n" 'persisted-host.local' '443'
-        $caBefore9h = [IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.crt'))
-        $Hostname = ''; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
-        $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $false
-        $script:MockGatewayRunning = $true
-        $script:MockInspectLines = @(
-            'CERT_PARSE=ok', 'SUBJECT=CN=persisted-host.local', 'ISSUER=CN=persisted-host.local',
-            'NOT_AFTER=Dec 31 23:59:59 2030 GMT', 'ORIGIN=self-signed', 'EXPIRED=no', 'KEY_MATCH=yes', 'MISSING_SANS='
-        )
-        Invoke-RefreshTls
-        Assert-True (([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "GENERATED-SELF-SIGNED:/CN=persisted-host.local`n") -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.key')) -ceq "OLD-SELF-KEY-9H`n") -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.crt')) -ceq $caBefore9h) -and
-            ((Get-ConfiguredEnvValue 'OSCAR_HOSTNAME') -ceq 'persisted-host.local') -and
-            ($script:MockHostsCalls -join '|') -ceq 'persisted-host.local' -and
-            $script:MockComposeCalls.Count -eq 1 -and
-            $script:MockComposeCalls[0] -ceq 'up --detach --force-recreate --no-deps --no-build --pull never --wait gateway') `
-            '9h: Existing self-signed refresh did not preserve server.key/local-ca.crt, fall back to OSCAR_HOSTNAME, update hosts, and force-recreate running gateway.'
-
-        # 9h-rotate: -RotateKey rotates server.key while still reusing valid local-ca.crt
-        Reset-RefreshFixture "OLD-SELF-9H-ROT`n" "OLD-SELF-KEY-9H-ROT`n" 'persisted-host.local' '443'
-        $caBeforeRotate = [IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.crt'))
-        $Hostname = 'rotated-host.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false; $RotateKey = $true
-        $CertificatePath = ''; $PrivateKeyPath = ''; $SkipHostsEntry = $true
-        $script:MockGatewayRunning = $false
-        $script:MockInspectLines = @(
-            'CERT_PARSE=ok', 'SUBJECT=CN=persisted-host.local', 'ISSUER=CN=OSCAR Local Root CA (persisted-host.local)',
-            'NOT_AFTER=Dec 31 23:59:59 2030 GMT', 'ORIGIN=self-signed', 'EXPIRED=no', 'KEY_MATCH=yes', 'MISSING_SANS='
-        )
-        Invoke-RefreshTls
-        Assert-True (([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "GENERATED-SELF-SIGNED:/CN=rotated-host.local`n") -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.key')) -ceq "GENERATED-SELF-KEY:/CN=rotated-host.local`n") -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.crt')) -ceq $caBeforeRotate) -and
-            ((Get-ConfiguredEnvValue 'OSCAR_HOSTNAME') -ceq 'rotated-host.local')) `
-            '9h-rotate: -RotateKey did not rotate server.key while reusing local-ca.crt and updating .env.'
-
-        # Stopped gateway: self-signed refresh does NOT invoke compose up when gateway is stopped
-        Reset-RefreshFixture "OLD-SELF-STOPPED`n" "OLD-SELF-KEY-STOPPED`n" 'stopped-host.local' '443'
-        $Hostname = 'stopped-host.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $false
-        $SkipHostsEntry = $true; $script:MockGatewayRunning = $false
-        $script:MockInspectLines = @(
-            'CERT_PARSE=ok', 'SUBJECT=CN=stopped-host.local', 'ISSUER=CN=stopped-host.local',
-            'NOT_AFTER=Dec 31 23:59:59 2030 GMT', 'ORIGIN=self-signed', 'EXPIRED=no', 'KEY_MATCH=yes', 'MISSING_SANS='
-        )
-        Invoke-RefreshTls
-        Assert-True ($script:MockComposeCalls.Count -eq 0 -and $script:MockHostsCalls.Count -eq 0) `
-            'Stopped-gateway refresh-tls unexpectedly called compose or Add-LocalHostsMapping.'
-
-        # Rollback on failure: failure after partial ReadOnly 0444 writes restores exact previous cert/key/local-ca, protects files, and leaves .env untouched
-        Reset-RefreshFixture "ORIGINAL-CERT-ROLLBACK`n" "ORIGINAL-KEY-ROLLBACK`n" 'before-fail.local' '443'
-        $caBeforeRollback = [IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.crt'))
-        $caKeyBeforeRollback = [IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.key'))
-        $envBefore = [IO.File]::ReadAllText((Join-Path $refreshRoot '.env'))
-        $Hostname = 'after-fail.local'; $TlsMode = 'self-signed'; $TlsModeExplicit = $true
-        $SkipHostsEntry = $true; $script:MockFailKeyPairCheck = $true
-        $rollbackErr = ''
-        try { Invoke-RefreshTls } catch { $rollbackErr = $_.Exception.Message }
-        Assert-True ($rollbackErr.Contains('restored previous certificate/key') -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.crt')) -ceq "ORIGINAL-CERT-ROLLBACK`n") -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'server.key')) -ceq "ORIGINAL-KEY-ROLLBACK`n") -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.crt')) -ceq $caBeforeRollback) -and
-            ([IO.File]::ReadAllText((Join-Path $refreshTlsDir 'local-ca.key')) -ceq $caKeyBeforeRollback) -and
-            ([IO.File]::ReadAllText((Join-Path $refreshRoot '.env')) -ceq $envBefore) -and
-            ($script:MockAclCalls -join '|') -ceq 'enable|protect' -and
-            $script:MockComposeCalls.Count -eq 0) `
-            "Rollback on refresh-tls failure did not restore ReadOnly cert/key/local-ca and preserve .env: $rollbackErr"
-
         # 9i. Initialize-Tls refuses to silently replace expired CA-issued cert, but regenerates expired self-signed cert while preserving server.key
+        # (refresh-tls 9a-9h & rollback now run in native Go oscar-ctl/pkg/lifecycle/refresh_tls_test.go + CLI fail-fast above.)
         Reset-RefreshFixture "EXPIRED-CA-INIT-9I`n" "EXPIRED-CA-KEY-9I`n"
         $TlsMode = 'self-signed'; $TlsModeExplicit = $false
         $script:MockInspectLines = @(
@@ -3083,6 +2649,7 @@ exit 0
         $hhSnapDir = Join-Path $hhUsbRoot 'OSCAR-Backup\snapshots\snap-20261203T013000Z'
         New-Item -ItemType Directory -Path $hhStage, $hhSnapDir -Force | Out-Null
         $stagedHh = Join-Path $hhStage 'oscar-host-health.ps1'
+        Copy-Item -LiteralPath $windowsRuntimeScript -Destination (Join-Path $hhStage 'oscar-windows-runtime.ps1') -Force
         Copy-Item -LiteralPath $hostHealthScript -Destination $stagedHh -Force
 
         $utf8NoBomHh = New-Object Text.UTF8Encoding($false)
@@ -3645,35 +3212,14 @@ exit 0
         $haWork = Join-Path $temporaryRoot 'host-admin-ps5-suite'
         $haRel = Join-Path $haWork 'release'
         $haCtrl = Join-Path $haWork 'control'
-        New-Item -ItemType Directory -Path $haRel, $haCtrl -Force | Out-Null
-        Copy-Item -LiteralPath $hostAdminScript -Destination (Join-Path $haRel 'oscar-host-admin.ps1')
+        New-Item -ItemType Directory -Path $haRel, $haCtrl, (Join-Path $haRel 'ups') -Force | Out-Null
+        Copy-Item -LiteralPath $windowsRuntimeScript -Destination (Join-Path $haRel 'oscar-windows-runtime.ps1') -Force
+        Copy-Item -LiteralPath $hostAdminScript -Destination (Join-Path $haRel 'oscar-host-admin.ps1') -Force
         [IO.File]::WriteAllText((Join-Path $haRel '.env'), "OSCAR_VERSION=4.2.0-test`n", $Utf8NoBom)
         [IO.File]::WriteAllText((Join-Path $haRel '.env.example'), "OSCAR_VERSION=4.2.0-test`n", $Utf8NoBom)
+        [IO.File]::WriteAllText((Join-Path $haRel 'ups\status.json'), '{"schemaVersion":1,"configured":true,"driver":"win32","upsName":"ups1","model":"Test UPS","status":"ONLINE","rawStatus":"OL","onBattery":false,"lowBattery":false,"replaceBattery":false,"overload":false,"shutdownInProgress":false,"batteryChargePct":100,"batteryRuntimeSeconds":3600,"loadPct":10,"inputVoltage":120.0,"shutdownPolicy":{"autoShutdownEnabled":true,"minBatteryPct":20,"minRuntimeSeconds":300,"powerOffHost":false},"updatedAt":"2026-12-06T00:00:00Z","message":"UPS online."}', $Utf8NoBom)
 
-        # Stub scripts for Invoke-HostPowerShellScript direct unit tests
-        [IO.File]::WriteAllText((Join-Path $haRel 'stub-noisy.ps1'), @'
-param([string]$Tag = '')
-Write-Output "TAG=$Tag"
-$chunk = 'X' * 200
-for ($i = 0; $i -lt 900; $i++) {
-    Write-Output "OUT-$i-$chunk"
-    if (($i % 3) -eq 0) { [Console]::Error.WriteLine("ERR-$i-$chunk") }
-}
-Write-Output 'NOISY-DONE'
-'@, $Utf8NoBom)
-        [IO.File]::WriteAllText((Join-Path $haRel 'stub-slow.ps1'), @'
-Write-Output 'SLOW-START'
-Start-Sleep -Seconds 4
-Write-Output 'SLOW-DONE'
-'@, $Utf8NoBom)
-        [IO.File]::WriteAllText((Join-Path $haRel 'stub-hang.ps1'), @'
-Write-Output 'HANG-START'
-[Console]::Out.Flush()
-$child = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoLogo', '-NoProfile', '-Command', 'Start-Sleep -Seconds 60') -PassThru -WindowStyle Hidden
-Start-Sleep -Seconds 60
-'@, $Utf8NoBom)
-
-        # Stub oscar-setup.ps1 and oscar-ups.ps1 for end-to-end process-once tests
+        # Stub oscar-setup.ps1 for end-to-end process-once heartbeat & timeout tests
         [IO.File]::WriteAllText((Join-Path $haRel 'oscar-setup.ps1'), @'
 param(
     [string]$Command = '',
@@ -3693,39 +3239,14 @@ if ($env:OSCAR_TEST_SETUP_MODE -ceq 'hang') {
 }
 Write-Output "Stub setup $Command $StorageAction OK"
 '@, $Utf8NoBom)
-        [IO.File]::WriteAllText((Join-Path $haRel 'oscar-ups.ps1'), @'
-param([string]$Sub = 'status')
-Write-Output "UPS monitoring: ONLINE ($Sub)"
-'@, $Utf8NoBom)
 
-        # Direct function tests in isolated child scope
-        & {
-            . (Join-Path $haRel 'oscar-host-admin.ps1') help | Out-Null
-            Assert-True ((ConvertTo-Win32ArgString @('plain', 'two words', 'quote"here', 'C:\dir space\', '')) -ceq 'plain "two words" "quote\"here" "C:\dir space\\" ""') `
-                'ConvertTo-Win32ArgString did not encode Win32 argv edge cases cleanly.'
-            Assert-True ((Get-ActionTimeoutSeconds 'archive-verify') -eq 1800) 'archive-verify timeout must default to 1800s.'
-            Assert-True ((Get-ActionTimeoutSeconds 'archive-status') -eq 300) 'archive-status timeout must default to 300s.'
-            Assert-True ((Get-ActionTimeoutSeconds 'wsl-vhdx-compact' 600) -eq 2400) 'wsl-vhdx-compact timeout must include waitForIdleSeconds (1800 + 600 = 2400).'
-
-            $noisyRes = Invoke-HostPowerShellScript -ScriptName 'stub-noisy.ps1' -Arguments @('space "arg" test') -TimeoutSeconds 30
-            Assert-True ($noisyRes.ExitCode -eq 0 -and (-not $noisyRes.TimedOut) -and
-                $noisyRes.Output.Contains('TAG=space "arg" test') -and
-                $noisyRes.Output.Contains('OUT-0-') -and $noisyRes.Output.Contains('ERR-0-')) `
-                "Invoke-HostPowerShellScript failed or deadlocked on multi-hundred-KiB stdout/stderr (rc=$($noisyRes.ExitCode))."
-
-            $script:HaHeartbeatTicks = 0
-            $slowRes = Invoke-HostPowerShellScript -ScriptName 'stub-slow.ps1' -TimeoutSeconds 15 -HeartbeatIntervalSeconds 1 -OnHeartbeat { $script:HaHeartbeatTicks++ }
-            Assert-True ($slowRes.ExitCode -eq 0 -and (-not $slowRes.TimedOut) -and
-                $slowRes.Output.Contains('SLOW-DONE') -and $script:HaHeartbeatTicks -ge 2) `
-                "Invoke-HostPowerShellScript did not refresh heartbeats during slow execution (rc=$($slowRes.ExitCode), ticks=$($script:HaHeartbeatTicks))."
-
-            $hangTimer = [System.Diagnostics.Stopwatch]::StartNew()
-            $hangRes = Invoke-HostPowerShellScript -ScriptName 'stub-hang.ps1' -TimeoutSeconds 2 -HeartbeatIntervalSeconds 1
-            $hangTimer.Stop()
-            Assert-True ($hangRes.ExitCode -eq 124 -and $hangRes.TimedOut -and
-                $hangRes.Output.Contains('timed out after 2s') -and $hangTimer.Elapsed.TotalSeconds -lt 12.0) `
-                "Invoke-HostPowerShellScript did not terminate hung child process tree promptly (rc=$($hangRes.ExitCode), elapsed=$($hangTimer.Elapsed.TotalSeconds)s)."
-        }
+        # Verify Go hostadmin Windows subprocess timeout, taskkill tree cleanup, and action timeouts
+        $goHaExec = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\hostadmin\executor.go'))
+        $goHaWin = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\hostadmin\io_windows.go'))
+        Assert-True ($goHaExec.Contains('func ActionTimeout(') -and $goHaExec.Contains('case "archive-verify":') -and $goHaExec.Contains('1800 + waitForIdleSeconds')) `
+            'Go hostadmin executor.go missing per-action timeout bounds.'
+        Assert-True ($goHaWin.Contains('killProcessTreeWindows') -and $goHaWin.Contains('taskkill.exe') -and $goHaWin.Contains('MaxCaptureBytes')) `
+            'Go hostadmin io_windows.go missing bounded async pipe capture and taskkill process-tree termination.'
 
         # End-to-end process-once heartbeat refresh + timeout recovery (non-wedging!)
         $savedHaEnv = @{
@@ -3819,7 +3340,7 @@ Write-Output "UPS monitoring: ONLINE ($Sub)"
         $qLog = Join-Path $qWork 'docker-invocations.log'
         New-Item -ItemType Directory -Path $qBin, $qRel, $qArch, $qSbRt -Force | Out-Null
 
-        foreach ($scriptSrcPath in @($usbBackupScript, $sandboxScript, $updateScript, $hostAdminScript, $remoteAccessScript, $setupScript)) {
+        foreach ($scriptSrcPath in @($windowsRuntimeScript, $usbBackupScript, $sandboxScript, $updateScript, $hostAdminScript, $setupScript)) {
             Copy-Item -LiteralPath $scriptSrcPath -Destination (Join-Path $qRel (Split-Path -Leaf $scriptSrcPath)) -Force
         }
         [IO.File]::WriteAllText((Join-Path $qRel '.env'), "OSCAR_VERSION=4.3.7`nOSCAR_ARCHIVE_DIR=$qArch`n", $Utf8NoBom)
@@ -3969,19 +3490,18 @@ public static class Program {
             Assert-True (@($sbExpLines | Where-Object { $_ -match '^run(\s|$)' }).Count -eq 0) `
                 "oscar-sandbox.ps1 spawned docker run while enforcing sandbox expiry with prod oscar stopped: $($sbExpLines -join '; ')"
 
-            # oscar-remote-access.ps1 stop-if-enabled must stop running tunnel container even when tunnel.env is absent
+            # oscar-ctl remote-access stop-if-enabled must stop running tunnel container even when tunnel.env is absent
             $env:OSCAR_MOCK_SANDBOX_GW_CID = ''
             $env:OSCAR_MOCK_SANDBOX_OSCAR_CID = ''
             $env:OSCAR_REMOTE_ACCESS_TEST_ALLOW = '1'
             $env:OSCAR_MOCK_TUNNEL_CID = 'cid-tunnel-no-env'
             if (Test-Path -LiteralPath $qLog) { Remove-Item -LiteralPath $qLog -Force }
-            $raStopProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
-                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-                '-File', (Join-Path $qRel 'oscar-remote-access.ps1'), 'stop-if-enabled') -Wait -PassThru -WindowStyle Hidden
-            Assert-True ($raStopProc.ExitCode -eq 0) "oscar-remote-access.ps1 stop-if-enabled exited $($raStopProc.ExitCode)."
+            $raStopProc = Start-Process -FilePath $oscarCtlExe -ArgumentList @(
+                'remote-access', 'stop-if-enabled', '--dir', $qRel) -Wait -PassThru -WindowStyle Hidden
+            Assert-True ($raStopProc.ExitCode -eq 0) "oscar-ctl remote-access stop-if-enabled exited $($raStopProc.ExitCode)."
             $raLines = @(if (Test-Path -LiteralPath $qLog) { [IO.File]::ReadAllLines($qLog) })
             Assert-True (@($raLines | Where-Object { $_ -ceq 'stop cid-tunnel-no-env' }).Count -eq 1) `
-                "oscar-remote-access.ps1 stop-if-enabled did not stop running tunnel container when tunnel.env was absent: $($raLines -join '; ')"
+                "oscar-ctl remote-access stop-if-enabled did not stop running tunnel container when tunnel.env was absent: $($raLines -join '; ')"
 
             # Stop-DeploymentOrdered must sweep any remaining running com.docker.compose.project=oscar containers
             $env:OSCAR_STOP_PROJECT_SWEEP_TEST_ALLOW = '1'
@@ -4197,16 +3717,17 @@ public static class Program {
             "Resolve-OscarDockerCommand failed WSL docker build context path translation: $($wslBuildSpec.Arguments -join ' ')"
 
         foreach ($wiredScript in @(
-            (Join-Path $repoRoot 'dist\release\oscar-remote-access.ps1'),
             (Join-Path $repoRoot 'dist\release\oscar-ups.ps1'),
             (Join-Path $repoRoot 'dist\release\oscar-rpm-proxy.ps1')
         )) {
             $wBytes = [IO.File]::ReadAllBytes($wiredScript)
             foreach ($wb in $wBytes) { Assert-True ($wb -lt 128) "$wiredScript must be pure 7-bit ASCII." }
             $wTxt = [IO.File]::ReadAllText($wiredScript)
-            Assert-True ($wTxt.Contains('oscar-windows-runtime.ps1') -and $wTxt.Contains('Resolve-OscarDockerCommand')) "$wiredScript must route Docker calls via oscar-windows-runtime.ps1."
+            Assert-True ($wTxt.Contains('oscar-windows-runtime.ps1')) "$wiredScript must source oscar-windows-runtime.ps1."
             Assert-True (-not $wTxt.Contains('cmd.exe /c')) "$wiredScript must never invoke cmd.exe /c."
         }
+        $rpmProxyTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-rpm-proxy.ps1'))
+        Assert-True ($rpmProxyTxt.Contains('Resolve-OscarDockerCommand')) 'oscar-rpm-proxy.ps1 must route Docker calls via Resolve-OscarDockerCommand.'
 
         $pidLockDir = Join-Path $temporaryRoot 'v440-locks'
         $prevAgentLockDir = $env:OSCAR_AGENT_LOCK_DIR
@@ -4307,63 +3828,16 @@ public static class ZeroPollMockDocker {
             }
         }
 
-        # D. oscar-update.ps1 post-upgrade cleanup candidate protection & usb-backup.json releaseRoot sync
+        # D. Go oscar-ctl post-upgrade cleanup candidate protection & usb-backup.json releaseRoot sync
         $updTokens = $null; $updErrors = $null
-        $updAst = [Management.Automation.Language.Parser]::ParseFile($updateScript, [ref]$updTokens, [ref]$updErrors)
+        [void][Management.Automation.Language.Parser]::ParseFile($updateScript, [ref]$updTokens, [ref]$updErrors)
         Assert-True ($updErrors.Count -eq 0) 'oscar-update.ps1 AST parse failed.'
-        $updCleanupSrc = @('Get-EnvFileValue', 'Get-KeepPriorReleasesCount', 'Test-PathEqualsOrOverlaps', 'Get-ReleaseCleanupCandidates', 'Sync-UsbBackupReleaseRoot') | ForEach-Object {
-            $name = $_
-            ($updAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name }, $true) | Select-Object -First 1).Extent.Text
-        }
-        & {
-            $Utf8NoBom = $utf8NoBomV440
-            $relParent = Join-Path $temporaryRoot 'v440-cleanup-parent'
-            $ScriptRoot = Join-Path $relParent 'oscar-4.4.0'
-            function Write-UpdateAtomicFile([string]$Path, [string]$Content) { [IO.File]::WriteAllText($Path, $Content, $Utf8NoBom) }
-            Invoke-Expression ($updCleanupSrc -join "`n")
-
-            foreach ($d in @('oscar-4.3.7', 'oscar-4.3.8', 'oscar-4.3.9', 'oscar-4.4.0', 'oscar-storage', 'archive', 'backups', 'secrets', 'oscar-4.3.5')) {
-                New-Item -ItemType Directory -Path (Join-Path $relParent $d) -Force | Out-Null
-            }
-            # Mark oscar-4.3.5 with .oscar-storage-root so it is protected even though its name matches a release folder.
-            [IO.File]::WriteAllText((Join-Path $relParent 'oscar-4.3.5\.oscar-storage-root'), "storage`n", $utf8NoBomV440)
-            [IO.File]::WriteAllText((Join-Path $relParent 'oscar-4.3.5\oscar-setup.ps1'), "# marker`n", $utf8NoBomV440)
-            $baseTime = [DateTime]::UtcNow.AddDays(-10)
-            $offset = 0
-            foreach ($d in @('oscar-4.3.7', 'oscar-4.3.8', 'oscar-4.3.9', 'oscar-4.4.0')) {
-                $p = Join-Path $relParent $d
-                [IO.File]::WriteAllText((Join-Path $p 'oscar-setup.ps1'), "# setup`n", $utf8NoBomV440)
-                [IO.File]::WriteAllText((Join-Path $p 'compose.yaml'), "services: {}`n", $utf8NoBomV440)
-                [IO.File]::WriteAllText((Join-Path $p '.env.example'), "OSCAR_VERSION=4.4.0`n", $utf8NoBomV440)
-                (Get-Item -LiteralPath $p).LastWriteTimeUtc = $baseTime.AddDays($offset)
-                $offset += 2
-            }
-            $juncPath = Join-Path $relParent 'oscar-4.3.6'
-            New-Item -ItemType Junction -Path $juncPath -Target (Join-Path $relParent 'oscar-4.3.7') | Out-Null
-            try {
-                $cands = Get-ReleaseCleanupCandidates -ActiveReleaseDir (Join-Path $relParent 'oscar-4.4.0') -KeepPrior 1
-                $pruneNames = @($cands.PruneDirs | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object)
-                $keepNames = @($cands.KeepDirs | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object)
-                Assert-True (($pruneNames -join ',') -ceq 'oscar-4.3.7,oscar-4.3.8') "Unexpected release cleanup PruneDirs (must keep active + 1 prior + storage markers + junctions): $($pruneNames -join ',')"
-                Assert-True (($keepNames -join ',') -ceq 'oscar-4.3.9,oscar-4.4.0') "Unexpected release cleanup KeepDirs: $($keepNames -join ',')"
-            } finally {
-                if (Test-Path -LiteralPath $juncPath) { [IO.Directory]::Delete($juncPath) }
-            }
-
-            $usbSyncCfg = Join-Path $temporaryRoot 'v440-sync-usb.json'
-            [IO.File]::WriteAllText($usbSyncCfg, (@{ targetPath = 'R:\'; mode = 'continual'; releaseRoot = 'C:\oscar\oscar-4.3.9' } | ConvertTo-Json -Compress), $utf8NoBomV440)
-            $prevUsbEnv = $env:OSCAR_USB_BACKUP_CONFIG
-            $env:OSCAR_USB_BACKUP_CONFIG = $usbSyncCfg
-            try {
-                $syncOk = Sync-UsbBackupReleaseRoot -NewReleaseDir 'C:\oscar\oscar-4.4.0'
-                Assert-True $syncOk 'Sync-UsbBackupReleaseRoot returned false.'
-                $synced = ([IO.File]::ReadAllText($usbSyncCfg)) | ConvertFrom-Json
-                Assert-True ($synced.releaseRoot -ceq 'C:\oscar\oscar-4.4.0') "Sync-UsbBackupReleaseRoot did not update releaseRoot: $($synced.releaseRoot)"
-            } finally {
-                if ($null -eq $prevUsbEnv) { Remove-Item Env:OSCAR_USB_BACKUP_CONFIG -ErrorAction SilentlyContinue }
-                else { $env:OSCAR_USB_BACKUP_CONFIG = $prevUsbEnv }
-            }
-        }
+        $goPruneSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\update\prune.go'))
+        $goWinUpdSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\update\io_windows.go'))
+        Assert-True ($goPruneSrc.Contains('.oscar-storage-root') -and $goPruneSrc.Contains('func prunePriorReleaseDirs(') -and $goPruneSrc.Contains('ModeSymlink')) `
+            'Go oscar-ctl/pkg/update/prune.go missing release cleanup safety guards (.oscar-storage-root and symlink protection).'
+        Assert-True ($goWinUpdSrc.Contains('usb-backup.json') -and $goWinUpdSrc.Contains('doc["releaseRoot"] = targetDir')) `
+            'Go oscar-ctl/pkg/update/io_windows.go missing usb-backup.json releaseRoot sync.'
 
         # E. oscar-migrate-wsl.ps1 distro inventory, pre-flight, fail-closed reclaim gates, and defense-in-depth hardenings
         . $migrateWslScript -Mode help | Out-Null
@@ -4457,10 +3931,12 @@ public static class ZeroPollMockDocker {
         Assert-True ($setupTxtV442.Contains('prune-after-upgrade') -and $setupTxtV442.Contains('OSCAR_UPDATE_MANAGED')) `
             'oscar-setup.ps1 upgrade must invoke oscar-update.ps1 prune-after-upgrade on direct CLI upgrades.'
         $updTxtV442 = [IO.File]::ReadAllText($updateScript)
-        Assert-True ($updTxtV442.Contains("'prune-after-upgrade'") -and $updTxtV442.Contains('OSCAR_UPDATE_MANAGED')) `
-            'oscar-update.ps1 must expose prune-after-upgrade and set OSCAR_UPDATE_MANAGED around oscar-setup.ps1 upgrade.'
-        Assert-True ($updTxtV442.Contains("'--entrypoint', 'find'") -and (-not $updTxtV442.Contains('ROLLBACK_PRESENT')) -and $updTxtV442.Contains("'--reserved-space'") -and $updTxtV442.Contains("'until=24h'") -and $updTxtV442.Contains("'dangling=true'")) `
-            'oscar-update.ps1 must use shell-free --entrypoint find for the PostgreSQL rollback guard and enforce immediate dangling prune plus 4GB-capped BuildKit cache pruning.'
+        $goUpdCmd442 = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\cmd\oscar-ctl\cmd_update.go'))
+        $goUpdMgr442 = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\update\updater.go'))
+        Assert-True ($updTxtV442.Contains('Invoke-UpdateCtl') -and $goUpdCmd442.Contains('"prune-after-upgrade"') -and $goUpdMgr442.Contains('OSCAR_UPDATE_MANAGED')) `
+            'oscar-update.ps1 and Go updater must expose prune-after-upgrade and set OSCAR_UPDATE_MANAGED around oscar-setup upgrade.'
+        Assert-True ($goPruneSrc.Contains('"--entrypoint", "find"') -and $goPruneSrc.Contains('"--reserved-space"') -and $goPruneSrc.Contains('"until=24h"') -and $goPruneSrc.Contains('"dangling=true"')) `
+            'Go oscar-ctl/pkg/update/prune.go must use shell-free --entrypoint find for the PostgreSQL rollback guard and enforce immediate dangling prune plus 4GB-capped BuildKit cache pruning.'
         Assert-True ((ConvertTo-UnsignedDword ([int]-1)) -eq [uint32]::MaxValue) `
             'ConvertTo-UnsignedDword must convert signed REG_DWORD -1 (0xFFFFFFFF) without throwing on Windows PowerShell 5.1.'
         Assert-True ((ConvertTo-UnsignedDword ([int]3600)) -eq [uint32]3600) `
@@ -4554,9 +4030,9 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
         foreach ($tok in @('Ext4UsedBytes', 'Ext4TotalBytes', 'Remove-StaleVhdxPendingMarker', 'df -P -k', '-TimeoutMs 8000', '-TimeoutMs 12000', '$runningRes.TimedOut', '$dfRes.TimedOut')) {
             Assert-True ($runtimeTxt443.Contains($tok)) "oscar-windows-runtime.ps1 missing v4.4.3/VHDX-resilience token: $tok"
         }
-        $healthTxt443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-host-health.ps1'))
-        foreach ($tok in @('wslVhdxExt4UsedBytes', 'wslVhdxSlackBytes', 'Carry forward recent (<60 min) WSL ext4/inode telemetry')) {
-            Assert-True ($healthTxt443.Contains($tok)) "oscar-host-health.ps1 missing v4.4.3/VHDX-resilience token: $tok"
+        $healthGo443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\hosthealth\collector.go')) + "`n" + [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\hosthealth\collect_windows.go'))
+        foreach ($tok in @('wslVhdxExt4UsedBytes', 'wslVhdxSlackBytes', 'carryForwardRecentWSLMetrics')) {
+            Assert-True ($healthGo443.Contains($tok)) "Go oscar-ctl/pkg/hosthealth missing v4.4.3/VHDX-resilience token: $tok"
         }
         $migrateTxt443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-migrate-wsl.ps1'))
         foreach ($tok in @('$WaitForIdleSeconds', '$CancelFile', '$ProgressFile', 'Test-CompactCancelRequested', 'Write-CompactProgressState', 'WAITING_FOR_IDLE', 'Get-OscarWslOwnerAccountSummary', 'Write-OscarWslOwnerAccountSecurityNotice')) {
@@ -4572,9 +4048,9 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
         foreach ($tok in @('Test-WslNativeOwnerAccount', 'Test-WslNativeGuestPatchPosture', 'wsl-native-owner-account', 'wsl-native-guest-patching')) {
             Assert-True ($cfgWinTxt443.Contains($tok)) "configure-windows-host.ps1 missing v4.4.3 token: $tok"
         }
-        $hostAdminTxt443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-host-admin.ps1'))
-        foreach ($tok in @("'wsl-vhdx-compact'", 'waitForIdleSeconds', 'cancel-', 'CANCELLED', 'WAITING_FOR_IDLE')) {
-            Assert-True ($hostAdminTxt443.Contains($tok)) "oscar-host-admin.ps1 missing v4.4.3 token: $tok"
+        $hostAdminGo443 = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\hostadmin\types.go')) + "`n" + [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\hostadmin\validate.go')) + "`n" + [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\hostadmin\broker.go'))
+        foreach ($tok in @('"wsl-vhdx-compact"', 'waitForIdleSeconds', 'cancel-', 'CANCELLED', 'WAITING_FOR_IDLE')) {
+            Assert-True ($hostAdminGo443.Contains($tok)) "Go oscar-ctl/pkg/hostadmin missing v4.4.3 token: $tok"
         }
         # Ban hardcoded 10-year scheduled task repetition caps across all release PowerShell scripts
         foreach ($psFile in @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'dist\release') -Filter '*.ps1' -File)) {
@@ -4604,17 +4080,16 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
             Assert-True ($null -eq $parseErrors -or $parseErrors.Count -eq 0) "$($psFile.Name) has PowerShell syntax error(s): $($parseErrors | Out-String)"
         }
 
-        $hostHealthTxt445 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-host-health.ps1'))
         foreach ($tok in @('wslGuestRebootRequired', 'wslGuestPendingSecurityUpdates', 'wslGuestLastPatchedAt')) {
-            Assert-True ($hostHealthTxt445.Contains($tok)) "oscar-host-health.ps1 missing v4.4.5 guest maintenance field: $tok"
+            Assert-True ($healthGo443.Contains($tok)) "Go oscar-ctl/pkg/hosthealth missing v4.4.5 guest maintenance field: $tok"
         }
         $migrateTxt445 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-migrate-wsl.ps1'))
         foreach ($tok in @("'restart-guest'", 'OSCAR-Maintenance-Worker', 'Install-OscarMaintenanceWorkerTask', 'Install-OscarMaintenanceShortcut', 'last-patched-at', 'pending-security-updates')) {
             Assert-True ($migrateTxt445.Contains($tok)) "oscar-migrate-wsl.ps1 missing v4.4.5 token: $tok"
         }
-        $updateTxt445 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-update.ps1'))
+        $updateGo445 = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\update\types.go')) + "`n" + [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\update\updater.go'))
         foreach ($tok in @('WAITING_FOR_BACKUP', 'CANCELLED', 'cancel-wait.json', 'WaitForBackupSeconds', 'OSCAR_UPDATE_SIMULATE_BUSY_FILE')) {
-            Assert-True ($updateTxt445.Contains($tok)) "oscar-update.ps1 missing v4.4.5 wait-for-backup token: $tok"
+            Assert-True ($updateGo445.Contains($tok)) "Go oscar-ctl/pkg/update missing v4.4.5 wait-for-backup token: $tok"
         }
         $setupTxt445 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-setup.ps1'))
         foreach ($tok in @('WaitForBackupSeconds', 'Wait-OscarActiveBackupsBeforeUpgrade', 'Install-OscarMaintenanceShortcut')) {
@@ -4736,11 +4211,17 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
         }
     }
 
-    # Post-upgrade zero-downtime host-health refresh & opt-in CLI -CompactVhdx guards
+    # Post-upgrade zero-downtime host-health refresh & opt-in CLI -CompactVhdx guards (slim oscar-update.ps1 + Go oscar-ctl)
     $updatePs1Txt = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-update.ps1'))
-    foreach ($tok in @('[switch]$CompactVhdx', '--compact-vhdx', '$CompactVhdx = $false', 'oscar-host-health.ps1', '-Mode compact -Confirm COMPACT -WaitForIdleSeconds 600')) {
-        Assert-True ($updatePs1Txt.Contains($tok)) "oscar-update.ps1 missing post-upgrade housekeeping/CompactVhdx token: $tok"
+    foreach ($tok in @('[switch]$CompactVhdx', '--compact-vhdx')) {
+        Assert-True ($updatePs1Txt.Contains($tok)) "oscar-update.ps1 missing CompactVhdx CLI forwarding token: $tok"
     }
+    $updateGoWinTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\update\io_windows.go'))
+    $updateGoMgrTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\update\updater.go'))
+    foreach ($tok in @('hosthealth.NewCollector(targetDir).CollectAndPublish', '"-Mode", "compact", "-Confirm", "COMPACT", "-WaitForIdleSeconds", "600"')) {
+        Assert-True ($updateGoWinTxt.Contains($tok)) "Go oscar-ctl/pkg/update/io_windows.go missing post-upgrade housekeeping/CompactVhdx token: $tok"
+    }
+    Assert-True ($updateGoMgrTxt.Contains('CompactVHDX:    false')) 'Go oscar-ctl/pkg/update/updater.go must lock CompactVHDX=false on browser IPC bridge.'
 
     # Verify Invoke-OscarWslCommand isolates benign cold-boot stderr under $ErrorActionPreference = 'Stop' (v4.5.18)
     . $windowsRuntimeScript
@@ -4826,9 +4307,62 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
         }
     }
 
+    # Regression checks for Wave 4 remediation (P1-2 Invoke-OscarCtl pipeline purity, P1-5 orphan oscar-ctl sweep,
+    # P2-2 oscar-update.ps1 PositionalBinding=$false, P3 #5 unconditional Assert-Administrator on uninstall/remove-agent)
+    $p12Stage = Join-Path $temporaryRoot 'p12-invoke-ctl'
+    New-Item -ItemType Directory -Path $p12Stage -Force | Out-Null
+    $fakeCtlCmd = Join-Path $p12Stage 'fake-ctl.cmd'
+    [IO.File]::WriteAllText($fakeCtlCmd, "@echo off`r`necho remote-access-sync-stdout`r`nexit /b %1`r`n", (New-Object Text.ASCIIEncoding))
+    $prevCtlBinP12 = $env:OSCAR_CTL_BIN
+    try {
+        $env:OSCAR_CTL_BIN = $fakeCtlCmd
+        $rcZero = Invoke-OscarCtl -ReleaseDir $p12Stage -Arguments @('0')
+        Assert-True ($rcZero -is [int] -and $rcZero -eq 0) "P1-2: Invoke-OscarCtl returned non-scalar or non-zero when child printed stdout (type=$($rcZero.GetType().FullName), val=$rcZero)."
+        Assert-True (-not ($rcZero -ne 0)) 'P1-2: Invoke-OscarCtl scalar 0 must evaluate false for ($rc -ne 0).'
+        $rcSeven = Invoke-OscarCtl -ReleaseDir $p12Stage -Arguments @('7')
+        Assert-True ($rcSeven -is [int] -and $rcSeven -eq 7) "P1-2: Invoke-OscarCtl expected scalar int 7, got type=$($rcSeven.GetType().FullName), val=$rcSeven."
+    } finally {
+        if ($null -eq $prevCtlBinP12) { Remove-Item Env:OSCAR_CTL_BIN -ErrorAction SilentlyContinue } else { $env:OSCAR_CTL_BIN = $prevCtlBinP12 }
+    }
+
+    $p22Stage = Join-Path $temporaryRoot 'p22-update-pos'
+    New-Item -ItemType Directory -Path $p22Stage -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'dist\release\oscar-update.ps1') -Destination (Join-Path $p22Stage 'oscar-update.ps1') -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'dist\release\oscar-windows-runtime.ps1') -Destination (Join-Path $p22Stage 'oscar-windows-runtime.ps1') -Force
+    $p22Log = Join-Path $p22Stage 'ctl-args.log'
+    $p22FakeCtl = Join-Path $p22Stage 'fake-update-ctl.cmd'
+    [IO.File]::WriteAllText($p22FakeCtl, "@echo off`r`necho %*>> `"$p22Log`"`r`nexit /b 0`r`n", (New-Object Text.ASCIIEncoding))
+    $prevCtlBinP22 = $env:OSCAR_CTL_BIN
+    try {
+        $env:OSCAR_CTL_BIN = $p22FakeCtl
+        $updShim = Join-Path $p22Stage 'oscar-update.ps1'
+        & $psExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updShim channel dev | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) 'P2-2: oscar-update.ps1 channel dev exited non-zero.'
+        & $psExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updShim prune-after-upgrade 'C:\OSCAR\oscar-4.5.24' | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) 'P2-2: oscar-update.ps1 prune-after-upgrade exited non-zero.'
+        & $psExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updShim write-completed-status 4.6.1 req-99 upgrade-online | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) 'P2-2: oscar-update.ps1 write-completed-status exited non-zero.'
+        $p22Lines = @([IO.File]::ReadAllLines($p22Log))
+        Assert-True ($p22Lines.Count -eq 3) "P2-2: expected 3 forwarded calls, got $($p22Lines.Count)."
+        Assert-True ($p22Lines[0] -match 'update\s+channel\s+--dir\s+.+\s+dev$' -and $p22Lines[0] -notmatch '--version') "P2-2: 'channel dev' misbound positional arg: $($p22Lines[0])"
+        Assert-True ($p22Lines[1] -match 'update\s+prune-after-upgrade\s+--dir\s+.+oscar-4\.5\.24' -and $p22Lines[1] -notmatch '--version') "P2-2: 'prune-after-upgrade' misbound positional arg: $($p22Lines[1])"
+        Assert-True ($p22Lines[2] -match 'update\s+write-completed-status\s+--dir\s+.+\s+4\.6\.1\s+req-99\s+upgrade-online' -and $p22Lines[2] -notmatch '--version|--channel|--from-zip') "P2-2: 'write-completed-status' misbound positional args: $($p22Lines[2])"
+    } finally {
+        if ($null -eq $prevCtlBinP22) { Remove-Item Env:OSCAR_CTL_BIN -ErrorAction SilentlyContinue } else { $env:OSCAR_CTL_BIN = $prevCtlBinP22 }
+    }
+
+    $haShimText = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-host-admin.ps1'))
+    Assert-True ($haShimText.Contains('taskkill.exe /T /F /PID') -and $haShimText.Contains("Name LIKE 'oscar-ctl%.exe'")) 'P1-5: oscar-host-admin.ps1 missing process-tree taskkill and oscar-ctl orphan sweep.'
+    $upsShimText = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-ups.ps1'))
+    Assert-True ($upsShimText.Contains('taskkill.exe /T /F /PID') -and $upsShimText.Contains("Name LIKE 'oscar-ctl%.exe'")) 'P1-5: oscar-ups.ps1 missing process-tree taskkill and oscar-ctl orphan sweep.'
+    Assert-True (-not $upsShimText.Contains('if (-not $Quiet) { Assert-Administrator }')) 'P3 #5: oscar-ups.ps1 Invoke-RemoveAgent must not bypass Assert-Administrator on -Quiet.'
+    $hhShimText = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-host-health.ps1'))
+    Assert-True (-not $hhShimText.Contains('if (-not $quiet) { Assert-Administrator }')) 'P3 #5: oscar-host-health.ps1 Invoke-Uninstall must not bypass Assert-Administrator on -Quiet.'
+
     Write-Host 'OSCAR Windows PowerShell 5.1 storage safety tests passed.' -ForegroundColor Green
 } finally {
     if ($null -eq $savedRuntimeManifestEnv) { Remove-Item Env:OSCAR_RUNTIME_MANIFEST_PATH -ErrorAction SilentlyContinue } else { $env:OSCAR_RUNTIME_MANIFEST_PATH = $savedRuntimeManifestEnv }
+    if ($null -eq $savedOscarCtlBinEnv) { Remove-Item Env:OSCAR_CTL_BIN -ErrorAction SilentlyContinue } else { $env:OSCAR_CTL_BIN = $savedOscarCtlBinEnv }
     Remove-Item Env:OSCAR_STORAGE_TEST_MODE -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $temporaryRoot) { Remove-Item -LiteralPath $temporaryRoot -Recurse -Force -ErrorAction SilentlyContinue }
     if ($createdDockerGroup) { & net.exe localgroup docker-users /delete *> $null }

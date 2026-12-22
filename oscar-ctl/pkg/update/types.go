@@ -71,6 +71,23 @@ func (e *ExitCodeError) Error() string {
 
 func (e *ExitCodeError) Unwrap() error { return e.Err }
 
+// BridgeRequestError wraps a request-level failure consumed by PollBridge after
+// status.json has already been updated to FAILED or ROLLED_BACK. The CLI
+// `poll-bridge` worker logs it and exits 0 so systemd/Scheduled-Task agents
+// stay healthy while direct Go library callers still observe the error.
+type BridgeRequestError struct {
+	Err error
+}
+
+func (e *BridgeRequestError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return "bridge update request failed"
+}
+
+func (e *BridgeRequestError) Unwrap() error { return e.Err }
+
 // ActiveJob mirrors the nested activeJob object inside <ctrlDir>/status.json.
 type ActiveJob struct {
 	RequestID       string `json:"requestId"`

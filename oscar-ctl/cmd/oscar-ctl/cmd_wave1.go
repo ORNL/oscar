@@ -6,8 +6,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/ORNL/oscar/oscar-ctl/pkg/hosthealth"
 	oscarRt "github.com/ORNL/oscar/oscar-ctl/pkg/runtime"
@@ -129,10 +134,38 @@ func cmdUPS(args []string, stdout, stderr io.Writer) error {
 
 	switch sub {
 	case "help", "-h", "--help":
-		fmt.Fprintln(stdout, "Usage: oscar-ctl ups <status|simulate|poll|configure|shutdown> [--dir DIR] [--json]")
+		fmt.Fprintln(stdout, "Usage: oscar-ctl ups <status|simulate|poll|configure|shutdown|agent-watch> [--dir DIR] [--json]")
 		return nil
-	case "install-agent", "remove-agent", "agent-watch":
-		return fmt.Errorf("oscar-ctl ups %s is managed by host OS timer/task scripts during Wave 1; run 'oscar.sh ups %s' (Linux/macOS) or 'oscar.bat ups %s' (Windows)", sub, sub, sub)
+	case "install-agent", "remove-agent":
+		return fmt.Errorf("oscar-ctl ups %s manages host OS timer/task units and stays on the native script; run 'oscar.sh ups %s' (Linux/macOS) or 'oscar.bat ups %s' (Windows)", sub, sub, sub)
+
+	case "agent-watch":
+		fs := flag.NewFlagSet("ups agent-watch", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		dir := fs.String("dir", "", "release directory")
+		intervalSec := fs.Int("interval", 10, "polling interval in seconds (1..300)")
+		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(stdout, "Usage: oscar-ctl ups agent-watch [--dir DIR] [--interval SECONDS]")
+				return nil
+			}
+			return err
+		}
+		if fs.NArg() > 0 {
+			return fmt.Errorf("unknown ups agent-watch argument: %s", fs.Arg(0))
+		}
+		if *intervalSec < 1 || *intervalSec > 300 {
+			return fmt.Errorf("--interval must be an integer between 1 and 300 (got %d)", *intervalSec)
+		}
+		relDir, err := oscarRt.ResolvePhysicalReleaseDir(resolveReleaseDir(*dir))
+		if err != nil {
+			return err
+		}
+		r, _ := oscarRt.NewRunner(relDir, "auto")
+		mgr := ups.NewManager(relDir, r)
+		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return mgr.AgentWatch(sigCtx, time.Duration(*intervalSec)*time.Second)
 
 	case "status":
 		fs := flag.NewFlagSet("ups status", flag.ContinueOnError)
@@ -299,6 +332,31 @@ func cmdUPS(args []string, stdout, stderr io.Writer) error {
 			}
 			return err
 		}
+		if fs.NArg() > 0 {
+			return fmt.Errorf("unknown ups configure argument: %s", fs.Arg(0))
+		}
+		if os.Getenv("OSCAR_UPS_ALLOW_NONROOT") != "1" && !oscarRt.IsPrivilegedHost() {
+			if runtime.GOOS == "windows" {
+				return errors.New("UPS configure requires an Administrator PowerShell window (or OSCAR_UPS_ALLOW_NONROOT=1 for isolated tests)")
+			}
+			return errors.New("UPS configure requires root privileges (use sudo, or OSCAR_UPS_ALLOW_NONROOT=1 for isolated tests)")
+		}
+		minPctSet := false
+		minRtSet := false
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "min-battery-pct":
+				minPctSet = true
+			case "min-runtime-seconds":
+				minRtSet = true
+			}
+		})
+		if minPctSet && (*minPct < 5 || *minPct > 95) {
+			return fmt.Errorf("--min-battery-pct must be an integer between 5 and 95 (got %d)", *minPct)
+		}
+		if minRtSet && (*minRt < 60 || *minRt > 7200) {
+			return fmt.Errorf("--min-runtime-seconds must be an integer between 60 and 7200 (got %d)", *minRt)
+		}
 		relDir, err := oscarRt.ResolvePhysicalReleaseDir(resolveReleaseDir(*dir))
 		if err != nil {
 			return err
@@ -314,10 +372,10 @@ func cmdUPS(args []string, stdout, stderr io.Writer) error {
 		if *target != "" {
 			cfg.Target = strings.TrimSpace(*target)
 		}
-		if *minPct != 0 {
+		if minPctSet {
 			cfg.MinBatteryPct = *minPct
 		}
-		if *minRt != 0 {
+		if minRtSet {
 			cfg.MinRuntimeSeconds = *minRt
 		}
 		if *autoSdStr != "" {
@@ -404,7 +462,7 @@ func cmdUPS(args []string, stdout, stderr io.Writer) error {
 		return nil
 
 	default:
-		return fmt.Errorf("unknown ups subcommand %q (expected status, simulate, poll, configure, or shutdown)", sub)
+		return fmt.Errorf("unknown ups subcommand %q (expected status, simulate, poll, configure, shutdown, or agent-watch)", sub)
 	}
 }
 

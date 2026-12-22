@@ -9,6 +9,10 @@ macos_vm_script="$script_dir/oscar-macos-vm.sh"
 
 find_oscar_ctl() {
     local os_tag arch_tag cand
+    if [[ -n ${OSCAR_CTL_BIN:-} && -x $OSCAR_CTL_BIN && ! -L $OSCAR_CTL_BIN ]]; then
+        printf '%s' "$OSCAR_CTL_BIN"
+        return 0
+    fi
     case "$(uname -s)" in
         Linux) os_tag="linux" ;;
         Darwin) os_tag="darwin" ;;
@@ -24,12 +28,116 @@ find_oscar_ctl() {
         printf '%s' "$cand"
         return 0
     fi
+    cand="$script_dir/../../build/oscar-ctl/bin/oscar-ctl-${os_tag}-${arch_tag}"
+    if [[ -x $cand && ! -L $cand ]]; then
+        printf '%s' "$cand"
+        return 0
+    fi
     return 1
 }
 
 resolve_oscar_ctl() {
     [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]] && return 1
     find_oscar_ctl
+}
+
+is_retired_tier2_ctl_command() {
+    local cmd=${1:-} sub=${2:-}
+    case "$cmd" in
+        refresh-tls|check|status|stop|support-bundle|logs|site-reference|reset-admin-password|remote-access)
+            return 0
+            ;;
+        host-health)
+            case "$sub" in ''|snapshot|status) return 0 ;; esac
+            ;;
+        ups)
+            case "$sub" in ''|status|simulate|poll|shutdown|agent-watch) return 0 ;; esac
+            ;;
+        host-admin)
+            case "$sub" in status|process-once|heartbeat|agent-watch) return 0 ;; esac
+            ;;
+        update|self-update)
+            case "$sub" in check|apply|upgrade|channel|status|poll-bridge|run-once|write-completed-status|write-idle-status|prune-after-upgrade) return 0 ;; esac
+            ;;
+    esac
+    return 1
+}
+
+exec_menu_oscar_ctl() {
+    local needs_root=$1 ctl_bin=$2
+    shift 2
+    if [[ $needs_root == 1 && ${EUID:-$(id -u)} -ne 0 ]]; then
+        sudo env OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" "$@"
+    else
+        OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" "$@"
+    fi
+}
+
+dispatch_menu_ported_command() {
+    local command_name=$1
+    shift || true
+    local ctl_bin='' sub=${1:-} use_ctl=0 needs_root=1
+    case "$command_name" in
+        refresh-tls|stop|reset-admin-password|support-bundle|site-reference|remote-access)
+            use_ctl=1
+            case "$command_name:$sub" in
+                remote-access:status|remote-access:logs|remote-access:help|remote-access:--help|remote-access:-h|remote-access:)
+                    needs_root=0
+                    ;;
+            esac
+            ;;
+        check|status|logs)
+            use_ctl=1
+            needs_root=0
+            ;;
+        host-health)
+            case "$sub" in
+                ''|status) use_ctl=1; needs_root=0 ;;
+                snapshot) use_ctl=1; needs_root=1 ;;
+            esac
+            ;;
+        ups)
+            case "$sub" in
+                ''|status) use_ctl=1; needs_root=0 ;;
+                simulate|poll|shutdown|agent-watch) use_ctl=1; needs_root=1 ;;
+            esac
+            ;;
+        host-admin)
+            case "$sub" in
+                status) use_ctl=1; needs_root=0 ;;
+                process-once|heartbeat|agent-watch) use_ctl=1; needs_root=1 ;;
+            esac
+            ;;
+        update|self-update)
+            case "$sub" in
+                check|status) use_ctl=1; needs_root=0 ;;
+                channel)
+                    use_ctl=1
+                    if (($# <= 1)); then needs_root=0; else needs_root=1; fi
+                    ;;
+                apply|upgrade|poll-bridge|run-once|write-completed-status|write-idle-status|prune-after-upgrade)
+                    use_ctl=1; needs_root=1
+                    ;;
+            esac
+            ;;
+    esac
+    if ((use_ctl == 1)); then
+        if [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]]; then
+            printf 'ERROR: Legacy Tier 2 scripts for %s have been retired. Run without OSCAR_USE_LEGACY_SCRIPTS=1 (uses oscar-ctl %s).\n' "$command_name" "$command_name" >&2
+            return 1
+        fi
+        if ctl_bin=$(find_oscar_ctl); then
+            exec_menu_oscar_ctl "$needs_root" "$ctl_bin" "$command_name" ${@+"$@"}
+            return $?
+        fi
+        printf 'ERROR: oscar-ctl binary not found under %s/bin/ or repo build output. Use a packaged OSCAR release bundle or build oscar-ctl first.\n' "$script_dir" >&2
+        return 1
+    fi
+    if [[ $needs_root == 1 && ${EUID:-$(id -u)} -ne 0 ]]; then
+        sudo bash "$setup_script" "$command_name" ${@+"$@"}
+    else
+        bash "$setup_script" "$command_name" ${@+"$@"}
+    fi
 }
 
 open_terminal_menu() {
@@ -144,30 +252,17 @@ run_menu_command() {
             printf 'ERROR: oscar-ctl binary not found under %s/bin/. Use the native OSCAR Installer & Imager app or a packaged OSCAR release bundle.\n' "$script_dir" >&2
             return 1
             ;;
-        refresh-tls)
-            local ctl_bin
-            if ctl_bin=$(resolve_oscar_ctl); then
-                if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-                    OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" refresh-tls ${@+"$@"}
-                else
-                    sudo env OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" refresh-tls ${@+"$@"}
-                fi
-                return $?
-            fi
+        refresh-tls|stop|reset-admin-password|support-bundle|site-reference|remote-access|ups|host-health|host-admin|update|self-update|check|status|logs)
+            dispatch_menu_ported_command "$command_name" ${@+"$@"}
+            ;;
+        init|verify|start|restart|upgrade|prepare-host|stage-site-network|apply-site-network|rollback-network|configure-wifi|discover-devices|backup|backup-verify|restore|archive|usb-backup|continual-backup|sandbox|training-sandbox|academy|rpm-proxy|os-patch|wizard|firstboot-wizard)
             if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
                 bash "$setup_script" "$command_name" ${@+"$@"}
             else
                 sudo bash "$setup_script" "$command_name" ${@+"$@"}
             fi
             ;;
-        init|verify|start|stop|restart|upgrade|update|self-update|reset-admin-password|prepare-host|stage-site-network|apply-site-network|rollback-network|configure-wifi|discover-devices|backup|backup-verify|restore|archive|usb-backup|continual-backup|sandbox|training-sandbox|academy|support-bundle|site-reference|remote-access|rpm-proxy|ups|host-health|host-admin|os-patch|wizard|firstboot-wizard)
-            if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-                bash "$setup_script" "$command_name" ${@+"$@"}
-            else
-                sudo bash "$setup_script" "$command_name" ${@+"$@"}
-            fi
-            ;;
-        macos|check|host-check|identify-nics|status|logs|help)
+        macos|host-check|identify-nics|help)
             bash "$setup_script" "$command_name" ${@+"$@"}
             ;;
         exit|quit) return 2 ;;
@@ -324,6 +419,13 @@ if [[ $(uname -s) == Darwin && -f $macos_vm_script ]]; then
     exec bash "$macos_vm_script" delegate "$@"
 fi
 
+if is_retired_tier2_ctl_command "${1:-}" "${2:-}"; then
+    if [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]]; then
+        printf 'ERROR: Legacy Tier 2 scripts for %s have been retired. Run without OSCAR_USE_LEGACY_SCRIPTS=1 (uses oscar-ctl %s).\n' "${1:-}" "${1:-}" >&2
+        exit 1
+    fi
+fi
+
 if oscar_ctl_bin=$(resolve_oscar_ctl); then
     case "${1:-}" in
         refresh-tls|check|status|stop|support-bundle|logs|site-reference|reset-admin-password|remote-access)
@@ -340,7 +442,7 @@ if oscar_ctl_bin=$(resolve_oscar_ctl); then
             # Keep configure (which installs/removes the 10s systemd timer) and
             # install-agent/remove-agent/help on oscar-ups.sh.
             case "${2:-}" in
-                ''|status|simulate|poll|shutdown)
+                ''|status|simulate|poll|shutdown|agent-watch)
                     OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
                     ;;
             esac
@@ -349,7 +451,7 @@ if oscar_ctl_bin=$(resolve_oscar_ctl); then
             # Keep bare help, install-agent, and uninstall-agent (systemd timer setup)
             # on oscar-host-admin.sh.
             case "${2:-}" in
-                status|process-once|heartbeat)
+                status|process-once|heartbeat|agent-watch)
                     OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
                     ;;
             esac
@@ -358,7 +460,7 @@ if oscar_ctl_bin=$(resolve_oscar_ctl); then
             # Keep bare help, enable-ui-bridge, install-agent, and disable-ui-bridge
             # (systemd unit/timer setup) on oscar-update.sh.
             case "${2:-}" in
-                check|apply|upgrade|channel|status|poll-bridge|run-once|write-completed-status|prune-after-upgrade)
+                check|apply|upgrade|channel|status|poll-bridge|run-once|write-completed-status|write-idle-status|prune-after-upgrade)
                     OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
                     ;;
             esac
@@ -369,6 +471,11 @@ if oscar_ctl_bin=$(resolve_oscar_ctl); then
             fi
             ;;
     esac
+fi
+
+if is_retired_tier2_ctl_command "${1:-}" "${2:-}"; then
+    printf 'ERROR: oscar-ctl binary not found under %s/bin/ or repo build output. Use a packaged OSCAR release bundle or build oscar-ctl first.\n' "$script_dir" >&2
+    exit 1
 fi
 
 exec bash "$setup_script" "$@"

@@ -265,3 +265,51 @@ oscar_maintenance_heal_stale_backup_timer() {
     fi
     return 0
 }
+
+# Resolve the static oscar-ctl binary cleanly (rejecting symlinks):
+#   1. OSCAR_CTL_BIN environment override
+#   2. <base_dir>/bin/oscar-ctl-<os>-<arch> (packaged release)
+#   3. <base_dir>/../../build/oscar-ctl/bin/oscar-ctl-<os>-<arch> (raw repo checkout)
+oscar_find_ctl_bin() {
+    local base_dir=${1:-${script_dir:-.}}
+    if [[ -n ${OSCAR_CTL_BIN:-} ]]; then
+        if [[ -x $OSCAR_CTL_BIN && ! -L $OSCAR_CTL_BIN ]]; then
+            printf '%s' "$OSCAR_CTL_BIN"
+            return 0
+        fi
+        return 1
+    fi
+    local os_tag='' arch_tag='' cand=''
+    case "$(uname -s)" in
+        Linux) os_tag="linux" ;;
+        Darwin) os_tag="darwin" ;;
+        *) return 1 ;;
+    esac
+    case "$(uname -m)" in
+        x86_64|amd64) arch_tag="amd64" ;;
+        arm64|aarch64) arch_tag="arm64" ;;
+        *) return 1 ;;
+    esac
+    cand="$base_dir/bin/oscar-ctl-${os_tag}-${arch_tag}"
+    if [[ -x $cand && ! -L $cand ]]; then
+        printf '%s' "$cand"
+        return 0
+    fi
+    cand="$base_dir/../../build/oscar-ctl/bin/oscar-ctl-${os_tag}-${arch_tag}"
+    if [[ -x $cand && ! -L $cand ]]; then
+        printf '%s' "$cand"
+        return 0
+    fi
+    return 1
+}
+
+oscar_require_ctl_bin() {
+    local base_dir=${1:-${script_dir:-.}}
+    local ctl_bin=''
+    if ctl_bin=$(oscar_find_ctl_bin "$base_dir"); then
+        printf '%s' "$ctl_bin"
+        return 0
+    fi
+    printf 'ERROR: oscar-ctl binary not found (checked OSCAR_CTL_BIN, %s/bin/, and %s/../../build/oscar-ctl/bin/). Run from a packaged OSCAR release bundle or build oscar-ctl first.\n' "$base_dir" "$base_dir" >&2
+    return 1
+}

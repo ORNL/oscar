@@ -85,6 +85,56 @@ if (Test-Path -LiteralPath $RuntimeHelperPath -PathType Leaf) {
     . $RuntimeHelperPath
 }
 
+function Resolve-SetupOscarCtl {
+    param([switch]$Optional)
+    if (Get-Command Resolve-OscarCtlBinary -ErrorAction SilentlyContinue) {
+        return (Resolve-OscarCtlBinary -BaseDir $ScriptRoot -Optional:$Optional)
+    }
+    $cands = New-Object 'System.Collections.Generic.List[string]'
+    if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_CTL_BIN)) {
+        [void]$cands.Add($env:OSCAR_CTL_BIN.Trim())
+    } else {
+        [void]$cands.Add((Join-Path $ScriptRoot 'bin\oscar-ctl-windows-amd64.exe'))
+        try { [void]$cands.Add([IO.Path]::GetFullPath((Join-Path $ScriptRoot '..\..\build\oscar-ctl\bin\oscar-ctl-windows-amd64.exe'))) } catch {}
+    }
+    foreach ($c in $cands) {
+        if (-not [string]::IsNullOrWhiteSpace($c) -and (Test-Path -LiteralPath $c -PathType Leaf)) {
+            $fi = Get-Item -LiteralPath $c -Force -ErrorAction SilentlyContinue
+            if ($null -ne $fi -and (-not $fi.PSIsContainer) -and (($fi.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                return $fi.FullName
+            }
+        }
+    }
+    if ($Optional) { return $null }
+    throw "ERROR: oscar-ctl binary not found under $ScriptRoot\bin\ or repo build output. Use a packaged OSCAR release bundle or build oscar-ctl first."
+}
+
+function Invoke-SetupOscarCtl([string[]]$CtlArgs, [bool]$IgnoreErrors = $false) {
+    if (-not $IgnoreErrors -and $env:OSCAR_USE_LEGACY_SCRIPTS -eq '1') {
+        $verb = if ($CtlArgs.Count -gt 0) { $CtlArgs[0] } else { 'command' }
+        throw "ERROR: Legacy Tier 2 scripts for $verb have been retired. Run without OSCAR_USE_LEGACY_SCRIPTS=1 (uses oscar-ctl $verb)."
+    }
+    $ctlExe = Resolve-SetupOscarCtl -Optional:$IgnoreErrors
+    if ([string]::IsNullOrWhiteSpace($ctlExe)) { return }
+    $prevRelDir = $env:OSCAR_RELEASE_DIR
+    $prevEap = $ErrorActionPreference
+    try {
+        $env:OSCAR_RELEASE_DIR = $ScriptRoot
+        $ErrorActionPreference = 'Continue'
+        if ($IgnoreErrors) {
+            & $ctlExe @CtlArgs *> $null
+            $global:LASTEXITCODE = 0
+            return
+        }
+        & $ctlExe @CtlArgs
+        $rc = [int]$LASTEXITCODE
+        if ($rc -ne 0) { exit $rc }
+    } finally {
+        $ErrorActionPreference = $prevEap
+        if ($null -eq $prevRelDir) { Remove-Item Env:OSCAR_RELEASE_DIR -ErrorAction SilentlyContinue } else { $env:OSCAR_RELEASE_DIR = $prevRelDir }
+    }
+}
+
 function Write-Heading([string]$Text) {
     Write-Host "`n== $Text ==" -ForegroundColor Cyan
 }
@@ -1650,7 +1700,7 @@ function Invoke-Compose([string[]]$Arguments) {
         $tunnelComposeFile = Join-Path $ScriptRoot 'compose.tunnel.yaml'
         # Include compose.tunnel.yaml on `compose up` when Remote Access is enabled so Docker Compose
         # recognizes oscar-tunnel-1 without warning that it is an orphan, while targeting only core
-        # services so tunnel startup/failure remains isolated inside oscar-remote-access.ps1 sync
+        # services so tunnel startup/failure remains isolated inside oscar-ctl remote-access sync
         # and genuine unexpected orphan containers are still reported.
         if ($tunnelEnabled -ceq 'true' -and $effectiveArgs.Count -gt 0 -and $effectiveArgs[0] -ceq 'up' -and
             (Test-Path -LiteralPath $tunnelComposeFile -PathType Leaf) -and
@@ -1686,22 +1736,7 @@ function Invoke-RemoteAccessSubcommand([string[]]$Arguments, [bool]$IgnoreErrors
     if ($env:OSCAR_STORAGE_TEST_MODE -eq '1' -and $env:OSCAR_REMOTE_ACCESS_TEST_ALLOW -ne '1') {
         return
     }
-    $remoteAccessScript = Join-Path $ScriptRoot 'oscar-remote-access.ps1'
-    if (-not (Test-Path -LiteralPath $remoteAccessScript)) {
-        return
-    }
-    if ($IgnoreErrors) {
-        $prevEap = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        try {
-            & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $remoteAccessScript @Arguments *> $null
-            $global:LASTEXITCODE = 0
-        } finally {
-            $ErrorActionPreference = $prevEap
-        }
-    } else {
-        & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $remoteAccessScript @Arguments
-    }
+    Invoke-SetupOscarCtl (@('remote-access') + @($Arguments)) $IgnoreErrors
 }
 
 function Invoke-RpmProxySubcommand([string[]]$Arguments, [bool]$IgnoreErrors = $false) {
@@ -2031,1004 +2066,6 @@ function Get-ConfiguredEndpoint {
     return "https://${hostnameValue}:$portValue/admin/"
 }
 
-function Export-SiteReference {
-    $fmt = if ([string]::IsNullOrWhiteSpace($Format)) { 'html' } else { $Format.Trim().ToLowerInvariant() }
-    if ($fmt -notin @('html', 'json')) {
-        throw '-Format must be html or json.'
-    }
-    $langCode = if ([string]::IsNullOrWhiteSpace($Lang)) { 'en' } else { $Lang.Trim() }
-    if ($langCode -cnotmatch '^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$') {
-        throw "Invalid -Lang code: $langCode"
-    }
-
-    Assert-Docker
-    Assert-Configured
-    Assert-DeploymentPathsSafe
-
-    $imageRef = Get-OscarImage
-    if (-not (Test-ContainerImage $imageRef)) {
-        throw "Required OSCAR image is not available locally: $imageRef"
-    }
-    $releaseVer = ''
-    try { $releaseVer = Get-ReleaseVersion } catch { $releaseVer = '' }
-
-    $tsCompact = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ', [Globalization.CultureInfo]::InvariantCulture)
-    $scriptRootFull = [IO.Path]::GetFullPath($ScriptRoot).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
-    if ([string]::IsNullOrWhiteSpace($Destination)) {
-        $defaultDir = Split-Path -Parent $scriptRootFull
-        if ([string]::IsNullOrWhiteSpace($defaultDir)) { $defaultDir = [IO.Path]::GetTempPath() }
-        $targetPath = [IO.Path]::GetFullPath((Join-Path $defaultDir "oscar-site-reference-$langCode-$tsCompact.$fmt"))
-    } elseif (Test-Path -LiteralPath $Destination -PathType Container) {
-        $targetPath = [IO.Path]::GetFullPath((Join-Path $Destination "oscar-site-reference-$langCode-$tsCompact.$fmt"))
-    } else {
-        $targetPath = [IO.Path]::GetFullPath($Destination)
-    }
-
-    if ((Test-Path -LiteralPath (Join-Path $ScriptRoot 'SHA256SUMS') -PathType Leaf) -and
-        ($targetPath.Equals($scriptRootFull, [StringComparison]::OrdinalIgnoreCase) -or
-         $targetPath.StartsWith($scriptRootFull + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase))) {
-        throw 'Choose a -Destination path outside the offline bundle directory so SHA256SUMS verification remains intact.'
-    }
-    $targetParent = Split-Path -Parent $targetPath
-    if ($targetParent -and -not (Test-Path -LiteralPath $targetParent -PathType Container)) {
-        New-Item -ItemType Directory -Force -Path $targetParent | Out-Null
-    }
-    $existingTarget = Get-Item -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue
-    if ($existingTarget -and ($existingTarget.PSIsContainer -or ($existingTarget.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
-        throw "Site reference output path must be a regular non-reparse file path: $targetPath"
-    }
-
-    Write-Heading 'Generating zero-secret Site Architecture & Network Reference'
-
-    $dockerArgs = New-Object System.Collections.Generic.List[string]
-    foreach ($tok in @(
-        'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-        '--tmpfs', '/tmp:rw,noexec,nosuid,nodev', '--workdir', '/tmp', '--entrypoint', 'java',
-        '--volume', 'oscar_oscar_state:/var/lib/oscar:ro'
-    )) { [void]$dockerArgs.Add($tok) }
-
-    $cliArgs = New-Object System.Collections.Generic.List[string]
-    foreach ($tok in @(
-        '-Xms32m', '-Xmx256m', '-Djava.io.tmpdir=/tmp',
-        '-cp', '/opt/oscar/lib/*',
-        'com.botts.impl.service.oscar.admin.siteref.SiteReferenceCli',
-        '--config', '/var/lib/oscar/config.json',
-        '--format', $fmt,
-        '--lang', $langCode
-    )) { [void]$cliArgs.Add($tok) }
-
-    if (-not [string]::IsNullOrWhiteSpace($releaseVer)) {
-        [void]$cliArgs.Add('--version')
-        [void]$cliArgs.Add($releaseVer)
-    }
-
-    $hhDir = Join-Path $ScriptRoot 'host-health'
-    $hhItem = Get-Item -LiteralPath $hhDir -Force -ErrorAction SilentlyContinue
-    if ($hhItem -and $hhItem.PSIsContainer -and ($hhItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
-        [void]$dockerArgs.Add('--volume')
-        [void]$dockerArgs.Add("${hhDir}:/run/oscar-host-health:ro")
-        [void]$cliArgs.Add('--host-health')
-        [void]$cliArgs.Add('/run/oscar-host-health/status.json')
-    }
-    $upsDir = Join-Path $ScriptRoot 'ups'
-    $upsItem = Get-Item -LiteralPath $upsDir -Force -ErrorAction SilentlyContinue
-    if ($upsItem -and $upsItem.PSIsContainer -and ($upsItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
-        [void]$dockerArgs.Add('--volume')
-        [void]$dockerArgs.Add("${upsDir}:/run/oscar-ups:ro")
-        [void]$cliArgs.Add('--ups-status')
-        [void]$cliArgs.Add('/run/oscar-ups/status.json')
-    }
-    $tlsDir = Join-Path $ScriptRoot 'tls'
-    $tlsCert = Join-Path $tlsDir 'server.crt'
-    $tlsCertItem = Get-Item -LiteralPath $tlsCert -Force -ErrorAction SilentlyContinue
-    if ($tlsCertItem -and -not $tlsCertItem.PSIsContainer -and ($tlsCertItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
-        [void]$dockerArgs.Add('--volume')
-        [void]$dockerArgs.Add("${tlsCert}:/tls/server.crt:ro")
-        [void]$cliArgs.Add('--tls-cert')
-        [void]$cliArgs.Add('/tls/server.crt')
-    }
-
-    [void]$dockerArgs.Add($imageRef)
-    foreach ($tok in $cliArgs) { [void]$dockerArgs.Add($tok) }
-
-    $resolved = Resolve-SetupDockerCommand ($dockerArgs.ToArray())
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $resolved.FilePath
-    $quotedArgs = @($resolved.Arguments | ForEach-Object {
-        $s = [string]$_
-        if ($s.Length -eq 0) { '""' }
-        elseif ($s -notmatch '[\s"]') { $s }
-        else { '"' + ($s -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
-    })
-    $psi.Arguments = ($quotedArgs -join ' ')
-    $psi.WorkingDirectory = $ScriptRoot
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = $Utf8NoBom
-    $psi.StandardErrorEncoding = $Utf8NoBom
-
-    $proc = New-Object System.Diagnostics.Process
-    $proc.StartInfo = $psi
-    $stdoutText = ''
-    $stderrText = ''
-    try {
-        [void]$proc.Start()
-        $outTask = $proc.StandardOutput.ReadToEndAsync()
-        $errTask = $proc.StandardError.ReadToEndAsync()
-        $proc.WaitForExit()
-        $stdoutText = $outTask.Result
-        $stderrText = $errTask.Result
-        if ($proc.ExitCode -ne 0) {
-            throw "Site reference generation failed (exit $($proc.ExitCode)): $($stderrText.Trim())"
-        }
-    } finally {
-        $proc.Dispose()
-    }
-
-    if ([string]::IsNullOrWhiteSpace($stdoutText)) {
-        throw 'Site Architecture & Network Reference output was empty.'
-    }
-    $tmpFile = Join-Path $targetParent ('.oscar-site-reference-' + [Guid]::NewGuid().ToString('N') + '.tmp')
-    try {
-        [IO.File]::WriteAllText($tmpFile, $stdoutText, $Utf8NoBom)
-        Move-Item -LiteralPath $tmpFile -Destination $targetPath -Force
-    } finally {
-        if (Test-Path -LiteralPath $tmpFile) {
-            Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue
-        }
-    }
-
-    Write-Host "Site Architecture & Network Reference written to: $targetPath" -ForegroundColor Green
-    Write-Host 'Redaction status: verified zero secrets (credentials, passwords, tokens, private keys, and RTSP userinfo excluded).'
-}
-
-function Export-HostSupportBundle([int]$EffectiveTail, [bool]$ExplicitDestination) {
-    if ($EffectiveTail -lt 1 -or $EffectiveTail -gt 10000) {
-        throw '-Tail must be between 1 and 10000.'
-    }
-    Add-Type -AssemblyName System.IO.Compression
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-
-    $tsCompact = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ', [Globalization.CultureInfo]::InvariantCulture)
-    $generatedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
-    $scriptRootFull = [IO.Path]::GetFullPath($ScriptRoot).TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
-
-    if ([string]::IsNullOrWhiteSpace($Destination)) {
-        $defaultDir = Split-Path -Parent $scriptRootFull
-        if ([string]::IsNullOrWhiteSpace($defaultDir)) { $defaultDir = [IO.Path]::GetTempPath() }
-        $targetZip = [IO.Path]::GetFullPath((Join-Path $defaultDir "oscar-host-support-$tsCompact.zip"))
-    } elseif (Test-Path -LiteralPath $Destination -PathType Container) {
-        $targetZip = [IO.Path]::GetFullPath((Join-Path $Destination "oscar-host-support-$tsCompact.zip"))
-    } else {
-        $targetZip = [IO.Path]::GetFullPath($Destination)
-    }
-
-    if ((Test-Path -LiteralPath (Join-Path $ScriptRoot 'SHA256SUMS') -PathType Leaf) -and
-        ($targetZip.Equals($scriptRootFull, [StringComparison]::OrdinalIgnoreCase) -or
-         $targetZip.StartsWith($scriptRootFull + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase))) {
-        throw 'Choose a -Destination path outside the offline bundle directory so SHA256SUMS verification remains intact.'
-    }
-
-    $targetParent = Split-Path -Parent $targetZip
-    if ($targetParent -and -not (Test-Path -LiteralPath $targetParent -PathType Container)) {
-        New-Item -ItemType Directory -Force -Path $targetParent | Out-Null
-    }
-    $existingTarget = Get-Item -LiteralPath $targetZip -Force -ErrorAction SilentlyContinue
-    if ($existingTarget -and ($existingTarget.PSIsContainer -or ($existingTarget.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
-        throw "Support bundle output path must be a regular non-reparse file path: $targetZip"
-    }
-
-    Write-Heading 'Collecting OSCAR host support bundle'
-
-    $redacted = '[REDACTED]'
-    $redactedSecretFile = '[REDACTED_SECRET_FILE]'
-    $redactedPrivateKey = '[REDACTED_PRIVATE_KEY]'
-    $maxZipBytes = 25 * 1024 * 1024
-
-    $safeKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($k in @('cookiename', 'keyalias', 'idprovidertype', 'authmethod', 'securecookie')) { [void]$safeKeys.Add($k) }
-
-    $secretFileKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($k in @('passwordfile', 'secretfile', 'privatekeyfile', 'keystorepath', 'truststorepath')) { [void]$secretFileKeys.Add($k) }
-
-    $sensitiveExact = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($k in @(
-        'password', 'passwd', 'pwd', 'secret', 'token', 'accesstoken', 'access_token',
-        'refreshtoken', 'refresh_token', 'idtoken', 'id_token', 'apikey', 'api_key',
-        'authorization', 'cookie', 'cookies', 'set-cookie', 'sessioncookie', 'oscar_session',
-        'jsessionid', 'privatekey', 'private_key', 'passphrase', 'credentials',
-        'clientsecret', 'client_secret', 'keystorepassword', 'truststorepassword', 'hmac'
-    )) { [void]$sensitiveExact.Add($k) }
-
-    $pemRegex = [regex]::new('-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----')
-    $uriRegex = [regex]::new('((?:jdbc:)?[a-zA-Z][a-zA-Z0-9+.-]*://)([^/@\s"''<>]+)@')
-    $authHdrRegex = [regex]::new('(?i)(\bAuthorization\s*[:=]\s*(?:Basic|Bearer|Digest|Token)\s+)([^\s,;"'']+)')
-    $authSchemeRegex = [regex]::new('(?i)\b(Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{12,})')
-    $cookieHdrRegex = [regex]::new('(?i)(\b(?:Cookie|Set-Cookie)\s*:\s*)([A-Za-z0-9._-]+)=([^;\s"'',]+)((?:\s*;\s*[A-Za-z0-9._-]+=[^;\s"'',]+)*)')
-    $cookiePairRegex = [regex]::new('([A-Za-z0-9._-]+)=([^;\s"'',]+)')
-    $sessionRegex = [regex]::new('(?i)\b(OSCAR_SESSION|JSESSIONID)\s*=\s*([^;\s"'',]+)')
-    $queryRegex = [regex]::new('(?i)([?&](?:password|passwd|pwd|token|access_token|refresh_token|api_key|apikey|secret|auth|session|sig|signature)=)([^&\s"''#]+)')
-    $kvRegex = [regex]::new('(?i)("?\b(?:password|passwd|pwd|secret|api[_-]?key|(?:(?:access|refresh|id|auth|session|csrf|api)[_-]?)?token|private[_-]?key|passphrase|db_password|admin_password)\b"?\s*[:=]\s*)("[^"]*"|''[^'']*''|[^\s,;}\]\"]+)')
-    $emailRegex = [regex]::new('\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b')
-
-    $stats = [ordered]@{
-        jsonFieldsRedacted     = 0
-        uriCredentialsRedacted = 0
-        authHeadersRedacted    = 0
-        cookiesRedacted        = 0
-        querySecretsRedacted   = 0
-        keyValueSecretsRedacted = 0
-        pemBlocksRedacted      = 0
-        emailsMasked           = 0
-        containerEnvStripped   = 0
-    }
-
-    $testSensitiveKey = {
-        param([string]$KeyName)
-        if ([string]::IsNullOrWhiteSpace($KeyName)) { return $false }
-        $trimmed = $KeyName.Trim().ToLowerInvariant()
-        if ($safeKeys.Contains($trimmed)) { return $false }
-        if ($sensitiveExact.Contains($trimmed)) { return $true }
-        foreach ($suffix in @('password', 'passwd', 'secret', 'token', 'apikey', 'api_key', 'privatekey', 'private_key', 'passphrase')) {
-            if ($trimmed.EndsWith($suffix, [StringComparison]::Ordinal)) { return $true }
-        }
-        return $false
-    }
-
-    $redactText = {
-        param([string]$InputText)
-        if ([string]::IsNullOrEmpty($InputText)) { return '' }
-        $out = $pemRegex.Replace($InputText, {
-            param($m)
-            $stats['pemBlocksRedacted'] = [int]$stats['pemBlocksRedacted'] + 1
-            return $redactedPrivateKey
-        })
-        $out = $uriRegex.Replace($out, {
-            param($m)
-            $stats['uriCredentialsRedacted'] = [int]$stats['uriCredentialsRedacted'] + 1
-            return "$($m.Groups[1].Value)$redacted@"
-        })
-        $out = $authHdrRegex.Replace($out, {
-            param($m)
-            $stats['authHeadersRedacted'] = [int]$stats['authHeadersRedacted'] + 1
-            return "$($m.Groups[1].Value)$redacted"
-        })
-        $out = $authSchemeRegex.Replace($out, {
-            param($m)
-            $stats['authHeadersRedacted'] = [int]$stats['authHeadersRedacted'] + 1
-            return "$($m.Groups[1].Value) $redacted"
-        })
-        $out = $cookieHdrRegex.Replace($out, {
-            param($m)
-            $stats['cookiesRedacted'] = [int]$stats['cookiesRedacted'] + 1
-            $tailPart = $m.Groups[4].Value
-            if ($tailPart) {
-                $tailPart = $cookiePairRegex.Replace($tailPart, "`$1=$redacted")
-            }
-            return "$($m.Groups[1].Value)$($m.Groups[2].Value)=$redacted$tailPart"
-        })
-        $out = $sessionRegex.Replace($out, {
-            param($m)
-            $stats['cookiesRedacted'] = [int]$stats['cookiesRedacted'] + 1
-            return "$($m.Groups[1].Value)=$redacted"
-        })
-        $out = $queryRegex.Replace($out, {
-            param($m)
-            $stats['querySecretsRedacted'] = [int]$stats['querySecretsRedacted'] + 1
-            return "$($m.Groups[1].Value)$redacted"
-        })
-        $out = $kvRegex.Replace($out, {
-            param($m)
-            $val = $m.Groups[2].Value
-            if ([string]::IsNullOrEmpty($val) -or $val -ceq '""' -or $val -ceq "''" -or $val.Contains($redacted)) {
-                return $m.Value
-            }
-            $stats['keyValueSecretsRedacted'] = [int]$stats['keyValueSecretsRedacted'] + 1
-            if ($val.Length -ge 2 -and $val[0] -eq $val[$val.Length - 1] -and ($val[0] -eq '"' -or $val[0] -eq "'")) {
-                $q = $val[0]
-                return "$($m.Groups[1].Value)$q$redacted$q"
-            }
-            return "$($m.Groups[1].Value)$redacted"
-        })
-        $out = $emailRegex.Replace($out, {
-            param($m)
-            $stats['emailsMasked'] = [int]$stats['emailsMasked'] + 1
-            return "$($m.Groups[1].Value)***@$($m.Groups[2].Value)"
-        })
-        return $out
-    }
-
-    $redactObject = $null
-    $redactObject = {
-        param($Node)
-        if ($null -eq $Node) { return $null }
-        if ($Node -is [string]) { return (& $redactText $Node) }
-        if ($Node -is [bool] -or $Node -is [ValueType]) { return $Node }
-        if ($Node -is [Collections.IDictionary]) {
-            $mapped = [ordered]@{}
-            foreach ($key in @($Node.Keys)) {
-                $keyStr = [string]$key
-                $val = $Node[$key]
-                if ($secretFileKeys.Contains($keyStr.Trim())) {
-                    if ($val -is [string] -and -not [string]::IsNullOrWhiteSpace($val)) {
-                        $stats['jsonFieldsRedacted'] = [int]$stats['jsonFieldsRedacted'] + 1
-                        $mapped[$keyStr] = $redactedSecretFile
-                    } else {
-                        $mapped[$keyStr] = $val
-                    }
-                } elseif (& $testSensitiveKey $keyStr) {
-                    if ($null -eq $val -or ($val -is [string] -and $val.Length -eq 0)) {
-                        $mapped[$keyStr] = $val
-                    } else {
-                        $stats['jsonFieldsRedacted'] = [int]$stats['jsonFieldsRedacted'] + 1
-                        $mapped[$keyStr] = $redacted
-                    }
-                } else {
-                    $mapped[$keyStr] = (& $redactObject $val)
-                }
-            }
-            return $mapped
-        }
-        if ($Node -is [Collections.IEnumerable]) {
-            $list = New-Object System.Collections.Generic.List[object]
-            foreach ($elem in $Node) {
-                $list.Add((& $redactObject $elem))
-            }
-            return ,$list.ToArray()
-        }
-        if ($null -ne $Node.PSObject -and $Node.PSObject.Properties) {
-            $mapped = [ordered]@{}
-            foreach ($prop in @($Node.PSObject.Properties)) {
-                $keyStr = [string]$prop.Name
-                $val = $prop.Value
-                if ($secretFileKeys.Contains($keyStr.Trim())) {
-                    if ($val -is [string] -and -not [string]::IsNullOrWhiteSpace($val)) {
-                        $stats['jsonFieldsRedacted'] = [int]$stats['jsonFieldsRedacted'] + 1
-                        $mapped[$keyStr] = $redactedSecretFile
-                    } else {
-                        $mapped[$keyStr] = $val
-                    }
-                } elseif (& $testSensitiveKey $keyStr) {
-                    if ($null -eq $val -or ($val -is [string] -and $val.Length -eq 0)) {
-                        $mapped[$keyStr] = $val
-                    } else {
-                        $stats['jsonFieldsRedacted'] = [int]$stats['jsonFieldsRedacted'] + 1
-                        $mapped[$keyStr] = $redacted
-                    }
-                } else {
-                    $mapped[$keyStr] = (& $redactObject $val)
-                }
-            }
-            return $mapped
-        }
-        return (& $redactText ([string]$Node))
-    }
-
-    $entries = [ordered]@{}
-    $script:supportErrorLines = 0
-    $script:supportWarnLines = 0
-    $highlights = New-Object System.Collections.Generic.List[string]
-
-    $addTextEntry = {
-        param([string]$ZipPath, [string]$Text, [bool]$ScanHighlights = $false)
-        $normalized = if ($null -eq $Text) { '' } else { $Text.Replace("`r`n", "`n").Replace("`r", "`n") }
-        $sanitized = (& $redactText $normalized)
-        if ($ScanHighlights -and $sanitized) {
-            foreach ($line in ($sanitized -split "`n")) {
-                if ($line.Contains(' ERROR ') -or $line.StartsWith('ERROR') -or $line.Contains('Exception:') -or $line.Contains('FATAL')) {
-                    $script:supportErrorLines++
-                    $snippet = if ($line.Length -gt 360) { $line.Substring(0, 360) } else { $line }
-                    $highlights.Add("[$ZipPath] $snippet")
-                    if ($highlights.Count -gt 30) { $highlights.RemoveAt(0) }
-                } elseif ($line.Contains(' WARN ') -or $line.StartsWith('WARN')) {
-                    $script:supportWarnLines++
-                    $snippet = if ($line.Length -gt 360) { $line.Substring(0, 360) } else { $line }
-                    $highlights.Add("[$ZipPath] $snippet")
-                    if ($highlights.Count -gt 30) { $highlights.RemoveAt(0) }
-                }
-            }
-        }
-        $entries[$ZipPath] = $Utf8NoBom.GetBytes($sanitized.TrimEnd([char]10) + "`n")
-    }
-
-    $runCapture = {
-        param([scriptblock]$Action)
-        $prevPref = $ErrorActionPreference
-        try {
-            $ErrorActionPreference = 'Continue'
-            $lines = @(& $Action 2>&1 | ForEach-Object { [string]$_ })
-            return ((($lines -join "`n") -replace "`0", '').TrimEnd())
-        } catch {
-            return "Command failed: $($_.Exception.Message)"
-        } finally {
-            $ErrorActionPreference = $prevPref
-        }
-    }
-
-    $releaseVer = 'unknown'
-    try { $releaseVer = Get-ReleaseVersion } catch { $releaseVer = 'unknown' }
-
-    $sysLines = New-Object System.Collections.Generic.List[string]
-    $sysLines.Add("Generated (UTC): $generatedAt")
-    $sysLines.Add("Release directory: $ScriptRoot")
-    $sysLines.Add("Release version (.env.example): $releaseVer")
-    $sysLines.Add("Administrator: $(Test-Administrator)")
-    $sysLines.Add("Session 0 process: $(Test-SessionZeroProcess)")
-    $sysLines.Add("Reboot pending: $(Test-WindowsRebootPending)")
-    $sysLines.Add("OS version: $([Environment]::OSVersion.VersionString)")
-    $sysLines.Add("Processor count: $([Environment]::ProcessorCount)")
-    try {
-        $osInfo = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
-        $totalGb = [Math]::Round($osInfo.TotalVisibleMemorySize / 1048576.0, 2)
-        $freeGb = [Math]::Round($osInfo.FreePhysicalMemory / 1048576.0, 2)
-        $sysLines.Add("Windows caption: $($osInfo.Caption) ($($osInfo.BuildNumber))")
-        $sysLines.Add("Physical memory: ${freeGb} GiB free / ${totalGb} GiB total")
-        $sysLines.Add("Last boot (UTC): $($osInfo.LastBootUpTime.ToUniversalTime().ToString('o'))")
-    } catch {
-        $sysLines.Add("Win32_OperatingSystem query unavailable: $($_.Exception.Message)")
-    }
-    try {
-        $sysLines.Add('')
-        $sysLines.Add('--- Logical disks ---')
-        foreach ($disk in @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction Stop)) {
-            $sizeGb = if ($disk.Size) { [Math]::Round($disk.Size / 1GB, 2) } else { 0 }
-            $availGb = if ($disk.FreeSpace) { [Math]::Round($disk.FreeSpace / 1GB, 2) } else { 0 }
-            $sysLines.Add("$($disk.DeviceID) free=${availGb}GiB total=${sizeGb}GiB fs=$($disk.FileSystem)")
-        }
-    } catch {
-        $sysLines.Add("Win32_LogicalDisk query unavailable: $($_.Exception.Message)")
-    }
-    if ($env:USERPROFILE) {
-        $wslConfigPath = Join-Path $env:USERPROFILE '.wslconfig'
-        $wslConfigItem = Get-Item -LiteralPath $wslConfigPath -Force -ErrorAction SilentlyContinue
-        if ($wslConfigItem -and -not $wslConfigItem.PSIsContainer -and ($wslConfigItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
-            $sysLines.Add('')
-            $sysLines.Add('--- .wslconfig ---')
-            $sysLines.Add([IO.File]::ReadAllText($wslConfigPath))
-        }
-    }
-    if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
-        $sysLines.Add('')
-        $sysLines.Add('--- wsl.exe --status ---')
-        $sysLines.Add((& $runCapture { wsl.exe --status }))
-        $sysLines.Add('')
-        $sysLines.Add('--- wsl.exe -l -v ---')
-        $sysLines.Add((& $runCapture { wsl.exe -l -v }))
-    } else {
-        $sysLines.Add('')
-        $sysLines.Add('WSL CLI: not installed')
-    }
-    $runDockerCapture = {
-        param([string[]]$DockerArgs)
-        $resolved = Resolve-SetupDockerCommand $DockerArgs
-        return (& $runCapture { $a = @($resolved.Arguments); & $resolved.FilePath @a })
-    }
-    $dockerProbeInfo = Resolve-SetupDockerCommand @('version')
-    if ($dockerProbeInfo.IsWslNative -or (Get-Command docker -ErrorAction SilentlyContinue)) {
-        $sysLines.Add('')
-        $sysLines.Add('--- docker version ---')
-        $sysLines.Add((& $runDockerCapture @('version')))
-        $sysLines.Add('')
-        $sysLines.Add('--- docker compose version ---')
-        $sysLines.Add((& $runDockerCapture @('compose', 'version')))
-    } else {
-        $sysLines.Add('')
-        $sysLines.Add('Docker CLI: not installed')
-    }
-    & $addTextEntry 'host/system-info.txt' ($sysLines -join "`n") $false
-
-    $configuredVer = $null
-    $envPath = Join-Path $ScriptRoot '.env'
-    $envItem = Get-Item -LiteralPath $envPath -Force -ErrorAction SilentlyContinue
-    if ($envItem -and -not $envItem.PSIsContainer -and ($envItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
-        try {
-            $envOut = New-Object System.Collections.Generic.List[string]
-            foreach ($rawLine in [IO.File]::ReadAllLines($envPath)) {
-                $trimmed = $rawLine.Trim()
-                $eqIdx = $rawLine.IndexOf('=')
-                if (-not $trimmed -or $trimmed.StartsWith('#') -or $eqIdx -lt 0) {
-                    $envOut.Add((& $redactText $rawLine))
-                    continue
-                }
-                $k = $rawLine.Substring(0, $eqIdx)
-                $v = $rawLine.Substring($eqIdx + 1)
-                if ($k.Trim() -ceq 'OSCAR_VERSION' -and $v.Trim()) {
-                    $configuredVer = $v.Trim()
-                }
-                $upperKey = $k.ToUpperInvariant()
-                if ((& $testSensitiveKey $k) -or $upperKey.Contains('SECRET') -or ($upperKey.Contains('KEY') -and -not $upperKey.Contains('BACKUP_MODE'))) {
-                    if ($v.Trim()) {
-                        $stats['keyValueSecretsRedacted'] = [int]$stats['keyValueSecretsRedacted'] + 1
-                        $envOut.Add("$k=$redacted")
-                    } else {
-                        $envOut.Add("$k=")
-                    }
-                } else {
-                    $envOut.Add("$k=$(& $redactText $v)")
-                }
-            }
-            $entries['host/env.redacted.txt'] = $Utf8NoBom.GetBytes(($envOut -join "`n") + "`n")
-        } catch {
-            & $addTextEntry 'host/env.error.txt' $_.Exception.Message $false
-        }
-    }
-
-    $initStatePath = Join-Path $ScriptRoot '.oscar-init-state'
-    $initStateItem = Get-Item -LiteralPath $initStatePath -Force -ErrorAction SilentlyContinue
-    if ($initStateItem -and -not $initStateItem.PSIsContainer -and ($initStateItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
-        try {
-            & $addTextEntry 'host/init-state.txt' ([IO.File]::ReadAllText($initStatePath)) $false
-        } catch { }
-    }
-
-    $certPath = Join-Path $ScriptRoot 'tls\server.crt'
-    $certItem = Get-Item -LiteralPath $certPath -Force -ErrorAction SilentlyContinue
-    if ($certItem -and -not $certItem.PSIsContainer -and ($certItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
-        try {
-            $pemText = [IO.File]::ReadAllText($certPath)
-            $certMatch = [regex]::Match($pemText, '-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\r\n]+?)\s*-----END CERTIFICATE-----')
-            $certBytes = if ($certMatch.Success) {
-                [Convert]::FromBase64String(($certMatch.Groups[1].Value -replace '\s+', ''))
-            } else {
-                [IO.File]::ReadAllBytes($certPath)
-            }
-            $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (,$certBytes)
-            try {
-                $sha256 = [Security.Cryptography.SHA256]::Create()
-                try {
-                    $fpSha256 = [BitConverter]::ToString($sha256.ComputeHash($cert.RawData)) -replace '-', ':'
-                } finally {
-                    $sha256.Dispose()
-                }
-                $certLines = New-Object System.Collections.Generic.List[string]
-                $certLines.Add("subject=$($cert.Subject)")
-                $certLines.Add("issuer=$($cert.Issuer)")
-                $certLines.Add("notBefore=$($cert.NotBefore.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))")
-                $certLines.Add("notAfter=$($cert.NotAfter.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))")
-                $certLines.Add("serial=$($cert.SerialNumber)")
-                $certLines.Add("sha256 Fingerprint=$fpSha256")
-                foreach ($ext in @($cert.Extensions)) {
-                    if ($ext.Oid -and $ext.Oid.Value -ceq '2.5.29.17') {
-                        $certLines.Add('X509v3 Subject Alternative Name:')
-                        $certLines.Add("    $($ext.Format($false))")
-                    }
-                }
-                & $addTextEntry 'tls/certificate-info.txt' ($certLines -join "`n") $false
-            } finally {
-                $cert.Dispose()
-            }
-        } catch {
-            & $addTextEntry 'tls/certificate-info.txt' "Certificate metadata parse error: $($_.Exception.Message)" $false
-        }
-    }
-
-    $containerSummaries = New-Object System.Collections.Generic.List[object]
-    if (Test-DockerReady) {
-        & $addTextEntry 'docker/compose-ps.txt' (& $runDockerCapture @('ps', '-a', '--no-trunc', '--filter', 'label=com.docker.compose.project=oscar')) $false
-        & $addTextEntry 'docker/volumes.txt' (& $runDockerCapture @('volume', 'ls', '--filter', 'name=oscar')) $false
-
-        $containerIdsRaw = & $runDockerCapture @('ps', '-aq', '--filter', 'label=com.docker.compose.project=oscar')
-        $containerIds = @($containerIdsRaw -split '\s+' | Where-Object { $_ -match '^[0-9a-fA-F]{12,64}$' })
-        if ($containerIds.Count -gt 0) {
-            try {
-                $inspectJsonText = & $runDockerCapture (@('inspect') + @($containerIds))
-                $parsedRaw = $inspectJsonText | ConvertFrom-Json
-                $parsedInspect = if ($null -ne $parsedRaw) { @($parsedRaw) } else { @() }
-                foreach ($item in $parsedInspect) {
-                    if ($null -eq $item) { continue }
-                    $cfg = Get-DockerInspectProperty $item 'Config'
-                    $rawEnv = if ($cfg) { Get-DockerInspectProperty $cfg 'Env' } else { $null }
-                    $envList = if ($null -ne $rawEnv) { @($rawEnv) } else { @() }
-                    if ($envList.Count -gt 0) {
-                        $stats['containerEnvStripped'] = [int]$stats['containerEnvStripped'] + $envList.Count
-                    }
-                    $stateObj = Get-DockerInspectProperty $item 'State'
-                    $healthObj = if ($stateObj) { Get-DockerInspectProperty $stateObj 'Health' } else { $null }
-                    $mountItems = New-Object System.Collections.Generic.List[object]
-                    $rawMounts = Get-DockerInspectProperty $item 'Mounts'
-                    foreach ($m in $(if ($null -ne $rawMounts) { @($rawMounts) } else { @() })) {
-                        if ($null -eq $m) { continue }
-                        $destStr = [string](Get-DockerInspectProperty $m 'Destination')
-                        if ($destStr.StartsWith('/run/secrets', [StringComparison]::Ordinal)) { continue }
-                        $mountItems.Add([ordered]@{
-                            type        = Get-DockerInspectProperty $m 'Type'
-                            name        = Get-DockerInspectProperty $m 'Name'
-                            destination = $destStr
-                            rw          = Get-DockerInspectProperty $m 'RW'
-                        })
-                    }
-                    $rawName = [string](Get-DockerInspectProperty $item 'Name')
-                    $summaryObj = [ordered]@{
-                        name         = $rawName.TrimStart('/')
-                        image        = if ($cfg) { Get-DockerInspectProperty $cfg 'Image' } else { $null }
-                        created      = Get-DockerInspectProperty $item 'Created'
-                        status       = if ($stateObj) { Get-DockerInspectProperty $stateObj 'Status' } else { $null }
-                        running      = if ($stateObj) { Get-DockerInspectProperty $stateObj 'Running' } else { $null }
-                        restarting   = if ($stateObj) { Get-DockerInspectProperty $stateObj 'Restarting' } else { $null }
-                        oomKilled    = if ($stateObj) { Get-DockerInspectProperty $stateObj 'OOMKilled' } else { $null }
-                        exitCode     = if ($stateObj) { Get-DockerInspectProperty $stateObj 'ExitCode' } else { $null }
-                        error        = & $redactText ([string]$(if ($stateObj) { Get-DockerInspectProperty $stateObj 'Error' } else { '' }))
-                        startedAt    = if ($stateObj) { Get-DockerInspectProperty $stateObj 'StartedAt' } else { $null }
-                        finishedAt   = if ($stateObj) { Get-DockerInspectProperty $stateObj 'FinishedAt' } else { $null }
-                        restartCount = Get-DockerInspectProperty $item 'RestartCount'
-                        health       = if ($healthObj) { & $redactObject $healthObj } else { $null }
-                        mounts       = @($mountItems.ToArray())
-                    }
-                    $containerSummaries.Add($summaryObj)
-                }
-                $entries['docker/inspect.redacted.json'] = $Utf8NoBom.GetBytes(((ConvertTo-Json -InputObject @($containerSummaries.ToArray()) -Depth 16) + "`n"))
-            } catch {
-                & $addTextEntry 'docker/inspect.error.txt' $_.Exception.Message $false
-            }
-
-            foreach ($cid in $containerIds) {
-                $cnameRaw = (& $runDockerCapture @('inspect', '--format', '{{.Name}}', $cid)).TrimStart('/')
-                $cname = if ($cnameRaw) { ($cnameRaw -replace '[^A-Za-z0-9._-]', '_') } else { $cid }
-                $logOut = & $runDockerCapture @('logs', '--timestamps', '--tail', "$EffectiveTail", $cid)
-                & $addTextEntry "logs/$cname.log" $logOut $true
-            }
-        }
-
-        if (Test-DockerProbe @('volume', 'inspect', 'oscar_oscar_state')) {
-            $helperImage = Get-OscarImage
-            if (-not (Test-ContainerImage $helperImage)) {
-                $fallbackLines = (& $runDockerCapture @('images', '--format', '{{.Repository}}:{{.Tag}}')) -split "`n"
-                $firstOscar = @($fallbackLines | Where-Object { $_ -match '^oscar:' } | Select-Object -First 1)
-                if ($firstOscar.Count -eq 1) { $helperImage = $firstOscar[0].Trim() }
-            }
-            if ($helperImage -and (Test-ContainerImage $helperImage)) {
-                $extractScript = @'
-tail_count=$1
-if [ -f /state/config.json ] && [ ! -L /state/config.json ]; then
-    printf "FILE:config.raw.json:"
-    head -c 4194304 /state/config.json | base64 | tr -d "\r\n"
-    printf "\n"
-fi
-if [ -f /state/logs/oscar.log ] && [ ! -L /state/logs/oscar.log ]; then
-    printf "FILE:oscar.log:"
-    tail -n "$tail_count" /state/logs/oscar.log | base64 | tr -d "\r\n"
-    printf "\n"
-fi
-if [ -d /state/.moduledata ]; then
-    count=0
-    for mod_log in /state/.moduledata/*/log.txt; do
-        [ -f "$mod_log" ] && [ ! -L "$mod_log" ] || continue
-        mod_name=$(basename "$(dirname "$mod_log")" | tr -c "A-Za-z0-9._-" "_")
-        printf "FILE:module-logs/%s.log:" "$mod_name"
-        tail -n 200 "$mod_log" | base64 | tr -d "\r\n"
-        printf "\n"
-        count=$((count + 1))
-        [ "$count" -lt 10 ] || break
-    done
-fi
-'@
-                try {
-                    $b64Lines = Get-DockerShellInputOutput $extractScript @(
-                        'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
-                        '--security-opt', 'no-new-privileges', '--workdir', '/', '--user', '10001:10001',
-                        '--volume', 'oscar_oscar_state:/state:ro', '--entrypoint', 'sh',
-                        $helperImage, '-seu', "$EffectiveTail"
-                    )
-                    foreach ($b64Line in @($b64Lines)) {
-                        $lineStr = [string]$b64Line
-                        if (-not $lineStr.StartsWith('FILE:', [StringComparison]::Ordinal)) { continue }
-                        $parts = @($lineStr -split ':', 3)
-                        if ($parts.Length -ne 3) { continue }
-                        $relName = $parts[1]
-                        $decodedText = $Utf8NoBom.GetString([Convert]::FromBase64String($parts[2]))
-                        if ($relName -ceq 'config.raw.json') {
-                            try {
-                                $parsedCfg = $decodedText | ConvertFrom-Json
-                                $redactedCfg = & $redactObject $parsedCfg
-                                $entries['volume/config.redacted.json'] = $Utf8NoBom.GetBytes((($redactedCfg | ConvertTo-Json -Depth 32) + "`n"))
-                            } catch {
-                                & $addTextEntry 'volume/config.error.txt' $_.Exception.Message $false
-                            }
-                        } elseif ($relName -ceq 'oscar.log') {
-                            & $addTextEntry 'volume/oscar.log' $decodedText $true
-                        } elseif ($relName -match '^module-logs/[A-Za-z0-9._-]+\.log$') {
-                            & $addTextEntry "volume/$relName" $decodedText $true
-                        }
-                    }
-                } catch {
-                    & $addTextEntry 'volume/extract.error.txt' $_.Exception.Message $false
-                }
-            }
-        }
-
-        $isConfiguredForArchive = $false
-        if (Test-Administrator) {
-            try { Assert-Configured; $isConfiguredForArchive = $true } catch { $isConfiguredForArchive = $false }
-        }
-        if ($isConfiguredForArchive) {
-            $storageScript = Join-Path $ScriptRoot 'oscar-storage.ps1'
-            if (Test-Path -LiteralPath $storageScript -PathType Leaf) {
-                $archOut = & $runCapture {
-                    powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $storageScript -Command archive -Action status
-                }
-                if ($archOut) {
-                    & $addTextEntry 'archive/status.txt' $archOut $false
-                }
-            }
-        }
-    }
-
-    $upsStatusPath = Join-Path $ScriptRoot 'ups\status.json'
-    $upsStatusItem = Get-Item -LiteralPath $upsStatusPath -Force -ErrorAction SilentlyContinue
-    if ($upsStatusItem -and -not $upsStatusItem.PSIsContainer -and ($upsStatusItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and $upsStatusItem.Length -gt 0) {
-        try {
-            $upsRawText = [IO.File]::ReadAllText($upsStatusPath, $Utf8NoBom)
-            try {
-                $upsParsed = $upsRawText | ConvertFrom-Json
-                $upsRedacted = & $redactObject $upsParsed
-                $entries['ups/status.json'] = $Utf8NoBom.GetBytes((($upsRedacted | ConvertTo-Json -Depth 16) + "`n"))
-            } catch {
-                & $addTextEntry 'ups/status.json' $upsRawText $false
-            }
-        } catch {}
-    }
-
-    $hhStatusPath = Join-Path $ScriptRoot 'host-health\status.json'
-    $hhStatusItem = Get-Item -LiteralPath $hhStatusPath -Force -ErrorAction SilentlyContinue
-    if ($hhStatusItem -and -not $hhStatusItem.PSIsContainer -and ($hhStatusItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and $hhStatusItem.Length -gt 0) {
-        try {
-            $hhRawText = [IO.File]::ReadAllText($hhStatusPath, $Utf8NoBom)
-            try {
-                $hhParsed = $hhRawText | ConvertFrom-Json
-                $hhRedacted = & $redactObject $hhParsed
-                $entries['host-health/status.json'] = $Utf8NoBom.GetBytes((($hhRedacted | ConvertTo-Json -Depth 16) + "`n"))
-            } catch {
-                & $addTextEntry 'host-health/status.json' $hhRawText $false
-            }
-        } catch {}
-    }
-
-    $totalRedactions = 0
-    foreach ($cnt in @($stats.Values)) { $totalRedactions += [int]$cnt }
-
-    $redactionReport = [ordered]@{
-        schemaVersion  = 1
-        generatedAt    = $generatedAt
-        policy         = 'automatic-edge-redaction'
-        bundleSource   = 'host-cli'
-        neverCollected = @('secrets/*', '/run/secrets/*', 'tls/*.key', '.keystore/*', 'hivemq-data/*', '.moduledata/oscar-identity.json', '.moduledata/.break-glass-reset.*', 'remote-access/*')
-        counts         = [ordered]@{
-            jsonFieldsRedacted      = [int]$stats['jsonFieldsRedacted']
-            uriCredentialsRedacted  = [int]$stats['uriCredentialsRedacted']
-            authHeadersRedacted     = [int]$stats['authHeadersRedacted']
-            cookiesRedacted         = [int]$stats['cookiesRedacted']
-            querySecretsRedacted    = [int]$stats['querySecretsRedacted']
-            keyValueSecretsRedacted = [int]$stats['keyValueSecretsRedacted']
-            pemBlocksRedacted       = [int]$stats['pemBlocksRedacted']
-            emailsMasked            = [int]$stats['emailsMasked']
-            containerEnvStripped    = [int]$stats['containerEnvStripped']
-            totalRedactions         = $totalRedactions
-        }
-    }
-
-    $summary = [ordered]@{
-        schemaVersion     = 1
-        bundleType        = 'oscar-support-bundle'
-        bundleSource      = 'host-cli'
-        platform          = 'windows'
-        generatedAt       = $generatedAt
-        releaseVersion    = $releaseVer
-        configuredVersion = if ($configuredVer) { $configuredVer } else { $releaseVer }
-        tailLinesRequested = $EffectiveTail
-        containers        = @($containerSummaries.ToArray())
-        logs              = [ordered]@{
-            errorLineCount   = [int]$script:supportErrorLines
-            warnLineCount    = [int]$script:supportWarnLines
-            recentHighlights = @($highlights.ToArray())
-        }
-        redaction         = [ordered]@{
-            applied         = $true
-            totalRedactions = $totalRedactions
-        }
-    }
-
-    $tmpZip = "$targetZip.tmp.$([Guid]::NewGuid().ToString('N'))"
-    try {
-        try {
-            $zipStream = [IO.FileStream]::new($tmpZip, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-        } catch [UnauthorizedAccessException] {
-            if ($ExplicitDestination) { throw }
-            $targetZip = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) "oscar-host-support-$tsCompact.zip"))
-            $tmpZip = "$targetZip.tmp.$([Guid]::NewGuid().ToString('N'))"
-            $zipStream = [IO.FileStream]::new($tmpZip, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-        }
-        try {
-            $archive = [IO.Compression.ZipArchive]::new($zipStream, [IO.Compression.ZipArchiveMode]::Create, $false, $Utf8NoBom)
-            try {
-                $writeZipEntry = {
-                    param([string]$EntryName, [byte[]]$Payload)
-                    $entry = $archive.CreateEntry($EntryName, [IO.Compression.CompressionLevel]::Optimal)
-                    $entryStream = $entry.Open()
-                    try {
-                        $entryStream.Write($Payload, 0, $Payload.Length)
-                    } finally {
-                        $entryStream.Dispose()
-                    }
-                }
-                & $writeZipEntry 'summary.json' ($Utf8NoBom.GetBytes((($summary | ConvertTo-Json -Depth 16) + "`n")))
-                & $writeZipEntry 'redaction-report.json' ($Utf8NoBom.GetBytes((($redactionReport | ConvertTo-Json -Depth 8) + "`n")))
-                foreach ($entryName in @($entries.Keys)) {
-                    $payload = [byte[]]$entries[$entryName]
-                    $zipStream.Flush()
-                    if (($zipStream.Length + [Math]::Floor($payload.Length / 2)) -gt ($maxZipBytes - 65536)) {
-                        break
-                    }
-                    & $writeZipEntry ([string]$entryName) $payload
-                }
-            } finally {
-                $archive.Dispose()
-            }
-        } finally {
-            $zipStream.Dispose()
-        }
-        Move-Item -LiteralPath $tmpZip -Destination $targetZip -Force
-    } finally {
-        if (Test-Path -LiteralPath $tmpZip) {
-            Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
-        }
-    }
-    Write-Host "Support bundle written to: $targetZip" -ForegroundColor Green
-}
-
-function Invoke-RefreshTls {
-    if ((-not [string]::IsNullOrWhiteSpace($CertificatePath) -or -not [string]::IsNullOrWhiteSpace($PrivateKeyPath)) -and ($TlsMode -cne 'import')) {
-        throw '-CertificatePath and -PrivateKeyPath require -TlsMode import.'
-    }
-    if ($RotateKey -and ($TlsMode -ceq 'import')) {
-        throw '-RotateKey cannot be used with -TlsMode import (provide the replacement key via -PrivateKeyPath).'
-    }
-    Assert-Administrator
-    Assert-DeploymentPathsSafe
-    Assert-Docker
-    try {
-        Assert-Configured
-    } catch {
-        throw "Run init before refreshing the TLS certificate. $($_.Exception.Message)"
-    }
-
-    $effectiveHostname = if (-not [string]::IsNullOrWhiteSpace($Hostname)) { $Hostname.Trim() } else { Get-ConfiguredEnvValue 'OSCAR_HOSTNAME' }
-    if ([string]::IsNullOrWhiteSpace($effectiveHostname)) { $effectiveHostname = 'oscar.local' }
-    if (-not (Test-ValidHostname $effectiveHostname)) {
-        throw "Invalid hostname or IP address: $effectiveHostname"
-    }
-
-    $configuredPortText = Get-ConfiguredEnvValue 'OSCAR_HTTPS_PORT'
-    $parsedPort = 0
-    if (-not [string]::IsNullOrWhiteSpace($configuredPortText) -and [int]::TryParse($configuredPortText.Trim(), [ref]$parsedPort) -and $parsedPort -ge 1 -and $parsedPort -le 65535) {
-        $Port = $parsedPort
-    } else {
-        $Port = 443
-    }
-
-    $resolvedTlsSans = @(Get-TlsSubjectAlternativeNames $effectiveHostname)
-    $tlsDirectory = Join-Path $ScriptRoot 'tls'
-    $tlsCertFile = Join-Path $tlsDirectory 'server.crt'
-    $tlsKeyFile = Join-Path $tlsDirectory 'server.key'
-
-    # Protect CA-issued certificates before mutating .env, ACLs, or tls/ files.
-    if (-not $TlsModeExplicit) {
-        try {
-            $certInfo = Get-ExistingTlsCertificateInfo $tlsDirectory (Get-OscarImage) $resolvedTlsSans
-        } catch {
-            throw "Could not inspect the existing TLS certificate: $($_.Exception.Message)"
-        }
-        if (-not $certInfo.ParseOk) {
-            throw 'Existing TLS certificate could not be parsed. Import a replacement with -TlsMode import -CertificatePath FILE -PrivateKeyPath FILE or pass -TlsMode self-signed explicitly.'
-        }
-        if ($certInfo.Origin -ceq 'ca-issued') {
-            $issuerDisplay = if ($certInfo.Issuer) { $certInfo.Issuer } else { 'unknown' }
-            $notAfterDisplay = if ($certInfo.NotAfter) { $certInfo.NotAfter } else { 'unknown' }
-            if ($certInfo.Expired -or -not $certInfo.KeyMatch) {
-                $caProblems = New-Object System.Collections.Generic.List[string]
-                if ($certInfo.Expired) {
-                    $caProblems.Add("certificate is expired (notAfter: $notAfterDisplay)")
-                }
-                if (-not $certInfo.KeyMatch) {
-                    $caProblems.Add('certificate public key does not match tls\server.key')
-                }
-                $caProblemSummary = [string]::Join('; ', $caProblems.ToArray())
-                throw "Existing CA-issued TLS certificate (issuer: $issuerDisplay) cannot be preserved because ${caProblemSummary}. Refusing to overwrite a CA-issued certificate automatically. Renew with '-TlsMode import -CertificatePath FILE -PrivateKeyPath FILE', or pass '-TlsMode self-signed' explicitly to revert to a self-signed certificate."
-            }
-            Write-Host "Existing TLS certificate is CA-issued (issuer: $issuerDisplay, expires: $notAfterDisplay); preserving it untouched."
-            if (@($certInfo.MissingSans).Count -gt 0) {
-                Write-Warning "Existing CA-issued TLS certificate does not cover requested SAN(s): $($certInfo.MissingSans -join ',')"
-            }
-            Write-Host 'To replace it with a renewed CA certificate, run:'
-            Write-Host "  .\oscar.bat refresh-tls -Hostname $effectiveHostname -TlsMode import -CertificatePath C:\path\to\fullchain.pem -PrivateKeyPath C:\path\to\privkey.pem"
-            Write-Host 'To intentionally revert to a self-signed certificate, pass -TlsMode self-signed explicitly.'
-            return
-        }
-    }
-
-    $tlsLocalCaCertFile = Join-Path $tlsDirectory 'local-ca.crt'
-    $tlsLocalCaKeyFile = Join-Path $tlsDirectory 'local-ca.key'
-    $backupDirectory = Join-Path ([IO.Path]::GetTempPath()) ('oscar-tls-refresh-' + [Guid]::NewGuid().ToString('N'))
-    $backupCertFile = Join-Path $backupDirectory 'server.crt'
-    $backupKeyFile = Join-Path $backupDirectory 'server.key'
-    $backupLocalCaCertFile = Join-Path $backupDirectory 'local-ca.crt'
-    $backupLocalCaKeyFile = Join-Path $backupDirectory 'local-ca.key'
-    try {
-        if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-            $administrators = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
-            $systemSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
-            $acl = New-Object Security.AccessControl.DirectorySecurity
-            $acl.SetAccessRuleProtection($true, $false)
-            $inheritance = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
-            $propagation = [Security.AccessControl.PropagationFlags]::None
-            $allow = [Security.AccessControl.AccessControlType]::Allow
-            $full = [Security.AccessControl.FileSystemRights]::FullControl
-            foreach ($principal in @($identity.User, $systemSid, $administrators)) {
-                [void]$acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($principal, $full, $inheritance, $propagation, $allow)))
-            }
-            [void][IO.Directory]::CreateDirectory($backupDirectory, $acl)
-        } else {
-            New-Item -ItemType Directory -Path $backupDirectory | Out-Null
-        }
-        Copy-Item -LiteralPath $tlsCertFile -Destination $backupCertFile -Force
-        Copy-Item -LiteralPath $tlsKeyFile -Destination $backupKeyFile -Force
-        if (Test-Path -LiteralPath $tlsLocalCaCertFile -PathType Leaf) {
-            Copy-Item -LiteralPath $tlsLocalCaCertFile -Destination $backupLocalCaCertFile -Force
-        }
-        if (Test-Path -LiteralPath $tlsLocalCaKeyFile -PathType Leaf) {
-            Copy-Item -LiteralPath $tlsLocalCaKeyFile -Destination $backupLocalCaKeyFile -Force
-        }
-        Enable-SetupDockerFileAccess
-        try {
-            $preserveLeafKey = ($TlsMode -ceq 'self-signed') -and (-not $RotateKey) -and (Test-Path -LiteralPath $tlsKeyFile -PathType Leaf)
-            if ($preserveLeafKey) {
-                $keyItem = Get-Item -LiteralPath $tlsKeyFile -Force
-                if (($keyItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-                    $preserveLeafKey = $false
-                } elseif ($keyItem.IsReadOnly) {
-                    $keyItem.IsReadOnly = $false
-                }
-            }
-            if ($preserveLeafKey) {
-                Remove-Item -LiteralPath $tlsCertFile -Force
-                Initialize-Tls $effectiveHostname $resolvedTlsSans -AllowExistingKey
-            } else {
-                Remove-Item -LiteralPath $tlsCertFile, $tlsKeyFile -Force
-                Initialize-Tls $effectiveHostname $resolvedTlsSans
-            }
-        } catch {
-            $refreshError = $_.Exception.Message
-            if (Test-Path -LiteralPath $tlsCertFile) { Remove-Item -LiteralPath $tlsCertFile -Force -ErrorAction SilentlyContinue }
-            if (Test-Path -LiteralPath $tlsKeyFile) { Remove-Item -LiteralPath $tlsKeyFile -Force -ErrorAction SilentlyContinue }
-            if (Test-Path -LiteralPath $tlsLocalCaCertFile) { Remove-Item -LiteralPath $tlsLocalCaCertFile -Force -ErrorAction SilentlyContinue }
-            if (Test-Path -LiteralPath $tlsLocalCaKeyFile) { Remove-Item -LiteralPath $tlsLocalCaKeyFile -Force -ErrorAction SilentlyContinue }
-            if (Test-Path -LiteralPath $backupCertFile) { Copy-Item -LiteralPath $backupCertFile -Destination $tlsCertFile -Force }
-            if (Test-Path -LiteralPath $backupKeyFile) { Copy-Item -LiteralPath $backupKeyFile -Destination $tlsKeyFile -Force }
-            if (Test-Path -LiteralPath $backupLocalCaCertFile) { Copy-Item -LiteralPath $backupLocalCaCertFile -Destination $tlsLocalCaCertFile -Force }
-            if (Test-Path -LiteralPath $backupLocalCaKeyFile) { Copy-Item -LiteralPath $backupLocalCaKeyFile -Destination $tlsLocalCaKeyFile -Force }
-            try { Protect-DeploymentFiles } catch {}
-            throw "Failed to refresh TLS certificate; restored previous certificate/key. $refreshError"
-        }
-    } finally {
-        if (Test-Path -LiteralPath $backupDirectory) {
-            Remove-Item -LiteralPath $backupDirectory -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    }
-
-    Set-EnvValue 'OSCAR_HOSTNAME' $effectiveHostname
-    Protect-DeploymentFiles
-    if (-not $SkipHostsEntry) { Add-LocalHostsMapping $effectiveHostname }
-    $gatewayRunningCheck = @()
-    try { $gatewayRunningCheck = @(Get-ComposeOutput @('ps', '--status', 'running', 'gateway')) } catch { $gatewayRunningCheck = @() }
-    if ([bool]($gatewayRunningCheck | Where-Object { $_ -match '\bgateway\b' })) {
-        Invoke-Compose @('up', '--detach', '--force-recreate', '--no-deps', '--no-build', '--pull', 'never', '--wait', 'gateway')
-    }
-    Write-Host "TLS certificate refreshed for $effectiveHostname." -ForegroundColor Green
-    Write-ClientAccessInstructions $resolvedTlsSans
-}
-
 function Show-Help {
     @'
 OSCAR deployment administration
@@ -3158,15 +2195,10 @@ try {
     switch ($Command) {
         'help' { Show-Help }
         'check' {
-            Write-Heading 'Prerequisite check'
-            Write-Host "Administrator: $(Test-Administrator)"
-            Write-Host "Docker CLI: $([bool](Get-Command docker -ErrorAction SilentlyContinue))"
-            Write-Host "Docker ready: $(Test-DockerReady)"
-            Write-Host "WSL ready: $(Test-WslReady)"
-            Write-Host "Offline bundle: $(Test-Path -LiteralPath (Join-Path $ScriptRoot 'offline-images.tar') -PathType Leaf)"
-            Write-Host "Bundle verification: $(Get-OfflineBundleVerificationStatus)"
-            Write-Host "Configured: $(try { Assert-Configured; $true } catch { $false })"
-            # TODO(offline-maps): add MBTiles validation/import after deployment requirements are defined.
+            $ctlArgs = New-Object 'System.Collections.Generic.List[string]'
+            [void]$ctlArgs.Add('check')
+            if ($Json) { [void]$ctlArgs.Add('--json') }
+            Invoke-SetupOscarCtl @($ctlArgs.ToArray())
         }
         'host-check' {
             Assert-DeploymentPathsSafe
@@ -3369,154 +2401,76 @@ try {
             if (Get-Command Install-OscarMaintenanceShortcut -ErrorAction SilentlyContinue) { try { [void](Install-OscarMaintenanceShortcut -ReleaseDir $ScriptRoot) } catch {} }
         }
         'status' {
-            Assert-Docker
-            Invoke-Compose @('ps')
-            $isConfigured = $true
-            try { Assert-Configured } catch { $isConfigured = $false }
-            if ($isConfigured) {
-                Write-Host "OSCAR URL: $(Get-ConfiguredEndpoint)"
-                Invoke-RemoteAccessSubcommand @('status')
-                Invoke-RpmProxySubcommand @('status') $true
-                try { Invoke-UpsSubcommand @('status') $false } catch {}
-            }
+            $ctlArgs = New-Object 'System.Collections.Generic.List[string]'
+            [void]$ctlArgs.Add('status')
+            if ($Json) { [void]$ctlArgs.Add('--json') }
+            Invoke-SetupOscarCtl @($ctlArgs.ToArray())
         }
         'logs' {
-            Assert-Docker; Assert-Configured
-            $logArguments = @('logs', '--tail', "$Tail")
-            if ($Follow) { $logArguments += '--follow' }
-            if ($Service -ne 'all') { $logArguments += $Service }
-            Invoke-Compose $logArguments
+            $ctlArgs = New-Object 'System.Collections.Generic.List[string]'
+            [void]$ctlArgs.Add('logs')
+            [void]$ctlArgs.Add('--service')
+            [void]$ctlArgs.Add($Service)
+            [void]$ctlArgs.Add('--tail')
+            [void]$ctlArgs.Add([string]$Tail)
+            if ($Follow) { [void]$ctlArgs.Add('--follow') }
+            Invoke-SetupOscarCtl @($ctlArgs.ToArray())
         }
         'support-bundle' {
             $effectiveSupportTail = if ($PSBoundParameters.ContainsKey('Tail')) { $Tail } else { 2500 }
-            Export-HostSupportBundle $effectiveSupportTail (-not [string]::IsNullOrWhiteSpace($Destination))
+            $ctlArgs = New-Object 'System.Collections.Generic.List[string]'
+            [void]$ctlArgs.Add('support-bundle')
+            [void]$ctlArgs.Add('--tail')
+            [void]$ctlArgs.Add([string]$effectiveSupportTail)
+            if (-not [string]::IsNullOrWhiteSpace($Destination)) {
+                [void]$ctlArgs.Add('--output')
+                [void]$ctlArgs.Add($Destination)
+            }
+            if ($Json) { [void]$ctlArgs.Add('--json') }
+            Invoke-SetupOscarCtl @($ctlArgs.ToArray())
         }
         'site-reference' {
-            Export-SiteReference
+            $ctlArgs = New-Object 'System.Collections.Generic.List[string]'
+            [void]$ctlArgs.Add('site-reference')
+            [void]$ctlArgs.Add('--format')
+            [void]$ctlArgs.Add($Format)
+            [void]$ctlArgs.Add('--lang')
+            [void]$ctlArgs.Add($Lang)
+            if (-not [string]::IsNullOrWhiteSpace($Destination)) {
+                [void]$ctlArgs.Add('--output')
+                [void]$ctlArgs.Add($Destination)
+            }
+            if ($Json) { [void]$ctlArgs.Add('--json') }
+            Invoke-SetupOscarCtl @($ctlArgs.ToArray())
         }
         'refresh-tls' {
-            Invoke-RefreshTls
+            $ctlArgs = New-Object 'System.Collections.Generic.List[string]'
+            [void]$ctlArgs.Add('refresh-tls')
+            if (-not [string]::IsNullOrWhiteSpace($Hostname)) { [void]$ctlArgs.Add('--hostname'); [void]$ctlArgs.Add($Hostname) }
+            if ($TlsModeExplicit) { [void]$ctlArgs.Add('--tls-mode'); [void]$ctlArgs.Add($TlsMode) }
+            if (-not [string]::IsNullOrWhiteSpace($CertificatePath)) { [void]$ctlArgs.Add('--certificate'); [void]$ctlArgs.Add($CertificatePath) }
+            if (-not [string]::IsNullOrWhiteSpace($PrivateKeyPath)) { [void]$ctlArgs.Add('--private-key'); [void]$ctlArgs.Add($PrivateKeyPath) }
+            foreach ($sanItem in @($TlsSan)) {
+                if (-not [string]::IsNullOrWhiteSpace($sanItem)) { [void]$ctlArgs.Add('--tls-san'); [void]$ctlArgs.Add($sanItem) }
+            }
+            if ($NoAutoNetworkSans) { [void]$ctlArgs.Add('--no-auto-network-sans') }
+            if ($RotateKey) { [void]$ctlArgs.Add('--rotate-key') }
+            if ($AddHostsEntry) { [void]$ctlArgs.Add('--add-hosts-entry') }
+            if ($SkipHostsEntry) { [void]$ctlArgs.Add('--skip-hosts-entry') }
+            if ($Json) { [void]$ctlArgs.Add('--json') }
+            Invoke-SetupOscarCtl @($ctlArgs.ToArray())
         }
         'reset-admin-password' {
             if ($PSBoundParameters.ContainsKey('Password') -or -not [string]::IsNullOrEmpty($Password)) {
                 throw 'Never pass -Password on the command line (visible in process listings and command history). Prompt interactively or pipe via -PasswordStdin.'
             }
-            Assert-Administrator
-            Assert-DeploymentPathsSafe
-            Assert-Docker
-            Assert-BaseConfigured
-            Assert-DeploymentVolumeOwnership
-            $targetUser = if ($User) { $User.Trim() } else { 'admin' }
-            if ($targetUser -cnotmatch '^[A-Za-z0-9._@-]{2,64}$') {
-                throw "Invalid -User value: $targetUser"
-            }
-            if ($targetUser.ToLowerInvariant().StartsWith('svc-fed-')) {
-                throw "Cannot reset password on federation service user: $targetUser"
-            }
-
-            $newResetPassword = $null
-            if ($PasswordStdin) {
-                $stdinLine = [Console]::In.ReadLine()
-                if ([string]::IsNullOrEmpty($stdinLine)) {
-                    throw 'No password supplied on standard input.'
-                }
-                $newResetPassword = $stdinLine.TrimEnd([char[]]@([char]13, [char]10))
-                if ($newResetPassword.Length -lt 14) {
-                    throw 'Break-glass password must contain at least 14 characters.'
-                }
-            } else {
-                if ($NonInteractive) {
-                    throw 'Use -PasswordStdin for non-interactive break-glass password resets.'
-                }
-                Write-Host "Break-glass local password recovery for OSCAR user '$targetUser' (>= 14 characters; input is hidden)."
-                while ($true) {
-                    $firstSec = Read-Host "New password for '$targetUser'" -AsSecureString
-                    $secondSec = Read-Host "Confirm password for '$targetUser'" -AsSecureString
-                    $firstPtr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($firstSec)
-                    $secondPtr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secondSec)
-                    try {
-                        $firstPlain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($firstPtr)
-                        $secondPlain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($secondPtr)
-                        if ($firstPlain.Length -lt 14) {
-                            Write-Warning 'Use at least 14 characters.'
-                            continue
-                        }
-                        if ($firstPlain -cne $secondPlain) {
-                            Write-Warning 'Passwords do not match.'
-                            continue
-                        }
-                        $newResetPassword = $firstPlain
-                        break
-                    } finally {
-                        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($firstPtr)
-                        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($secondPtr)
-                    }
-                }
-            }
-
-            $resetActor = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-            if ([string]::IsNullOrWhiteSpace($resetActor)) {
-                $resetActor = "windows-admin@$env:COMPUTERNAME"
-            }
-            $toolArgs = @('--state-dir', '/var/lib/oscar', '--user', $targetUser, '--actor', $resetActor)
-            if ($MustChange) { $toolArgs += '--must-change' }
-
-            $runningCheck = @()
-            try { $runningCheck = @(Get-ComposeOutput @('ps', '--status', 'running', 'oscar')) } catch { $runningCheck = @() }
-            $oscarIsRunning = [bool]($runningCheck | Where-Object { $_ -match '\boscar\b' })
-            $receiptRaw = ''
-            try {
-                if ($oscarIsRunning) {
-                    try {
-                        $liveOut = @(Get-ComposeInputOutput "$newResetPassword`n" (@(
-                            'exec', '-T', 'oscar', 'java', '-classpath', '/opt/oscar/lib/*',
-                            'org.sensorhub.impl.security.session.BreakGlassAdminResetTool', 'apply-live') + $toolArgs))
-                        $receiptRaw = ($liveOut -join "`n").Trim()
-                    } catch {
-                        $stillRunning = @()
-                        try { $stillRunning = @(Get-ComposeOutput @('ps', '--status', 'running', 'oscar')) } catch { $stillRunning = @() }
-                        if (-not [bool]($stillRunning | Where-Object { $_ -match '\boscar\b' })) {
-                            $offlineOut = @(Get-ExternalInputOutput "$newResetPassword`n" 'docker' (@(
-                                'run', '--rm', '--interactive', '--network', 'none', '--cap-drop', 'ALL',
-                                '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev',
-                                '--workdir', '/var/lib/oscar', '--user', '10001:10001', '--entrypoint', 'java',
-                                '--volume', 'oscar_oscar_state:/var/lib/oscar', (Get-OscarImage),
-                                '-classpath', '/opt/oscar/lib/*',
-                                'org.sensorhub.impl.security.session.BreakGlassAdminResetTool', 'apply-offline') + $toolArgs))
-                            $receiptRaw = ($offlineOut -join "`n").Trim()
-                        } else {
-                            throw "Break-glass live password reset failed: $($_.Exception.Message)"
-                        }
-                    }
-                } else {
-                    if (-not (Test-ContainerImage (Get-OscarImage))) {
-                        throw "OSCAR container image $(Get-OscarImage) is not loaded."
-                    }
-                    $offlineOut = @(Get-ExternalInputOutput "$newResetPassword`n" 'docker' (@(
-                        'run', '--rm', '--interactive', '--network', 'none', '--cap-drop', 'ALL',
-                        '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev',
-                        '--workdir', '/var/lib/oscar', '--user', '10001:10001', '--entrypoint', 'java',
-                        '--volume', 'oscar_oscar_state:/var/lib/oscar', (Get-OscarImage),
-                        '-classpath', '/opt/oscar/lib/*',
-                        'org.sensorhub.impl.security.session.BreakGlassAdminResetTool', 'apply-offline') + $toolArgs))
-                    $receiptRaw = ($offlineOut -join "`n").Trim()
-                }
-            } finally {
-                $newResetPassword = $null
-            }
-
-            try {
-                Write-EventLog -LogName Application -Source 'Application' -EntryType Warning -EventId 4724 `
-                    -Message "OSCAR BREAK_GLASS_PASSWORD_RESET applied for user '$targetUser' by '$resetActor'." -ErrorAction SilentlyContinue
-            } catch {}
-
-            $parsedReceipt = $null
-            try { $parsedReceipt = $receiptRaw | ConvertFrom-Json } catch {}
-            $appliedMode = if ($parsedReceipt -and $parsedReceipt.mode) { $parsedReceipt.mode } else { 'applied' }
-            $revokedCnt = if ($parsedReceipt -and $null -ne $parsedReceipt.revokedSessions) { $parsedReceipt.revokedSessions } else { 0 }
-            Write-Host "`nBreak-glass password reset applied for '$targetUser' (mode=$appliedMode, revokedSessions=$revokedCnt, actor=$resetActor)." -ForegroundColor Green
-            Write-Host 'Audit trail recorded in /var/lib/oscar/.moduledata/security-break-glass-audit.log and Windows Application Event Log.'
-            Write-Host 'Sign in at the browser login page, then enroll a new Passkey for the current domain under Users & Access -> My Account.'
+            $ctlArgs = New-Object 'System.Collections.Generic.List[string]'
+            [void]$ctlArgs.Add('reset-admin-password')
+            if (-not [string]::IsNullOrWhiteSpace($User)) { [void]$ctlArgs.Add('--user'); [void]$ctlArgs.Add($User) }
+            if ($PasswordStdin) { [void]$ctlArgs.Add('--password-stdin') }
+            if ($MustChange) { [void]$ctlArgs.Add('--must-change') }
+            if ($Json) { [void]$ctlArgs.Add('--json') }
+            Invoke-SetupOscarCtl @($ctlArgs.ToArray())
         }
         'upgrade' {
             Assert-Administrator

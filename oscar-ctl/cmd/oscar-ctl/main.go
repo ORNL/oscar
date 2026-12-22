@@ -115,7 +115,7 @@ Usage:
   oscar-ctl refresh-tls [--hostname HOST] [--tls-san SAN] [--tls-mode self-signed|import] [--rotate-key]
   oscar-ctl check | status | stop | logs | support-bundle | site-reference | reset-admin-password
   oscar-ctl host-health <snapshot|status> [--dir DIR] [--json] [--quiet]
-  oscar-ctl ups <status|simulate|poll|configure|shutdown> [--dir DIR] [--json]
+  oscar-ctl ups <status|simulate|poll|configure|shutdown|agent-watch> [--dir DIR] [--json]
   oscar-ctl remote-access <enable|status|logs|rotate-key|disable|sync|stop-if-enabled> [--dir DIR]
   oscar-ctl host-admin <status|process-once|heartbeat|agent-watch> [--dir DIR] [--json]
   oscar-ctl update <check|apply|channel|status|poll-bridge|prune-after-upgrade> [--dir DIR]

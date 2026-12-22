@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,12 +69,26 @@ func AcquireStorageLock(lockDir, deploymentID string, waitTimeout time.Duration)
 	if err := CheckPathIsSafeFile(lockPath); err != nil {
 		return nil, fmt.Errorf("unsafe storage lock file %s: %w", lockPath, err)
 	}
-	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("open storage lock file %s: %w", lockPath, err)
-	}
 	deadline := time.Now().Add(waitTimeout)
+	var f *os.File
 	for {
+		if f == nil {
+			if err := CheckPathIsSafeFile(lockPath); err != nil {
+				return nil, fmt.Errorf("unsafe storage lock file %s: %w", lockPath, err)
+			}
+			opened, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+			if err != nil {
+				if isWindowsLockContentionErr(err) {
+					if !time.Now().Before(deadline) {
+						return nil, fmt.Errorf("another OSCAR storage administration command is already holding %s", lockPath)
+					}
+					time.Sleep(100 * time.Millisecond)
+					continue
+				}
+				return nil, fmt.Errorf("open storage lock file %s: %w", lockPath, err)
+			}
+			f = opened
+		}
 		var ov syscall.Overlapped
 		r1, _, _ := procLockFileEx.Call(
 			f.Fd(),
@@ -86,12 +101,20 @@ func AcquireStorageLock(lockDir, deploymentID string, waitTimeout time.Duration)
 		if r1 != 0 {
 			return &StorageLock{Path: lockPath, file: f}, nil
 		}
-		if time.Now().After(deadline) {
+		if !time.Now().Before(deadline) {
 			_ = f.Close()
 			return nil, fmt.Errorf("another OSCAR storage administration command is already holding %s", lockPath)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+func isWindowsLockContentionErr(err error) bool {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return errno == winErrSharingViolation || errno == winErrLockViolation
+	}
+	return false
 }
 
 // Release unlocks and closes the Windows lock handle.

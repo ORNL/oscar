@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	oscarRt "github.com/ORNL/oscar/oscar-ctl/pkg/runtime"
 )
@@ -251,7 +252,7 @@ func TestUPSFirstCrossingPollAndOrdered6StepShutdown(t *testing.T) {
 		t.Fatalf("expected prior telemetry carried forward into SHUTTING_DOWN: %+v", after)
 	}
 
-	// Verify exact call order: sandbox(--project-name oscar-sandbox) -> tunnel -> gateway -> oscar -> PG CHECKPOINT -> postgres
+	// Verify exact call order: sandbox(direct docker stop -t 10 <ids>) -> tunnel -> gateway -> oscar -> PG CHECKPOINT -> postgres
 	if len(calls) != 6 {
 		t.Fatalf("expected 6 ordered container shutdown steps, got %d:\n%s", len(calls), strings.Join(calls, "\n"))
 	}
@@ -260,7 +261,7 @@ func TestUPSFirstCrossingPollAndOrdered6StepShutdown(t *testing.T) {
 		contains []string
 		forbids  []string
 	}{
-		{0, []string{"--project-name oscar-sandbox", "compose.sandbox.yaml", "stop"}, []string{"--project-name oscar "}},
+		{0, []string{"docker stop -t 10 sandbox123"}, []string{"compose.sandbox.yaml", "--project-name oscar "}},
 		{1, []string{"docker stop tunnel123"}, nil},
 		{2, []string{"stop gateway"}, nil},
 		{3, []string{"stop oscar"}, nil},
@@ -295,70 +296,121 @@ func TestUPSFirstCrossingPollAndOrdered6StepShutdown(t *testing.T) {
 	}
 }
 
-// TestShadowParityAgainstUpsSh compares Go ups.Manager directly against dist/release/oscar-ups.sh
-// across all 6 simulate states and sysfs ONLINE/ON_BATTERY/LOW_BATTERY poll cycles.
-func TestShadowParityAgainstUpsSh(t *testing.T) {
+// TestUPSContractAndShimDelegation verifies Go ups.Manager directly across all 6 simulate states
+// and sysfs ONLINE/ON_BATTERY/LOW_BATTERY poll cycles (exact 19-field JSON schema + 0600/0644
+// permissions), and confirms slim dist/release/oscar-ups.sh delegates runtime verbs to oscar-ctl.
+func TestUPSContractAndShimDelegation(t *testing.T) {
 	if runtime.GOOS != "linux" {
-		t.Skip("Linux shadow parity test runs against oscar-ups.sh")
+		t.Skip("Linux UPS contract and shim delegation test runs on Linux")
 	}
 	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
 	upsScript := filepath.Join(repoRoot, "dist", "release", "oscar-ups.sh")
+	commonScript := filepath.Join(repoRoot, "dist", "release", "oscar-common.sh")
 	if _, err := os.Stat(upsScript); err != nil {
 		t.Skipf("oscar-ups.sh not found at %s", upsScript)
 	}
 
 	work := t.TempDir()
-	relBash := filepath.Join(work, "rel-bash")
+	relShim := filepath.Join(work, "rel-shim")
 	relGo := filepath.Join(work, "rel-go")
 	sysfsDir := filepath.Join(work, "sysfs")
 	devDir := filepath.Join(sysfsDir, "hid-ups0")
-	_ = os.MkdirAll(relBash, 0o755)
+	_ = os.MkdirAll(relShim, 0o755)
 	_ = os.MkdirAll(relGo, 0o755)
 	_ = os.MkdirAll(devDir, 0o755)
 
-	rawScript, err := os.ReadFile(upsScript)
+	for _, pair := range [][2]string{{upsScript, "oscar-ups.sh"}, {commonScript, "oscar-common.sh"}} {
+		raw, rerr := os.ReadFile(pair[0])
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		_ = os.WriteFile(filepath.Join(relShim, pair[1]), raw, 0o755)
+	}
+
+	// 1. Verify slim oscar-ups.sh shim delegates runtime verbs to OSCAR_CTL_BIN
+	ctlLog := filepath.Join(work, "ups-shim.log")
+	stubCtl := filepath.Join(work, "stub-oscar-ctl")
+	_ = os.WriteFile(stubCtl, []byte("#!/usr/bin/env bash\nprintf 'dir=%s args=%s\\n' \"${OSCAR_RELEASE_DIR:-}\" \"$*\" >> \""+ctlLog+"\"\n"), 0o755)
+	for _, args := range [][]string{
+		{"status", "--json"},
+		{"poll", "--dry-run"},
+		{"simulate", "--state", "ONLINE"},
+		{"shutdown", "--dry-run"},
+		{"agent-watch"},
+	} {
+		cmd := exec.Command("bash", append([]string{filepath.Join(relShim, "oscar-ups.sh")}, args...)...)
+		cmd.Env = append(os.Environ(), "OSCAR_CTL_BIN="+stubCtl)
+		if out, cerr := cmd.CombinedOutput(); cerr != nil {
+			t.Fatalf("slim oscar-ups.sh %v failed: %v\n%s", args, cerr, string(out))
+		}
+	}
+	logRaw, err := os.ReadFile(ctlLog)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = os.WriteFile(filepath.Join(relBash, "oscar-ups.sh"), rawScript, 0o755)
+	logStr := string(logRaw)
+	for _, want := range []string{
+		"dir=" + relShim + " args=ups status --dir " + relShim + " --json",
+		"dir=" + relShim + " args=ups poll --dir " + relShim + " --dry-run",
+		"dir=" + relShim + " args=ups simulate --dir " + relShim + " --state ONLINE",
+		"dir=" + relShim + " args=ups shutdown --dir " + relShim + " --dry-run",
+		"dir=" + relShim + " args=ups agent-watch --dir " + relShim,
+	} {
+		if !strings.Contains(logStr, want) {
+			t.Errorf("slim oscar-ups.sh missing expected delegation %q in:\n%s", want, logStr)
+		}
+	}
 
-	bashCfg := filepath.Join(work, "bash-ups.env")
 	goCfg := filepath.Join(work, "go-ups.env")
 	t.Setenv("OSCAR_UPS_SYSFS_ROOT", sysfsDir)
-
-	runBash := func(args ...string) string {
-		cmd := exec.Command("bash", append([]string{filepath.Join(relBash, "oscar-ups.sh")}, args...)...)
-		cmd.Env = append(os.Environ(),
-			"OSCAR_UPS_CONFIG_FILE="+bashCfg,
-			"OSCAR_UPS_SYSFS_ROOT="+sysfsDir,
-			"OSCAR_UPS_SKIP_SYSTEMD=1",
-			"OSCAR_UPS_ALLOW_NONROOT=1",
-			"OSCAR_UPS_LOCK_DIR="+filepath.Join(work, "bash.lock"),
-		)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("oscar-ups.sh %v failed: %v\n%s", args, err, string(out))
-		}
-		return string(out)
-	}
+	t.Setenv("OSCAR_UPS_ALLOW_NONROOT", "1")
 
 	mgr := NewManager(relGo, nil)
 	mgr.ConfigPath = goCfg
 	mgr.LockDir = filepath.Join(work, "go.lock")
 
-	// 1. Compare all 6 simulate states key-for-key and value-for-value
+	requiredKeys := []string{
+		"schemaVersion", "configured", "driver", "upsName", "model", "status", "rawStatus",
+		"onBattery", "lowBattery", "replaceBattery", "overload", "shutdownInProgress",
+		"batteryChargePct", "batteryRuntimeSeconds", "loadPct", "inputVoltage",
+		"shutdownPolicy", "updatedAt", "message",
+	}
+
+	// 2. Verify all 6 simulate states emit exact 19-field JSON schema & 0644 permissions
+	statusPath := filepath.Join(relGo, "ups", "status.json")
 	for _, st := range []string{"ONLINE", "ON_BATTERY", "LOW_BATTERY", "SHUTTING_DOWN", "COMMS_LOST", "UNCONFIGURED"} {
-		runBash("simulate", "--state", st)
 		if _, err := mgr.Simulate(SimulateOptions{State: st}); err != nil {
 			t.Fatalf("Go Simulate(%s): %v", st, err)
 		}
-		assertUPSJSONParity(t, "simulate "+st, filepath.Join(relBash, "ups", "status.json"), filepath.Join(relGo, "ups", "status.json"))
+		fi, err := os.Stat(statusPath)
+		if err != nil || fi.Mode().Perm() != 0o644 {
+			t.Fatalf("simulate %s expected 0644 on status.json, got %v err=%v", st, fi.Mode().Perm(), err)
+		}
+		raw, err := os.ReadFile(statusPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("simulate %s unmarshal: %v", st, err)
+		}
+		for _, k := range requiredKeys {
+			if _, ok := doc[k]; !ok {
+				t.Errorf("simulate %s missing key %q", st, k)
+			}
+		}
+		if doc["status"] != st {
+			t.Errorf("simulate %s status mismatch: got %v", st, doc["status"])
+		}
+		if doc["configured"] != (st != "UNCONFIGURED") {
+			t.Errorf("simulate %s configured mismatch: got %v", st, doc["configured"])
+		}
 	}
 
-	// 2. Compare sysfs configure + poll ONLINE -> ON_BATTERY -> LOW_BATTERY
+	// 3. Verify sysfs configure (0600 ups.env) + poll ONLINE -> ON_BATTERY -> LOW_BATTERY
 	_ = os.WriteFile(filepath.Join(devDir, "type"), []byte("UPS\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(devDir, "status"), []byte("Charging\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(devDir, "capacity"), []byte("96\n"), 0o644)
@@ -367,8 +419,7 @@ func TestShadowParityAgainstUpsSh(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(devDir, "model_name"), []byte("Smart-UPS 1500\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(devDir, "input_voltage_now"), []byte("120500000\n"), 0o644)
 
-	runBash("configure", "--driver", "sysfs", "--target", "hid-ups0", "--min-battery-pct", "25", "--min-runtime-seconds", "420", "--auto-shutdown", "true", "--poweroff-host", "false")
-	if _, err := mgr.Configure(context.Background(), Config{
+	snapOnline, err := mgr.Configure(context.Background(), Config{
 		Enabled:           true,
 		Driver:            "sysfs",
 		Target:            "hid-ups0",
@@ -376,53 +427,188 @@ func TestShadowParityAgainstUpsSh(t *testing.T) {
 		MinBatteryPct:     25,
 		MinRuntimeSeconds: 420,
 		PowerOffHost:      false,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	assertUPSJSONParity(t, "sysfs ONLINE", filepath.Join(relBash, "ups", "status.json"), filepath.Join(relGo, "ups", "status.json"))
+	cfgFi, err := os.Stat(goCfg)
+	if err != nil || cfgFi.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 on ups.env, got %v err=%v", cfgFi.Mode().Perm(), err)
+	}
+	if snapOnline.Status != "ONLINE" || snapOnline.Model == nil || *snapOnline.Model != "APC Smart-UPS 1500" || snapOnline.BatteryChargePct == nil || *snapOnline.BatteryChargePct != 96 {
+		t.Fatalf("unexpected ONLINE snapshot: %+v", snapOnline)
+	}
 
 	// ON_BATTERY
 	_ = os.WriteFile(filepath.Join(devDir, "status"), []byte("Discharging\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(devDir, "capacity"), []byte("65\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(devDir, "time_to_empty_now"), []byte("1800\n"), 0o644)
-	runBash("poll", "--dry-run")
-	if _, err := mgr.Poll(context.Background(), true); err != nil {
-		t.Fatal(err)
+	resBatt, err := mgr.Poll(context.Background(), true)
+	if err != nil || resBatt.Snapshot.Status != "ON_BATTERY" || !resBatt.Snapshot.OnBattery || resBatt.ShouldShutdown {
+		t.Fatalf("unexpected ON_BATTERY poll: res=%+v err=%v", resBatt, err)
 	}
-	assertUPSJSONParity(t, "sysfs ON_BATTERY", filepath.Join(relBash, "ups", "status.json"), filepath.Join(relGo, "ups", "status.json"))
 
 	// LOW_BATTERY threshold breach
 	_ = os.WriteFile(filepath.Join(devDir, "capacity"), []byte("18\n"), 0o644)
-	runBash("poll", "--dry-run")
-	res, err := mgr.Poll(context.Background(), true)
-	if err != nil || !res.ShouldShutdown {
-		t.Fatalf("expected Go Poll breach, got res=%+v err=%v", res, err)
+	resLow, err := mgr.Poll(context.Background(), true)
+	if err != nil || resLow.Snapshot.Status != "LOW_BATTERY" || !resLow.Snapshot.LowBattery || !resLow.ShouldShutdown {
+		t.Fatalf("expected Go Poll breach, got res=%+v err=%v", resLow, err)
 	}
-	assertUPSJSONParity(t, "sysfs LOW_BATTERY", filepath.Join(relBash, "ups", "status.json"), filepath.Join(relGo, "ups", "status.json"))
 }
 
-func assertUPSJSONParity(t *testing.T, label, bashFile, goFile string) {
-	t.Helper()
-	bRaw, err := os.ReadFile(bashFile)
+func TestUPSAgentWatchDisabledAndCancelled(t *testing.T) {
+	t.Setenv("OSCAR_UPS_ALLOW_NONROOT", "1")
+	tmp := t.TempDir()
+	relDir := filepath.Join(tmp, "rel")
+	_ = os.MkdirAll(relDir, 0o755)
+	cfgPath := filepath.Join(tmp, "ups.env")
+
+	mgr := NewManager(relDir, nil)
+	mgr.ConfigPath = cfgPath
+
+	// 1. Disabled config exits cleanly without polling
+	polled := 0
+	mgr.ProbeOverride = func(context.Context, Config) (ProbeReading, error) {
+		polled++
+		return ProbeReading{Status: "ONLINE"}, nil
+	}
+	if err := mgr.AgentWatch(context.Background(), 10*time.Millisecond); err != nil {
+		t.Fatalf("AgentWatch with disabled config failed: %v", err)
+	}
+	if polled != 0 {
+		t.Fatalf("expected 0 polls when disabled, got %d", polled)
+	}
+
+	// 2. Enabled config polls at least once and exits cleanly when context is cancelled
+	_ = SaveConfigFile(cfgPath, Config{
+		Enabled:           true,
+		Driver:            "auto",
+		AutoShutdown:      false,
+		MinBatteryPct:     20,
+		MinRuntimeSeconds: 300,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	mgr.ProbeOverride = func(context.Context, Config) (ProbeReading, error) {
+		polled++
+		cancel()
+		pct := 100.0
+		return ProbeReading{Driver: "nut", UPSName: "ups@localhost", Status: "ONLINE", BatteryPct: &pct, Message: "Online."}, nil
+	}
+	if err := mgr.AgentWatch(ctx, 10*time.Millisecond); err != nil {
+		t.Fatalf("AgentWatch with enabled config failed: %v", err)
+	}
+	if polled != 1 {
+		t.Fatalf("expected 1 poll before context cancel, got %d", polled)
+	}
+	if got := mgr.ReadStatus(); got.Status != "ONLINE" {
+		t.Fatalf("expected ONLINE status written by AgentWatch, got %+v", got)
+	}
+}
+
+func TestStopSandboxIfRunningDirectContainerStop(t *testing.T) {
+	tmp := t.TempDir()
+	runner := &oscarRt.Runner{ReleaseDir: tmp, Backend: oscarRt.BackendNativeDocker, ProjectName: "oscar"}
+
+	// Case 1: multiple sandbox containers (CRLF + blank lines) -> single `docker stop -t 10 id1 id2` without compose.sandbox.yaml
+	var calls []string
+	runner.ExecOverride = func(_ context.Context, name string, args []string, _ io.Reader) (string, string, int, error) {
+		joined := name + " " + strings.Join(args, " ")
+		if strings.Contains(joined, "label=com.docker.compose.project=oscar-sandbox") {
+			return "sb_oscar_1\r\n  \nsb_gw_2\n", "", 0, nil
+		}
+		calls = append(calls, joined)
+		return "", "", 0, nil
+	}
+	mgr := NewManager(tmp, runner)
+	mgr.stopSandboxIfRunning(context.Background())
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 docker stop call for sandbox IDs, got %d: %v", len(calls), calls)
+	}
+	if calls[0] != "docker stop -t 10 sb_oscar_1 sb_gw_2" {
+		t.Fatalf("unexpected sandbox stop command: %q", calls[0])
+	}
+
+	// Case 2: no running sandbox containers -> zero docker stop calls
+	calls = nil
+	runner.ExecOverride = func(_ context.Context, name string, args []string, _ io.Reader) (string, string, int, error) {
+		joined := name + " " + strings.Join(args, " ")
+		if strings.Contains(joined, "label=com.docker.compose.project=oscar-sandbox") {
+			return "   \n", "", 0, nil
+		}
+		calls = append(calls, joined)
+		return "", "", 0, nil
+	}
+	mgr.stopSandboxIfRunning(context.Background())
+	if len(calls) != 0 {
+		t.Fatalf("expected 0 stop calls when no sandbox containers running, got %v", calls)
+	}
+}
+
+func TestParseWin32SystemPowerStatusLowVsCriticalBatteryFlag(t *testing.T) {
+	cfg := Config{
+		Enabled:           true,
+		Driver:            "win32",
+		AutoShutdown:      true,
+		MinBatteryPct:     20,
+		MinRuntimeSeconds: 300,
+	}
+
+	// 1. On battery at 28% with Win32 BATTERY_FLAG_LOW (0x02, <33%) and 600s runtime:
+	// MUST NOT trigger premature shutdown ahead of MinBatteryPct=20.
+	rLow, err := ParseWin32SystemPowerStatus("", 0, 0x02, 28, 600)
 	if err != nil {
-		t.Fatalf("%s read bash: %v", label, err)
+		t.Fatalf("ParseWin32SystemPowerStatus(low 28%%): %v", err)
 	}
-	gRaw, err := os.ReadFile(goFile)
+	if !rLow.OnBattery || rLow.LowBattery || rLow.Status != "ON_BATTERY" {
+		t.Fatalf("expected ON_BATTERY with LowBattery=false for BATTERY_FLAG_LOW (0x02) at 28%%, got %+v", rLow)
+	}
+	snap, reason, shouldStop := EvaluatePolicy(rLow, cfg, "2026-12-22T12:00:00Z")
+	if shouldStop || reason != "" || snap.Status != "ON_BATTERY" {
+		t.Fatalf("BATTERY_FLAG_LOW at 28%% must not trigger shutdown with MinBatteryPct=20: status=%s reason=%q stop=%v",
+			snap.Status, reason, shouldStop)
+	}
+
+	// 2. On battery at 20% with BATTERY_FLAG_LOW (0x02): EvaluatePolicy honors MinBatteryPct=20.
+	rThresh, err := ParseWin32SystemPowerStatus("USB-UPS", 0, 0x02, 20, 600)
 	if err != nil {
-		t.Fatalf("%s read go: %v", label, err)
+		t.Fatalf("ParseWin32SystemPowerStatus(20%%): %v", err)
 	}
-	var bm, gm map[string]any
-	if err := json.Unmarshal(bRaw, &bm); err != nil {
-		t.Fatalf("%s unmarshal bash: %v", label, err)
+	snap2, reason2, shouldStop2 := EvaluatePolicy(rThresh, cfg, "2026-12-22T12:00:00Z")
+	if !shouldStop2 || snap2.Status != "LOW_BATTERY" || !strings.Contains(reason2, "20% <= threshold 20%") {
+		t.Fatalf("expected threshold shutdown at 20%%, got status=%s reason=%q stop=%v", snap2.Status, reason2, shouldStop2)
 	}
-	if err := json.Unmarshal(gRaw, &gm); err != nil {
-		t.Fatalf("%s unmarshal go: %v", label, err)
+
+	// 3. On battery with Win32 BATTERY_FLAG_CRITICAL (0x04, <5%): triggers immediate hardware LowBattery shutdown.
+	rCrit, err := ParseWin32SystemPowerStatus("", 0, 0x04, 4, 90)
+	if err != nil {
+		t.Fatalf("ParseWin32SystemPowerStatus(critical): %v", err)
 	}
-	delete(bm, "updatedAt")
-	delete(gm, "updatedAt")
-	bj, _ := json.Marshal(bm)
-	gj, _ := json.Marshal(gm)
-	if string(bj) != string(gj) {
-		t.Errorf("UPS shadow parity mismatch for %s:\n  bash: %s\n  go:   %s", label, string(bj), string(gj))
+	if !rCrit.LowBattery || rCrit.Status != "LOW_BATTERY" {
+		t.Fatalf("expected LowBattery=true + LOW_BATTERY for BATTERY_FLAG_CRITICAL (0x04), got %+v", rCrit)
+	}
+	snap3, _, shouldStop3 := EvaluatePolicy(rCrit, cfg, "2026-12-22T12:00:00Z")
+	if !shouldStop3 || snap3.Status != "LOW_BATTERY" {
+		t.Fatalf("expected shutdown on BATTERY_FLAG_CRITICAL, got status=%s stop=%v", snap3.Status, shouldStop3)
+	}
+
+	// 4. On AC power even with critical flag (e.g. recovering from <5%): ONLINE, no shutdown.
+	rAcCrit, err := ParseWin32SystemPowerStatus("", 1, 0x04|0x08, 4, 0xFFFFFFFF)
+	if err != nil {
+		t.Fatalf("ParseWin32SystemPowerStatus(AC critical): %v", err)
+	}
+	if rAcCrit.OnBattery || rAcCrit.Status != "ONLINE" || rAcCrit.RuntimeSeconds != nil {
+		t.Fatalf("expected ONLINE on AC power, got %+v", rAcCrit)
+	}
+	_, _, shouldStopAc := EvaluatePolicy(rAcCrit, cfg, "2026-12-22T12:00:00Z")
+	if shouldStopAc {
+		t.Fatal("must not shut down while on AC power")
+	}
+
+	// 5. No battery (128) or unknown (255) returns error.
+	if _, err := ParseWin32SystemPowerStatus("", 1, 128, 255, 0xFFFFFFFF); err == nil {
+		t.Fatal("expected error for BatteryFlag=128 (no battery)")
+	}
+	if _, err := ParseWin32SystemPowerStatus("", 1, 255, 255, 0xFFFFFFFF); err == nil {
+		t.Fatal("expected error for BatteryFlag=255 (unknown)")
 	}
 }

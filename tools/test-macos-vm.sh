@@ -275,6 +275,8 @@ chmod +x \
 export DARWIN_ROUTE_LOG="$scratch/darwin-route.log"
 
 # 8a. CLI: refresh-tls & OSCAR_USE_GO_CTL=1 deployment commands MUST delegate into Lima VM
+# Unset OSCAR_CTL_BIN so CI's GITHUB_ENV binary does not bypass $darwin_stage/bin/oscar-ctl-darwin-arm64.
+unset OSCAR_CTL_BIN || true
 : >"$DARWIN_ROUTE_LOG"
 PATH="$darwin_stage/fakebin:$PATH" bash "$darwin_stage/oscar.sh" refresh-tls --tls-san 10.0.0.5
 assert_file_contains 'LIMA_VM delegate refresh-tls --tls-san 10.0.0.5' "$DARWIN_ROUTE_LOG" 'Darwin CLI refresh-tls delegates to Lima VM'

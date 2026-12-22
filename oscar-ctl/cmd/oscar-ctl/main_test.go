@@ -489,4 +489,62 @@ func TestCLIWave1HostHealthAndUPSShadowCommands(t *testing.T) {
 	if !strings.Contains(out.String(), `"verifiedFiles": 1`) {
 		t.Fatalf("unexpected verify-bundle JSON output: %s", out.String())
 	}
+
+	// 6. ups agent-watch (disabled -> clean exit 0), ups configure explicit out-of-range rejection,
+	//    and update prune-after-upgrade + write-idle-status CLI commands.
+	t.Setenv("OSCAR_UPS_ALLOW_NONROOT", "1")
+	t.Setenv("OSCAR_UPDATE_ALLOW_NONROOT", "1")
+	t.Setenv("OSCAR_UPDATE_SKIP_SYSTEMD", "1")
+	t.Setenv("OSCAR_UPDATE_SKIP_PRUNE", "1")
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"ups", "agent-watch", "--dir", dir, "--interval", "1"}, &out, &errBuf); code != 0 {
+		t.Fatalf("ups agent-watch (disabled config) should exit 0, got %d: %s", code, errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"ups", "configure", "--dir", dir, "--min-battery-pct", "0"}, &out, &errBuf); code == 0 {
+		t.Fatalf("expected ups configure --min-battery-pct 0 to fail closed")
+	}
+
+	updDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(updDir, "host-ipc", "update-control"), 0o755)
+	_ = os.WriteFile(filepath.Join(updDir, ".env"), []byte("OSCAR_VERSION=4.6.0\n"), 0o600)
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"update", "prune-after-upgrade", "--dir", updDir}, &out, &errBuf); code != 0 {
+		t.Fatalf("update prune-after-upgrade failed (%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Skipping post-upgrade cleanup") {
+		t.Fatalf("unexpected update prune-after-upgrade output: %q", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"update", "write-idle-status", "--dir", updDir, "--action", "enable-ui-bridge", "--message", "Ready."}, &out, &errBuf); code != 0 {
+		t.Fatalf("update write-idle-status failed (%d): %s", code, errBuf.String())
+	}
+	stBytes, err := os.ReadFile(filepath.Join(updDir, "host-ipc", "update-control", "status.json"))
+	if err != nil || !strings.Contains(string(stBytes), `"state": "IDLE"`) {
+		t.Fatalf("expected IDLE status.json written by write-idle-status, err=%v raw=%q", err, string(stBytes))
+	}
+
+	// Verify cleaned runner.ReleaseDir is passed to update.NewManager even when --dir has a trailing path separator
+	out.Reset()
+	errBuf.Reset()
+	dirWithSlash := updDir + string(os.PathSeparator)
+	if code := run([]string{"update", "status", "--dir", dirWithSlash, "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("update status --dir with trailing slash failed (%d): %s", code, errBuf.String())
+	}
+	var stDoc map[string]any
+	if jerr := json.Unmarshal([]byte(out.String()), &stDoc); jerr != nil {
+		t.Fatalf("invalid update status JSON: %v (%q)", jerr, out.String())
+	}
+	gotRelDir, _ := stDoc["releaseDir"].(string)
+	wantRelDir, _ := filepath.EvalSymlinks(updDir)
+	if gotRelDir != wantRelDir {
+		t.Fatalf("expected cleaned releaseDir %q (no trailing slash), got %q", wantRelDir, gotRelDir)
+	}
 }

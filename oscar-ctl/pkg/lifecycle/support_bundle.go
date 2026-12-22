@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -1016,9 +1017,11 @@ func (m *Manager) collectArchiveStatusBestEffort(ctx context.Context) string {
 }
 
 func (m *Manager) collectRPMProxySupportFiles(ctx context.Context, red *Redactor, scanHighlights func(string, string)) []supportZipEntry {
-	storageRoot := runtime.ResolveStorageRoot(m.Runner.ReleaseDir)
-	rpmDir := filepath.Join(storageRoot, "rpm-proxy")
+	rpmDir := resolveRPMProxyDir(m.Runner.ReleaseDir)
 	cfgPath := filepath.Join(rpmDir, "config.json")
+	if runtime.CheckPathIsSafeFile(cfgPath) != nil {
+		return nil
+	}
 	fi, err := os.Lstat(cfgPath)
 	if err != nil || !fi.Mode().IsRegular() || fi.Mode()&os.ModeSymlink != 0 {
 		return nil
@@ -1034,37 +1037,25 @@ func (m *Manager) collectRPMProxySupportFiles(ctx context.Context, red *Redactor
 			out = append(out, supportZipEntry{name: "rpm-proxy/config.json", data: []byte(red.RedactText(string(raw)))})
 		}
 	}
-	checkHost := "127.0.0.1"
-	statusPort := 19100
 	if raw, rerr := runtime.ReadRegularFileBounded(filepath.Join(rpmDir, "rpm-proxy.env"), 64*1024); rerr == nil {
 		redEnv, _ := red.RedactEnvFile(string(raw))
 		out = append(out, supportZipEntry{name: "rpm-proxy/rpm-proxy.env", data: []byte(redEnv)})
-		for _, ln := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
-			k, v, ok := strings.Cut(strings.TrimSpace(ln), "=")
-			if !ok {
-				continue
-			}
-			v = strings.Trim(strings.TrimSpace(v), `"'`)
-			if strings.TrimSpace(k) == "RPM_PROXY_STATUS_BIND" && v != "" && v != "0.0.0.0" && v != "::" {
-				checkHost = v
-			} else if strings.TrimSpace(k) == "RPM_PROXY_STATUS_PORT" {
-				if n, nerr := strconv.Atoi(v); nerr == nil && n > 0 && n <= 65535 {
-					statusPort = n
-				}
-			}
-		}
 	}
 	if raw, rerr := runtime.ReadRegularFileBounded(filepath.Join(rpmDir, "vips.txt"), 64*1024); rerr == nil {
 		out = append(out, supportZipEntry{name: "rpm-proxy/vips.txt", data: []byte(red.RedactText(string(raw)))})
 	}
 
+	checkHost, statusPort := resolveRPMProxyStatusEndpoint(rpmDir)
+	rpmComposeEnv := buildRPMProxyComposeEnv(m.Runner, cfgPath, checkHost, statusPort)
+
 	client := &http.Client{Timeout: 2 * time.Second}
+	hostPort := net.JoinHostPort(checkHost, strconv.Itoa(statusPort))
 	for _, ep := range []struct{ path, name string }{
 		{"/status", "rpm-proxy/status.json"},
-		{"/metrics", "rpm-proxy/metrics.txt"},
+		{"/metrics", "rpm-proxy/metrics.prom"},
 	} {
 		hctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		if req, rerr := http.NewRequestWithContext(hctx, http.MethodGet, fmt.Sprintf("http://%s:%d%s", checkHost, statusPort, ep.path), nil); rerr == nil {
+		if req, rerr := http.NewRequestWithContext(hctx, http.MethodGet, fmt.Sprintf("http://%s%s", hostPort, ep.path), nil); rerr == nil {
 			if resp, herr := client.Do(req); herr == nil {
 				body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 				_ = resp.Body.Close()
@@ -1079,7 +1070,7 @@ func (m *Manager) collectRPMProxySupportFiles(ctx context.Context, red *Redactor
 	composeFile := filepath.Join(m.Runner.ReleaseDir, "compose.rpm-proxy.yaml")
 	if cfi, cerr := os.Lstat(composeFile); cerr == nil && cfi.Mode().IsRegular() {
 		lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		logOut, logErr, _ := m.Runner.RunDocker(lctx, nil, "compose", "--project-name", "oscar-rpm-proxy", "--file", composeFile, "logs", "--no-color", "--tail", "500")
+		logOut, logErr, _ := m.Runner.RunDockerWithEnv(lctx, rpmComposeEnv, nil, "compose", "--project-name", "oscar-rpm-proxy", "--file", composeFile, "logs", "--no-color", "--tail", "500")
 		cancel()
 		combined := logOut
 		if logErr != "" {

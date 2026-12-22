@@ -106,6 +106,12 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: oscar-ctl/go.mod
 
+      - name: Build oscar-ctl (linux/amd64) for release validation suites
+        run: |
+          mkdir -p build/oscar-ctl/bin
+          (cd oscar-ctl && CGO_ENABLED=0 go build -trimpath -o ../build/oscar-ctl/bin/oscar-ctl-linux-amd64 ./cmd/oscar-ctl)
+          printf 'OSCAR_CTL_BIN=%s/build/oscar-ctl/bin/oscar-ctl-linux-amd64\n' "$PWD" >>"$GITHUB_ENV"
+
       - name: Verify zero-login GitHub System Update agent, fail-safe rollback, Detached Host-Agent Admin Bridge, and OSCAR Academy orchestrator
         run: |
           ./tools/test-system-update.sh
@@ -196,6 +202,26 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: oscar-ctl/go.mod
+
+      - name: Build oscar-ctl (windows/amd64) for PowerShell 5.1 release script tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binDir = Join-Path $PWD 'build\oscar-ctl\bin'
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          $outExe = Join-Path $binDir 'oscar-ctl-windows-amd64.exe'
+          Push-Location oscar-ctl
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -o $outExe ./cmd/oscar-ctl
+          if ($LASTEXITCODE -ne 0) { throw "go build oscar-ctl failed with exit code $LASTEXITCODE" }
+          Pop-Location
+          "OSCAR_CTL_BIN=$outExe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Gate release scripts on Windows PowerShell 5.1
         shell: powershell
@@ -695,8 +721,6 @@ jobs:
               offline-images.tar
               oscar-academy.sh
               oscar-academy-agent.py
-              oscar-remote-access.ps1
-              oscar-remote-access.sh
               oscar-rpm-proxy.ps1
               oscar-rpm-proxy.sh
               oscar-sandbox.ps1
@@ -828,8 +852,6 @@ jobs:
                 offline-images.tar \
                 oscar-academy.sh \
                 oscar-academy-agent.py \
-                oscar-remote-access.ps1 \
-                oscar-remote-access.sh \
                 oscar-rpm-proxy.ps1 \
                 oscar-rpm-proxy.sh \
                 oscar-sandbox.ps1 \
@@ -1297,8 +1319,43 @@ jobs:
           name: oscar-ctl-binaries
           path: build/oscar-ctl/bin
 
-      - name: Build oscar-imager.exe and package NSIS installer
+      - name: Ensure NSIS (makensis.exe) is installed
         shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Find-Makensis {
+            $cmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            foreach ($candidate in @(
+              'C:\Program Files (x86)\NSIS\makensis.exe',
+              'C:\Program Files\NSIS\makensis.exe'
+            )) {
+              if (Test-Path -LiteralPath $candidate) { return $candidate }
+            }
+            return $null
+          }
+          $makensisPath = Find-Makensis
+          if (-not $makensisPath) {
+            Write-Host 'makensis.exe not preinstalled on runner; installing NSIS via Chocolatey...'
+            choco install nsis --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed with exit code $LASTEXITCODE" }
+            $makensisPath = Find-Makensis
+          }
+          if (-not $makensisPath) {
+            throw 'makensis.exe not found after NSIS installation; refusing to silently omit Windows -setup.exe.'
+          }
+          $nsisDir = Split-Path -Parent $makensisPath
+          $nsisDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          & $makensisPath /VERSION
+          if ($LASTEXITCODE -ne 0) { throw "makensis.exe /VERSION failed with exit code $LASTEXITCODE" }
+
+      - name: Build, sign, and package Windows NSIS installer and portable ZIP
+        id: sign
+        shell: pwsh
+        env:
+          REQUIRE_SIGN: ${{ vars.OSCAR_REQUIRE_OS_CODESIGN || 'false' }}
+          WINDOWS_CODESIGN_PFX_B64: ${{ secrets.WINDOWS_CODESIGN_PFX_B64 }}
+          WINDOWS_CODESIGN_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           $ver = "${{ github.ref_name }}".TrimStart('v')
@@ -1312,51 +1369,66 @@ jobs:
           $env:GOARCH = 'amd64'
           $ldflags = "-s -w -H=windowsgui -X github.com/ORNL/oscar/oscar-ctl/pkg/version.Version=$ver -X github.com/ORNL/oscar/oscar-ctl/pkg/version.Commit=$commit -X github.com/ORNL/oscar/oscar-ctl/pkg/version.BuildDate=$buildDate"
           go build -trimpath -ldflags="$ldflags" -o (Join-Path $stage 'oscar-imager.exe') .
+          if ($LASTEXITCODE -ne 0) { throw "go build oscar-imager.exe failed with exit code $LASTEXITCODE" }
           Pop-Location
+          Copy-Item 'oscar-imager\packaging\windows\oscar-imager.exe.manifest' (Join-Path $stage 'oscar-imager.exe.manifest') -Force
           Copy-Item 'build\oscar-ctl\bin\oscar-ctl-windows-amd64.exe' (Join-Path $stage 'oscar-ctl.exe') -Force
           Copy-Item 'dist\release\release-signing-pubkey.pem' (Join-Path $stage 'release-signing-pubkey.pem') -Force
+
+          $signEnabled = (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CODESIGN_PFX_B64)) -and (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CODESIGN_PASSWORD))
+          if (-not $signEnabled -and $env:REQUIRE_SIGN -eq 'true') {
+            throw 'OSCAR_REQUIRE_OS_CODESIGN=true but Windows Authenticode secrets are not configured.'
+          }
 
           $outDir = Join-Path $PWD 'build\imager-dist'
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
           $setupExe = Join-Path $outDir "OSCAR-Imager-$ver-windows-x86_64-setup.exe"
-          $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
-          if ($makensis) {
+          $portableZip = Join-Path $outDir "OSCAR-Imager-$ver-windows-x86_64-portable.zip"
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'oscar-codesign.pfx'
+          $signtool = $null
+
+          try {
+            if ($signEnabled) {
+              [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CODESIGN_PFX_B64))
+              $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' -ErrorAction SilentlyContinue | Select-Object -Last 1
+              if (-not $signtool) { throw 'signtool.exe not found on Windows runner' }
+              # Sign inner executables BEFORE NSIS & portable ZIP packaging so extracted binaries and UAC-elevated oscar-ctl.exe are Authenticode-signed.
+              foreach ($innerName in @('oscar-imager.exe', 'oscar-ctl.exe')) {
+                $innerPath = Join-Path $stage $innerName
+                if (-not (Test-Path -LiteralPath $innerPath)) { throw "Expected staged binary missing before signing: $innerPath" }
+                & $signtool.FullName sign /fd SHA256 /f $pfxPath /p $env:WINDOWS_CODESIGN_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $innerPath
+                if ($LASTEXITCODE -ne 0) { throw "signtool failed for staged $innerName" }
+              }
+            }
+
+            $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+            if (-not $makensis) {
+              throw 'makensis.exe not found on PATH; refusing to fall back to portable ZIP only.'
+            }
             & $makensis.Source "/DOSCAR_VERSION=$ver" "/DSTAGE_DIR=$stage" "/DOUT_FILE=$setupExe" 'oscar-imager\packaging\windows\installer\oscar-imager.nsi'
             if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
             if (-not (Test-Path -LiteralPath $setupExe)) { throw "makensis did not produce expected installer: $setupExe" }
-          } else {
-            Compress-Archive -Path (Join-Path $stage '*') -DestinationPath (Join-Path $outDir "OSCAR-Imager-$ver-windows-x86_64-portable.zip") -Force
-          }
 
-      - name: Optional Windows Authenticode signing (Azure Trusted Signing or PFX)
-        id: sign
-        shell: pwsh
-        env:
-          REQUIRE_SIGN: ${{ vars.OSCAR_REQUIRE_OS_CODESIGN || 'false' }}
-          WINDOWS_CODESIGN_PFX_B64: ${{ secrets.WINDOWS_CODESIGN_PFX_B64 }}
-          WINDOWS_CODESIGN_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PASSWORD }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CODESIGN_PFX_B64) -or [string]::IsNullOrWhiteSpace($env:WINDOWS_CODESIGN_PASSWORD)) {
-            if ($env:REQUIRE_SIGN -eq 'true') {
-              throw 'OSCAR_REQUIRE_OS_CODESIGN=true but Windows Authenticode secrets are not configured.'
+            # Always ship portable ZIP alongside the NSIS setup.exe for restricted/no-install operator workstations.
+            Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $portableZip -Force
+            if (-not (Test-Path -LiteralPath $portableZip)) { throw "Failed to produce portable ZIP: $portableZip" }
+
+            if ($signEnabled) {
+              $distExes = @(Get-ChildItem -LiteralPath $outDir -Filter '*.exe')
+              if ($distExes.Count -eq 0) {
+                throw "Expected at least one .exe installer in $outDir before Authenticode signing, found 0."
+              }
+              foreach ($bin in $distExes) {
+                & $signtool.FullName sign /fd SHA256 /f $pfxPath /p $env:WINDOWS_CODESIGN_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $bin.FullName
+                if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($bin.Name)" }
+              }
+              "os_signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            } else {
+              Write-Host '::warning::Windows Authenticode credentials not configured; shipping unsigned setup binary (Ed25519 .sig + SHA-256 remain mandatory).'
+              "os_signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
             }
-            Write-Host '::warning::Windows Authenticode credentials not configured; shipping unsigned setup binary (Ed25519 .sig + SHA-256 remain mandatory).'
-            "os_signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            exit 0
-          }
-          $pfxPath = Join-Path $env:RUNNER_TEMP 'oscar-codesign.pfx'
-          try {
-            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CODESIGN_PFX_B64))
-            $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' -ErrorAction SilentlyContinue | Select-Object -Last 1
-            if (-not $signtool) { throw 'signtool.exe not found on Windows runner' }
-            foreach ($bin in (Get-ChildItem 'build\imager-dist\*.exe')) {
-              & $signtool.FullName sign /fd SHA256 /f $pfxPath /p $env:WINDOWS_CODESIGN_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $bin.FullName
-              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($bin.Name)" }
-            }
-            "os_signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           } finally {
-            if (Test-Path $pfxPath) { Remove-Item -Force $pfxPath }
+            if (Test-Path -LiteralPath $pfxPath) { Remove-Item -Force -LiteralPath $pfxPath }
           }
 
       - name: Upload Windows Imager release artifacts

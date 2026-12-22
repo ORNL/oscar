@@ -147,3 +147,28 @@ func TestSanitizedComposeEnvStripsHijackVars(t *testing.T) {
 		}
 	}
 }
+
+func TestWrapCommandUsesEffectiveWSLDistroWhenUnset(t *testing.T) {
+	tmp := t.TempDir()
+	r := &Runner{
+		ReleaseDir: tmp,
+		Backend:    BackendWSLDistro,
+		WSLDistro:  "", // unset: must default to DefaultWSLDistroName via effectiveWSLDistro()
+	}
+	var gotBin string
+	var gotArgs []string
+	r.ExecOverride = func(_ context.Context, name string, args []string, _ io.Reader) (string, string, int, error) {
+		gotBin = name
+		gotArgs = append([]string(nil), args...)
+		return "", "", 0, nil
+	}
+	if _, _, err := r.RunDocker(context.Background(), nil, "ps", "-q"); err != nil {
+		t.Fatalf("RunDocker: %v", err)
+	}
+	if gotBin != "wsl.exe" {
+		t.Fatalf("expected wsl.exe, got %q", gotBin)
+	}
+	if len(gotArgs) < 6 || gotArgs[0] != "-d" || gotArgs[1] != DefaultWSLDistroName {
+		t.Fatalf("expected -d %s in wrapped WSL args, got %v", DefaultWSLDistroName, gotArgs)
+	}
+}

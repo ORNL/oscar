@@ -96,8 +96,8 @@ func ensureDirContainerOwned(path string, mode os.FileMode) error {
 
 func shredAndUnlink(path string) {
 	if oscarRt.CheckPathIsSafeFile(path) == nil {
+		_ = os.Chmod(path, 0o600)
 		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 && fi.Size() <= MaxSecretKeyBytes*4 {
-			_ = os.Chmod(path, 0o600)
 			if f, oerr := os.OpenFile(path, os.O_WRONLY, 0o600); oerr == nil {
 				_, _ = f.Write(make([]byte, fi.Size()))
 				_ = f.Sync()
@@ -105,7 +105,6 @@ func shredAndUnlink(path string) {
 			}
 		}
 	}
-	_ = os.Chmod(path, 0o600)
 	_ = os.Remove(path)
 }
 

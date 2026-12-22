@@ -101,6 +101,48 @@ jobs:
             CGO_ENABLED=0 go build -tags purego -trimpath -ldflags="-s -w" -o "${RUNNER_TEMP}/oscar-imager" .
           fi
 
+      - name: Smoke-compile Windows NSIS installer (oscar-imager.nsi)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Find-Makensis {
+            $cmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            foreach ($candidate in @(
+              'C:\Program Files (x86)\NSIS\makensis.exe',
+              'C:\Program Files\NSIS\makensis.exe'
+            )) {
+              if (Test-Path -LiteralPath $candidate) { return $candidate }
+            }
+            return $null
+          }
+          $makensisPath = Find-Makensis
+          if (-not $makensisPath) {
+            choco install nsis --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed with exit code $LASTEXITCODE" }
+            $makensisPath = Find-Makensis
+          }
+          if (-not $makensisPath) {
+            throw 'makensis.exe not found after NSIS installation'
+          }
+          $stage = Join-Path $env:RUNNER_TEMP 'imager-nsis-stage'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'oscar-imager.exe') (Join-Path $stage 'oscar-imager.exe') -Force
+          Copy-Item 'oscar-imager\packaging\windows\oscar-imager.exe.manifest' (Join-Path $stage 'oscar-imager.exe.manifest') -Force
+          Copy-Item 'dist\release\release-signing-pubkey.pem' (Join-Path $stage 'release-signing-pubkey.pem') -Force
+          Push-Location oscar-ctl
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags='-s -w' -o (Join-Path $stage 'oscar-ctl.exe') ./cmd/oscar-ctl
+          if ($LASTEXITCODE -ne 0) { throw "go build oscar-ctl.exe failed with exit code $LASTEXITCODE" }
+          Pop-Location
+          $outExe = Join-Path $env:RUNNER_TEMP 'OSCAR-Imager-ci-windows-x86_64-setup.exe'
+          & $makensisPath '/DOSCAR_VERSION=4.6.0-ci' "/DSTAGE_DIR=$stage" "/DOUT_FILE=$outExe" 'oscar-imager\packaging\windows\installer\oscar-imager.nsi'
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
+          $info = Get-Item -LiteralPath $outExe -ErrorAction Stop
+          if ($info.Length -lt 1048576) { throw "NSIS setup.exe unexpectedly small: $($info.Length) bytes" }
+          Write-Host "Verified NSIS installer compilation: $($info.FullName) ($($info.Length) bytes)"
+
   windows-storage-powershell:
     name: Windows PowerShell 5.1 storage safety
     runs-on: windows-latest
@@ -110,6 +152,26 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: oscar-ctl/go.mod
+
+      - name: Build oscar-ctl (windows/amd64) for PowerShell 5.1 release script tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binDir = Join-Path $PWD 'build\oscar-ctl\bin'
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          $outExe = Join-Path $binDir 'oscar-ctl-windows-amd64.exe'
+          Push-Location oscar-ctl
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -o $outExe ./cmd/oscar-ctl
+          if ($LASTEXITCODE -ne 0) { throw "go build oscar-ctl failed with exit code $LASTEXITCODE" }
+          Pop-Location
+          "OSCAR_CTL_BIN=$outExe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Run PowerShell 5.1 parser, verifier, ACL, and durable-move tests
         shell: powershell
@@ -149,6 +211,16 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: oscar-ctl/go.mod
+
+      - name: Build oscar-ctl (darwin) for macOS test suites
+        run: |
+          arch_tag="$(uname -m)"
+          case "$arch_tag" in
+            x86_64|amd64) arch_tag="amd64" ;;
+            arm64|aarch64) arch_tag="arm64" ;;
+          esac
+          mkdir -p build/oscar-ctl/bin
+          (cd oscar-ctl && CGO_ENABLED=0 go build -trimpath -o "../build/oscar-ctl/bin/oscar-ctl-darwin-${arch_tag}" ./cmd/oscar-ctl)
 
       - name: Verify stock macOS /bin/bash syntax across macOS-facing scripts
         run: |
@@ -210,6 +282,12 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: oscar-ctl/go.mod
 
+      - name: Build oscar-ctl (linux/amd64) for release script & shim test suites
+        run: |
+          mkdir -p build/oscar-ctl/bin
+          (cd oscar-ctl && CGO_ENABLED=0 go build -trimpath -o ../build/oscar-ctl/bin/oscar-ctl-linux-amd64 ./cmd/oscar-ctl)
+          printf 'OSCAR_CTL_BIN=%s/build/oscar-ctl/bin/oscar-ctl-linux-amd64\n' "$PWD" >>"$GITHUB_ENV"
+
       - name: Verify release metadata, architectural invariants, and shell script syntax
         run: |
           node tools/validate-release-metadata.js
@@ -228,7 +306,6 @@ jobs:
             dist/release/oscar-update.sh \
             dist/release/oscar-ups.sh \
             dist/release/oscar-rpm-proxy.sh \
-            dist/release/oscar-remote-access.sh \
             dist/release/validate-storage-archive.sh \
             dist/release/verify-bundle.sh \
             dist/release/ubuntu/autoinstall/stage-oscar.sh \

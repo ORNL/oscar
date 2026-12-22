@@ -1754,3 +1754,67 @@ function Invoke-OscarResolvedDockerCommand {
         -ThrowOnNonZero:$ThrowOnNonZero `
         -ErrorMessagePrefix $ErrorMessagePrefix)
 }
+
+function Resolve-OscarCtlBinary {
+    param(
+        [string]$BaseDir = $PSScriptRoot,
+        [switch]$Optional
+    )
+    $candidates = New-Object 'System.Collections.Generic.List[string]'
+    if (-not [string]::IsNullOrWhiteSpace($env:OSCAR_CTL_BIN)) {
+        [void]$candidates.Add($env:OSCAR_CTL_BIN.Trim())
+    } else {
+        if (-not [string]::IsNullOrWhiteSpace($BaseDir)) {
+            [void]$candidates.Add((Join-Path $BaseDir 'bin\oscar-ctl-windows-amd64.exe'))
+            try {
+                [void]$candidates.Add([System.IO.Path]::GetFullPath((Join-Path $BaseDir '..\..\build\oscar-ctl\bin\oscar-ctl-windows-amd64.exe')))
+            } catch {}
+        }
+    }
+    foreach ($cand in $candidates) {
+        if ([string]::IsNullOrWhiteSpace($cand)) { continue }
+        if (Test-Path -LiteralPath $cand -PathType Leaf) {
+            $item = Get-Item -LiteralPath $cand -Force -ErrorAction SilentlyContinue
+            if ($null -ne $item -and (-not $item.PSIsContainer) -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0)) {
+                return $item.FullName
+            }
+        }
+    }
+    if ($Optional) {
+        return $null
+    }
+    throw "ERROR: oscar-ctl binary not found (checked OSCAR_CTL_BIN, $BaseDir\bin\oscar-ctl-windows-amd64.exe, and repo build output). Run from a packaged OSCAR release bundle or build oscar-ctl first."
+}
+
+function Invoke-OscarCtl {
+    param(
+        [Parameter(Mandatory = $true)][string]$ReleaseDir,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [switch]$IgnoreErrors
+    )
+    $ctlExe = Resolve-OscarCtlBinary -BaseDir $ReleaseDir -Optional:$IgnoreErrors
+    if ([string]::IsNullOrWhiteSpace($ctlExe)) {
+        return 0
+    }
+    $prevRelDir = $env:OSCAR_RELEASE_DIR
+    $prevEap = $ErrorActionPreference
+    try {
+        $env:OSCAR_RELEASE_DIR = $ReleaseDir
+        if ($IgnoreErrors) {
+            $ErrorActionPreference = 'Continue'
+            & $ctlExe @Arguments *> $null
+            $global:LASTEXITCODE = 0
+            return 0
+        }
+        $ErrorActionPreference = 'Continue'
+        & $ctlExe @Arguments | Out-Host
+        return [int]$LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+        if ($null -eq $prevRelDir) {
+            Remove-Item Env:OSCAR_RELEASE_DIR -ErrorAction SilentlyContinue
+        } else {
+            $env:OSCAR_RELEASE_DIR = $prevRelDir
+        }
+    }
+}

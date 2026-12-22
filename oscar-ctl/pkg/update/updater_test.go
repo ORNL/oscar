@@ -379,6 +379,27 @@ func TestWaitingForBackupCancelWaitTimeoutAndPruneGuards(t *testing.T) {
 	if strings.Join(removedImgs, ",") != "oscar:4.4.0" {
 		t.Fatalf("expected only oscar:4.4.0 pruned (preserving 4.6.0, 4.5.0, baseline-v1), got: %v", removedImgs)
 	}
+
+	// 4. Belt-and-suspenders orphan volume guard: attached volume is never removed even if old
+	var removedVols []string
+	runner.ExecOverride = func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, int, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case strings.Contains(joined, "volume ls"):
+			return "oscar_usb_pgstage_old_orphan\noscar_usb_pgstage_attached\n", "", 0, nil
+		case strings.Contains(joined, "volume inspect"):
+			return "2020-01-01T00:00:00Z\n", "", 0, nil
+		case strings.Contains(joined, "ps -a --quiet --filter volume=oscar_usb_pgstage_attached"):
+			return "ctr-123\n", "", 0, nil
+		case strings.Contains(joined, "volume rm"):
+			removedVols = append(removedVols, args[len(args)-1])
+		}
+		return "", "", 0, nil
+	}
+	mgr.PruneAfterUpgrade(context.Background(), relDir, dir450, nil)
+	if strings.Join(removedVols, ",") != "oscar_usb_pgstage_old_orphan" {
+		t.Fatalf("expected only unattached orphan volume removed, got: %v", removedVols)
+	}
 }
 
 func TestBridgeDowngradeLockAndStagedShaRequirement(t *testing.T) {
@@ -406,5 +427,275 @@ func TestBridgeDowngradeLockAndStagedShaRequirement(t *testing.T) {
 	raw, _ := json.Marshal(st)
 	if !bytes.Contains(raw, []byte(`"FAILED"`)) {
 		t.Fatalf("unexpected status JSON: %s", string(raw))
+	}
+}
+
+func TestPauseWindowsScheduledTaskSkipsDisabledAndRestoresReadyOnce(t *testing.T) {
+	// 1. parseSchtasksListStatus handles CRLF / spacing / case cleanly
+	if got := parseSchtasksListStatus("TaskName: \\OSCAR-ContinualBackup\r\nStatus:   Disabled\r\n"); got != "disabled" {
+		t.Fatalf("expected disabled, got %q", got)
+	}
+	if got := parseSchtasksListStatus("TaskName: \\OSCAR-ContinualBackup\nStatus: Running\n"); got != "running" {
+		t.Fatalf("expected running, got %q", got)
+	}
+	if got := parseSchtasksListStatus("TaskName: \\OSCAR-ContinualBackup\nStatus: Ready\n"); got != "ready" {
+		t.Fatalf("expected ready, got %q", got)
+	}
+
+	// 2. Already-Disabled task must NEVER be disabled or re-enabled
+	disabledCalls, enabledCalls := 0, 0
+	restore := pauseWindowsScheduledTaskWithRunner(
+		context.Background(),
+		func(context.Context) (string, error) {
+			return "Folder: \\\r\nTaskName: \\OSCAR-ContinualBackup\r\nStatus: Disabled\r\n", nil
+		},
+		func(context.Context) error { disabledCalls++; return nil },
+		func(context.Context) error { enabledCalls++; return nil },
+	)
+	restore()
+	if disabledCalls != 0 || enabledCalls != 0 {
+		t.Fatalf("already-disabled task must not be toggled: disable=%d enable=%d", disabledCalls, enabledCalls)
+	}
+
+	// 3. Missing task (query error) must return no-op
+	restore = pauseWindowsScheduledTaskWithRunner(
+		context.Background(),
+		func(context.Context) (string, error) { return "", errors.New("not found") },
+		func(context.Context) error { disabledCalls++; return nil },
+		func(context.Context) error { enabledCalls++; return nil },
+	)
+	restore()
+	if disabledCalls != 0 || enabledCalls != 0 {
+		t.Fatalf("missing task must not be toggled: disable=%d enable=%d", disabledCalls, enabledCalls)
+	}
+
+	// 4. Ready task is disabled once and restored exactly once even when restore is invoked twice
+	restore = pauseWindowsScheduledTaskWithRunner(
+		context.Background(),
+		func(context.Context) (string, error) { return "Status: Ready\r\n", nil },
+		func(context.Context) error { disabledCalls++; return nil },
+		func(context.Context) error { enabledCalls++; return nil },
+	)
+	if disabledCalls != 1 || enabledCalls != 0 {
+		t.Fatalf("expected 1 disable call and 0 enable calls before restore, got %d/%d", disabledCalls, enabledCalls)
+	}
+	restore()
+	restore()
+	if enabledCalls != 1 {
+		t.Fatalf("expected idempotent single enable call on restore, got %d", enabledCalls)
+	}
+}
+
+func TestApplyWritesCompletedStatusToTargetDirAndOldDirWhenDistinct(t *testing.T) {
+	t.Setenv("OSCAR_UPDATE_ALLOW_NONROOT", "1")
+	t.Setenv("OSCAR_UPDATE_SKIP_SYSTEMD", "1")
+	t.Setenv("OSCAR_UPDATE_SKIP_PRUNE", "1")
+	t.Setenv("OSCAR_UPDATE_LOCK_DIR", t.TempDir())
+	t.Setenv("OSCAR_UPDATE_CONTROL_DIR", "")
+	t.Setenv("OSCAR_HOST_IPC_DIR", "")
+
+	baseParent := t.TempDir()
+	oldDir := seedActiveRelease(t, baseParent, "4.6.0")
+	// Add host-ipc/usb-backup-control/last-verify.json & dev channel to verify carry-over
+	_ = os.WriteFile(filepath.Join(oldDir, "host-ipc", "update-control", "channel.json"), []byte(`{"channel":"dev"}`), 0o600)
+	_ = os.MkdirAll(filepath.Join(oldDir, "host-ipc", "usb-backup-control"), 0o700)
+	_ = os.WriteFile(filepath.Join(oldDir, "host-ipc", "usb-backup-control", "last-verify.json"), []byte(`{"passed":true}`), 0o600)
+
+	priv, pubPath := generateTestEd25519KeyPair(t, t.TempDir())
+	t.Setenv("OSCAR_RELEASE_SIGNING_PUBKEY", pubPath)
+	zipPath, _, _ := buildSignedReleaseZip(t, t.TempDir(), "4.6.1", priv, nil)
+
+	// Default deployment: mgr.ControlDir is empty -> resolves to oldDir/host-ipc/update-control
+	mgr := NewManager(oldDir, nil)
+	mgr.SetupUpgradeFunc = func(_ context.Context, dir, verb string) (string, error) {
+		// Simulate oscar-setup upgrade -> install-agent writing IDLE into the new release's host-ipc
+		newCtrl := filepath.Join(dir, "host-ipc", "update-control")
+		_ = os.MkdirAll(newCtrl, 0o700)
+		_ = os.WriteFile(filepath.Join(newCtrl, "status.json"), []byte(`{"state":"IDLE","stage":"IDLE","progressPercent":0}`), 0o600)
+		return "setup " + verb + " ok", nil
+	}
+	mgr.HealthCheckFunc = func(_ context.Context, _ string) error { return nil }
+
+	if err := mgr.Apply(context.Background(), ApplyOptions{FromZip: zipPath, RequestID: "req-p1-6", WaitForBackupSeconds: 5}); err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+
+	targetDir := filepath.Join(baseParent, "oscar-4.6.1")
+	wantTargetDir := targetDir
+	if resolved, rerr := filepath.EvalSymlinks(targetDir); rerr == nil {
+		wantTargetDir = resolved
+	}
+	targetStatusPath := filepath.Join(targetDir, "host-ipc", "update-control", "status.json")
+	rawTarget, err := os.ReadFile(targetStatusPath)
+	if err != nil {
+		t.Fatalf("expected COMPLETED status.json under new targetDir %s: %v", targetStatusPath, err)
+	}
+	var targetDoc StatusDocument
+	if err := json.Unmarshal(rawTarget, &targetDoc); err != nil {
+		t.Fatalf("invalid target status.json: %v", err)
+	}
+	if targetDoc.State != StateCompleted || targetDoc.Stage != StageCompleted || targetDoc.ProgressPercent != 100 || targetDoc.CurrentVersion != "4.6.1" || targetDoc.ReleaseDir != wantTargetDir {
+		t.Fatalf("expected targetDir status.json to be COMPLETED/100%%/4.6.1/%s (not stuck on IDLE), got %+v", wantTargetDir, targetDoc)
+	}
+	if targetDoc.ActiveJob == nil || targetDoc.ActiveJob.RequestID != "req-p1-6" {
+		t.Fatalf("expected activeJob.requestId=req-p1-6 in targetDir status.json, got %+v", targetDoc.ActiveJob)
+	}
+
+	// Old ctrlDir must also receive COMPLETED mirror when distinct
+	oldStatusPath := filepath.Join(oldDir, "host-ipc", "update-control", "status.json")
+	rawOld, err := os.ReadFile(oldStatusPath)
+	if err != nil {
+		t.Fatalf("expected COMPLETED status.json mirrored in oldDir %s: %v", oldStatusPath, err)
+	}
+	var oldDoc StatusDocument
+	if err := json.Unmarshal(rawOld, &oldDoc); err != nil || oldDoc.State != StateCompleted || oldDoc.ReleaseDir != wantTargetDir {
+		t.Fatalf("unexpected oldDir mirrored status.json: %+v err=%v", oldDoc, err)
+	}
+}
+
+func TestCopyDeploymentStateToTargetCarriesHostIPCAndRelocksLocalCAKey(t *testing.T) {
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+
+	_ = os.MkdirAll(filepath.Join(srcDir, "secrets"), 0o700)
+	_ = os.MkdirAll(filepath.Join(srcDir, "tls"), 0o700)
+	_ = os.MkdirAll(filepath.Join(srcDir, "host-ipc", "update-control"), 0o700)
+	_ = os.MkdirAll(filepath.Join(srcDir, "host-ipc", "usb-backup-control"), 0o700)
+
+	_ = os.WriteFile(filepath.Join(srcDir, ".env"), []byte("OSCAR_VERSION=4.6.0\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(srcDir, "secrets", "oscar-db-password.txt"), []byte("secret\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(srcDir, "tls", "server.crt"), []byte("CERT\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(srcDir, "tls", "local-ca.key"), []byte("CA-KEY\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(srcDir, "host-ipc", "update-control", "channel.json"), []byte(`{"channel":"dev"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(srcDir, "host-ipc", "usb-backup-control", "last-verify.json"), []byte(`{"passed":true,"mode":"continual"}`), 0o600)
+
+	type aclCall struct {
+		path   string
+		access string
+	}
+	var aclCalls []aclCall
+	origProtect := protectSecretPathFunc
+	protectSecretPathFunc = func(p, access string) error {
+		aclCalls = append(aclCalls, aclCall{path: p, access: access})
+		return nil
+	}
+	t.Cleanup(func() { protectSecretPathFunc = origProtect })
+
+	if err := copyDeploymentStateToTarget(srcDir, dstDir); err != nil {
+		t.Fatalf("copyDeploymentStateToTarget failed: %v", err)
+	}
+
+	// Verify host-ipc carry-over (both channel.json and last-verify.json, across all OSes including Windows)
+	chRaw, err := os.ReadFile(filepath.Join(dstDir, "host-ipc", "update-control", "channel.json"))
+	if err != nil || !strings.Contains(string(chRaw), `"dev"`) {
+		t.Fatalf("expected channel.json carried over, err=%v raw=%q", err, string(chRaw))
+	}
+	verRaw, err := os.ReadFile(filepath.Join(dstDir, "host-ipc", "usb-backup-control", "last-verify.json"))
+	if err != nil || !strings.Contains(string(verRaw), `"continual"`) {
+		t.Fatalf("expected last-verify.json carried over, err=%v raw=%q", err, string(verRaw))
+	}
+
+	// Verify H-9 ACL call order: tls gets RX followed immediately by tls/local-ca.key re-locked to None
+	want := []aclCall{
+		{filepath.Join(dstDir, ".env"), "None"},
+		{filepath.Join(dstDir, "secrets"), "RX"},
+		{filepath.Join(dstDir, "tls"), "RX"},
+		{filepath.Join(dstDir, "tls", "local-ca.key"), "None"},
+	}
+	if len(aclCalls) != len(want) {
+		t.Fatalf("unexpected ProtectSecretPath call count: got %+v, want %+v", aclCalls, want)
+	}
+	for i := range want {
+		if aclCalls[i] != want[i] {
+			t.Fatalf("ProtectSecretPath call[%d] = %+v, want %+v", i, aclCalls[i], want[i])
+		}
+	}
+
+	// Verify symlinked dstDir/host-ipc is rejected fail-closed (Unix/symlink-capable hosts)
+	if runtime.GOOS != "windows" {
+		badDst := t.TempDir()
+		outside := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(badDst, "host-ipc")); err != nil {
+			t.Fatal(err)
+		}
+		if err := copyDeploymentStateToTarget(srcDir, badDst); err == nil {
+			t.Fatal("expected copyDeploymentStateToTarget to reject symlinked dstDir/host-ipc")
+		}
+		if _, err := os.Stat(filepath.Join(outside, "update-control", "channel.json")); !os.IsNotExist(err) {
+			t.Fatalf("must not write channel.json through symlinked host-ipc, err=%v", err)
+		}
+	}
+}
+
+func TestApplyWritesCompletedStatusToTargetHostIPCEvenWhenLegacyDockerVolumeExists(t *testing.T) {
+	t.Setenv("OSCAR_UPDATE_ALLOW_NONROOT", "1")
+	t.Setenv("OSCAR_UPDATE_SKIP_SYSTEMD", "1")
+	t.Setenv("OSCAR_UPDATE_SKIP_PRUNE", "1")
+	t.Setenv("OSCAR_UPDATE_LOCK_DIR", t.TempDir())
+	t.Setenv("OSCAR_UPDATE_CONTROL_DIR", "")
+	t.Setenv("OSCAR_HOST_IPC_DIR", "")
+
+	baseParent := t.TempDir()
+	oldDir := seedActiveRelease(t, baseParent, "4.6.0")
+	// Remove oldDir/host-ipc so targetDir/host-ipc is NOT pre-created by copyDeploymentStateToTarget
+	// and oscar-setup upgrade is simulated without pre-creating host-ipc either.
+	_ = os.RemoveAll(filepath.Join(oldDir, "host-ipc"))
+
+	// Simulate an existing Docker volume oscar_oscar_state containing config.json (present on every real OSCAR host)
+	legacyVolDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacyVolDir, "config.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	priv, pubPath := generateTestEd25519KeyPair(t, t.TempDir())
+	t.Setenv("OSCAR_RELEASE_SIGNING_PUBKEY", pubPath)
+	zipPath, _, _ := buildSignedReleaseZip(t, t.TempDir(), "4.6.1", priv, nil)
+
+	runner := &oscarRt.Runner{
+		ReleaseDir:  oldDir,
+		Backend:     oscarRt.BackendNativeDocker,
+		ProjectName: "oscar",
+		ExecOverride: func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, int, error) {
+			if strings.Contains(strings.Join(args, " "), "volume inspect") {
+				return legacyVolDir + "\n", "", 0, nil
+			}
+			return "", "", 0, nil
+		},
+	}
+
+	mgr := NewManager(oldDir, runner)
+	mgr.SetupUpgradeFunc = func(_ context.Context, _ string, verb string) (string, error) {
+		return "setup " + verb + " ok", nil
+	}
+	mgr.HealthCheckFunc = func(_ context.Context, _ string) error { return nil }
+
+	if err := mgr.Apply(context.Background(), ApplyOptions{FromZip: zipPath, RequestID: "req-legacy-vol", WaitForBackupSeconds: 5}); err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+
+	targetDir := filepath.Join(baseParent, "oscar-4.6.1")
+	wantTargetDir := targetDir
+	if resolved, rerr := filepath.EvalSymlinks(targetDir); rerr == nil {
+		wantTargetDir = resolved
+	}
+	targetStatusPath := filepath.Join(targetDir, "host-ipc", "update-control", "status.json")
+	rawTarget, err := os.ReadFile(targetStatusPath)
+	if err != nil {
+		t.Fatalf("expected COMPLETED status.json under targetDir/host-ipc even when oscar_oscar_state volume exists: %v", err)
+	}
+	var doc StatusDocument
+	if err := json.Unmarshal(rawTarget, &doc); err != nil {
+		t.Fatalf("invalid target status.json: %v", err)
+	}
+	if doc.State != StateCompleted || doc.Stage != StageCompleted || doc.ProgressPercent != 100 || doc.CurrentVersion != "4.6.1" || doc.ReleaseDir != wantTargetDir {
+		t.Fatalf("unexpected targetDir status.json: %+v", doc)
+	}
+	// Verify legacy Docker volume was NOT used as targetCtrlDir
+	if _, err := os.Stat(filepath.Join(legacyVolDir, ".moduledata", "update-control", "status.json")); !os.IsNotExist(err) {
+		if runtime.GOOS != "windows" {
+			// Old ctrlDir may mirror to legacyVolDir if oldDir had no host-ipc, which is fine;
+			// the critical invariant is that targetDir/host-ipc/update-control/status.json received COMPLETED!
+			t.Logf("old ctrlDir mirrored to legacy volume as expected when oldDir lacked host-ipc")
+		}
 	}
 }

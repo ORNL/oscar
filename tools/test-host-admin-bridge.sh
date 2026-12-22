@@ -4,6 +4,17 @@
 set -Eeuo pipefail
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+if [[ -z ${OSCAR_CTL_BIN:-} ]]; then
+    _ctl_arch=$(uname -m)
+    case "$_ctl_arch" in
+        x86_64|amd64) _ctl_arch=amd64 ;;
+        aarch64|arm64) _ctl_arch=arm64 ;;
+    esac
+    _ctl_cand="$repo_root/build/oscar-ctl/bin/oscar-ctl-linux-${_ctl_arch}"
+    if [[ -x $_ctl_cand ]]; then
+        export OSCAR_CTL_BIN="$_ctl_cand"
+    fi
+fi
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/oscar-host-admin-test.XXXXXX")
 cleanup() {
     local rc=$?
@@ -38,54 +49,55 @@ for checked in \
     fi
 done
 
-python3 - "$repo_root/dist/release/oscar-host-admin.sh" "$repo_root/dist/release/oscar-host-admin.ps1" "$repo_root/dist/release/oscar-setup.ps1" "$repo_root/dist/release/oscar.bat" <<'PY' || fail "Static PowerShell 5.1 / parity verification failed"
+python3 - \
+    "$repo_root/dist/release/oscar-host-admin.sh" \
+    "$repo_root/dist/release/oscar-host-admin.ps1" \
+    "$repo_root/dist/release/oscar-setup.ps1" \
+    "$repo_root/dist/release/oscar.bat" \
+    "$repo_root/oscar-ctl/pkg/hostadmin" <<'PY' || fail "Static PowerShell 5.1 / parity verification failed"
 import pathlib, re, sys
 
 sh_text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 ps1_text = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
 setup_ps1_text = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
 bat_raw = pathlib.Path(sys.argv[4]).read_bytes()
+go_dir = pathlib.Path(sys.argv[5])
+go_types = (go_dir / "types.go").read_text(encoding="utf-8")
+go_broker = (go_dir / "broker.go").read_text(encoding="utf-8")
+go_unix = (go_dir / "io_unix.go").read_text(encoding="utf-8")
+go_win = (go_dir / "io_windows.go").read_text(encoding="utf-8")
 
-# PS 5.1 compatibility checks
+# PS 5.1 compatibility checks on slim OS-service-installer shim
 assert "#Requires -Version 5.1" in ps1_text, "Missing #Requires -Version 5.1"
 assert "Set-StrictMode -Version 2.0" in ps1_text, "Missing Set-StrictMode -Version 2.0"
 assert "cmd.exe /c" not in ps1_text, "oscar-host-admin.ps1 must never invoke cmd.exe /c"
 assert "-AsHashtable" not in ps1_text, "ConvertFrom-Json -AsHashtable is not supported in PS 5.1"
 assert "OSCAR-HostAdminAgent" in ps1_text, "Missing Windows Scheduled Task OSCAR-HostAdminAgent"
+assert "Invoke-HostAdminCtl" in ps1_text and "Resolve-OscarCtlBinary" in ps1_text, "Slim oscar-host-admin.ps1 missing oscar-ctl delegation"
+assert "oscar_require_ctl_bin" in sh_text, "Slim oscar-host-admin.sh missing oscar_require_ctl_bin delegation"
 assert "OSCAR-HostAdminAgent" in setup_ps1_text, "oscar-setup.ps1 missing OSCAR-HostAdminAgent cleanup"
 assert "'host-admin'" in setup_ps1_text, "oscar-setup.ps1 missing host-admin dispatch"
 assert b"\r\n" in bat_raw and b'goto host_admin\r\n' in bat_raw, "oscar.bat missing CRLF host-admin dispatch"
 
-# Windows heartbeat refresh & per-action timeout invariants in oscar-host-admin.ps1
+# Go broker heartbeat refresh & per-action timeout invariants (Linux + Windows)
 for token in [
-    "class OscarHostAdminProcessCapture",
-    "function Invoke-HostManagedProcess",
-    "function Get-ActionTimeoutSeconds",
-    "[int]$TimeoutSeconds = 300",
-    "[scriptblock]$OnHeartbeat = $null",
-    "[int]$HeartbeatIntervalSeconds = 10",
-    "if ($ActionName -ceq 'archive-verify') { return 1800 }",
-    "$psi.RedirectStandardOutput = $true",
-    "$psi.RedirectStandardError = $true",
-    "$psi.UseShellExecute = $false",
-    "$psi.CreateNoWindow = $true",
-    "taskkill.exe",
-    "$Process.Kill()",
-    "ExitCode = 124",
-    "Write-StatusDoc -AgentActive $AgentActive -Busy $true -ActiveRequestId $safeReqId -ActiveAction $rawAction",
+    "func ActionTimeout(",
+    'case "archive-verify":',
+    "return 1800 * time.Second",
+    "HeartbeatInterval(",
+    "OnHeartbeat:",
+    "ExitCode: 124",
 ]:
-    assert token in ps1_text, f"oscar-host-admin.ps1 missing required heartbeat/timeout token: {token}"
+    assert token in (go_types + "\n" + go_broker + "\n" + (go_dir / "executor.go").read_text(encoding="utf-8")), \
+        f"Go hostadmin missing required heartbeat/timeout token: {token}"
 
-# Linux heartbeat refresh & per-action timeout invariants in oscar-host-admin.sh
-for token in [
-    "def run_process_with_heartbeat(",
-    "start_new_session=True",
-    "os.killpg(proc.pid, signal.SIGKILL)",
-    "on_heartbeat=refresh_busy_heartbeat",
-]:
-    assert token in sh_text, f"oscar-host-admin.sh missing required heartbeat/timeout token: {token}"
+for token in ["Setpgid: true", "killProcessGroupUnix"]:
+    assert token in go_unix, f"Go hostadmin io_unix.go missing process-group kill token: {token}"
 
-# Exact 19-action parity between Linux .sh and Windows .ps1
+for token in ["taskkill.exe", "killProcessTreeWindows", '"/T", "/F", "/PID"', "cmd.Stdin = nil"]:
+    assert token in go_win, f"Go hostadmin io_windows.go missing Windows process-tree kill token: {token}"
+
+# Exact 19-action cross-platform parity & OS-scoped lists in Go hostadmin/types.go
 expected_19 = [
     "ups-status", "ups-configure", "ups-disable", "ups-dry-run",
     "tls-refresh",
@@ -94,13 +106,14 @@ expected_19 = [
     "remote-access-status", "remote-access-enroll",
     "rpm-proxy-status", "rpm-proxy-restart", "rpm-proxy-stop",
 ]
+shared_block = go_types.split("var SharedActions", 1)[1].split("}", 1)[0]
+linux_block = go_types.split("var LinuxOnlyActions", 1)[1].split("}", 1)[0]
+win_block = go_types.split("var WindowsOnlyActions", 1)[1].split("}", 1)[0]
 for act in expected_19:
-    assert f'"{act}"' in sh_text, f"Action missing in oscar-host-admin.sh: {act}"
-    assert f"'{act}'" in ps1_text, f"Action missing in oscar-host-admin.ps1: {act}"
-
-# Windows-only WSL 2 VHDX compaction action must exist in oscar-host-admin.ps1 and stay absent in Linux .sh
-assert "'wsl-vhdx-compact'" in ps1_text, "Windows-only action wsl-vhdx-compact missing in oscar-host-admin.ps1"
-assert '"wsl-vhdx-compact"' not in sh_text, "Windows-only action wsl-vhdx-compact must not appear in Linux oscar-host-admin.sh"
+    assert f'"{act}"' in shared_block, f"Action missing in Go SharedActions: {act}"
+assert '"wsl-vhdx-compact"' in win_block, "Windows-only action wsl-vhdx-compact missing in Go WindowsOnlyActions"
+assert '"wsl-vhdx-compact"' not in linux_block and '"wsl-vhdx-compact"' not in shared_block, \
+    "wsl-vhdx-compact must be Windows-only"
 
 # Verify balanced braces/parens outside strings/comments in PowerShell script (basic static check)
 stripped = re.sub(r"<#[\s\S]*?#>", "", ps1_text)
@@ -172,18 +185,42 @@ inv_log="$work_dir/invocations.log"
 mkdir -p "$rel_dir" "$systemd_dir" "$mock_bin"
 : > "$inv_log"
 
+cp "$repo_root/dist/release/oscar-common.sh" "$rel_dir/oscar-common.sh"
 cp "$repo_root/dist/release/oscar-host-admin.sh" "$rel_dir/oscar-host-admin.sh"
 cp "$repo_root/dist/release/oscar.sh" "$rel_dir/oscar.sh"
-chmod 0755 "$rel_dir/oscar-host-admin.sh" "$rel_dir/oscar.sh"
+chmod 0755 "$rel_dir/oscar-common.sh" "$rel_dir/oscar-host-admin.sh" "$rel_dir/oscar.sh"
 
-cat >"$rel_dir/.env" <<'EOF'
+mkdir -p "$rel_dir/ups" "$rel_dir/tls" "$rel_dir/secrets" "$rel_dir/docker/tunnel"
+cat >"$rel_dir/ups/status.json" <<'EOF'
+{"schemaVersion":1,"configured":true,"driver":"nut","upsName":"ups1@localhost","model":"Test UPS","status":"ONLINE","rawStatus":"OL","onBattery":false,"lowBattery":false,"replaceBattery":false,"overload":false,"shutdownInProgress":false,"batteryChargePct":100,"batteryRuntimeSeconds":3600,"loadPct":10,"inputVoltage":120.0,"shutdownPolicy":{"autoShutdownEnabled":true,"minBatteryPct":20,"minRuntimeSeconds":300,"powerOffHost":false},"updatedAt":"2026-12-05T15:00:00Z","message":"UPS online."}
+EOF
+printf 'dummy-admin-pw-123456\n' >"$rel_dir/secrets/oscar-admin-password.txt"
+printf 'dummy-db-pw-123456\n' >"$rel_dir/secrets/oscar-db-password.txt"
+printf 'dummy-pg-pw-123456\n' >"$rel_dir/secrets/postgres-bootstrap-password.txt"
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj '/CN=oscar-lab.local' \
+    -keyout "$rel_dir/tls/server.key" -out "$rel_dir/tls/server.crt" >/dev/null 2>&1
+chmod 0644 "$rel_dir/tls/server.crt"
+chmod 0600 "$rel_dir/tls/server.key"
+cat >"$rel_dir/.env" <<EOF
 OSCAR_VERSION=4.2.0-test
+OSCAR_DEPLOYMENT_ID=11111111-2222-4333-8444-555555555555
 OSCAR_HOSTNAME=oscar-lab.local
 OSCAR_HTTPS_PORT=443
+OSCAR_TIMEZONE=UTC
+OSCAR_ARCHIVE_DIR=$work_dir/archive
+OSCAR_BACKUP_MODE=disabled
+OSCAR_SECRETS_DIR=./secrets
+OSCAR_TLS_DIR=./tls
 EOF
 cat >"$rel_dir/compose.yaml" <<'EOF'
 services: {}
 EOF
+cat >"$rel_dir/compose.tunnel.yaml" <<'EOF'
+services:
+  tunnel:
+    image: oscar-tunnel:4.2.0-test
+EOF
+printf 'FROM scratch\n' >"$rel_dir/docker/tunnel/Dockerfile"
 
 # Helper stub creator
 cat >"$rel_dir/oscar-ups.sh" <<EOF
@@ -273,31 +310,6 @@ case "\${1:-}" in
 esac
 EOF
 
-cat >"$rel_dir/oscar-remote-access.sh" <<EOF
-#!/usr/bin/env bash
-printf 'oscar-remote-access.sh|%s\n' "\$*" >> "$inv_log"
-case "\${1:-}" in
-    status)
-        printf 'Remote Access (Headscale/WireGuard): true\n'
-        ;;
-    enable)
-        key_file=""
-        shift
-        while ((\$# > 0)); do
-            case "\$1" in
-                --auth-key-file) key_file=\$2; shift 2 ;;
-                *) shift ;;
-            esac
-        done
-        [[ -n \$key_file && -f \$key_file && ! -L \$key_file && -s \$key_file ]] || { printf 'ERROR: missing key file\n' >&2; exit 1; }
-        key_contents=\$(cat "\$key_file")
-        # Intentionally echo the key to prove defense-in-depth scrubbing prevents leakage
-        printf 'Enrolled tunnel with key=%s successfully.\n' "\$key_contents"
-        ;;
-    *) exit 1 ;;
-esac
-EOF
-
 cat >"$rel_dir/oscar-rpm-proxy.sh" <<EOF
 #!/usr/bin/env bash
 printf 'oscar-rpm-proxy.sh|%s\n' "\$*" >> "$inv_log"
@@ -307,13 +319,23 @@ EOF
 cat >"$mock_bin/docker" <<EOF
 #!/usr/bin/env bash
 printf 'docker|%s\n' "\$*" >> "$inv_log"
-if [[ "\$*" == *"--tail 199"* ]]; then
-    # Emit > 150 KiB to test 128 KiB output cap
-    python3 -c 'print("LOG-LINE " + ("X" * 100) + "\n" * 1, end="")' >/dev/null
-    python3 -c 'for i in range(1800): print(f"2026-12-05T15:00:00Z line={i} " + "A"*90)'
-    exit 0
-fi
-cat <<'LOGS'
+case "\${1:-}" in
+    info|build|rm|stop)
+        exit 0
+        ;;
+    image)
+        exit 0
+        ;;
+    ps)
+        exit 0
+        ;;
+    compose)
+        if [[ "\$*" == *"--tail 199"* ]]; then
+            python3 -c 'for i in range(1800): print(f"2026-12-05T15:00:00Z line={i} " + "A"*90)'
+            exit 0
+        fi
+        if [[ "\$*" == *" logs "* ]]; then
+            cat <<'LOGS'
 2026-12-05T15:00:00Z INFO oscar startup ok
 2026-12-05T15:00:01Z WARN Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.SuperSecretJwtPayload.Signature123
 2026-12-05T15:00:02Z WARN Authorization: Basic YWRtaW46U3VwZXJTZWNyZXRQYXNz
@@ -324,6 +346,12 @@ MIIEowIBAAKCAQEAtestPrivateKeyMaterialShouldNeverLeak1234567890
 -----END RSA PRIVATE KEY-----
 2026-12-05T15:00:05Z INFO ready
 LOGS
+            exit 0
+        fi
+        exit 0
+        ;;
+esac
+exit 0
 EOF
 
 chmod 0755 "$rel_dir"/oscar-*.sh "$mock_bin/docker"
@@ -335,6 +363,9 @@ run_ha() {
     OSCAR_HOST_ADMIN_SYSTEMD_DIR="$systemd_dir" \
     OSCAR_HOST_ADMIN_SKIP_SYSTEMD=1 \
     OSCAR_HOST_ADMIN_LOCK_FILE="$lock_file" \
+    OSCAR_HOST_HEALTH_ALLOW_NONROOT=1 \
+    OSCAR_HOST_HEALTH_SKIP_SYSTEMD=1 \
+    OSCAR_LIFECYCLE_ALLOW_NONROOT=1 \
     bash "$rel_dir/oscar-host-admin.sh" "$@"
 }
 
@@ -416,16 +447,17 @@ grep -Fq 'oscar-ups.sh|configure --disable' "$inv_log" || fail "ups-disable did 
 
 enqueue_req '{"schemaVersion":1,"requestId":"req-ups-dry","action":"ups-dry-run","requestedBy":"admin","requestedAtUtc":"2026-12-05T15:00:03Z","params":{}}'
 run_ha process-once
-assert_result req-ups-dry SUCCEEDED 'd["exitCode"] == 0 and "DRY-RUN" in d["redactedOutput"]'
-grep -Fq 'oscar-ups.sh|shutdown --dry-run' "$inv_log" || fail "ups-dry-run did not dispatch shutdown --dry-run"
+assert_result req-ups-dry SUCCEEDED 'd["exitCode"] == 0 and "SHUTTING_DOWN" in d["redactedOutput"] and "CHECKPOINT" in d["redactedOutput"] and "Stop postgres" in d["redactedOutput"]'
 pass "UPS actions (ups-status, ups-configure, ups-disable, ups-dry-run) verified"
 
 enqueue_req '{"schemaVersion":1,"requestId":"req-tls-1","action":"tls-refresh","requestedBy":"admin","requestedAtUtc":"2026-12-05T15:00:04Z","params":{"sanList":["oscar-site.example.org","192.0.2.10"]}}'
 run_ha process-once
 assert_result req-tls-1 SUCCEEDED 'd["exitCode"] == 0 and d["data"]["sanList"] == ["oscar-site.example.org","192.0.2.10"]'
-grep -Fq 'oscar-setup.sh|refresh-tls --tls-san oscar-site.example.org --tls-san 192.0.2.10' "$inv_log" \
-    || fail "tls-refresh did not pass expected --tls-san flags"
-pass "tls-refresh with validated sanList verified"
+openssl x509 -in "$rel_dir/tls/server.crt" -noout -text | grep -Fq 'DNS:oscar-site.example.org' \
+    || fail "tls-refresh did not embed DNS:oscar-site.example.org into server.crt"
+openssl x509 -in "$rel_dir/tls/server.crt" -noout -text | grep -Fq 'IP Address:192.0.2.10' \
+    || fail "tls-refresh did not embed IP:192.0.2.10 into server.crt"
+pass "tls-refresh with validated sanList verified (native Go X.509 renewal)"
 
 enqueue_req '{"schemaVersion":1,"requestId":"req-arch-st","action":"archive-status","requestedBy":"admin","requestedAtUtc":"2026-12-05T15:00:05Z","params":{}}'
 run_ha process-once
@@ -459,11 +491,10 @@ pass "host-check action and structured PASS/WARN/FAIL data.checks parsing verifi
 
 enqueue_req '{"schemaVersion":1,"requestId":"req-hh-1","action":"host-health-refresh","requestedBy":"admin","requestedAtUtc":"2026-12-05T15:00:11Z","params":{"ensureInstalled":true}}'
 run_ha process-once
-assert_result req-hh-1 SUCCEEDED 'd["exitCode"] == 0 and "HEALTHY" in d["redactedOutput"]'
+assert_result req-hh-1 SUCCEEDED 'd["exitCode"] == 0 and "OSCAR Host Health Telemetry Snapshot" in d["redactedOutput"]'
 grep -Fq 'oscar-host-health.sh|install --quiet' "$inv_log" || fail "host-health-refresh missing install --quiet"
-grep -Fq 'oscar-host-health.sh|snapshot' "$inv_log" || fail "host-health-refresh missing snapshot"
-grep -Fq 'oscar-host-health.sh|status' "$inv_log" || fail "host-health-refresh missing status"
-pass "host-health-refresh (install --quiet + snapshot + status) verified"
+[[ -f "$rel_dir/host-health/status.json" && ! -L "$rel_dir/host-health/status.json" ]] || fail "host-health-refresh did not publish host-health/status.json"
+pass "host-health-refresh (install --quiet + native Go snapshot/status) verified"
 
 # Container logs + strict secret redaction + 128 KiB cap
 enqueue_req '{"schemaVersion":1,"requestId":"req-logs-1","action":"container-logs","requestedBy":"admin","requestedAtUtc":"2026-12-05T15:00:12Z","params":{"service":"oscar","tail":50}}'
@@ -777,7 +808,7 @@ run_ha process-once
 assert_result req-patch-bad-wait FAILED 'd["exitCode"] == 2 and d["data"].get("rejected") is True'
 pass "os-patch-check & os-patch-apply require_bool/require_int_range parameter validation verified"
 
-# 8d. Verify oscar.sh Wave 2A native oscar-ctl dispatch boundary (status/process-once/heartbeat -> oscar-ctl; install-agent/uninstall-agent/help & LEGACY opt-out -> oscar-host-admin.sh)
+# 8d. Verify oscar.sh Wave 4 native oscar-ctl dispatch boundary (status/process-once/heartbeat -> oscar-ctl; install-agent/uninstall-agent/help -> shim; OSCAR_USE_LEGACY_SCRIPTS=1 -> fail closed)
 ctl_arch=$(uname -m)
 case "$ctl_arch" in
     x86_64|amd64) ctl_arch=amd64 ;;
@@ -791,20 +822,24 @@ cat >"$rel_dir/bin/oscar-ctl-linux-${ctl_arch}" <<EOF
 printf 'CTL|%s\n' "\$*" >> "$ctl_log"
 EOF
 chmod 0755 "$rel_dir/bin/oscar-ctl-linux-${ctl_arch}"
-bash "$rel_dir/oscar.sh" host-admin status --json >/dev/null
-bash "$rel_dir/oscar.sh" host-admin process-once >/dev/null
-bash "$rel_dir/oscar.sh" host-admin heartbeat >/dev/null
+env -u OSCAR_CTL_BIN bash "$rel_dir/oscar.sh" host-admin status --json >/dev/null
+env -u OSCAR_CTL_BIN bash "$rel_dir/oscar.sh" host-admin process-once >/dev/null
+env -u OSCAR_CTL_BIN bash "$rel_dir/oscar.sh" host-admin heartbeat >/dev/null
 grep -Fq 'CTL|host-admin status --json' "$ctl_log" || fail "oscar.sh host-admin status did not route to oscar-ctl"
 grep -Fq 'CTL|host-admin process-once' "$ctl_log" || fail "oscar.sh host-admin process-once did not route to oscar-ctl"
 grep -Fq 'CTL|host-admin heartbeat' "$ctl_log" || fail "oscar.sh host-admin heartbeat did not route to oscar-ctl"
 : > "$ctl_log"
-OSCAR_HOST_ADMIN_ALLOW_NONROOT=1 OSCAR_HOST_ADMIN_CONTROL_DIR="$ctrl_dir" OSCAR_HOST_ADMIN_SYSTEMD_DIR="$systemd_dir" OSCAR_HOST_ADMIN_SKIP_SYSTEMD=1 OSCAR_HOST_ADMIN_LOCK_FILE="$lock_file" \
+env -u OSCAR_CTL_BIN OSCAR_HOST_ADMIN_ALLOW_NONROOT=1 OSCAR_HOST_ADMIN_CONTROL_DIR="$ctrl_dir" OSCAR_HOST_ADMIN_SYSTEMD_DIR="$systemd_dir" OSCAR_HOST_ADMIN_SKIP_SYSTEMD=1 OSCAR_HOST_ADMIN_LOCK_FILE="$lock_file" \
     bash "$rel_dir/oscar.sh" host-admin help >/dev/null
-OSCAR_USE_LEGACY_SCRIPTS=1 OSCAR_HOST_ADMIN_CONTROL_DIR="$ctrl_dir" \
-    bash "$rel_dir/oscar.sh" host-admin status --json >/dev/null
-[[ ! -s "$ctl_log" ]] || fail "host-admin help or OSCAR_USE_LEGACY_SCRIPTS=1 unexpectedly invoked oscar-ctl: $(cat "$ctl_log")"
+[[ ! -s "$ctl_log" ]] || fail "host-admin help unexpectedly invoked oscar-ctl: $(cat "$ctl_log")"
+legacy_err=""
+if legacy_err=$(env -u OSCAR_CTL_BIN OSCAR_USE_LEGACY_SCRIPTS=1 OSCAR_HOST_ADMIN_CONTROL_DIR="$ctrl_dir" \
+    bash "$rel_dir/oscar.sh" host-admin status --json 2>&1); then
+    fail "OSCAR_USE_LEGACY_SCRIPTS=1 must fail closed for retired Tier 2 host-admin status"
+fi
+[[ $legacy_err == *"retired"* ]] || fail "Expected fail-closed retired message for OSCAR_USE_LEGACY_SCRIPTS=1, got: $legacy_err"
 rm -rf "$rel_dir/bin"
-pass "oscar.sh Wave 2A host-admin oscar-ctl dispatch boundary and OSCAR_USE_LEGACY_SCRIPTS=1 fallback verified"
+pass "oscar.sh Wave 4 host-admin oscar-ctl dispatch boundary and fail-closed OSCAR_USE_LEGACY_SCRIPTS=1 verified"
 
 # 9. Verify release packaging & CI wiring
 for f in "$repo_root/build.gradle" "$repo_root/tools/validate-packaged-release.js" "$repo_root/.github/workflows/release.yml"; do

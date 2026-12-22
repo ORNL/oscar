@@ -110,6 +110,13 @@ func atomicWriteReplaceSymlink(dstPath string, data []byte, mode os.FileMode, _ 
 	return nil
 }
 
+func ensureHostIPCRoot(ipcDir string) error {
+	if err := oscarRt.CheckPathIsSafeDir(ipcDir); err != nil {
+		return err
+	}
+	return os.MkdirAll(ipcDir, 0o755)
+}
+
 func ensureUpdateControlDir(ctrlDir string) error {
 	if err := oscarRt.CheckPathIsSafeDir(ctrlDir); err != nil {
 		return err
@@ -220,35 +227,29 @@ func isContinualBackupRunning(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
-		l := strings.ToLower(strings.TrimSpace(line))
-		if strings.HasPrefix(l, "status:") && strings.Contains(l, "running") {
-			return true
-		}
-	}
-	return false
+	return parseSchtasksListStatus(string(out)) == "running"
 }
 
 func pauseContinualBackup(ctx context.Context) func() {
-	tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	err := exec.CommandContext(tctx, "schtasks.exe", "/Query", "/TN", "OSCAR-ContinualBackup").Run()
-	cancel()
-	if err != nil {
-		return func() {}
-	}
-	dctx, dcancel := context.WithTimeout(ctx, 5*time.Second)
-	_ = exec.CommandContext(dctx, "schtasks.exe", "/Change", "/TN", "OSCAR-ContinualBackup", "/DISABLE").Run()
-	dcancel()
-	restored := false
-	return func() {
-		if restored {
-			return
-		}
-		restored = true
-		rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer rcancel()
-		_ = exec.CommandContext(rctx, "schtasks.exe", "/Change", "/TN", "OSCAR-ContinualBackup", "/ENABLE").Run()
-	}
+	return pauseWindowsScheduledTaskWithRunner(
+		ctx,
+		func(qctx context.Context) (string, error) {
+			tctx, cancel := context.WithTimeout(qctx, 5*time.Second)
+			defer cancel()
+			out, err := exec.CommandContext(tctx, "schtasks.exe", "/Query", "/TN", "OSCAR-ContinualBackup", "/FO", "LIST").Output()
+			return string(out), err
+		},
+		func(dctx context.Context) error {
+			tctx, cancel := context.WithTimeout(dctx, 5*time.Second)
+			defer cancel()
+			return exec.CommandContext(tctx, "schtasks.exe", "/Change", "/TN", "OSCAR-ContinualBackup", "/DISABLE").Run()
+		},
+		func(ectx context.Context) error {
+			tctx, cancel := context.WithTimeout(ectx, 5*time.Second)
+			defer cancel()
+			return exec.CommandContext(tctx, "schtasks.exe", "/Change", "/TN", "OSCAR-ContinualBackup", "/ENABLE").Run()
+		},
+	)
 }
 
 func isUSBBackupAttached(_ context.Context, _ string) bool {

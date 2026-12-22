@@ -5,6 +5,17 @@
 set -Eeuo pipefail
 
 repo_root=$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+if [[ -z ${OSCAR_CTL_BIN:-} ]]; then
+    _ctl_arch=$(uname -m)
+    case "$_ctl_arch" in
+        x86_64|amd64) _ctl_arch=amd64 ;;
+        aarch64|arm64) _ctl_arch=arm64 ;;
+    esac
+    _ctl_cand="$repo_root/build/oscar-ctl/bin/oscar-ctl-linux-${_ctl_arch}"
+    if [[ -x $_ctl_cand ]]; then
+        export OSCAR_CTL_BIN="$_ctl_cand"
+    fi
+fi
 bash -n "$repo_root/dist/release/oscar-update.sh"
 bash -n "$repo_root/dist/release/oscar-setup.sh"
 bash -n "$repo_root/dist/release/oscar.sh"
@@ -454,7 +465,29 @@ case "\${1:-} \${2:-}" in
         esac
         ;;
     "image ls")
-        cat <<'IMGS'
+        if [[ \$* == *'{{.Repository}}:{{.Tag}}'* ]]; then
+            cat <<'IMGS'
+oscar:4.0.1
+oscar:4.0.0
+oscar:3.12.0
+oscar-postgis:3.12.0
+ghcr.io/ornl/oscar-postgis:3.12.0
+oscar-gateway:3.12.0
+oscar-tunnel:4.0.1
+oscar-tunnel:4.0.0
+oscar-tunnel:3.12.0
+oscar-academy-proxy:4.0.1
+oscar-academy-proxy:4.0.0
+oscar-academy-proxy:3.12.0
+oscar-rpm-proxy:3.12.0
+oscar-sandbox:3.12.0
+nginx/nginx-unprivileged:1.30.8-alpine
+nginx/nginx-unprivileged:1.30.7-alpine
+oscar:baseline-pre-test
+thirdparty/app:1.0.0
+IMGS
+        else
+            cat <<'IMGS'
 oscar|4.0.1|sha256:id-oscar-401
 oscar|4.0.0|sha256:id-oscar-400
 oscar|3.12.0|sha256:id-oscar-3120
@@ -474,6 +507,7 @@ nginx/nginx-unprivileged|1.30.7-alpine|sha256:id-nginx-1307
 oscar|baseline-pre-test|sha256:id-baseline
 thirdparty/app|1.0.0|sha256:id-unrelated
 IMGS
+        fi
         ;;
     "image rm"|"image prune"|"builder prune"|"run --rm")
         exit 0
@@ -558,5 +592,70 @@ if grep -Eq 'docker image rm (oscar:4\.0\.1|oscar:4\.0\.0|oscar-tunnel:4\.0\.1|o
     cat "$prune_log" >&2
     exit 1
 fi
+
+# 11. P3 #5 slim-shim parity: disable-ui-bridge honors OSCAR_UPDATE_SKIP_SYSTEMD=1, and
+#     enable-ui-bridge passes --preserve-terminal ONLY for install-agent (matching oscar-update.ps1)
+shim_stage="$tmp_root/shim-parity"
+shim_sysd="$tmp_root/shim-systemd"
+shim_run="$tmp_root/shim-systemd-run"
+shim_bin="$tmp_root/shim-bin"
+shim_log="$tmp_root/shim-ctl.log"
+mkdir -p "$shim_stage/host-ipc/update-control" "$shim_sysd" "$shim_run" "$shim_bin"
+cp "$repo_root/dist/release/oscar-update.sh" "$shim_stage/oscar-update.sh"
+cp "$repo_root/dist/release/oscar-common.sh" "$shim_stage/oscar-common.sh"
+chmod +x "$shim_stage/oscar-update.sh"
+cat > "$shim_bin/fake-oscar-ctl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$shim_log"
+EOF
+cat > "$shim_bin/systemctl" <<EOF
+#!/usr/bin/env bash
+printf 'SYSTEMCTL %s\n' "\$*" >> "$shim_log"
+EOF
+chmod +x "$shim_bin/fake-oscar-ctl" "$shim_bin/systemctl"
+
+# 11a. disable-ui-bridge with OSCAR_UPDATE_SKIP_SYSTEMD=1 removes unit files without invoking systemctl
+touch "$shim_sysd/oscar-update-agent.service" "$shim_sysd/oscar-update-agent.path" "$shim_sysd/oscar-update-agent.timer"
+: > "$shim_log"
+OSCAR_UPDATE_ALLOW_NONROOT=1 \
+OSCAR_UPDATE_SKIP_SYSTEMD=1 \
+OSCAR_UPDATE_SYSTEMD_DIR="$shim_sysd" \
+OSCAR_CTL_BIN="$shim_bin/fake-oscar-ctl" \
+PATH="$shim_bin:$PATH" \
+    bash "$shim_stage/oscar-update.sh" disable-ui-bridge >/dev/null
+[[ ! -e "$shim_sysd/oscar-update-agent.service" && ! -e "$shim_sysd/oscar-update-agent.path" && ! -e "$shim_sysd/oscar-update-agent.timer" ]] || { echo "disable-ui-bridge did not clean systemd files under SKIP_SYSTEMD=1" >&2; exit 1; }
+if grep -Fq 'SYSTEMCTL ' "$shim_log"; then
+    echo "disable-ui-bridge invoked systemctl despite OSCAR_UPDATE_SKIP_SYSTEMD=1" >&2
+    cat "$shim_log" >&2
+    exit 1
+fi
+
+# 11b. Direct enable-ui-bridge must NOT pass --preserve-terminal; install-agent MUST pass --preserve-terminal
+: > "$shim_log"
+OSCAR_UPDATE_ALLOW_NONROOT=1 \
+OSCAR_UPDATE_SKIP_SYSTEMD=0 \
+OSCAR_UPDATE_SYSTEMD_DIR="$shim_sysd" \
+OSCAR_UPDATE_SYSTEMD_RUNTIME_DIR="$shim_run" \
+OSCAR_UPDATE_LOCK_DIR="$tmp_root/shim-lock" \
+OSCAR_CTL_BIN="$shim_bin/fake-oscar-ctl" \
+PATH="$shim_bin:$PATH" \
+    bash "$shim_stage/oscar-update.sh" enable-ui-bridge >/dev/null
+grep -Fq 'update write-idle-status' "$shim_log" || { echo "enable-ui-bridge did not invoke write-idle-status" >&2; exit 1; }
+if grep -Fq -- '--preserve-terminal' "$shim_log"; then
+    echo "direct enable-ui-bridge must not pass --preserve-terminal" >&2
+    cat "$shim_log" >&2
+    exit 1
+fi
+
+: > "$shim_log"
+OSCAR_UPDATE_ALLOW_NONROOT=1 \
+OSCAR_UPDATE_SKIP_SYSTEMD=0 \
+OSCAR_UPDATE_SYSTEMD_DIR="$shim_sysd" \
+OSCAR_UPDATE_SYSTEMD_RUNTIME_DIR="$shim_run" \
+OSCAR_UPDATE_LOCK_DIR="$tmp_root/shim-lock" \
+OSCAR_CTL_BIN="$shim_bin/fake-oscar-ctl" \
+PATH="$shim_bin:$PATH" \
+    bash "$shim_stage/oscar-update.sh" install-agent >/dev/null
+grep -Fq -- '--preserve-terminal' "$shim_log" || { echo "install-agent did not pass --preserve-terminal" >&2; cat "$shim_log" >&2; exit 1; }
 
 printf 'PASS: oscar-update.sh zero-login discovery, >=4.0.0 floor, SHA-256 verification, USB-NVMe backup precedence, Type=oneshot backup wait, sibling upgrade, host-ipc preservation, post-upgrade pruning, stdin preservation, and fail-safe rollback verified.\n'

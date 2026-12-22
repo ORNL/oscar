@@ -332,8 +332,6 @@ distributions{
                 include 'installers/README.md'
                 include 'oscar-academy.sh'
                 include 'oscar-academy-agent.py'
-                include 'oscar-remote-access.ps1'
-                include 'oscar-remote-access.sh'
                 include 'oscar-rpm-proxy.ps1'
                 include 'oscar-rpm-proxy.sh'
                 include 'oscar-sandbox.ps1'

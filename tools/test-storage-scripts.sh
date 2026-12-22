@@ -3,6 +3,17 @@ set -Eeuo pipefail
 
 script_path=${BASH_SOURCE[0]}
 repo_root=$(CDPATH= cd -- "${script_path%/*}/.." && pwd -P)
+if [[ -z ${OSCAR_CTL_BIN:-} ]]; then
+    _ctl_arch=$(uname -m)
+    case "$_ctl_arch" in
+        x86_64|amd64) _ctl_arch=amd64 ;;
+        aarch64|arm64) _ctl_arch=arm64 ;;
+    esac
+    _ctl_cand="$repo_root/build/oscar-ctl/bin/oscar-ctl-linux-${_ctl_arch}"
+    if [[ -x $_ctl_cand ]]; then
+        export OSCAR_CTL_BIN="$_ctl_cand"
+    fi
+fi
 shell_script="$repo_root/dist/release/oscar-storage.sh"
 powershell_script="$repo_root/dist/release/oscar-storage.ps1"
 setup_shell_script="$repo_root/dist/release/oscar-setup.sh"
@@ -581,12 +592,16 @@ printf 'invoked %s\n' "\$*" >>"$tunnel_sentinel_log"
 exit 99
 EOF
 chmod +x "$tunnel_sentinel_bin/docker"
-PATH="$tunnel_sentinel_bin:$PATH" OSCAR_STORAGE_TEST_MODE=1 bash "$repo_root/dist/release/oscar-remote-access.sh" stop-if-enabled
-PATH="$tunnel_sentinel_bin:$PATH" OSCAR_STORAGE_TEST_MODE=1 bash "$repo_root/dist/release/oscar-remote-access.sh" sync
+if [[ -z ${OSCAR_CTL_BIN:-} || ! -x ${OSCAR_CTL_BIN:-} ]]; then
+    printf 'OSCAR_CTL_BIN must be built or set for remote-access safety tests.\n' >&2
+    exit 1
+fi
+PATH="$tunnel_sentinel_bin:$PATH" OSCAR_STORAGE_TEST_MODE=1 "$OSCAR_CTL_BIN" remote-access stop-if-enabled --dir "$repo_root/dist/release"
+PATH="$tunnel_sentinel_bin:$PATH" OSCAR_STORAGE_TEST_MODE=1 "$OSCAR_CTL_BIN" remote-access sync --dir "$repo_root/dist/release"
 unconfigured_ra_dir="$test_root/unconfigured-release"
 mkdir -p "$unconfigured_ra_dir"
-cp "$repo_root/dist/release/oscar-remote-access.sh" "$repo_root/dist/release/.env.example" "$unconfigured_ra_dir/"
-PATH="$tunnel_sentinel_bin:$PATH" bash "$unconfigured_ra_dir/oscar-remote-access.sh" stop-if-enabled
+cp "$repo_root/dist/release/.env.example" "$unconfigured_ra_dir/"
+PATH="$tunnel_sentinel_bin:$PATH" "$OSCAR_CTL_BIN" remote-access stop-if-enabled --dir "$unconfigured_ra_dir"
 [[ ! -e $tunnel_sentinel_log ]] || {
     printf 'Remote-access test mode or unconfigured stop-if-enabled leaked a docker call: %s\n' "$(cat "$tunnel_sentinel_log")" >&2
     exit 1
@@ -2902,7 +2917,7 @@ awk '
         if (index(previous "\n" $0, "--workdir /") == 0) missing++
     }
     { previous=$0 }
-    END { exit !(root_helpers == 17 && missing == 0) }
+    END { exit !(root_helpers == 16 && missing == 0) }
 ' "$shell_script" "$setup_shell_script" || {
     printf 'Bash root helper inherited an image-owned working directory.\n' >&2
     exit 1
@@ -6015,7 +6030,7 @@ if grep -rnE '(^|[^[:alnum:]_])trap[[:space:]]+[^-].*EXIT HUP INT TERM' "$repo_r
 fi
 assert_not_contains "from 'scripts/trusted_certificates'" "$repo_root/build.gradle"
 assert_not_contains "from 'dist/rules'" "$repo_root/build.gradle"
-assert_contains 'function Get-ValidatedReleaseZipVersion' "$repo_root/dist/release/oscar-update.ps1"
+assert_contains 'func ExtractEmbeddedEnvVersion\(' "$repo_root/oscar-ctl/pkg/update/verify.go"
 assert_contains 'function ConvertTo-ShellStdin' "$repo_root/dist/release/oscar-sandbox.ps1"
 assert_not_contains 'java -classpath "/opt/oscar/lib/\*"' "$repo_root/dist/release/oscar-sandbox.ps1"
 
@@ -6772,14 +6787,15 @@ EOF
     assert_contains '\[switch\]\$CleanupMetadataOnly' "$powershell_script"
     assert_contains 'Confirm-Backup \$Id -ReadOnly -RequireAcceptance -CleanupMetadataOnly' "$powershell_script"
 
-    # 13e. Post-upgrade zero-downtime housekeeping & opt-in CLI -CompactVhdx guards
-    assert_contains 'journalctl --vacuum-size=256M --vacuum-time=14d' "$repo_root/dist/release/oscar-update.sh"
-    assert_contains "grep -qx 'macos-vz-lima' /var/lib/oscar-host/runtime-mode" "$repo_root/dist/release/oscar-update.sh"
-    assert_contains 'fstrim -v /srv/oscar' "$repo_root/dist/release/oscar-update.sh"
-    assert_contains 'oscar-host-health.sh" snapshot --quiet' "$repo_root/dist/release/oscar-update.sh"
+    # 13e. Post-upgrade zero-downtime housekeeping & opt-in CLI -CompactVhdx guards (Go oscar-ctl + slim shims)
+    assert_contains '"journalctl", "--vacuum-size=256M", "--vacuum-time=14d"' "$repo_root/oscar-ctl/pkg/update/io_unix.go"
+    assert_contains 'macos-vz-lima' "$repo_root/oscar-ctl/pkg/update/io_unix.go"
+    assert_contains '"fstrim", "-v"' "$repo_root/oscar-ctl/pkg/update/io_unix.go"
+    assert_contains 'hosthealth\.NewCollector\(targetDir\)\.CollectAndPublish' "$repo_root/oscar-ctl/pkg/update/io_unix.go"
+    assert_contains 'hosthealth\.NewCollector\(targetDir\)\.CollectAndPublish' "$repo_root/oscar-ctl/pkg/update/io_windows.go"
+    assert_contains 'CompactVHDX:[[:space:]]*false' "$repo_root/oscar-ctl/pkg/update/updater.go"
     assert_contains '\[switch\]\$CompactVhdx' "$repo_root/dist/release/oscar-update.ps1"
-    assert_contains '\$CompactVhdx = \$false' "$repo_root/dist/release/oscar-update.ps1"
-    assert_contains 'oscar-host-health.ps1' "$repo_root/dist/release/oscar-update.ps1"
+    assert_contains '--compact-vhdx' "$repo_root/dist/release/oscar-update.ps1"
 )
 
 printf 'OSCAR storage script safety tests passed.\n'

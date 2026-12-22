@@ -364,6 +364,35 @@ func (m *Manager) Poll(ctx context.Context, dryRun bool) (PollResult, error) {
 	return res, nil
 }
 
+// AgentWatch runs the persistent UPS polling loop (default 10s interval), exiting
+// cleanly when UPS monitoring is disabled in config or when ctx is cancelled.
+// Matches oscar-ups.ps1 Invoke-AgentWatch (invoked by Windows Scheduled Task OSCAR-UPS-Monitor).
+func (m *Manager) AgentWatch(ctx context.Context, interval time.Duration) error {
+	if os.Getenv("OSCAR_UPS_ALLOW_NONROOT") != "1" && !isPrivilegedHost() {
+		if runtime.GOOS == "windows" {
+			return fmt.Errorf("UPS agent-watch requires an Administrator PowerShell window (or OSCAR_UPS_ALLOW_NONROOT=1 for isolated tests)")
+		}
+		return fmt.Errorf("UPS agent-watch requires root privileges (use sudo, or OSCAR_UPS_ALLOW_NONROOT=1 for isolated tests)")
+	}
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	for {
+		cfg, _, err := m.LoadConfig()
+		if err != nil || !cfg.Enabled {
+			return nil
+		}
+		_, _ = m.Poll(ctx, false)
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
+	}
+}
+
 // Simulate publishes a deterministic simulated UPS state without triggering shutdown,
 // preserving exact defaults and override semantics from oscar-ups.sh:1077-1168 & .ps1:1057-1175.
 func (m *Manager) Simulate(opts SimulateOptions) (StatusSnapshot, error) {
@@ -686,15 +715,25 @@ func (m *Manager) stopSandboxIfRunning(ctx context.Context) {
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	out, _, err := m.Runner.RunDocker(cctx, nil, "ps", "-q", "--filter", "label=com.docker.compose.project=oscar-sandbox")
 	cancel()
-	if err != nil || strings.TrimSpace(out) == "" {
+	if err != nil {
 		return
 	}
-	// Strictly bind project name to oscar-sandbox so prod oscar containers are NEVER targeted.
-	sbRunner := *m.Runner
-	sbRunner.ProjectName = "oscar-sandbox"
+	var ids []string
+	for _, ln := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		if id := strings.TrimSpace(ln); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	// Stop discovered oscar-sandbox container IDs directly (matching stopTunnelIfRunning)
+	// rather than invoking compose.sandbox.yaml, which binds ${OSCAR_SANDBOX_RUNTIME_DIR}
+	// that is absent from .env and stripped by Runner.sanitizedComposeEnv.
 	sctx, scancel := context.WithTimeout(ctx, 30*time.Second)
 	defer scancel()
-	_, _, _ = sbRunner.Compose(sctx, []string{"compose.sandbox.yaml"}, nil, "stop")
+	args := append([]string{"stop", "-t", "10"}, ids...)
+	_, _, _ = m.Runner.RunDocker(sctx, nil, args...)
 }
 
 func (m *Manager) stopTunnelIfRunning(ctx context.Context) {

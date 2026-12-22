@@ -547,9 +547,11 @@ func TestFlockCollisionGuardAndTimeoutAndQuiescence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	psProbeCalls := 0
 	winRunner.ExecOverride = func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, int, error) {
 		joined := strings.Join(args, " ")
-		if strings.Contains(joined, "label=com.docker.compose.service=oscar") && strings.Contains(joined, "status=running") {
+		if joined == "ps --quiet --filter label=com.docker.compose.project=oscar --filter label=com.docker.compose.service=oscar --filter status=running" {
+			psProbeCalls++
 			return "", "", 0, nil // stopped stack
 		}
 		return "", "", 1, nil
@@ -558,5 +560,12 @@ func TestFlockCollisionGuardAndTimeoutAndQuiescence(t *testing.T) {
 	b4.OSOverride = "windows"
 	if b4.IsRunningOscarContainer(context.Background()) {
 		t.Fatalf("expected IsRunningOscarContainer=false when docker ps returns empty")
+	}
+	processed, err = b4.ProcessOnce(context.Background(), true)
+	if err != nil || processed {
+		t.Fatalf("expected clean idle ProcessOnce on stopped Windows stack, got processed=%v err=%v", processed, err)
+	}
+	if psProbeCalls != 2 {
+		t.Fatalf("expected exact docker ps --quiet probe during ProcessOnce on non-host-ipc Windows stack, got %d calls", psProbeCalls)
 	}
 }

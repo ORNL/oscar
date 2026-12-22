@@ -405,6 +405,32 @@ func (m *Manager) WriteCompletedStatus(ctx context.Context, targetVer, reqID, ac
 		})
 }
 
+// WriteIdleStatus publishes an IDLE bridge status document (used by native OS
+// bridge installers enable-ui-bridge / install-agent / disable-ui-bridge).
+// When preserveTerminal is true, an existing RUNNING/COMPLETED/FAILED/ROLLED_BACK
+// status.json is preserved untouched.
+func (m *Manager) WriteIdleStatus(ctx context.Context, preserveTerminal bool, action, msg string) error {
+	ctrlDir, _, err := m.ResolveControlDir(ctx)
+	if err != nil {
+		return err
+	}
+	if ctrlDir == "" {
+		ctrlDir = filepath.Join(m.resolveHostIPCDir(), "update-control")
+	}
+	if preserveTerminal {
+		if existing, _, _, rerr := m.ReadStatus(ctx); rerr == nil && existing != nil {
+			switch existing.State {
+			case StateRunning, StateCompleted, StateFailed, StateRolledBack:
+				return nil
+			}
+		}
+	}
+	if strings.TrimSpace(msg) == "" {
+		msg = "Ready for system updates."
+	}
+	return m.writeStatus(ctx, ctrlDir, StateIdle, StageIdle, 0, msg, statusExtra{Action: action})
+}
+
 // PollBridge processes at most one queued <ctrlDir>/request.json from SystemUpdateHostBridge,
 // enforcing non-blocking lock, Windows #244 stopped-stack quiescence, and strict bridge locks
 // (allowUnsigned=false, allowDowngrade=false, compactVhdx=false).
@@ -416,11 +442,12 @@ func (m *Manager) PollBridge(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if ctrlDir == "" {
+	// Windows PR #244 stopped-stack quiescence when not in local host-ipc mode:
+	// probe exact running oscar container labels before returning or touching legacy state.
+	if runtime.GOOS == "windows" && !localMode && !m.isRunningOscarContainer(ctx) {
 		return nil
 	}
-	// Windows PR #244 stopped-stack quiescence when not in local host-ipc mode
-	if runtime.GOOS == "windows" && !localMode && !m.isRunningOscarContainer(ctx) {
+	if ctrlDir == "" {
 		return nil
 	}
 	release, acquired, err := acquireUpdateLock()
@@ -522,7 +549,7 @@ func (m *Manager) PollBridge(ctx context.Context) error {
 			// Bridge cancel returns exit 0 cleanly
 			return nil
 		}
-		return err
+		return &BridgeRequestError{Err: err}
 	}
 	return nil
 }
@@ -727,7 +754,7 @@ func (m *Manager) applyUnlocked(ctx context.Context, ctrlDir string, opts ApplyO
 			return failUpdate(err.Error(), targetVer)
 		}
 		if ValidateSemVer(curVer) && ValidateSemVer40(curVer) == nil && CompareSemver(curVer, targetVer) > 0 && !opts.AllowDowngrade {
-			return failUpdate(fmt.Sprintf("refusing downgrade from v%s to v%s (pass --allow-downgrade on host CLI to override)", curVer, targetVer), targetVer)
+			return failUpdate(fmt.Sprintf("Refusing downgrade from v%s to v%s (pass --allow-downgrade on host CLI to override)", curVer, targetVer), targetVer)
 		}
 
 		dlURL = fmt.Sprintf("%s/releases/download/v%s/oscar-%s.zip", baseURL, targetVer, targetVer)
@@ -772,12 +799,12 @@ func (m *Manager) applyUnlocked(ctx context.Context, ctrlDir string, opts ApplyO
 		return failUpdate("refusing release bundle without SHA-256 checksum (supply --sha256 or sidecar .sha256 file)", targetVer)
 	}
 
-	// Signed update policy: OSCAR_REQUIRE_SIGNED_UPDATES defaults to true
+	// Signed update policy: OSCAR_REQUIRE_SIGNED_UPDATES defaults to true.
+	// Additionally, whenever a pinned release-signing-pubkey.pem exists, signature verification
+	// is ALWAYS enforced unless explicit host CLI --allow-unsigned was passed (C-4 invariant).
+	allowUnsignedCLI := !isBridge && opts.AllowUnsigned
 	requireSigned := true
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("OSCAR_REQUIRE_SIGNED_UPDATES")), "false") {
-		requireSigned = false
-	}
-	if !isBridge && opts.AllowUnsigned {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("OSCAR_REQUIRE_SIGNED_UPDATES")), "false") || allowUnsignedCLI {
 		requireSigned = false
 	}
 	// Resolve pubkey ALWAYS first so commit 13e4506 fail-closed symlink/ownership check runs!
@@ -785,19 +812,17 @@ func (m *Manager) applyUnlocked(ctx context.Context, ctrlDir string, opts ApplyO
 	if pkErr != nil {
 		return failUpdate(pkErr.Error(), targetVer)
 	}
-	if requireSigned {
-		if pubkeyPath == "" {
-			return failUpdate("release signature verification required (OSCAR_REQUIRE_SIGNED_UPDATES=true), but no pinned release-signing-pubkey.pem was found", targetVer)
+	if pubkeyPath == "" {
+		if requireSigned {
+			return failUpdate("Cryptographic release signature verification failed: no pinned release-signing-pubkey.pem was found (OSCAR_REQUIRE_SIGNED_UPDATES=true)", targetVer)
 		}
+	} else if !allowUnsignedCLI {
 		if err := VerifyReleaseSignature(ctx, localZip, localSig, pubkeyPath); err != nil {
-			return failUpdate(err.Error(), targetVer)
+			return failUpdate("Cryptographic release signature verification failed: "+err.Error(), targetVer)
 		}
 		m.logf("Verified Ed25519 release signature against pinned key %s.", pubkeyPath)
-	} else if pubkeyPath != "" && localSig != "" {
-		// Even when unsigned is allowed, if both key and sig are present, verify cryptographically!
-		if err := VerifyReleaseSignature(ctx, localZip, localSig, pubkeyPath); err != nil {
-			return failUpdate(err.Error(), targetVer)
-		}
+	} else {
+		m.logf("WARNING: Proceeding without release signature verification due to explicit CLI --allow-unsigned opt-out.")
 	}
 
 	// 5. Post-verify embedded .env.example version inspection & pre-4.0 / downgrade refusal
@@ -813,7 +838,7 @@ func (m *Manager) applyUnlocked(ctx context.Context, ctrlDir string, opts ApplyO
 	}
 	targetVer = embeddedVer
 	if ValidateSemVer(curVer) && ValidateSemVer40(curVer) == nil && CompareSemver(curVer, targetVer) > 0 && !opts.AllowDowngrade {
-		return failUpdate(fmt.Sprintf("refusing downgrade from v%s to v%s (pass --allow-downgrade on host CLI to override)", curVer, targetVer), targetVer)
+		return failUpdate(fmt.Sprintf("Refusing downgrade from v%s to v%s (pass --allow-downgrade on host CLI to override)", curVer, targetVer), targetVer)
 	}
 
 	// 6. Optional pre-upgrade backup with attached USB NVMe precedence (PR #67)
@@ -933,16 +958,52 @@ func (m *Manager) applyUnlocked(ctx context.Context, ctrlDir string, opts ApplyO
 	m.PruneAfterUpgrade(ctx, targetDir, physSrc, m.logf)
 	postUpgradeHostHousekeeping(ctx, targetDir, isDryRun, opts.CompactVHDX, m.Runner, m.logf)
 
-	// Write final COMPLETED status anchored to new targetDir & targetVer
-	_ = m.writeStatus(ctx, ctrlDir, StateCompleted, StageCompleted, 100,
-		fmt.Sprintf("Successfully upgraded OSCAR to v%s.", targetVer),
-		statusExtra{
-			TargetVer:  targetVer,
-			RequestID:  opts.RequestID,
-			Action:     opts.Action,
-			ReleaseDir: targetDir,
-			CurrentVer: targetVer,
-		})
+	// Write final COMPLETED status anchored to new targetDir & targetVer.
+	// On default deployments (./host-ipc), the newly booted container mounts
+	// targetDir/host-ipc, so publish COMPLETED into targetDir's control dir first
+	// and also mirror to the prior ctrlDir when distinct.
+	completedMsg := fmt.Sprintf("Successfully upgraded OSCAR to v%s.", targetVer)
+	completedExtra := statusExtra{
+		TargetVer:  targetVer,
+		RequestID:  opts.RequestID,
+		Action:     opts.Action,
+		ReleaseDir: targetDir,
+		CurrentVer: targetVer,
+	}
+	targetCtrlDir := ""
+	targetMgr := NewManager(targetDir, m.Runner)
+	if resolved, isHostIPC, rerr := targetMgr.ResolveControlDir(ctx); rerr == nil {
+		if isHostIPC && resolved != "" {
+			targetCtrlDir = resolved
+		} else {
+			// v4.6.0+ releases always mount ${OSCAR_HOST_IPC_DIR:-./host-ipc}:/run/oscar-host-ipc:rw.
+			// Never let a legacy pre-4.4.0 oscar_oscar_state Docker volume fallback hijack
+			// targetDir's COMPLETED status when targetDir/host-ipc does not yet exist.
+			targetIPCRoot := targetMgr.resolveHostIPCDir()
+			if err := ensureHostIPCRoot(targetIPCRoot); err != nil {
+				m.logf("WARNING: refusing unsafe target host-ipc directory %s: %v", targetIPCRoot, err)
+				targetCtrlDir = ""
+			} else {
+				targetCtrlDir = filepath.Join(targetIPCRoot, "update-control")
+			}
+		}
+		if targetCtrlDir != "" {
+			if err := oscarRt.CheckPathIsSafeDir(targetCtrlDir); err != nil {
+				m.logf("WARNING: refusing unsafe target update-control directory %s: %v", targetCtrlDir, err)
+				targetCtrlDir = ""
+			}
+		}
+	} else {
+		m.logf("WARNING: could not resolve target update-control directory under %s: %v", targetDir, rerr)
+	}
+	if targetCtrlDir != "" {
+		_ = m.writeStatus(ctx, targetCtrlDir, StateCompleted, StageCompleted, 100, completedMsg, completedExtra)
+	}
+	if ctrlDir != "" && (targetCtrlDir == "" || filepath.Clean(ctrlDir) != filepath.Clean(targetCtrlDir)) {
+		if oscarRt.CheckPathIsSafeDir(ctrlDir) == nil {
+			_ = m.writeStatus(ctx, ctrlDir, StateCompleted, StageCompleted, 100, completedMsg, completedExtra)
+		}
+	}
 
 	if checkAcademyRefreshNotice(ctx) {
 		m.logf("NOTE: oscar-academy-agent.service is active/enabled; refresh it from %s if desired.", targetDir)
@@ -1101,7 +1162,7 @@ func (m *Manager) isRunningOscarContainer(ctx context.Context) bool {
 	tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	out, _, err := m.Runner.RunDocker(tctx, nil,
-		"ps", "-q",
+		"ps", "--quiet",
 		"--filter", "label=com.docker.compose.project=oscar",
 		"--filter", "label=com.docker.compose.service=oscar",
 		"--filter", "status=running",
@@ -1310,9 +1371,55 @@ func copyDirNoSymlinks(src, dst string) error {
 	})
 }
 
+var protectSecretPathFunc = oscarRt.ProtectSecretPath
+
+// parseSchtasksListStatus extracts the normalized Status field value (e.g. "ready",
+// "running", "disabled") from `schtasks.exe /Query /TN <name> /FO LIST` output.
+func parseSchtasksListStatus(raw string) string {
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(k), "status") {
+			return strings.ToLower(strings.TrimSpace(v))
+		}
+	}
+	return ""
+}
+
+// pauseWindowsScheduledTaskWithRunner disables an active scheduled task for the
+// duration of an upgrade and returns an idempotent restore closure. If the task is
+// absent or already Disabled, it leaves the task untouched and returns a no-op.
+func pauseWindowsScheduledTaskWithRunner(
+	ctx context.Context,
+	queryFn func(context.Context) (string, error),
+	disableFn func(context.Context) error,
+	enableFn func(context.Context) error,
+) func() {
+	out, err := queryFn(ctx)
+	if err != nil {
+		return func() {}
+	}
+	if parseSchtasksListStatus(out) == "disabled" {
+		return func() {}
+	}
+	if err := disableFn(ctx); err != nil {
+		return func() {}
+	}
+	restored := false
+	return func() {
+		if restored {
+			return
+		}
+		restored = true
+		_ = enableFn(context.Background())
+	}
+}
+
 // copyDeploymentStateToTarget carries over .env, secrets/, tls/, .oscar-init-state,
-// and Linux host-ipc JSON state, enforcing Windows PR #239 docker-users ACLs
-// (.env=None, secrets=RX, tls=RX).
+// and host-ipc JSON state across Linux and Windows, enforcing Windows PR #239
+// docker-users ACLs (.env=None, secrets=RX, tls=RX, tls/local-ca.key=None).
 func copyDeploymentStateToTarget(srcDir, targetDir string) error {
 	// 1. .env (0600, Windows docker-users=None)
 	if raw, err := readRegularNoFollowNonBlock(filepath.Join(srcDir, ".env"), 256*1024); err == nil {
@@ -1320,13 +1427,14 @@ func copyDeploymentStateToTarget(srcDir, targetDir string) error {
 		if err := atomicWriteReplaceSymlink(dstEnv, raw, 0o600, false); err != nil {
 			return err
 		}
-		_ = oscarRt.ProtectSecretPath(dstEnv, "None")
+		_ = protectSecretPathFunc(dstEnv, "None")
 	}
 	// 2. .oscar-init-state
 	if raw, err := readRegularNoFollowNonBlock(filepath.Join(srcDir, ".oscar-init-state"), 65536); err == nil {
 		_ = atomicWriteReplaceSymlink(filepath.Join(targetDir, ".oscar-init-state"), raw, 0o600, false)
 	}
-	// 3. secrets/ and tls/ (Windows PR #239: docker-users=RX so WSL 2 / Docker Desktop mounts work!)
+	// 3. secrets/ and tls/ (Windows PR #239: docker-users=RX so WSL 2 / Docker Desktop mounts work;
+	//    H-9 defense-in-depth: immediately re-lock tls/local-ca.key to None!)
 	for _, sub := range []string{"secrets", "tls"} {
 		srcSub := filepath.Join(srcDir, sub)
 		if fi, err := os.Lstat(srcSub); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
@@ -1335,24 +1443,34 @@ func copyDeploymentStateToTarget(srcDir, targetDir string) error {
 			if err := copyDirNoSymlinks(srcSub, dstSub); err != nil {
 				return err
 			}
-			_ = oscarRt.ProtectSecretPath(dstSub, "RX")
+			_ = protectSecretPathFunc(dstSub, "RX")
+			if sub == "tls" {
+				caKey := filepath.Join(dstSub, "local-ca.key")
+				if kfi, kerr := os.Lstat(caKey); kerr == nil && kfi.Mode().IsRegular() && kfi.Mode()&os.ModeSymlink == 0 {
+					_ = protectSecretPathFunc(caKey, "None")
+				}
+			}
 		}
 	}
-	// 4. Linux host-ipc carry-over: non-symlink channel.json & last-verify.json (<= 64 KiB)
-	if runtime.GOOS != "windows" {
-		srcIPC := filepath.Join(srcDir, "host-ipc")
-		if fi, err := os.Lstat(srcIPC); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
-			dstIPC := filepath.Join(targetDir, "host-ipc")
-			_ = os.MkdirAll(dstIPC, 0o750)
-			for _, rel := range []string{
-				filepath.Join("update-control", "channel.json"),
-				filepath.Join("usb-backup-control", "last-verify.json"),
-			} {
-				if raw, rerr := readRegularNoFollowNonBlock(filepath.Join(srcIPC, rel), 65536); rerr == nil {
-					dstLeaf := filepath.Join(dstIPC, rel)
-					_ = os.MkdirAll(filepath.Dir(dstLeaf), 0o700)
-					_ = atomicWriteReplaceSymlink(dstLeaf, raw, 0o600, true)
+	// 4. host-ipc carry-over (Linux & Windows): non-symlink channel.json & last-verify.json (<= 64 KiB).
+	//    Ensure host-ipc and leaf control subdirs are symlink-checked and owned by 10001:10001 on Unix root
+	//    (no-op chown on Windows).
+	srcIPC := filepath.Join(srcDir, "host-ipc")
+	if fi, err := os.Lstat(srcIPC); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+		dstIPC := filepath.Join(targetDir, "host-ipc")
+		if err := ensureHostIPCRoot(dstIPC); err != nil {
+			return err
+		}
+		for _, rel := range []string{
+			filepath.Join("update-control", "channel.json"),
+			filepath.Join("usb-backup-control", "last-verify.json"),
+		} {
+			if raw, rerr := readRegularNoFollowNonBlock(filepath.Join(srcIPC, rel), 65536); rerr == nil {
+				dstLeaf := filepath.Join(dstIPC, rel)
+				if err := ensureUpdateControlDir(filepath.Dir(dstLeaf)); err != nil {
+					return err
 				}
+				_ = atomicWriteReplaceSymlink(dstLeaf, raw, 0o600, true)
 			}
 		}
 	}

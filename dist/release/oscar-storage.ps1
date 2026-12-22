@@ -4890,9 +4890,14 @@ exec /usr/local/bin/oscar-prepare-restore "/var/lib/postgresql/$target_major/doc
         Invoke-PostRestorePostgresAnalyze
         $restoredPostgresRunning = $false
         Invoke-Compose @('up', '--detach', '--no-deps', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300', 'oscar', 'gateway')
-        $remoteAccessScript = Join-Path $ScriptRoot 'oscar-remote-access.ps1'
-        if (($env:OSCAR_STORAGE_TEST_MODE -ne '1' -or $env:OSCAR_REMOTE_ACCESS_TEST_ALLOW -eq '1') -and (Test-Path -LiteralPath $remoteAccessScript)) {
-            try { & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $remoteAccessScript sync } catch { Write-Warning "Could not sync remote-access tunnel after restore: $($_.Exception.Message)" }
+        if ($env:OSCAR_STORAGE_TEST_MODE -ne '1' -or $env:OSCAR_REMOTE_ACCESS_TEST_ALLOW -eq '1') {
+            $raCtl = if (Get-Command Resolve-OscarCtlBinary -ErrorAction SilentlyContinue) { Resolve-OscarCtlBinary -BaseDir $ScriptRoot -Optional } else { $null }
+            if (-not [string]::IsNullOrWhiteSpace($raCtl)) {
+                try {
+                    $raRc = Invoke-OscarCtl -ReleaseDir $ScriptRoot -Arguments @('remote-access', 'sync', '--dir', $ScriptRoot)
+                    if ($raRc -ne 0) { Write-Warning "Could not sync remote-access tunnel after restore (exit $raRc)." }
+                } catch { Write-Warning "Could not sync remote-access tunnel after restore: $($_.Exception.Message)" }
+            }
         }
     } catch {
         if ($restoredPostgresRunning) {
