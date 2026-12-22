@@ -442,11 +442,12 @@ func (m *Manager) PollBridge(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if ctrlDir == "" {
+	// Windows PR #244 stopped-stack quiescence when not in local host-ipc mode:
+	// probe exact running oscar container labels before returning or touching legacy state.
+	if runtime.GOOS == "windows" && !localMode && !m.isRunningOscarContainer(ctx) {
 		return nil
 	}
-	// Windows PR #244 stopped-stack quiescence when not in local host-ipc mode
-	if runtime.GOOS == "windows" && !localMode && !m.isRunningOscarContainer(ctx) {
+	if ctrlDir == "" {
 		return nil
 	}
 	release, acquired, err := acquireUpdateLock()
@@ -1125,7 +1126,7 @@ func (m *Manager) isRunningOscarContainer(ctx context.Context) bool {
 	tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	out, _, err := m.Runner.RunDocker(tctx, nil,
-		"ps", "-q",
+		"ps", "--quiet",
 		"--filter", "label=com.docker.compose.project=oscar",
 		"--filter", "label=com.docker.compose.service=oscar",
 		"--filter", "status=running",

@@ -245,10 +245,10 @@ func (b *Broker) WriteHeartbeat(ctx context.Context, agentActive, allowOfflineSt
 	if err != nil {
 		return err
 	}
-	if ctrlDir == "" {
+	if b.targetOS() == "windows" && !localMode && !allowOfflineStatusWrite && !b.IsRunningOscarContainer(ctx) {
 		return nil
 	}
-	if b.targetOS() == "windows" && !localMode && !allowOfflineStatusWrite && !b.IsRunningOscarContainer(ctx) {
+	if ctrlDir == "" {
 		return nil
 	}
 	release, acquired, err := acquireAgentLock(b.LockPath)
@@ -279,10 +279,10 @@ func (b *Broker) ProcessOnce(ctx context.Context, agentActive bool) (bool, error
 	if err != nil {
 		return false, err
 	}
-	if ctrlDir == "" {
+	if b.targetOS() == "windows" && !localMode && !b.IsRunningOscarContainer(ctx) {
 		return false, nil
 	}
-	if b.targetOS() == "windows" && !localMode && !b.IsRunningOscarContainer(ctx) {
+	if ctrlDir == "" {
 		return false, nil
 	}
 	release, acquired, err := acquireAgentLock(b.LockPath)
