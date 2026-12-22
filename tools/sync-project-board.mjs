@@ -554,6 +554,21 @@ const BOARD_ITEMS = [
     { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 186, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 316, targetColumn: 'Done' },
     { repo: 'ORNL/oscar', kind: 'pr', number: 317, targetColumn: 'Done' },
+    // Incorporated (v4.6.0 Empanada — Tier 2 Unified Go CLI oscar-ctl, Native Wails v3 OSCAR Imager Desktop App, Issue #319 Fast-Fail RPM Init & Settings Audit Diagnostics)
+    { repo: 'ORNL/oscar', kind: 'issue', number: 319, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-addons', kind: 'pr', number: 57, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 214, targetColumn: 'Done' },
+    { repo: 'ORNL/osh-oakridge-modules', kind: 'pr', number: 216, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 205, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 206, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-viewer', kind: 'pr', number: 207, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-video-guides', kind: 'pr', number: 38, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar-regression', kind: 'pr', number: 145, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 332, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 333, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 334, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 335, targetColumn: 'Done' },
+    { repo: 'ORNL/oscar', kind: 'pr', number: 336, targetColumn: 'Done' },
 ];
 
 function ghGraphql(query, variables = {}) {

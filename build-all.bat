@@ -15,6 +15,24 @@ node tools\validate-release-metadata.js || exit /b 1
 node tools\validate-architecture-invariants.js || exit /b 1
 node --test tools\update-version.test.js tools\collect-release-contributors.test.js tools\build-all-parity.test.js || exit /b 1
 
+if "%OSCAR_CTL_PREBUILT%"=="1" (
+    if not exist "build\oscar-ctl\bin\oscar-ctl-windows-amd64.exe" (
+        echo ERROR: OSCAR_CTL_PREBUILT=1 set, but build\oscar-ctl\bin\oscar-ctl-windows-amd64.exe is missing. 1>&2
+        exit /b 1
+    )
+) else (
+    where go.exe >nul 2>&1 || (
+        echo ERROR: Go 1.26+ is required to compile oscar-ctl ^(or set OSCAR_CTL_PREBUILT=1 with prebuilt binaries in build\oscar-ctl\bin^). 1>&2
+        exit /b 1
+    )
+    if not exist "build\oscar-ctl\bin" mkdir "build\oscar-ctl\bin" || exit /b 1
+    call :build_oscar_ctl_target linux amd64 "" || exit /b 1
+    call :build_oscar_ctl_target linux arm64 "" || exit /b 1
+    call :build_oscar_ctl_target darwin arm64 "" || exit /b 1
+    call :build_oscar_ctl_target darwin amd64 "" || exit /b 1
+    call :build_oscar_ctl_target windows amd64 ".exe" || exit /b 1
+)
+
 pushd "web\oscar-viewer" || exit /b 1
 call npm ci --include=dev || goto viewer_build_failed
 call npm run audit:dependencies || goto viewer_build_failed
@@ -46,3 +64,20 @@ exit /b 0
 set "BUILD_EXIT_CODE=%errorlevel%"
 popd
 exit /b %BUILD_EXIT_CODE%
+
+:build_oscar_ctl_target
+setlocal
+set "TARGET_OS=%~1"
+set "TARGET_ARCH=%~2"
+set "TARGET_SUFFIX=%~3"
+set "CGO_ENABLED=0"
+set "GOOS=%TARGET_OS%"
+set "GOARCH=%TARGET_ARCH%"
+pushd "oscar-ctl" || (
+    endlocal
+    exit /b 1
+)
+go.exe build -trimpath -ldflags="-s -w" -o "..\build\oscar-ctl\bin\oscar-ctl-%TARGET_OS%-%TARGET_ARCH%%TARGET_SUFFIX%" ./cmd/oscar-ctl
+set "GO_EXIT_CODE=%errorlevel%"
+popd
+endlocal & exit /b %GO_EXIT_CODE%

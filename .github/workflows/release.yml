@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.5.24'
-  RELEASE_CODENAME: 'Gelato'
+  RELEASE_VERSION: '4.6.0'
+  RELEASE_CODENAME: 'Empanada'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
   GO_VERSION: '1.26'
@@ -526,6 +526,7 @@ jobs:
       - name: Ensure oscar-ctl binaries are executable
         run: |
           chmod +x build/oscar-ctl/bin/oscar-ctl-linux-* build/oscar-ctl/bin/oscar-ctl-darwin-*
+          echo "OSCAR_CTL_PREBUILT=1" >> "$GITHUB_ENV"
           echo "OSCAR_CTL_BIN=$PWD/build/oscar-ctl/bin/oscar-ctl-linux-amd64" >> "$GITHUB_ENV"
 
       - name: Build connected release
