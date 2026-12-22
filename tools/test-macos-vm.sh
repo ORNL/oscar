@@ -235,4 +235,81 @@ run_vm destroy --confirm DESTROY >/dev/null
 run_vm destroy --confirm DESTROY --delete-storage >/dev/null
 [ ! -f "$MOCK_LIMA_STATE_DIR/disk-present" ] || fail 'destroy with --delete-storage must delete ext4 disk'
 
+echo "=== 8. macOS Darwin oscar.sh CLI & Menu routing (host-local vs Lima VM) ==="
+darwin_stage="$scratch/darwin-dispatch"
+mkdir -p "$darwin_stage/bin" "$darwin_stage/fakebin"
+cp "$oscar_sh" "$darwin_stage/oscar.sh"
+chmod +x "$darwin_stage/oscar.sh"
+
+# Mock uname (Darwin arm64), sudo (passthrough env), host oscar-ctl-darwin-arm64, and oscar-macos-vm.sh
+cat >"$darwin_stage/fakebin/uname" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+    -s) printf 'Darwin\n' ;;
+    -m) printf 'arm64\n' ;;
+    *) /usr/bin/uname "$@" ;;
+esac
+EOF
+cat >"$darwin_stage/fakebin/sudo" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "env" ]; then
+    shift
+    exec env "$@"
+fi
+exec "$@"
+EOF
+cat >"$darwin_stage/bin/oscar-ctl-darwin-arm64" <<'EOF'
+#!/usr/bin/env bash
+printf 'HOST_CTL %s\n' "$*" >>"${DARWIN_ROUTE_LOG:?}"
+EOF
+cat >"$darwin_stage/oscar-macos-vm.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'LIMA_VM %s\n' "$*" >>"${DARWIN_ROUTE_LOG:?}"
+EOF
+chmod +x \
+    "$darwin_stage/fakebin/uname" \
+    "$darwin_stage/fakebin/sudo" \
+    "$darwin_stage/bin/oscar-ctl-darwin-arm64" \
+    "$darwin_stage/oscar-macos-vm.sh"
+
+export DARWIN_ROUTE_LOG="$scratch/darwin-route.log"
+
+# 8a. CLI: refresh-tls & OSCAR_USE_GO_CTL=1 deployment commands MUST delegate into Lima VM
+: >"$DARWIN_ROUTE_LOG"
+PATH="$darwin_stage/fakebin:$PATH" bash "$darwin_stage/oscar.sh" refresh-tls --tls-san 10.0.0.5
+assert_file_contains 'LIMA_VM delegate refresh-tls --tls-san 10.0.0.5' "$DARWIN_ROUTE_LOG" 'Darwin CLI refresh-tls delegates to Lima VM'
+if grep -Fq 'HOST_CTL' "$DARWIN_ROUTE_LOG"; then
+    fail 'Darwin CLI refresh-tls must NOT execute host oscar-ctl-darwin-*'
+fi
+
+: >"$DARWIN_ROUTE_LOG"
+PATH="$darwin_stage/fakebin:$PATH" OSCAR_USE_GO_CTL=1 bash "$darwin_stage/oscar.sh" status
+assert_file_contains 'LIMA_VM delegate status' "$DARWIN_ROUTE_LOG" 'Darwin CLI OSCAR_USE_GO_CTL=1 status delegates to Lima VM'
+if grep -Fq 'HOST_CTL' "$DARWIN_ROUTE_LOG"; then
+    fail 'Darwin CLI OSCAR_USE_GO_CTL=1 deployment command must NOT execute host oscar-ctl-darwin-*'
+fi
+
+# 8b. CLI: create-autoinstall-usb & version MUST execute on macOS host oscar-ctl-darwin-*
+: >"$DARWIN_ROUTE_LOG"
+PATH="$darwin_stage/fakebin:$PATH" bash "$darwin_stage/oscar.sh" create-autoinstall-usb --list-drives
+assert_file_contains 'HOST_CTL image --list-drives' "$DARWIN_ROUTE_LOG" 'Darwin CLI create-autoinstall-usb dispatches to host oscar-ctl'
+if grep -Fq 'LIMA_VM' "$DARWIN_ROUTE_LOG"; then
+    fail 'Darwin CLI create-autoinstall-usb must NOT delegate into Lima VM'
+fi
+
+: >"$DARWIN_ROUTE_LOG"
+PATH="$darwin_stage/fakebin:$PATH" bash "$darwin_stage/oscar.sh" version --json
+assert_file_contains 'HOST_CTL version --json' "$DARWIN_ROUTE_LOG" 'Darwin CLI version dispatches to host oscar-ctl'
+if grep -Fq 'LIMA_VM' "$DARWIN_ROUTE_LOG"; then
+    fail 'Darwin CLI version must NOT delegate into Lima VM'
+fi
+
+# 8c. Interactive menu: create-autoinstall-usb & version run on macOS host; refresh-tls delegates to Lima VM
+: >"$DARWIN_ROUTE_LOG"
+printf 'create-autoinstall-usb --list-drives\n\nversion\n\nrefresh-tls --rotate-key\n\nexit\n' |
+    PATH="$darwin_stage/fakebin:$PATH" bash "$darwin_stage/oscar.sh" --menu >/dev/null
+assert_file_contains 'HOST_CTL image --list-drives' "$DARWIN_ROUTE_LOG" 'Darwin menu create-autoinstall-usb runs on host oscar-ctl'
+assert_file_contains 'HOST_CTL version' "$DARWIN_ROUTE_LOG" 'Darwin menu version runs on host oscar-ctl'
+assert_file_contains 'LIMA_VM delegate refresh-tls --rotate-key' "$DARWIN_ROUTE_LOG" 'Darwin menu refresh-tls delegates to Lima VM'
+
 echo "ALL_MACOS_VM_TESTS_PASS"

@@ -115,3 +115,35 @@ func TestDeployLockExclusiveAndStaleRecovery(t *testing.T) {
 	}
 	l2.Release()
 }
+
+func TestSanitizedComposeEnvStripsHijackVars(t *testing.T) {
+	in := []string{
+		"PATH=/usr/bin:/bin",
+		"HOME=/root",
+		"DOCKER_HOST=unix:///var/run/docker.sock",
+		"COMPOSE_FILE=/tmp/evil.yaml",
+		"COMPOSE_PROJECT_NAME=hijack",
+		"COMPOSE_ENV_FILES=/tmp/evil.env",
+		"COMPOSE_PROFILES=debug",
+		"OSCAR_VERSION=0.0.1",
+		"OSCAR_HTTPS_PORT=9999",
+		"OSCAR_ARCHIVE_DIR=/tmp/evil",
+		"TUNNEL_DOMAIN=evil.example",
+		"TUNNEL_SERVICE=evil",
+		"TUNNEL_LOGIN_URL=https://evil.example",
+		"TUNNEL_AUTH_KEY_FILE=/tmp/evil.key",
+		"TUNNEL_STATE_DIR=/tmp/evil-state",
+	}
+	got := sanitizedComposeEnv(in)
+	joined := strings.Join(got, "\n")
+	for _, keep := range []string{"PATH=/usr/bin:/bin", "HOME=/root", "DOCKER_HOST=unix:///var/run/docker.sock"} {
+		if !strings.Contains(joined, keep) {
+			t.Fatalf("sanitizedComposeEnv dropped safe var %q: %v", keep, got)
+		}
+	}
+	for _, strip := range []string{"COMPOSE_FILE=", "COMPOSE_PROJECT_NAME=", "COMPOSE_ENV_FILES=", "COMPOSE_PROFILES=", "OSCAR_VERSION=", "OSCAR_HTTPS_PORT=", "OSCAR_ARCHIVE_DIR=", "TUNNEL_DOMAIN=", "TUNNEL_AUTH_KEY_FILE="} {
+		if strings.Contains(joined, strip) {
+			t.Fatalf("sanitizedComposeEnv failed to strip hijack var %q: %v", strip, got)
+		}
+	}
+}

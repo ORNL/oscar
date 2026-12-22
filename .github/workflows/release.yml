@@ -498,7 +498,9 @@ jobs:
           path: build/oscar-ctl/bin
 
       - name: Ensure oscar-ctl binaries are executable
-        run: chmod +x build/oscar-ctl/bin/oscar-ctl-linux-* build/oscar-ctl/bin/oscar-ctl-darwin-*
+        run: |
+          chmod +x build/oscar-ctl/bin/oscar-ctl-linux-* build/oscar-ctl/bin/oscar-ctl-darwin-*
+          echo "OSCAR_CTL_BIN=$PWD/build/oscar-ctl/bin/oscar-ctl-linux-amd64" >> "$GITHUB_ENV"
 
       - name: Build connected release
         run: ./build-all.sh
@@ -1319,7 +1321,9 @@ jobs:
           $setupExe = Join-Path $outDir "OSCAR-Imager-$ver-windows-x86_64-setup.exe"
           $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
           if ($makensis) {
-            & $makensis.Source "/DOSCAR_VERSION=$ver" "/DSTAGE_DIR=$stage" "/DOUT_FILE=$setupExe" 'oscar-imager\build\windows\installer\oscar-imager.nsi'
+            & $makensis.Source "/DOSCAR_VERSION=$ver" "/DSTAGE_DIR=$stage" "/DOUT_FILE=$setupExe" 'oscar-imager\packaging\windows\installer\oscar-imager.nsi'
+            if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
+            if (-not (Test-Path -LiteralPath $setupExe)) { throw "makensis did not produce expected installer: $setupExe" }
           } else {
             Compress-Archive -Path (Join-Path $stage '*') -DestinationPath (Join-Path $outDir "OSCAR-Imager-$ver-windows-x86_64-portable.zip") -Force
           }
@@ -1408,7 +1412,7 @@ jobs:
           cp build/imager-mac/oscar-imager "$app_dir/Contents/MacOS/oscar-imager"
           cp build/imager-mac/oscar-ctl "$app_dir/Contents/MacOS/oscar-ctl"
           chmod 0755 "$app_dir/Contents/MacOS/oscar-imager" "$app_dir/Contents/MacOS/oscar-ctl"
-          sed "s/__VERSION__/${ver}/g" oscar-imager/build/darwin/Info.plist > "$app_dir/Contents/Info.plist"
+          sed "s/__VERSION__/${ver}/g" oscar-imager/packaging/darwin/Info.plist > "$app_dir/Contents/Info.plist"
           cp dist/release/release-signing-pubkey.pem "$app_dir/Contents/Resources/release-signing-pubkey.pem"
 
       - name: Sign OSCAR Imager.app (Developer ID + Notarize when configured; mandatory ad-hoc signing for Apple Silicon when unsigned)
@@ -1454,7 +1458,7 @@ jobs:
           security list-keychains -d user -s "$keychain"
 
           codesign --force --options runtime --timestamp --sign "$APPLE_CODESIGN_IDENTITY" "$app_dir/Contents/MacOS/oscar-ctl"
-          codesign --force --options runtime --timestamp --entitlements oscar-imager/build/darwin/entitlements.plist --sign "$APPLE_CODESIGN_IDENTITY" "$app_dir"
+          codesign --force --options runtime --timestamp --entitlements oscar-imager/packaging/darwin/entitlements.plist --sign "$APPLE_CODESIGN_IDENTITY" "$app_dir"
           codesign --verify --deep --strict --verbose=2 "$app_dir"
           hdiutil create -volname "OSCAR Imager ${ver}" -srcfolder "$app_dir" -ov -format UDZO "$dmg_out"
           codesign --force --timestamp --sign "$APPLE_CODESIGN_IDENTITY" "$dmg_out"
@@ -1537,9 +1541,9 @@ jobs:
             "$deb_root/usr/share/oscar-imager"
           cp build/imager-linux/oscar-imager "$deb_root/usr/bin/oscar-imager"
           cp build/imager-linux/oscar-ctl "$deb_root/usr/lib/oscar-imager/oscar-ctl"
-          cp oscar-imager/build/linux/oscar-imager.desktop "$deb_root/usr/share/applications/oscar-imager.desktop"
-          cp oscar-imager/build/appicon.svg "$deb_root/usr/share/icons/hicolor/scalable/apps/oscar-imager.svg"
-          cp oscar-imager/build/linux/org.ornl.oscar.ctl.policy "$deb_root/usr/share/polkit-1/actions/org.ornl.oscar.ctl.policy"
+          cp oscar-imager/packaging/linux/oscar-imager.desktop "$deb_root/usr/share/applications/oscar-imager.desktop"
+          cp oscar-imager/packaging/appicon.svg "$deb_root/usr/share/icons/hicolor/scalable/apps/oscar-imager.svg"
+          cp oscar-imager/packaging/linux/org.ornl.oscar.ctl.policy "$deb_root/usr/share/polkit-1/actions/org.ornl.oscar.ctl.policy"
           cp dist/release/release-signing-pubkey.pem "$deb_root/usr/share/oscar-imager/release-signing-pubkey.pem"
           cat > "$deb_root/DEBIAN/control" <<EOF
           Package: oscar-imager
@@ -1548,7 +1552,7 @@ jobs:
           Priority: optional
           Architecture: ${{ matrix.arch }}
           Maintainer: Oak Ridge National Laboratory <oscar@ornl.gov>
-          Depends: libgtk-4-1, libwebkitgtk-6.0-4, polkitd | policykit-1
+          Depends: libgtk-4-1, libwebkitgtk-6.0-4, polkitd | policykit-1, gdisk, dosfstools, exfatprogs
           Description: OSCAR Installer & Imager (Host Installer & Autoinstall USB Imager)
            Native least-privilege Wails v3 GTK4/WebKitGTK 6.0 installer and bare-metal
            UEFI Secure Boot USB imager for ORNL OSCAR.
@@ -1562,8 +1566,8 @@ jobs:
           cp build/imager-linux/oscar-imager "$appdir/usr/bin/oscar-imager"
           cp build/imager-linux/oscar-ctl "$appdir/usr/bin/oscar-ctl"
           cp dist/release/release-signing-pubkey.pem "$appdir/usr/bin/release-signing-pubkey.pem"
-          cp oscar-imager/build/linux/oscar-imager.desktop "$appdir/oscar-imager.desktop"
-          cp oscar-imager/build/appicon.svg "$appdir/oscar-imager.svg"
+          sed 's|^Exec=/usr/bin/oscar-imager$|Exec=oscar-imager|' oscar-imager/packaging/linux/oscar-imager.desktop > "$appdir/oscar-imager.desktop"
+          cp oscar-imager/packaging/appicon.svg "$appdir/oscar-imager.svg"
           cat > "$appdir/AppRun" <<'APPRUN'
           #!/bin/sh
           HERE="$(dirname "$(readlink -f "$0")")"

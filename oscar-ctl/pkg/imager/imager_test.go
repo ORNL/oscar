@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ORNL/oscar/oscar-ctl/pkg/crypto"
 )
@@ -272,6 +273,49 @@ func TestQRAndHandoverPDFAndHandoverHTML(t *testing.T) {
 		fi, _ := os.Stat(localHTMLPath)
 		if fi.Mode().Perm() != 0o600 {
 			t.Fatalf("expected 0600 permissions on confidential local Handover HTML, got %04o", fi.Mode().Perm())
+		}
+	}
+}
+
+func TestResolveDefaultOneSheetPDFPath(t *testing.T) {
+	fixed := time.Date(2026, 12, 22, 15, 4, 5, 0, time.UTC)
+
+	// 1. When Desktop exists as a real directory, default path lands under ~/Desktop
+	homeWithDesk := t.TempDir()
+	deskDir := filepath.Join(homeWithDesk, "Desktop")
+	if err := os.MkdirAll(deskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gotDesk := resolveDefaultOneSheetPDFPathForHome(homeWithDesk, "portal-gate-01", fixed)
+	wantDesk := filepath.Join(deskDir, "OSCAR-Install-OneSheet-portal-gate-01-20261222T150405Z.pdf")
+	if gotDesk != wantDesk {
+		t.Fatalf("expected Desktop path %q, got %q", wantDesk, gotDesk)
+	}
+
+	// 2. When Desktop does not exist, falls back to home directory & sanitizes hostname
+	homeNoDesk := t.TempDir()
+	gotHome := resolveDefaultOneSheetPDFPathForHome(homeNoDesk, "gate/01 bad!", fixed)
+	wantHome := filepath.Join(homeNoDesk, "OSCAR-Install-OneSheet-gate_01_bad_-20261222T150405Z.pdf")
+	if gotHome != wantHome {
+		t.Fatalf("expected fallback home path %q, got %q", wantHome, gotHome)
+	}
+
+	// 3. Empty hostname defaults to oscar-host
+	gotEmpty := resolveDefaultOneSheetPDFPathForHome(homeNoDesk, "", fixed)
+	wantEmpty := filepath.Join(homeNoDesk, "OSCAR-Install-OneSheet-oscar-host-20261222T150405Z.pdf")
+	if gotEmpty != wantEmpty {
+		t.Fatalf("expected default hostname path %q, got %q", wantEmpty, gotEmpty)
+	}
+
+	// 4. Symlinked Desktop is ignored (falls back to home dir)
+	if runtime.GOOS != "windows" {
+		homeLinkDesk := t.TempDir()
+		otherDir := t.TempDir()
+		_ = os.Symlink(otherDir, filepath.Join(homeLinkDesk, "Desktop"))
+		gotLink := resolveDefaultOneSheetPDFPathForHome(homeLinkDesk, "portal-01", fixed)
+		wantLink := filepath.Join(homeLinkDesk, "OSCAR-Install-OneSheet-portal-01-20261222T150405Z.pdf")
+		if gotLink != wantLink {
+			t.Fatalf("expected symlinked Desktop to be skipped -> %q, got %q", wantLink, gotLink)
 		}
 	}
 }

@@ -87,9 +87,12 @@ func TestFrontendContractHiddenAndJSONFields(t *testing.T) {
 		t.Fatalf("read ../frontend/app.js: %v", err)
 	}
 	jsStr := string(js)
-	for _, needle := range []string{"d.id", "d.label", "d.bus", "found.defaultKeyboard"} {
+	for _, needle := range []string{"d.id", "d.label", "d.bus", "found.defaultKeyboard", "installedVersion", "st.message", "existing.message"} {
 		if !strings.Contains(jsStr, needle) {
 			t.Fatalf("frontend/app.js missing canonical backend JSON field %q", needle)
 		}
+	}
+	if strings.Contains(jsStr, "currentVersion") {
+		t.Fatal("frontend/app.js must read installedVersion (matching imager.LocalInstallStatus JSON), not stale currentVersion")
 	}
 }

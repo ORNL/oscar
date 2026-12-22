@@ -526,7 +526,7 @@ func (m *Manager) RefreshTLS(ctx context.Context, opts RefreshTLSOptions) (*Refr
 
 	hostsUpdated := false
 	if !opts.SkipHostsEntry {
-		shouldAttemptHosts := opts.AddHostsEntry || m.HostsFilePath != "" || (goruntime.GOOS != "windows" && os.Geteuid() == 0)
+		shouldAttemptHosts := opts.AddHostsEntry || m.HostsFilePath != "" || goruntime.GOOS == "windows" || os.Geteuid() == 0
 		if shouldAttemptHosts {
 			updated, herr := SyncHostsEntry(m.HostsFilePath, hostname)
 			if herr != nil {
@@ -542,11 +542,20 @@ func (m *Manager) RefreshTLS(ctx context.Context, opts RefreshTLSOptions) (*Refr
 
 	// Recreate running gateway container instead of `nginx -s reload` so new cert/key & mounts apply cleanly.
 	gatewayRecreated := false
-	if psOut, _, psErr := m.Runner.Compose(ctx, nil, nil, "ps", "--status", "running", "gateway"); psErr == nil && strings.Contains(psOut, "gateway") {
-		if _, _, upErr := m.Runner.Compose(ctx, nil, nil, "up", "-d", "--force-recreate", "--no-deps", "--no-build", "--pull", "never", "--wait", "gateway"); upErr != nil {
-			return nil, fmt.Errorf("TLS certificate refreshed, but gateway recreation failed: %w", upErr)
+	if m.Runner != nil {
+		psOut, psStderr, psErr := m.Runner.Compose(ctx, nil, nil, "ps", "--status", "running", "gateway")
+		if psErr != nil {
+			detail := strings.TrimSpace(psStderr)
+			if detail == "" {
+				detail = psErr.Error()
+			}
+			warnings = append(warnings, fmt.Sprintf("Could not check running gateway container (%s); if OSCAR is running, recreate gateway ('docker compose up -d --force-recreate --no-deps gateway') so the updated certificate takes effect.", detail))
+		} else if strings.Contains(psOut, "gateway") {
+			if _, _, upErr := m.Runner.Compose(ctx, nil, nil, "up", "-d", "--force-recreate", "--no-deps", "--no-build", "--pull", "never", "--wait", "gateway"); upErr != nil {
+				return nil, fmt.Errorf("TLS certificate refreshed, but gateway recreation failed: %w", upErr)
+			}
+			gatewayRecreated = true
 		}
-		gatewayRecreated = true
 	}
 
 	return &RefreshTLSResult{

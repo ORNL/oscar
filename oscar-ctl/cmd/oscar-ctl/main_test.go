@@ -328,4 +328,57 @@ func TestCLIImageRenderUserDataAndOneSheetPDF(t *testing.T) {
 	if err != nil || !bytes.HasPrefix(pdfBytes, []byte("%PDF-1.4\n")) || !bytes.Contains(pdfBytes, []byte("m5-portal")) {
 		t.Fatalf("invalid rendered One-Sheet PDF: err=%v len=%d", err, len(pdfBytes))
 	}
+
+	// Bare `oscar-ctl image` prints concise helpful usage (including native Imager pointer)
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"image"}, &out, &errBuf); code != 0 {
+		t.Fatalf("bare `image` should print usage with exit 0, got %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "OSCAR Installer & Imager") || !strings.Contains(out.String(), "--list-drives") || !strings.Contains(out.String(), "--iso") {
+		t.Fatalf("bare `image` usage missing expected guidance:\n%s", out.String())
+	}
+
+	// Legacy PowerShell imager flag aliases + --lang alias end-to-end
+	aliasUD := filepath.Join(tmp, "alias-user-data.yaml")
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{
+		"image",
+		"-InstallProfile", "desktop",
+		"-KeyboardLayout", "fr",
+		"-Lang", "fr",
+		"--hostname", "alias-desk",
+		"--render-user-data-only", aliasUD,
+	}, &out, &errBuf); code != 0 {
+		t.Fatalf("image with legacy PowerShell aliases failed (%d): %s", code, errBuf.String())
+	}
+	aliasText, err := os.ReadFile(aliasUD)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(aliasText), "locale: fr_FR.UTF-8") || !strings.Contains(string(aliasText), "layout: fr") || !strings.Contains(string(aliasText), "ubuntu-desktop-minimal") {
+		t.Fatalf("alias-rendered user-data missing expected fr desktop settings")
+	}
+}
+
+func TestUnportedMutatingBackupCommandsFailClosed(t *testing.T) {
+	cases := [][]string{
+		{"backup"},
+		{"backup-verify", "20261222T000000Z"},
+		{"usb-backup", "sync"},
+		{"usb-backup", "restore", "--confirm", "RESTORE"},
+		{"usb-backup", "mode", "continual"},
+		{"usb-backup", "verify"},
+	}
+	for _, argv := range cases {
+		var out, errBuf bytes.Buffer
+		code := run(argv, &out, &errBuf)
+		if code == 0 {
+			t.Fatalf("expected unported command %v to fail closed, but succeeded: %s", argv, out.String())
+		}
+		if !strings.Contains(errBuf.String(), "oscar.sh") || !strings.Contains(errBuf.String(), "oscar.bat") {
+			t.Fatalf("expected guidance pointing to oscar.sh / oscar.bat for %v, got: %s", argv, errBuf.String())
+		}
+	}
 }

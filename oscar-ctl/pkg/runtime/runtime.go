@@ -159,8 +159,23 @@ func (r *Runner) RunDocker(ctx context.Context, stdin io.Reader, args ...string)
 }
 
 // Compose runs `docker compose -p <project> -f <composeFiles...> <args...>` inside ReleaseDir.
+// Inherited COMPOSE_*, OSCAR_*, and TUNNEL_* caller env vars are stripped so shell overrides
+// cannot hijack Compose (matching oscar-setup.sh:1683-1688).
 // All compose exec -T calls without an explicit stdin stream automatically detach stdin.
 func (r *Runner) Compose(ctx context.Context, composeFiles []string, stdin io.Reader, args ...string) (string, string, error) {
+	cArgs := r.buildComposeArgs(composeFiles, args...)
+	name, fullArgs := r.wrapCommand("docker", cArgs...)
+	stdout, stderr, code, err := r.execWithEnv(ctx, name, fullArgs, stdin, sanitizedComposeEnv(os.Environ()))
+	if err != nil || code != 0 {
+		if err == nil {
+			err = fmt.Errorf("docker %s exited with status %d: %s", strings.Join(cArgs, " "), code, strings.TrimSpace(stderr))
+		}
+		return stdout, stderr, err
+	}
+	return stdout, stderr, nil
+}
+
+func (r *Runner) buildComposeArgs(composeFiles []string, args ...string) []string {
 	if len(composeFiles) == 0 {
 		composeFiles = []string{"compose.yaml"}
 	}
@@ -181,8 +196,7 @@ func (r *Runner) Compose(ctx context.Context, composeFiles []string, stdin io.Re
 		}
 		cArgs = append(cArgs, "--env-file", envPath)
 	}
-	cArgs = append(cArgs, args...)
-	return r.RunDocker(ctx, stdin, cArgs...)
+	return append(cArgs, args...)
 }
 
 // ComposeExec runs `docker compose exec -T <service> <cmd...>` with stdin strictly detached (/dev/null)
@@ -194,27 +208,41 @@ func (r *Runner) ComposeExec(ctx context.Context, service string, stdin io.Reade
 
 // ComposeExecStreaming runs `docker compose` streaming directly to stdout/stderr (for `logs --follow`).
 func (r *Runner) ComposeStreaming(ctx context.Context, composeFiles []string, stdout, stderr io.Writer, args ...string) error {
-	if len(composeFiles) == 0 {
-		composeFiles = []string{"compose.yaml"}
-	}
-	cArgs := []string{"compose", "--project-name", r.ProjectName}
-	for _, cf := range composeFiles {
-		if !filepath.IsAbs(cf) {
-			cf = filepath.Join(r.ReleaseDir, cf)
-		}
-		if r.Backend == BackendWSLDistro {
-			cf = WindowsToWSLPath(cf)
-		}
-		cArgs = append(cArgs, "-f", cf)
-	}
-	cArgs = append(cArgs, args...)
+	cArgs := r.buildComposeArgs(composeFiles, args...)
 	name, fullArgs := r.wrapCommand("docker", cArgs...)
 	cmd := exec.CommandContext(ctx, name, fullArgs...)
 	cmd.Dir = r.ReleaseDir
+	cmd.Env = sanitizedComposeEnv(os.Environ())
 	cmd.Stdin = nil
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	return cmd.Run()
+}
+
+// sanitizedComposeEnv strips inherited COMPOSE_*, OSCAR_*, and TUNNEL_* caller variables
+// so shell exports cannot silently override compose.yaml or --env-file .env.
+func sanitizedComposeEnv(environ []string) []string {
+	blocked := map[string]bool{
+		"COMPOSE_FILE":          true,
+		"COMPOSE_PROJECT_NAME":  true,
+		"COMPOSE_ENV_FILES":     true,
+		"COMPOSE_PROFILES":      true,
+		"TUNNEL_DOMAIN":         true,
+		"TUNNEL_SERVICE":        true,
+		"TUNNEL_LOGIN_URL":      true,
+		"TUNNEL_AUTH_KEY_FILE":  true,
+		"TUNNEL_STATE_DIR":      true,
+	}
+	out := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		k, _, _ := strings.Cut(entry, "=")
+		uk := strings.ToUpper(strings.TrimSpace(k))
+		if blocked[uk] || strings.HasPrefix(uk, "OSCAR_") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 func (r *Runner) wrapCommand(bin string, args ...string) (string, []string) {
@@ -231,11 +259,18 @@ func (r *Runner) wrapCommand(bin string, args ...string) (string, []string) {
 }
 
 func (r *Runner) exec(ctx context.Context, name string, args []string, stdin io.Reader) (string, string, int, error) {
+	return r.execWithEnv(ctx, name, args, stdin, nil)
+}
+
+func (r *Runner) execWithEnv(ctx context.Context, name string, args []string, stdin io.Reader, env []string) (string, string, int, error) {
 	if r.ExecOverride != nil {
 		return r.ExecOverride(ctx, name, args, stdin)
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = r.ReleaseDir
+	if env != nil {
+		cmd.Env = env
+	}
 	// CRITICAL INVARIANT: never inherit parent TTY stdin for non-interactive container calls.
 	if stdin != nil {
 		cmd.Stdin = stdin

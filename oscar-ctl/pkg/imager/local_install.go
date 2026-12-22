@@ -42,6 +42,7 @@ type LocalInstallStatus struct {
 	HTTPSPort        string `json:"httpsPort,omitempty"`
 	Runtime          string `json:"runtime,omitempty"`
 	UpgradeEligible  bool   `json:"upgradeEligible"`
+	Message          string `json:"message,omitempty"`
 }
 
 // LocalInstallResult summarizes a completed local host install or upgrade.
@@ -77,7 +78,8 @@ func DetectLocalInstallation(candidateDir string) LocalInstallStatus {
 
 	envPaths := []string{filepath.Join(candidateDir, ".env")}
 	if entries, err := os.ReadDir(candidateDir); err == nil {
-		for _, e := range entries {
+		for i := len(entries) - 1; i >= 0; i-- {
+			e := entries[i]
 			if e.IsDir() && strings.HasPrefix(strings.ToLower(e.Name()), "oscar-") {
 				envPaths = append(envPaths, filepath.Join(candidateDir, e.Name(), ".env"))
 			}
@@ -107,6 +109,11 @@ func DetectLocalInstallation(candidateDir string) LocalInstallStatus {
 				}
 			}
 			st.UpgradeEligible = isVersionAtLeast4(ver)
+			if st.UpgradeEligible {
+				st.Message = fmt.Sprintf("Existing OSCAR %s deployment found at %s. Upgrading preserves .env, secrets, TLS certificates, database, and Parquet archives.", ver, st.InstallDir)
+			} else {
+				st.Message = fmt.Sprintf("Existing OSCAR %s deployment at %s is pre-4.0.0 and cannot be upgraded in place (requires OSCAR 4.0.0+).", ver, st.InstallDir)
+			}
 			return st
 		}
 	}
@@ -151,7 +158,22 @@ func ExecuteLocalInstall(ctx context.Context, spec LocalInstallSpec, sink Progre
 		return nil, fmt.Errorf("safe extract OSCAR archive: %w", err)
 	}
 
+	// On Linux and Windows, upgrading into a new versioned release folder requires staging
+	// existing .env, secrets/, and tls/ (0700/0600, zero symlinks) before running upgrade.
+	// On macOS, oscar-macos-vm.sh preserves .env/secrets/tls inside the Lima VM automatically.
+	if doUpgrade && existing.Installed && existing.InstallDir != "" && existing.InstallDir != relDir && runtime.GOOS != "darwin" {
+		emit(sink, ProgressEvent{
+			PhaseIndex: 1, Phase: "stage-upgrade", Percent: 62,
+			Message: "Staging existing .env, secrets/, and tls/ into the new release directory...",
+			LogLine: fmt.Sprintf("Staging upgrade credentials from %s -> %s", existing.InstallDir, relDir),
+		})
+		if err := stageUpgradeCredentials(existing.InstallDir, relDir); err != nil {
+			return nil, fmt.Errorf("stage existing OSCAR credentials for upgrade: %w", err)
+		}
+	}
+
 	// Seed pre-encoded PBKDF2 admin password on fresh install when provided.
+	var darwinInitAdminPW string
 	if !doUpgrade && (spec.OscarAdminPWHash != "" || spec.OscarAdminPassword != "") {
 		pwLine := spec.OscarAdminPWHash
 		if pwLine == "" {
@@ -163,12 +185,18 @@ func ExecuteLocalInstall(ctx context.Context, spec LocalInstallSpec, sink Progre
 				return nil, err
 			}
 		}
-		secDir := filepath.Join(relDir, "secrets")
-		if err := os.MkdirAll(secDir, 0o700); err != nil {
-			return nil, err
-		}
-		if err := writeFileAtomic(filepath.Join(secDir, "oscar-admin-password.txt"), []byte(pwLine+"\n"), 0o600); err != nil {
-			return nil, err
+		if runtime.GOOS == "darwin" {
+			// oscar-macos-vm.sh intentionally excludes host ./secrets from VM tar sync
+			// and pipes OSCAR_SETUP_ADMIN_PASSWORD over stdin into the Lima VM during init.
+			darwinInitAdminPW = pwLine
+		} else {
+			secDir := filepath.Join(relDir, "secrets")
+			if err := os.MkdirAll(secDir, 0o700); err != nil {
+				return nil, err
+			}
+			if err := writeFileAtomic(filepath.Join(secDir, "oscar-admin-password.txt"), []byte(pwLine+"\n"), 0o600); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -182,7 +210,7 @@ func ExecuteLocalInstall(ctx context.Context, spec LocalInstallSpec, sink Progre
 		LogLine: fmt.Sprintf("Executing %s in %s (hostname=%s port=%d)", action, relDir, hostname, port),
 	})
 
-	if err := invokeHostLifecycle(ctx, relDir, action, spec, hostname, port, sink); err != nil {
+	if err := invokeHostLifecycle(ctx, relDir, action, spec, hostname, port, darwinInitAdminPW, sink); err != nil {
 		return nil, err
 	}
 
@@ -202,7 +230,7 @@ func ExecuteLocalInstall(ctx context.Context, spec LocalInstallSpec, sink Progre
 	}, nil
 }
 
-func invokeHostLifecycle(ctx context.Context, relDir, action string, spec LocalInstallSpec, hostname string, port int, sink ProgressSink) error {
+func invokeHostLifecycle(ctx context.Context, relDir, action string, spec LocalInstallSpec, hostname string, port int, darwinInitAdminPW string, sink ProgressSink) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
@@ -225,8 +253,13 @@ func invokeHostLifecycle(ctx context.Context, relDir, action string, spec LocalI
 		oscarSh := filepath.Join(relDir, "oscar.sh")
 		if action == "init" {
 			// Provision headless vz/Lima VM first if needed
-			prov := exec.CommandContext(ctx, "bash", oscarSh, "macos", "provision")
+			provArgs := []string{oscarSh, "macos", "provision"}
+			if port != 443 {
+				provArgs = append(provArgs, "--port", fmt.Sprintf("%d", port))
+			}
+			prov := exec.CommandContext(ctx, "bash", provArgs...)
 			prov.Dir = relDir
+			prov.Stdin = nil
 			if out, err := prov.CombinedOutput(); err != nil {
 				return fmt.Errorf("macOS Lima VM provision failed: %v: %s", err, strings.TrimSpace(string(out)))
 			}
@@ -242,6 +275,9 @@ func invokeHostLifecycle(ctx context.Context, relDir, action string, spec LocalI
 			args = append(args, "--backup-mode", "single", "--backup-dir", spec.BackupDir)
 		}
 		cmd = exec.CommandContext(ctx, "bash", args...)
+		if action == "init" && darwinInitAdminPW != "" {
+			cmd.Env = append(os.Environ(), "OSCAR_SETUP_ADMIN_PASSWORD="+darwinInitAdminPW)
+		}
 	default:
 		oscarSh := filepath.Join(relDir, "oscar.sh")
 		args := []string{oscarSh, action}
@@ -311,4 +347,123 @@ func isVersionAtLeast4(ver string) bool {
 		major = major*10 + int(ch-'0')
 	}
 	return major >= 4
+}
+
+// stageUpgradeCredentials copies .env, secrets/, and tls/ from an existing OSCAR 4.x
+// deployment into a newly extracted release directory before running `upgrade`,
+// enforcing 0700/0600 private permissions and strictly refusing symlinks or non-regular files.
+func stageUpgradeCredentials(srcDir, dstDir string) error {
+	srcFi, err := os.Lstat(srcDir)
+	if err != nil {
+		return fmt.Errorf("stat existing OSCAR dir %s: %w", srcDir, err)
+	}
+	if srcFi.Mode()&os.ModeSymlink != 0 || !srcFi.IsDir() {
+		return fmt.Errorf("refusing symlink or non-directory source: %s", srcDir)
+	}
+	dstFi, err := os.Lstat(dstDir)
+	if err != nil {
+		return fmt.Errorf("stat target release dir %s: %w", dstDir, err)
+	}
+	if dstFi.Mode()&os.ModeSymlink != 0 || !dstFi.IsDir() {
+		return fmt.Errorf("refusing symlink or non-directory destination: %s", dstDir)
+	}
+	srcReal, err := filepath.EvalSymlinks(srcDir)
+	if err != nil {
+		return err
+	}
+	dstReal, err := filepath.EvalSymlinks(dstDir)
+	if err != nil {
+		return err
+	}
+	if filepath.Clean(srcReal) == filepath.Clean(dstReal) {
+		return nil
+	}
+
+	if err := copyRegularPrivateFileNoSymlink(filepath.Join(srcDir, ".env"), filepath.Join(dstDir, ".env"), 0o600); err != nil {
+		return fmt.Errorf("stage .env: %w", err)
+	}
+	for _, sub := range []string{"secrets", "tls"} {
+		if err := copyPrivateDirNoSymlink(filepath.Join(srcDir, sub), filepath.Join(dstDir, sub)); err != nil {
+			return fmt.Errorf("stage %s/: %w", sub, err)
+		}
+	}
+	return nil
+}
+
+func copyRegularPrivateFileNoSymlink(src, dst string, mode os.FileMode) error {
+	fi, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return fmt.Errorf("refusing symlink or non-regular credential file: %s", src)
+	}
+	if dfi, derr := os.Lstat(dst); derr == nil {
+		if dfi.Mode()&os.ModeSymlink != 0 || !dfi.Mode().IsRegular() {
+			return fmt.Errorf("refusing symlink or non-regular destination path: %s", dst)
+		}
+	} else if !errors.Is(derr, os.ErrNotExist) {
+		return derr
+	}
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(dst, raw, mode); err != nil {
+		return err
+	}
+	return os.Chmod(dst, mode)
+}
+
+func copyPrivateDirNoSymlink(srcDir, dstDir string) error {
+	sfi, err := os.Lstat(srcDir)
+	if err != nil {
+		return err
+	}
+	if sfi.Mode()&os.ModeSymlink != 0 || !sfi.IsDir() {
+		return fmt.Errorf("refusing symlink or non-directory credential path: %s", srcDir)
+	}
+	if dfi, derr := os.Lstat(dstDir); derr == nil {
+		if dfi.Mode()&os.ModeSymlink != 0 || !dfi.IsDir() {
+			return fmt.Errorf("refusing symlink or non-directory destination path: %s", dstDir)
+		}
+	} else if !errors.Is(derr, os.ErrNotExist) {
+		return derr
+	} else {
+		if mkErr := os.MkdirAll(dstDir, 0o700); mkErr != nil {
+			return mkErr
+		}
+	}
+	if err := os.Chmod(dstDir, 0o700); err != nil {
+		return err
+	}
+
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		srcPath := filepath.Join(srcDir, entry.Name())
+		dstPath := filepath.Join(dstDir, entry.Name())
+		fi, err := os.Lstat(srcPath)
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing symlink inside credential directory: %s", srcPath)
+		}
+		if fi.IsDir() {
+			if err := copyPrivateDirNoSymlink(srcPath, dstPath); err != nil {
+				return err
+			}
+			continue
+		}
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("refusing non-regular file inside credential directory: %s", srcPath)
+		}
+		if err := copyRegularPrivateFileNoSymlink(srcPath, dstPath, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }

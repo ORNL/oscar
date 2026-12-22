@@ -7,7 +7,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -272,12 +275,17 @@ func BuildAutoinstallUSB(ctx context.Context, spec USBSpec, sink ProgressSink) (
 	}
 
 	// Step 5: Generate local-only 0600 Technician Handover One-Sheet PDF & confidential HTML Guide (NEVER on USB!).
-	genUTC := time.Now().UTC().Format(time.RFC3339)
-	if !spec.NoOneSheetPDF && spec.OneSheetPDFPath != "" {
+	nowUTC := time.Now().UTC()
+	genUTC := nowUTC.Format(time.RFC3339)
+	oneSheetPath := strings.TrimSpace(spec.OneSheetPDFPath)
+	if !spec.NoOneSheetPDF && oneSheetPath == "" {
+		oneSheetPath = ResolveDefaultOneSheetPDFPath(spec.Hostname, nowUTC)
+	}
+	if !spec.NoOneSheetPDF && oneSheetPath != "" {
 		emit(sink, ProgressEvent{
 			PhaseIndex: 2, Phase: "handover", Percent: 96,
 			Message: "Generating local-only (0600) 2-page Technician Handover One-Sheet PDF...",
-			LogLine: "Generating Technician Handover One-Sheet PDF (local only, 0600): " + spec.OneSheetPDFPath,
+			LogLine: "Generating Technician Handover One-Sheet PDF (local only, 0600): " + oneSheetPath,
 		})
 		pdfData := OneSheetData{
 			Hostname:                   spec.Hostname,
@@ -306,10 +314,11 @@ func BuildAutoinstallUSB(ctx context.Context, spec USBSpec, sink ProgressSink) (
 			GeneratedUTC:               genUTC,
 			BundledManuals:             manuals,
 		}
-		if err := WriteTechnicianOneSheetPDF(spec.OneSheetPDFPath, pdfData); err != nil {
+		if err := WriteTechnicianOneSheetPDF(oneSheetPath, pdfData); err != nil {
 			return nil, fmt.Errorf("write One-Sheet PDF: %w", err)
 		}
-		res.OneSheetPDFPath = spec.OneSheetPDFPath
+		chownToSudoInvoker(oneSheetPath)
+		res.OneSheetPDFPath = oneSheetPath
 	}
 
 	if !spec.NoHandoverHTML && spec.HandoverHTMLPath != "" {
@@ -342,6 +351,7 @@ func BuildAutoinstallUSB(ctx context.Context, spec USBSpec, sink ProgressSink) (
 		if err := WriteHandoverHTML(spec.HandoverHTMLPath, htmlPayload, true); err != nil {
 			return nil, fmt.Errorf("write local Handover Guide HTML: %w", err)
 		}
+		chownToSudoInvoker(spec.HandoverHTMLPath)
 		res.HandoverHTMLPath = spec.HandoverHTMLPath
 	}
 
@@ -689,4 +699,85 @@ func writeJSONFile(path string, v any) error {
 		return err
 	}
 	return os.WriteFile(path, data, 0o644)
+}
+
+// ResolveDefaultOneSheetPDFPath computes the default local-only 0600 Technician Handover
+// One-Sheet PDF destination matching the retired create-autoinstall-usb.sh convention:
+// ~/Desktop/OSCAR-Install-OneSheet-<hostname>-<YYYYMMDDTHHMMSSZ>.pdf (falling back to ~/).
+// Under sudo on Linux/macOS, it resolves SUDO_USER's home directory so the invoking admin owns it.
+func ResolveDefaultOneSheetPDFPath(hostname string, now time.Time) string {
+	return resolveDefaultOneSheetPDFPathForHome(resolveInvokerHomeDir(), hostname, now)
+}
+
+func resolveDefaultOneSheetPDFPathForHome(home, hostname string, now time.Time) string {
+	base := strings.TrimSpace(home)
+	if base != "" {
+		desk := filepath.Join(base, "Desktop")
+		if fi, err := os.Lstat(desk); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+			base = desk
+		}
+	}
+	if base == "" {
+		base = "."
+	}
+	host := strings.TrimSpace(hostname)
+	if host == "" {
+		host = "oscar-host"
+	}
+	slug := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '.' {
+			return r
+		}
+		return '_'
+	}, host)
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	ts := now.UTC().Format("20060102T150405Z")
+	return filepath.Join(base, fmt.Sprintf("OSCAR-Install-OneSheet-%s-%s.pdf", slug, ts))
+}
+
+func resolveInvokerHomeDir() string {
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+		if sudoUser := strings.TrimSpace(os.Getenv("SUDO_USER")); sudoUser != "" && sudoUser != "root" {
+			if u, err := user.Lookup(sudoUser); err == nil && u.HomeDir != "" {
+				return u.HomeDir
+			}
+		}
+	}
+	home, _ := os.UserHomeDir()
+	return home
+}
+
+func chownToSudoInvoker(path string) {
+	if runtime.GOOS == "windows" || os.Geteuid() != 0 || strings.TrimSpace(path) == "" {
+		return
+	}
+	uid, gid := -1, -1
+	if uidStr := strings.TrimSpace(os.Getenv("SUDO_UID")); uidStr != "" {
+		if parsed, err := strconv.Atoi(uidStr); err == nil && parsed > 0 {
+			uid = parsed
+		}
+	}
+	if gidStr := strings.TrimSpace(os.Getenv("SUDO_GID")); gidStr != "" {
+		if parsed, err := strconv.Atoi(gidStr); err == nil && parsed >= 0 {
+			gid = parsed
+		}
+	}
+	if uid <= 0 {
+		if sudoUser := strings.TrimSpace(os.Getenv("SUDO_USER")); sudoUser != "" && sudoUser != "root" {
+			if u, err := user.Lookup(sudoUser); err == nil {
+				if parsedU, err := strconv.Atoi(u.Uid); err == nil && parsedU > 0 {
+					uid = parsedU
+				}
+				if parsedG, err := strconv.Atoi(u.Gid); err == nil && parsedG >= 0 {
+					gid = parsedG
+				}
+			}
+		}
+	}
+	if uid > 0 && gid >= 0 {
+		_ = os.Chown(path, uid, gid)
+		_ = os.Chmod(path, 0o600)
+	}
 }

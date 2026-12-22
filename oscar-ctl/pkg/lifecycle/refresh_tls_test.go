@@ -670,3 +670,45 @@ func TestSyncHostsEntryIdempotentIPSkipAndSymlinkRefusal(t *testing.T) {
 		}
 	}
 }
+
+func TestRefreshTLSReportsGatewayComposeCheckFailure(t *testing.T) {
+	mgr, dir, _ := setupTestDeployment(t)
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	mgr.NowFunc = func() time.Time { return now }
+	mgr.FirefoxPoliciesDir = filepath.Join(t.TempDir(), "firefox-policies")
+
+	tlsDir := filepath.Join(dir, "tls")
+	if _, err := oscartls.EnsureSelfSignedPKI(oscartls.GenerateOptions{
+		TLSDir:     tlsDir,
+		CommonName: "oscar-site.local",
+		KeyBits:    2048,
+		Now:        now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr.Runner.ExecOverride = func(_ context.Context, name string, args []string, _ io.Reader) (string, string, int, error) {
+		return "", "Cannot connect to the Docker daemon", 1, errors.New("exit status 1")
+	}
+
+	res, err := mgr.RefreshTLS(context.Background(), RefreshTLSOptions{
+		Hostname:          "oscar-site.local",
+		NoAutoNetworkSANs: true,
+		SkipHostsEntry:    true,
+	})
+	if err != nil {
+		t.Fatalf("RefreshTLS failed unexpectedly: %v", err)
+	}
+	if res.GatewayRecreated {
+		t.Fatal("expected GatewayRecreated=false when docker compose ps fails")
+	}
+	foundWarn := false
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "Cannot connect to the Docker daemon") && strings.Contains(w, "gateway") {
+			foundWarn = true
+		}
+	}
+	if !foundWarn {
+		t.Fatalf("expected warning reporting compose ps error instead of swallowing it, got warnings=%v", res.Warnings)
+	}
+}

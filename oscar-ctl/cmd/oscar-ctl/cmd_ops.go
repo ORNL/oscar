@@ -457,10 +457,12 @@ func cmdHostAdmin(args []string, stdout io.Writer) error {
 }
 
 func cmdStorage(cmd string, args []string, stdout io.Writer) error {
+	if cmd == "backup" || cmd == "backup-verify" {
+		return fmt.Errorf("oscar-ctl %s is not yet migrated to Schema v2; run 'oscar.sh %s' (Linux/macOS) or 'oscar.bat %s' (Windows) instead", cmd, cmd, cmd)
+	}
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dir := fs.String("dir", "", "release directory")
-	backupID := fs.String("backup", "", "backup ID")
 	workers := fs.Int("workers", 0, "parallel verify workers")
 	dryRun := fs.Bool("dry-run", false, "dry-run")
 	buckets := fs.String("buckets", "", "comma-separated legacy buckets")
@@ -477,9 +479,6 @@ func cmdStorage(cmd string, args []string, stdout io.Writer) error {
 	if err := fs.Parse(parseArgs); err != nil {
 		return err
 	}
-	if *backupID == "" && fs.NArg() > 0 {
-		*backupID = fs.Arg(0)
-	}
 	relDir := resolveReleaseDir(*dir)
 	r, _ := oscarRt.NewRunner(relDir, "auto")
 	mgr, err := storage.NewManager(relDir, r)
@@ -488,18 +487,6 @@ func cmdStorage(cmd string, args []string, stdout io.Writer) error {
 	}
 	ctx := context.Background()
 	switch sub {
-	case "backup":
-		man, err := mgr.CreateBackup(ctx)
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, man)
-	case "backup-verify":
-		man, err := mgr.VerifyBackup(*backupID)
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, man)
 	case "archive-status":
 		st, err := mgr.ArchiveStatus()
 		if err != nil {
@@ -529,18 +516,19 @@ func cmdStorage(cmd string, args []string, stdout io.Writer) error {
 
 func cmdUSBBackup(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: oscar-ctl usb-backup <list-drives|mode|sync|status|verify|restore>")
+		return errors.New("usage: oscar-ctl usb-backup <list-drives|status>")
 	}
 	sub := strings.ToLower(args[0])
+	switch sub {
+	case "mode", "sync", "verify", "restore":
+		return fmt.Errorf("oscar-ctl usb-backup %s is not yet migrated; run 'oscar.sh usb-backup %s' (Linux/macOS) or 'oscar.bat usb-backup %s' (Windows) instead", sub, sub, sub)
+	}
 	fs := flag.NewFlagSet("usb-backup "+sub, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dir := fs.String("dir", "", "release directory")
 	sourceDir := fs.String("source", "", "source archive directory")
 	mountDir := fs.String("from", "", "USB backup mount directory")
 	keyFile := fs.String("backup-key", "", "backup HMAC key file")
-	targetDir := fs.String("archive-dir", "", "restore destination directory")
-	confirm := fs.String("confirm", "", "confirmation token")
-	deep := fs.Bool("deep", false, "deep SHA-256 verification")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -562,35 +550,8 @@ func cmdUSBBackup(args []string, stdout io.Writer) error {
 	}
 	eng := usbbackup.NewEngine(relDir, src, *mountDir, kf)
 	switch sub {
-	case "mode":
-		if fs.NArg() == 0 {
-			return errors.New("usage: oscar-ctl usb-backup mode <continual|occasional|disabled>")
-		}
-		st, err := eng.SetMode(fs.Arg(0))
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, st)
 	case "status":
 		return writeJSON(stdout, eng.LoadState())
-	case "sync":
-		man, err := eng.SyncDelta()
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, man)
-	case "verify":
-		n, err := eng.VerifyCarrier(*deep)
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, map[string]any{"verifiedSnapshots": n, "deep": *deep})
-	case "restore":
-		n, err := eng.Restore(*targetDir, *confirm)
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, map[string]any{"restoredFiles": n})
 	default:
 		return fmt.Errorf("unknown usb-backup subcommand %q", sub)
 	}

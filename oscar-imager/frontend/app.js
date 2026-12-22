@@ -140,7 +140,7 @@ function updateModeUI() {
   if (isLocal) {
     const existing = state.bootstrap?.localStatus;
     if (existing?.installed && existing?.upgradeEligible) {
-      startBtn.textContent = `Upgrade Local OSCAR (${existing.currentVersion || "4.x"})`;
+      startBtn.textContent = `Upgrade Local OSCAR (${existing.installedVersion || "4.x"})`;
     } else {
       startBtn.textContent = t("step4.buildBtnLocal", "Install OSCAR on This Computer");
     }
@@ -671,8 +671,8 @@ function renderLocalStatusBanner(st) {
   }
   banner.hidden = false;
   $("existing-install-title").textContent = st.upgradeEligible
-    ? `OSCAR ${st.currentVersion || "4.x"} detected — Safe In-Place Upgrade Ready`
-    : `Unsupported Legacy OSCAR (${st.currentVersion || "pre-4.0"}) Detected`;
+    ? `OSCAR ${st.installedVersion || "4.x"} detected — Safe In-Place Upgrade Ready`
+    : `Unsupported Legacy OSCAR (${st.installedVersion || "pre-4.0"}) Detected`;
   $("existing-install-desc").textContent = st.message || "";
 }
 

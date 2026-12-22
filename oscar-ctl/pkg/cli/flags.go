@@ -46,6 +46,15 @@ var explicitFlagAliases = map[string]string{
 	"-ttlseconds":         "--ttl-seconds",
 	"-autoshutdown":       "--auto-shutdown",
 	"-poweroffhost":       "--power-off-host",
+	"-isopath":            "--iso",
+	"-offlinebundlepath":  "--offline-bundle",
+	"-disknumber":         "--device",
+	"-confirmtoken":       "--confirm",
+	"-installprofile":     "--profile",
+	"-seeddirectory":      "--seed-dir",
+	"-onesheetpdfpath":    "--one-sheet-pdf",
+	"-handoverhtmlpath":   "--handover-html",
+	"-keyboardlayout":     "--keyboard",
 }
 
 // NormalizeArgs translates PowerShell-style single-dash -PascalCase flags

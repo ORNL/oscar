@@ -88,6 +88,32 @@ run_menu_command() {
     shift || true
     if [[ $(uname -s) == Darwin && -f $macos_vm_script ]]; then
         case "$command_name" in
+            create-autoinstall-usb|image)
+                if [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]]; then
+                    printf 'ERROR: Legacy create-autoinstall-usb scripts have been retired. Run without OSCAR_USE_LEGACY_SCRIPTS=1 (uses oscar-ctl image) or use the native OSCAR Installer & Imager app.\n' >&2
+                    return 1
+                fi
+                local ctl_bin
+                if ctl_bin=$(find_oscar_ctl); then
+                    if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+                        OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" image ${@+"$@"}
+                    else
+                        sudo env OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" image ${@+"$@"}
+                    fi
+                    return $?
+                fi
+                printf 'ERROR: oscar-ctl binary not found under %s/bin/. Use the native OSCAR Installer & Imager app or a packaged OSCAR release bundle.\n' "$script_dir" >&2
+                return 1
+                ;;
+            version|--version|verify-bundle|verify-signature|tls-ensure|tls-inspect|locales)
+                local ctl_bin
+                if ctl_bin=$(resolve_oscar_ctl); then
+                    OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" "$command_name" ${@+"$@"}
+                    return $?
+                fi
+                printf 'ERROR: oscar-ctl binary not found under %s/bin/.\n' "$script_dir" >&2
+                return 1
+                ;;
             macos)
                 bash "$macos_vm_script" ${@+"$@"}
                 return $?
@@ -284,13 +310,8 @@ fi
 
 if oscar_ctl_bin=$(resolve_oscar_ctl); then
     case "${1:-}" in
-        version|--version|verify-bundle|verify-signature|tls-ensure|tls-inspect|locales|image|internal-exec|refresh-tls)
+        version|--version|verify-bundle|verify-signature|tls-ensure|tls-inspect|locales|image|internal-exec)
             OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
-            ;;
-        *)
-            if [[ ${OSCAR_USE_GO_CTL:-0} == 1 ]]; then
-                OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
-            fi
             ;;
     esac
 fi
@@ -301,6 +322,19 @@ if [[ $(uname -s) == Darwin && -f $macos_vm_script ]]; then
         exec bash "$macos_vm_script" ${@+"$@"}
     fi
     exec bash "$macos_vm_script" delegate "$@"
+fi
+
+if oscar_ctl_bin=$(resolve_oscar_ctl); then
+    case "${1:-}" in
+        refresh-tls)
+            OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
+            ;;
+        *)
+            if [[ ${OSCAR_USE_GO_CTL:-0} == 1 ]]; then
+                OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
+            fi
+            ;;
+    esac
 fi
 
 exec bash "$setup_script" "$@"

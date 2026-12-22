@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=OSCAR Installer & Imager
+Comment=Install or upgrade OSCAR locally or create a Bare-Metal Ubuntu Autoinstall USB
+Exec=/usr/bin/oscar-imager
+Icon=oscar-imager
+Terminal=false
+Categories=System;Utility;
+Keywords=OSCAR;USB;Imager;Installer;Ubuntu;Radiation;

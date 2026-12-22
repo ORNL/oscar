@@ -66,6 +66,38 @@ func TestNormalizeArgsPowerShellAndPOSIX(t *testing.T) {
 	if !reflect.DeepEqual(tlsGot, tlsWant) {
 		t.Fatalf("NormalizeArgs refresh-tls mismatch:\ngot:  %#v\nwant: %#v", tlsGot, tlsWant)
 	}
+
+	// Legacy PowerShell imager aliases
+	imgIn := []string{
+		"image",
+		"-IsoPath", `C:\isos\ubuntu.iso`,
+		"-OfflineBundlePath", `C:\oscar\bundle.zip`,
+		"-DiskNumber", "2",
+		"-ConfirmToken", "ERASE-USB",
+		"-InstallProfile", "desktop",
+		"-SeedDirectory", `C:\oscar\seed`,
+		"-OneSheetPdfPath", `C:\Users\Admin\Desktop\onesheet.pdf`,
+		"-HandoverHtmlPath", `C:\Users\Admin\Desktop\handover.html`,
+		"-KeyboardLayout", "fr",
+		"-Lang", "fr",
+	}
+	imgGot := NormalizeArgs(imgIn)
+	imgWant := []string{
+		"image",
+		"--iso", `C:\isos\ubuntu.iso`,
+		"--offline-bundle", `C:\oscar\bundle.zip`,
+		"--device", "2",
+		"--confirm", "ERASE-USB",
+		"--profile", "desktop",
+		"--seed-dir", `C:\oscar\seed`,
+		"--one-sheet-pdf", `C:\Users\Admin\Desktop\onesheet.pdf`,
+		"--handover-html", `C:\Users\Admin\Desktop\handover.html`,
+		"--keyboard", "fr",
+		"--lang", "fr",
+	}
+	if !reflect.DeepEqual(imgGot, imgWant) {
+		t.Fatalf("NormalizeArgs imager aliases mismatch:\ngot:  %#v\nwant: %#v", imgGot, imgWant)
+	}
 }
 
 func TestParseMenuLine(t *testing.T) {

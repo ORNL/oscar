@@ -41,7 +41,6 @@ if not "%OSCAR_USE_LEGACY_SCRIPTS%"=="1" if exist "%OSCAR_CTL%" (
     if /I "%~1"=="locales" goto run_oscar_ctl
     if /I "%~1"=="image" goto run_oscar_ctl
     if /I "%~1"=="internal-exec" goto run_oscar_ctl
-    if /I "%~1"=="refresh-tls" goto run_oscar_ctl
     if "%OSCAR_USE_GO_CTL%"=="1" goto run_oscar_ctl
 )
 if /I "%~1"=="remote-access" goto remote_access

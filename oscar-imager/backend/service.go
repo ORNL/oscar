@@ -488,13 +488,23 @@ func (s *ImagerService) runLocalHostJob(ctx context.Context, req StartJobRequest
 	}
 
 	// Pre-hash OSCAR admin password unprivileged so plaintext does not even need to cross elevation!
+	existing := imager.DetectLocalInstallation(installDir)
+	isUpgrade := existing.Installed && existing.UpgradeEligible
+	oscarWebPW := req.OscarWebPassword
 	oscarPWHash := ""
-	if req.OscarWebPassword != "" {
-		if err := crypto.ValidatePassword(req.OscarWebPassword, "OSCAR web admin password", 14); err != nil {
+	if !isUpgrade {
+		if oscarWebPW == "" {
+			gen, err := crypto.GenerateRandomPassphrase(4, 4)
+			if err != nil {
+				s.failJob(err)
+				return
+			}
+			oscarWebPW = gen
+		} else if err := crypto.ValidatePassword(oscarWebPW, "OSCAR web admin password", 14); err != nil {
 			s.failJob(err)
 			return
 		}
-		h, err := crypto.EncodeOscarAdminPBKDF2(req.OscarWebPassword)
+		h, err := crypto.EncodeOscarAdminPBKDF2(oscarWebPW)
 		if err != nil {
 			s.failJob(err)
 			return
@@ -502,7 +512,6 @@ func (s *ImagerService) runLocalHostJob(ctx context.Context, req StartJobRequest
 		oscarPWHash = h
 	}
 
-	existing := imager.DetectLocalInstallation(installDir)
 	jobSpec := elevation.JobSpec{
 		Kind:                   elevation.JobKindLocalInstall,
 		ExpectedArchiveSHA256:  archiveSHA,
@@ -520,7 +529,7 @@ func (s *ImagerService) runLocalHostJob(ctx context.Context, req StartJobRequest
 			Language:         req.TargetLanguage,
 			Timezone:         req.Timezone,
 			OscarAdminPWHash: oscarPWHash,
-			IsUpgrade:        existing.Installed && existing.UpgradeEligible,
+			IsUpgrade:        isUpgrade,
 			InstallDaemon:    req.InstallMacDaemon,
 		},
 	}
@@ -553,7 +562,7 @@ func (s *ImagerService) runLocalHostJob(ctx context.Context, req StartJobRequest
 		Hostname:              hostname,
 		Username:              "local-host",
 		InstallProfile:        "local",
-		OscarWebPasswordPlain: req.OscarWebPassword,
+		OscarWebPasswordPlain: oscarWebPW,
 		BundlePath:            archivePath,
 		BundleSHA256:          archiveSHA,
 		TargetDesc:            fmt.Sprintf("Local Host (%s/%s) -> %s", runtime.GOOS, runtime.GOARCH, installDir),

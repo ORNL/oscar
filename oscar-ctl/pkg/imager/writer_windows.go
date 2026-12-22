@@ -3,6 +3,7 @@
 package imager
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -96,6 +97,8 @@ if ($vhdPath) {
 $diskObj = Get-Disk -Number $diskNum
 if ($diskObj.PartitionStyle -eq 'RAW') {
   Initialize-Disk -Number $diskNum -PartitionStyle GPT | Out-Null
+} elseif ($diskObj.PartitionStyle -ne 'GPT') {
+  Set-Disk -Number $diskNum -PartitionStyle GPT | Out-Null
 }
 $pLive = New-Partition -DiskNumber $diskNum -Size ($liveGiB * 1GB) -AssignDriveLetter
 Format-Volume -Partition $pLive -FileSystem FAT32 -NewFileSystemLabel 'UBUNTU_LIVE' -Confirm:$false | Out-Null
@@ -123,13 +126,19 @@ Format-Volume -Partition $pMedia -FileSystem exFAT -NewFileSystemLabel 'OSCAR_ME
 		fmt.Sprintf("OSCAR_IMAGER_LIVE_GIB=%d", livePartGiB),
 		fmt.Sprintf("OSCAR_IMAGER_IMG_GIB=%d", sizeGiB),
 	)
-	out, err := cmd.CombinedOutput()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("Windows GPT partition/mount failed: %v: %s", err, strings.TrimSpace(string(out)))
+		errDetail := strings.TrimSpace(stderr.String())
+		if errDetail == "" {
+			errDetail = strings.TrimSpace(string(out))
+		}
+		return nil, fmt.Errorf("Windows GPT partition/mount failed: %v: %s", err, errDetail)
 	}
 	var layout winMountLayout
-	if err := json.Unmarshal(out, &layout); err != nil {
-		return nil, fmt.Errorf("parse Windows partition layout JSON: %w (raw=%s)", err, string(out))
+	if err := json.Unmarshal(bytes.TrimSpace(out), &layout); err != nil {
+		return nil, fmt.Errorf("parse Windows partition layout JSON: %w (raw=%s, stderr=%s)", err, strings.TrimSpace(string(out)), strings.TrimSpace(stderr.String()))
 	}
 
 	isoMounted := true

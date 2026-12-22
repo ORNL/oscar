@@ -13,7 +13,51 @@ import (
 	"github.com/ORNL/oscar/oscar-ctl/pkg/imager"
 )
 
+func printImageUsage(w io.Writer) {
+	fmt.Fprintln(w, `OSCAR Bare-Metal Ubuntu Autoinstall USB Imager (oscar-ctl image)
+
+Tip: For guided point-and-click USB creation or local host installation,
+     use the native OSCAR Installer & Imager desktop app.
+
+Common CLI workflows:
+  List candidate removable USB drives (OS/OSCAR/backup disks are protected):
+    oscar-ctl image --list-drives
+
+  Create a UEFI Secure Boot Ubuntu + OSCAR Autoinstall USB drive:
+    oscar-ctl image --iso /path/to/ubuntu-26.04-live-server-amd64.iso \
+      --offline-bundle /path/to/oscar-*-offline-full.zip \
+      --device /dev/sdX --confirm ERASE-USB
+
+  Build a raw GPT disk image file instead of writing a physical USB:
+    oscar-ctl image --iso /path/to/ubuntu.iso --output-image oscar-usb.img --confirm ERASE-USB
+
+  Render autoinstall user-data YAML or Technician Handover One-Sheet PDF only:
+    oscar-ctl image --hostname portal-01 --render-user-data-only ./user-data.yaml
+    oscar-ctl image --hostname portal-01 --render-one-sheet-pdf-only ./onesheet.pdf
+
+Options:
+  --profile server|desktop          Install profile (default: server)
+  --hostname NAME                   Target hostname (default: oscar-host)
+  --username NAME                   Linux admin username (default: oscaradmin)
+  --target-lang CODE / --lang CODE  Starting language code (default: en)
+  --keyboard LAYOUT                 Keyboard layout (default: us)
+  --timezone TZ                     IANA timezone (default: UTC)
+  --one-sheet-pdf PATH              Local 0600 One-Sheet PDF path (default: ~/Desktop/OSCAR-Install-OneSheet-*.pdf)
+  --no-one-sheet-pdf                Skip generating the local Technician One-Sheet PDF
+  --json                            Emit machine-readable JSON output`)
+}
+
 func cmdImage(args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		printImageUsage(stdout)
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(args[0])) {
+	case "-h", "--help", "help":
+		printImageUsage(stdout)
+		return nil
+	}
+
 	fs := flag.NewFlagSet("image", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
@@ -63,6 +107,7 @@ func cmdImage(args []string, stdout, stderr io.Writer) error {
 	wifiHidden := fs.Bool("wifi-hidden", false, "Wi-Fi network is hidden")
 
 	targetLang := fs.String("target-lang", "en", "target starting language code")
+	fs.StringVar(targetLang, "lang", "en", "alias for --target-lang")
 	keyboard := fs.String("keyboard", "us", "target keyboard layout")
 	timezone := fs.String("timezone", "UTC", "target IANA timezone")
 
