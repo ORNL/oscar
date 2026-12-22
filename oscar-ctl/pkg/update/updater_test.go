@@ -521,6 +521,10 @@ func TestApplyWritesCompletedStatusToTargetDirAndOldDirWhenDistinct(t *testing.T
 	}
 
 	targetDir := filepath.Join(baseParent, "oscar-4.6.1")
+	wantTargetDir := targetDir
+	if resolved, rerr := filepath.EvalSymlinks(targetDir); rerr == nil {
+		wantTargetDir = resolved
+	}
 	targetStatusPath := filepath.Join(targetDir, "host-ipc", "update-control", "status.json")
 	rawTarget, err := os.ReadFile(targetStatusPath)
 	if err != nil {
@@ -530,8 +534,8 @@ func TestApplyWritesCompletedStatusToTargetDirAndOldDirWhenDistinct(t *testing.T
 	if err := json.Unmarshal(rawTarget, &targetDoc); err != nil {
 		t.Fatalf("invalid target status.json: %v", err)
 	}
-	if targetDoc.State != StateCompleted || targetDoc.Stage != StageCompleted || targetDoc.ProgressPercent != 100 || targetDoc.CurrentVersion != "4.6.1" || targetDoc.ReleaseDir != targetDir {
-		t.Fatalf("expected targetDir status.json to be COMPLETED/100%%/4.6.1/%s (not stuck on IDLE), got %+v", targetDir, targetDoc)
+	if targetDoc.State != StateCompleted || targetDoc.Stage != StageCompleted || targetDoc.ProgressPercent != 100 || targetDoc.CurrentVersion != "4.6.1" || targetDoc.ReleaseDir != wantTargetDir {
+		t.Fatalf("expected targetDir status.json to be COMPLETED/100%%/4.6.1/%s (not stuck on IDLE), got %+v", wantTargetDir, targetDoc)
 	}
 	if targetDoc.ActiveJob == nil || targetDoc.ActiveJob.RequestID != "req-p1-6" {
 		t.Fatalf("expected activeJob.requestId=req-p1-6 in targetDir status.json, got %+v", targetDoc.ActiveJob)
@@ -544,7 +548,7 @@ func TestApplyWritesCompletedStatusToTargetDirAndOldDirWhenDistinct(t *testing.T
 		t.Fatalf("expected COMPLETED status.json mirrored in oldDir %s: %v", oldStatusPath, err)
 	}
 	var oldDoc StatusDocument
-	if err := json.Unmarshal(rawOld, &oldDoc); err != nil || oldDoc.State != StateCompleted || oldDoc.ReleaseDir != targetDir {
+	if err := json.Unmarshal(rawOld, &oldDoc); err != nil || oldDoc.State != StateCompleted || oldDoc.ReleaseDir != wantTargetDir {
 		t.Fatalf("unexpected oldDir mirrored status.json: %+v err=%v", oldDoc, err)
 	}
 }
