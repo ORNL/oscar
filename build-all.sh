@@ -13,6 +13,65 @@ node tools/validate-release-metadata.js
 node tools/validate-architecture-invariants.js
 node --test tools/update-version.test.js tools/collect-release-contributors.test.js tools/build-all-parity.test.js
 
+build_or_verify_oscar_ctl() {
+    local host_os host_arch ctl_dir host_bin go_bin spec target_os target_arch suffix out_path
+    case "$(uname -s)" in
+        Linux) host_os="linux" ;;
+        Darwin) host_os="darwin" ;;
+        *) printf 'ERROR: Unsupported Unix host OS for oscar-ctl: %s\n' "$(uname -s)" >&2; exit 1 ;;
+    esac
+    case "$(uname -m)" in
+        x86_64|amd64) host_arch="amd64" ;;
+        aarch64|arm64) host_arch="arm64" ;;
+        *) printf 'ERROR: Unsupported host architecture for oscar-ctl: %s\n' "$(uname -m)" >&2; exit 1 ;;
+    esac
+
+    ctl_dir="$repository_root/build/oscar-ctl/bin"
+    host_bin="$ctl_dir/oscar-ctl-${host_os}-${host_arch}"
+
+    if [[ ${OSCAR_CTL_PREBUILT:-0} == 1 ]]; then
+        [[ -x $host_bin ]] || {
+            printf 'ERROR: OSCAR_CTL_PREBUILT=1 set, but %s is missing or not executable.\n' "$host_bin" >&2
+            exit 1
+        }
+    else
+        go_bin=""
+        if command -v go >/dev/null 2>&1; then
+            go_bin="$(command -v go)"
+        elif [[ -x "$HOME/.local/go/bin/go" ]]; then
+            go_bin="$HOME/.local/go/bin/go"
+        elif [[ -x "/usr/local/go/bin/go" ]]; then
+            go_bin="/usr/local/go/bin/go"
+        else
+            printf 'ERROR: Go 1.26+ is required to compile oscar-ctl (or set OSCAR_CTL_PREBUILT=1 with prebuilt binaries in build/oscar-ctl/bin).\n' >&2
+            exit 1
+        fi
+
+        mkdir -p "$ctl_dir"
+        for spec in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64; do
+            target_os="${spec%/*}"
+            target_arch="${spec#*/}"
+            suffix=""
+            [[ $target_os == windows ]] && suffix=".exe"
+            out_path="$ctl_dir/oscar-ctl-${target_os}-${target_arch}${suffix}"
+            (
+                cd "$repository_root/oscar-ctl"
+                CGO_ENABLED=0 GOOS="$target_os" GOARCH="$target_arch" \
+                    "$go_bin" build -trimpath -ldflags="-s -w" -o "$out_path" ./cmd/oscar-ctl
+            )
+            if [[ $target_os != windows ]]; then
+                chmod 0755 "$out_path"
+            fi
+        done
+    fi
+
+    if [[ -z ${OSCAR_CTL_BIN:-} ]]; then
+        export OSCAR_CTL_BIN="$host_bin"
+    fi
+}
+
+build_or_verify_oscar_ctl
+
 (
     cd web/oscar-viewer
     npm ci --include=dev

@@ -81,6 +81,7 @@ permissions:
 env:
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
+  GO_VERSION: '1.26'
 
 jobs:
   authorize-dispatch:
@@ -301,6 +302,12 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: web/oscar-viewer/package-lock.json
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
 
       - name: Build and unit-test branch connected release
         run: ./build-all.sh
