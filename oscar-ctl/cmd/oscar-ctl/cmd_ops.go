@@ -103,7 +103,7 @@ func buildHostAdminExecutor(relDir string, lifecycleMgr *lifecycle.Manager) host
 			snap := ups.NewManager(relDir, nil).ReadStatus()
 			return snap.Status, 0, map[string]any{"status": snap.Status}, nil
 		case "ups-dry-run":
-			plan, err := ups.NewManager(relDir, nil).ControlledShutdown(ctx, true)
+			plan, err := ups.NewManager(relDir, nil).ControlledShutdown(ctx, ups.ShutdownOptions{DryRun: true})
 			return strings.Join(plan, "\n"), 0, nil, err
 		case "tls-refresh":
 			sans, rotateKey, err := hostadmin.ParseTLSRefreshParams(params)
@@ -152,8 +152,8 @@ func buildHostAdminExecutor(relDir string, lifecycleMgr *lifecycle.Manager) host
 func runInteractiveMenu(stdin io.Reader, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, "OSCAR Imager & Host Utility (oscar-ctl)")
 	fmt.Fprintln(stdout, "=======================================")
-	fmt.Fprintln(stdout, "Certified commands: image, refresh-tls, tls-ensure, tls-inspect, verify-bundle, verify-signature, locales, version, help, exit.")
-	fmt.Fprintln(stdout, "For host lifecycle, storage, backup, and agent commands, use oscar.sh (Linux/macOS) or oscar.bat (Windows).")
+	fmt.Fprintln(stdout, "Certified commands: image, refresh-tls, host-health, ups, tls-ensure, tls-inspect, verify-bundle, verify-signature, locales, version, help, exit.")
+	fmt.Fprintln(stdout, "For remaining host lifecycle, storage, backup, and agent commands, use oscar.sh (Linux/macOS) or oscar.bat (Windows).")
 	sc := bufio.NewScanner(stdin)
 	for {
 		fmt.Fprint(stdout, "\noscar> ")

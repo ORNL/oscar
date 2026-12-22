@@ -327,11 +327,10 @@ func TestAllUnportedTier2CommandsFailClosed(t *testing.T) {
 		{"usb-backup", "mode", "continual"},
 		{"usb-backup", "verify"},
 		{"continual-backup", "status"},
-		{"ups", "status"},
-		{"ups", "simulate", "-State", "ON_BATTERY"},
-		{"ups", "shutdown", "-DryRun"},
-		{"host-health", "snapshot"},
-		{"host-health", "status"},
+		{"ups", "install-agent"},
+		{"ups", "remove-agent"},
+		{"host-health", "install"},
+		{"host-health", "uninstall"},
 		{"host-admin", "status"},
 		{"host-admin", "process-once"},
 		{"update", "check"},
@@ -369,8 +368,6 @@ func TestAllUnportedTier2CommandsFailClosed(t *testing.T) {
 		"oscar-ctl backup",
 		"oscar-ctl archive",
 		"oscar-ctl usb-backup",
-		"oscar-ctl ups",
-		"oscar-ctl host-health",
 		"oscar-ctl update",
 		"shard-legacy-buckets",
 	} {
@@ -381,6 +378,8 @@ func TestAllUnportedTier2CommandsFailClosed(t *testing.T) {
 	for _, expected := range []string{
 		"oscar-ctl image",
 		"oscar-ctl refresh-tls",
+		"oscar-ctl host-health",
+		"oscar-ctl ups",
 		"oscar-ctl tls-ensure | tls-inspect",
 		"oscar-ctl verify-bundle | verify-signature",
 		"oscar-ctl locales | version | help",
@@ -390,5 +389,53 @@ func TestAllUnportedTier2CommandsFailClosed(t *testing.T) {
 		if !strings.Contains(helpStr, expected) {
 			t.Fatalf("printUsage missing expected certified command/guidance %q:\n%s", expected, helpStr)
 		}
+	}
+}
+
+func TestCLIWave1HostHealthAndUPSShadowCommands(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(t.TempDir(), "ups.env")
+	t.Setenv("OSCAR_UPS_CONFIG_FILE", cfgPath)
+	t.Setenv("OSCAR_HOST_HEALTH_SKIP_SYSTEMD", "1")
+
+	// 1. host-health status before snapshot reports available=false
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"host-health", "status", "-Dir", dir, "-Json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("host-health status failed (%d): %s", code, errBuf.String())
+	}
+	var pre map[string]any
+	if err := json.Unmarshal(out.Bytes(), &pre); err != nil || pre["available"] != false {
+		t.Fatalf("expected available=false before snapshot, got %s", out.String())
+	}
+
+	// 2. host-health snapshot --json publishes status.json
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"host-health", "snapshot", "--dir", dir, "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("host-health snapshot failed (%d): %s", code, errBuf.String())
+	}
+	var hhSnap map[string]any
+	if err := json.Unmarshal(out.Bytes(), &hhSnap); err != nil || hhSnap["schemaVersion"] != float64(1) {
+		t.Fatalf("invalid host-health snapshot JSON: %s", out.String())
+	}
+
+	// 3. ups simulate with PowerShell -PascalCase flags + ups status --json + ups shutdown -DryRun -NoHostPowerOff
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"ups", "simulate", "-Dir", dir, "-State", "ON_BATTERY", "-BatteryPct", "55", "-RuntimeSeconds", "600", "-Json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("ups simulate failed (%d): %s", code, errBuf.String())
+	}
+	var simSnap map[string]any
+	if err := json.Unmarshal(out.Bytes(), &simSnap); err != nil || simSnap["status"] != "ON_BATTERY" || simSnap["batteryChargePct"] != float64(55) {
+		t.Fatalf("unexpected ups simulate output: %s", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"ups", "shutdown", "-Dir", dir, "-DryRun", "-NoHostPowerOff", "-Reason", "cli-test"}, &out, &errBuf); code != 0 {
+		t.Fatalf("ups shutdown -DryRun failed (%d): %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "CHECKPOINT;") || !strings.Contains(out.String(), "power-off skipped") {
+		t.Fatalf("unexpected ups shutdown dry-run output:\n%s", out.String())
 	}
 }

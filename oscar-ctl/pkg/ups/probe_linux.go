@@ -7,13 +7,15 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
 
 func probePlatformUPS(ctx context.Context, cfg Config) (ProbeReading, error) {
+	sysfsRoot := strings.TrimSpace(os.Getenv("OSCAR_UPS_SYSFS_ROOT"))
+	if sysfsRoot == "" {
+		sysfsRoot = "/sys/class/power_supply"
+	}
 	order := []string{cfg.Driver}
 	if cfg.Driver == "" || cfg.Driver == "auto" {
 		order = []string{"nut", "apcupsd", "sysfs"}
@@ -22,19 +24,19 @@ func probePlatformUPS(ctx context.Context, cfg Config) (ProbeReading, error) {
 	for _, drv := range order {
 		switch drv {
 		case "nut":
-			if r, err := probeNUT(ctx, cfg.Target); err == nil {
+			if r, err := probeNUTExec(ctx, "upsc", cfg.Target); err == nil {
 				return r, nil
 			} else {
 				lastErr = err
 			}
 		case "apcupsd":
-			if r, err := probeAPCUPSD(ctx); err == nil {
+			if r, err := probeApcupsdExec(ctx, "apcaccess", cfg.Target); err == nil {
 				return r, nil
 			} else {
 				lastErr = err
 			}
 		case "sysfs":
-			if r, err := probeSysfsBattery(); err == nil {
+			if r, err := ProbeSysfsDir(sysfsRoot, cfg.Target); err == nil {
 				return r, nil
 			} else {
 				lastErr = err
@@ -47,149 +49,53 @@ func probePlatformUPS(ctx context.Context, cfg Config) (ProbeReading, error) {
 	return ProbeReading{}, lastErr
 }
 
-func probeNUT(ctx context.Context, target string) (ProbeReading, error) {
-	if _, err := exec.LookPath("upsc"); err != nil {
+func probeNUTExec(ctx context.Context, bin, target string) (ProbeReading, error) {
+	if _, err := exec.LookPath(bin); err != nil {
 		return ProbeReading{}, err
 	}
 	if target == "" {
-		target = "ups@localhost"
+		lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		cmd := exec.CommandContext(lctx, bin, "-l")
+		cmd.Stdin = nil
+		out, err := cmd.Output()
+		cancel()
+		if err == nil {
+			for _, ln := range strings.Split(string(out), "\n") {
+				if flds := strings.Fields(ln); len(flds) > 0 {
+					target = flds[0] + "@localhost"
+					break
+				}
+			}
+		}
+		if target == "" {
+			target = "ups@localhost"
+		}
 	}
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, "upsc", target).Output()
+	cmd := exec.CommandContext(cctx, bin, target)
+	cmd.Stdin = nil
+	out, err := cmd.Output()
 	if err != nil {
 		return ProbeReading{}, err
 	}
-	kv := map[string]string{}
-	for _, ln := range strings.Split(string(out), "\n") {
-		if k, v, ok := strings.Cut(ln, ":"); ok {
-			kv[strings.TrimSpace(k)] = strings.TrimSpace(v)
-		}
-	}
-	raw := kv["ups.status"]
-	r := ProbeReading{
-		Driver:    "nut",
-		UPSName:   target,
-		Model:     kv["ups.model"],
-		RawStatus: raw,
-		Status:    "ONLINE",
-		Message:   "UPS telemetry active via NUT.",
-	}
-	tokens := strings.Fields(raw)
-	for _, tok := range tokens {
-		switch tok {
-		case "OB":
-			r.OnBattery = true
-			r.Status = "ON_BATTERY"
-		case "LB":
-			r.LowBattery = true
-			r.Status = "LOW_BATTERY"
-		case "FSD":
-			r.Status = "SHUTTING_DOWN"
-		case "RB":
-			r.ReplaceBattery = true
-		case "OVER":
-			r.Overload = true
-		}
-	}
-	if v, err := strconv.ParseFloat(kv["battery.charge"], 64); err == nil {
-		r.BatteryPct = &v
-	}
-	if v, err := strconv.Atoi(kv["battery.runtime"]); err == nil {
-		r.RuntimeSeconds = &v
-	}
-	if v, err := strconv.ParseFloat(kv["ups.load"], 64); err == nil {
-		r.LoadPct = &v
-	}
-	if v, err := strconv.ParseFloat(kv["input.voltage"], 64); err == nil {
-		r.InputVoltage = &v
-	}
-	return r, nil
+	return ParseNUTOutput(target, string(out))
 }
 
-func probeAPCUPSD(ctx context.Context) (ProbeReading, error) {
-	if _, err := exec.LookPath("apcaccess"); err != nil {
+func probeApcupsdExec(ctx context.Context, bin, target string) (ProbeReading, error) {
+	if _, err := exec.LookPath(bin); err != nil {
 		return ProbeReading{}, err
 	}
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	if target == "" {
+		target = "127.0.0.1:3551"
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, "apcaccess", "status").Output()
+	cmd := exec.CommandContext(cctx, bin, "status", target)
+	cmd.Stdin = nil
+	out, err := cmd.Output()
 	if err != nil {
 		return ProbeReading{}, err
 	}
-	kv := map[string]string{}
-	for _, ln := range strings.Split(string(out), "\n") {
-		if k, v, ok := strings.Cut(ln, ":"); ok {
-			kv[strings.TrimSpace(k)] = strings.TrimSpace(v)
-		}
-	}
-	raw := kv["STATUS"]
-	r := ProbeReading{
-		Driver:    "apcupsd",
-		UPSName:   kv["UPSNAME"],
-		Model:     kv["MODEL"],
-		RawStatus: raw,
-		Status:    "ONLINE",
-		Message:   "UPS telemetry active via apcupsd.",
-	}
-	if strings.Contains(raw, "ONBATT") {
-		r.OnBattery = true
-		r.Status = "ON_BATTERY"
-	}
-	if strings.Contains(raw, "LOWBATT") {
-		r.LowBattery = true
-		r.Status = "LOW_BATTERY"
-	}
-	if flds := strings.Fields(kv["BCHARGE"]); len(flds) > 0 {
-		if v, err := strconv.ParseFloat(flds[0], 64); err == nil {
-			r.BatteryPct = &v
-		}
-	}
-	if flds := strings.Fields(kv["TIMELEFT"]); len(flds) > 0 {
-		if v, err := strconv.ParseFloat(flds[0], 64); err == nil {
-			sec := int(v * 60)
-			r.RuntimeSeconds = &sec
-		}
-	}
-	return r, nil
-}
-
-func probeSysfsBattery() (ProbeReading, error) {
-	entries, err := os.ReadDir("/sys/class/power_supply")
-	if err != nil {
-		return ProbeReading{}, err
-	}
-	for _, e := range entries {
-		base := filepath.Join("/sys/class/power_supply", e.Name())
-		typ, err := os.ReadFile(filepath.Join(base, "type"))
-		if err != nil || strings.TrimSpace(string(typ)) != "Battery" {
-			continue
-		}
-		capRaw, err := os.ReadFile(filepath.Join(base, "capacity"))
-		if err != nil {
-			continue
-		}
-		pct, err := strconv.ParseFloat(strings.TrimSpace(string(capRaw)), 64)
-		if err != nil {
-			continue
-		}
-		stRaw, _ := os.ReadFile(filepath.Join(base, "status"))
-		st := strings.TrimSpace(string(stRaw))
-		modelRaw, _ := os.ReadFile(filepath.Join(base, "model_name"))
-		r := ProbeReading{
-			Driver:     "sysfs",
-			UPSName:    e.Name(),
-			Model:      strings.TrimSpace(string(modelRaw)),
-			RawStatus:  st,
-			Status:     "ONLINE",
-			BatteryPct: &pct,
-			Message:    "Linux power_supply battery telemetry active.",
-		}
-		if strings.EqualFold(st, "Discharging") {
-			r.OnBattery = true
-			r.Status = "ON_BATTERY"
-		}
-		return r, nil
-	}
-	return ProbeReading{}, errors.New("no sysfs Battery device found")
+	return ParseApcupsdOutput(target, string(out))
 }
