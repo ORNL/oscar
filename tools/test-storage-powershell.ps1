@@ -366,15 +366,13 @@ try {
         'Windows connected setup does not preserve the configured PostgreSQL build platform.'
     Assert-True (-not $setupSource.Contains('BUILDX_BAKE_ENTITLEMENTS_FS')) `
         'Windows setup disables Bake filesystem checks instead of using bounded build contexts.'
-    # The storage launcher has 19 bounded shell adapters after retiring both
-    # the cumulative WAL-archive tar helper and its prune-intent helper, then
-    # adding the authenticated CURRENT-pointer helper plus the locked legacy
-    # cleanup and config-aware journal migration. Setup retains 4 bounded adapters (TLS expiry check, 2-tier Local Site
-    # Root CA + leaf certificate generation, TLS key-pair match check, and
-    # support-bundle offline state extraction). Keep these exact counts so
-    # every future native-shell call still receives an explicit safety review.
+    # The storage launcher has 26 bounded shell adapters. Setup retains 3 bounded
+    # adapters (TLS expiry check, 2-tier Local Site Root CA + leaf certificate
+    # generation, and TLS key-pair match check; support-bundle offline state
+    # extraction retired to native Go oscar-ctl in Wave 4). Keep these exact counts
+    # so every future native-shell call still receives an explicit safety review.
     foreach ($astFixture in @(
-        @{ Path = $setupScript; ExpectedShellRuns = 4 },
+        @{ Path = $setupScript; ExpectedShellRuns = 3 },
         @{ Path = $hostPrepScript; ExpectedShellRuns = 0 },
         @{ Path = $storageScript; ExpectedShellRuns = 26 })) {
         $tokens = $null
