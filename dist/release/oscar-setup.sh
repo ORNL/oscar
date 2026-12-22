@@ -8,6 +8,49 @@ if [[ -f "$script_dir/oscar-common.sh" && ! -L "$script_dir/oscar-common.sh" ]];
     # shellcheck source=oscar-common.sh
     source "$script_dir/oscar-common.sh"
 fi
+
+setup_find_ctl_bin() {
+    if declare -F oscar_find_ctl_bin >/dev/null 2>&1; then
+        oscar_find_ctl_bin "$script_dir"
+        return $?
+    fi
+    if [[ -n ${OSCAR_CTL_BIN:-} ]]; then
+        [[ -x $OSCAR_CTL_BIN && ! -L $OSCAR_CTL_BIN ]] || return 1
+        printf '%s' "$OSCAR_CTL_BIN"
+        return 0
+    fi
+    local os_tag='' arch_tag='' cand=''
+    case "$(uname -s)" in
+        Linux) os_tag="linux" ;;
+        Darwin) os_tag="darwin" ;;
+        *) return 1 ;;
+    esac
+    case "$(uname -m)" in
+        x86_64|amd64) arch_tag="amd64" ;;
+        arm64|aarch64) arch_tag="arm64" ;;
+        *) return 1 ;;
+    esac
+    for cand in \
+        "$script_dir/bin/oscar-ctl-${os_tag}-${arch_tag}" \
+        "$script_dir/../../build/oscar-ctl/bin/oscar-ctl-${os_tag}-${arch_tag}"; do
+        if [[ -x $cand && ! -L $cand ]]; then
+            printf '%s' "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+setup_require_ctl_bin() {
+    local ctl_bin=''
+    if ctl_bin=$(setup_find_ctl_bin); then
+        printf '%s' "$ctl_bin"
+        return 0
+    fi
+    printf 'ERROR: oscar-ctl binary not found under %s/bin/ or repo build output. Use a packaged OSCAR release bundle or build oscar-ctl first.\n' "$script_dir" >&2
+    return 1
+}
+
 command_name=${1:-help}
 if (($#)); then shift; fi
 
@@ -28,7 +71,20 @@ case "$command_name" in
         exec bash "$script_dir/oscar-update.sh" "$@"
         ;;
     remote-access)
-        exec bash "$script_dir/oscar-remote-access.sh" "$@"
+        if [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]]; then
+            printf 'ERROR: Legacy Tier 2 scripts for remote-access have been retired. Run without OSCAR_USE_LEGACY_SCRIPTS=1 (uses oscar-ctl remote-access).\n' >&2
+            exit 1
+        fi
+        ctl_bin=$(setup_require_ctl_bin) || exit 1
+        OSCAR_RELEASE_DIR="$script_dir" exec "$ctl_bin" remote-access "$@"
+        ;;
+    refresh-tls|check|status|logs|support-bundle|site-reference|reset-admin-password)
+        if [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]]; then
+            printf 'ERROR: Legacy Tier 2 scripts for %s have been retired. Run without OSCAR_USE_LEGACY_SCRIPTS=1 (uses oscar-ctl %s).\n' "$command_name" "$command_name" >&2
+            exit 1
+        fi
+        ctl_bin=$(setup_require_ctl_bin) || exit 1
+        OSCAR_RELEASE_DIR="$script_dir" exec "$ctl_bin" "$command_name" "$@"
         ;;
     rpm-proxy)
         exec bash "$script_dir/oscar-rpm-proxy.sh" "$@"
@@ -49,18 +105,14 @@ case "$command_name" in
         exec bash "$script_dir/ubuntu/oscar-firstboot-wizard.sh" "$@"
         ;;
     create-autoinstall-usb)
-        os_tag=''; arch_tag=''
-        case "$(uname -s)" in Linux) os_tag="linux" ;; Darwin) os_tag="darwin" ;; esac
-        case "$(uname -m)" in x86_64|amd64) arch_tag="amd64" ;; arm64|aarch64) arch_tag="arm64" ;; esac
-        ctl_bin="$script_dir/bin/oscar-ctl-${os_tag}-${arch_tag}"
         if [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]]; then
             printf 'ERROR: Legacy create-autoinstall-usb scripts have been retired. Run without OSCAR_USE_LEGACY_SCRIPTS=1 (uses oscar-ctl image) or use the native OSCAR Installer & Imager app.\n' >&2
             exit 1
         fi
-        if [[ -n $os_tag && -n $arch_tag && -x $ctl_bin && ! -L $ctl_bin ]]; then
+        if ctl_bin=$(setup_find_ctl_bin); then
             OSCAR_RELEASE_DIR="$script_dir" exec "$ctl_bin" image "$@"
         fi
-        printf 'ERROR: oscar-ctl binary not found under %s/bin/. Use the native OSCAR Installer & Imager app or a packaged OSCAR release bundle.\n' "$script_dir" >&2
+        printf 'ERROR: oscar-ctl binary not found under %s/bin/ or repo build output. Use the native OSCAR Installer & Imager app or a packaged OSCAR release bundle.\n' "$script_dir" >&2
         exit 1
         ;;
     host-check|prepare-host|identify-nics|stage-site-network|apply-site-network|rollback-network|configure-wifi|discover-devices)
@@ -1660,7 +1712,7 @@ compose() {
     fi
     # Include compose.tunnel.yaml on `compose up` when Remote Access is enabled so Docker Compose
     # recognizes oscar-tunnel-1 without warning that it is an orphan, while targeting only core
-    # services so tunnel startup/failure remains isolated inside oscar-remote-access.sh sync
+    # services so tunnel startup/failure remains isolated inside oscar-ctl remote-access sync
     # and genuine unexpected orphan containers are still reported.
     if [[ $tunnel_enabled == true && ${1:-} == up && -f $script_dir/compose.tunnel.yaml && -n $tunnel_domain && -n $tunnel_service ]]; then
         [[ -n $tunnel_login_url ]] || tunnel_login_url="https://vpn.$tunnel_domain"
@@ -1695,8 +1747,9 @@ invoke_remote_access_subcommand() {
     if [[ ${OSCAR_STORAGE_TEST_MODE:-0} == 1 && ${OSCAR_REMOTE_ACCESS_TEST_ALLOW:-0} != 1 ]]; then
         return 0
     fi
-    [[ -f $script_dir/oscar-remote-access.sh ]] || return 0
-    bash "$script_dir/oscar-remote-access.sh" "$@"
+    local ctl_bin=''
+    ctl_bin=$(setup_find_ctl_bin) || return 0
+    OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" remote-access "$@"
 }
 
 invoke_rpm_proxy_subcommand() {
@@ -1813,608 +1866,9 @@ finalize_pending_fresh_init() {
     write_init_receipt "$deployment_id" COMPLETE
 }
 
-export_site_reference() {
-    local fmt lang ts_compact target_path target_parent tmp_out ver image_ref
-    fmt=$(printf '%s' "$site_reference_format" | tr '[:upper:]' '[:lower:]')
-    [[ $fmt == html || $fmt == json ]] || fail '--format must be html or json.'
-    lang=${site_reference_lang:-en}
-    [[ $lang =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$ ]] || fail "Invalid --lang code: $lang"
-
-    require_docker
-    configured || fail 'Run init before exporting the Site Architecture & Network Reference.'
-    assert_deployment_paths_safe
-
-    image_ref=$(oscar_image)
-    container_image_exists "$image_ref" || fail "Required OSCAR image is not available locally: $image_ref"
-    ver=$(release_version 2>/dev/null || echo '')
-
-    ts_compact=$(date -u +%Y%m%dT%H%M%SZ)
-    if [[ -z $support_output_path ]]; then
-        local default_dir
-        default_dir=$(dirname "$script_dir")
-        if [[ -z $default_dir || $default_dir == / || ! -w $default_dir ]]; then
-            default_dir=${TMPDIR:-/tmp}
-        fi
-        target_path="${default_dir%/}/oscar-site-reference-${lang}-${ts_compact}.${fmt}"
-    elif [[ -d $support_output_path ]]; then
-        target_path="${support_output_path%/}/oscar-site-reference-${lang}-${ts_compact}.${fmt}"
-    else
-        target_path=$support_output_path
-    fi
-    target_parent=$(dirname "$target_path")
-    mkdir -p "$target_parent"
-    target_parent=$(CDPATH= cd -- "$target_parent" && pwd -P)
-    target_path="$target_parent/$(basename "$target_path")"
-    if [[ -f $script_dir/SHA256SUMS && ( $target_path == "$script_dir"/* || $target_path == "$script_dir" ) ]]; then
-        fail 'Choose an --output path outside the offline bundle directory so SHA256SUMS verification remains intact.'
-    fi
-    [[ ! -L $target_path ]] || fail "Site reference output path must not be a symlink: $target_path"
-
-    heading 'Generating zero-secret Site Architecture & Network Reference'
-
-    local -a docker_args=(
-        run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges
-        --tmpfs /tmp:rw,noexec,nosuid,nodev
-        --workdir /tmp
-        --entrypoint java
-        --volume oscar_oscar_state:/var/lib/oscar:ro
-    )
-    local -a cli_args=(
-        -Xms32m -Xmx256m -Djava.io.tmpdir=/tmp
-        -cp '/opt/oscar/lib/*'
-        com.botts.impl.service.oscar.admin.siteref.SiteReferenceCli
-        --config /var/lib/oscar/config.json
-        --format "$fmt"
-        --lang "$lang"
-    )
-    if [[ -n $ver ]]; then
-        cli_args+=(--version "$ver")
-    fi
-    if [[ -d $script_dir/host-health && ! -L $script_dir/host-health ]]; then
-        docker_args+=(--volume "$script_dir/host-health:/run/oscar-host-health:ro")
-        cli_args+=(--host-health /run/oscar-host-health/status.json)
-    fi
-    if [[ -d $script_dir/ups && ! -L $script_dir/ups ]]; then
-        docker_args+=(--volume "$script_dir/ups:/run/oscar-ups:ro")
-        cli_args+=(--ups-status /run/oscar-ups/status.json)
-    fi
-    if [[ -f $script_dir/tls/server.crt && ! -L $script_dir/tls/server.crt ]]; then
-        docker_args+=(--volume "$script_dir/tls/server.crt:/tls/server.crt:ro")
-        cli_args+=(--tls-cert /tls/server.crt)
-    fi
-
-    tmp_out=$(mktemp "${target_parent}/.oscar-site-reference.XXXXXX")
-    cleanup_site_ref_tmp() { local rc=$?; set +e; [[ -z ${tmp_out:-} ]] || rm -f -- "$tmp_out"; return "$rc"; }
-    trap cleanup_site_ref_tmp EXIT
-
-    docker "${docker_args[@]}" "$image_ref" "${cli_args[@]}" >"$tmp_out" ||
-        fail 'Zero-secret Site Architecture & Network Reference generation failed.'
-    [[ -s $tmp_out ]] || fail 'Site Architecture & Network Reference output was empty.'
-    chmod 0644 "$tmp_out"
-    mv -f -- "$tmp_out" "$target_path"
-    tmp_out=''
-    trap - EXIT
-
-    printf 'Site Architecture & Network Reference written to: %s\n' "$target_path"
-    printf 'Redaction status: verified zero secrets (credentials, passwords, tokens, private keys, and RTSP userinfo excluded).\n'
-}
-
-export_host_support_bundle() {
-    local effective_tail=$log_tail ts_compact generated_at target_zip target_parent stage_dir raw_dir helper_image container_ids cid cname
-    $log_tail_explicit || effective_tail=2500
-    [[ $effective_tail =~ ^[0-9]+$ ]] && ((effective_tail >= 1 && effective_tail <= 10000)) ||
-        fail '--tail must be between 1 and 10000.'
-    command -v python3 >/dev/null 2>&1 || fail 'python3 is required to package and redact the host support bundle.'
-
-    ts_compact=$(date -u +%Y%m%dT%H%M%SZ)
-    generated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    if [[ -z $support_output_path ]]; then
-        local default_dir
-        default_dir=$(dirname "$script_dir")
-        if [[ -z $default_dir || $default_dir == / || ! -w $default_dir ]]; then
-            default_dir=${TMPDIR:-/tmp}
-        fi
-        target_zip="${default_dir%/}/oscar-host-support-${ts_compact}.zip"
-    elif [[ -d $support_output_path ]]; then
-        target_zip="${support_output_path%/}/oscar-host-support-${ts_compact}.zip"
-    else
-        target_zip=$support_output_path
-    fi
-    target_parent=$(dirname "$target_zip")
-    mkdir -p "$target_parent"
-    target_parent=$(CDPATH= cd -- "$target_parent" && pwd -P)
-    target_zip="$target_parent/$(basename "$target_zip")"
-    if [[ -f $script_dir/SHA256SUMS && ( $target_zip == "$script_dir"/* || $target_zip == "$script_dir" ) ]]; then
-        fail 'Choose an --output path outside the offline bundle directory so SHA256SUMS verification remains intact.'
-    fi
-    [[ ! -L $target_zip ]] || fail "Support bundle output path must not be a symlink: $target_zip"
-
-    stage_dir=$(mktemp -d "${TMPDIR:-/tmp}/oscar-support-bundle.XXXXXX")
-    raw_dir="$stage_dir/raw"
-    mkdir -p "$raw_dir/host" "$raw_dir/docker" "$raw_dir/logs" "$raw_dir/volume/module-logs" "$raw_dir/tls" "$raw_dir/archive" "$raw_dir/ups" "$raw_dir/host-health"
-    cleanup_support_stage() { local rc=$?; set +e; trap '' HUP INT TERM; [[ -z ${stage_dir:-} ]] || rm -rf -- "$stage_dir"; return "$rc"; }
-    trap cleanup_support_stage EXIT
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-
-    heading 'Collecting OSCAR host support bundle'
-
-    {
-        printf 'Generated (UTC): %s\n' "$generated_at"
-        printf 'Release directory: %s\n' "$script_dir"
-        printf 'Release version (.env.example): %s\n' "$(release_version 2>/dev/null || echo unknown)"
-        printf 'Effective user: id=%s sudo_user=%s\n' "$(id -u)" "${SUDO_USER:-none}"
-        printf '\n--- uname -a ---\n'
-        uname -a 2>&1 || true
-        if [[ -r /etc/os-release ]]; then
-            printf '\n--- /etc/os-release ---\n'
-            cat /etc/os-release 2>&1 || true
-        fi
-        printf '\n--- uptime ---\n'
-        uptime 2>&1 || true
-        if command -v free >/dev/null 2>&1; then
-            printf '\n--- free -h ---\n'
-            free -h 2>&1 || true
-        fi
-        printf '\n--- df -h ---\n'
-        df -h 2>&1 || true
-        if command -v docker >/dev/null 2>&1; then
-            printf '\n--- docker version ---\n'
-            docker version 2>&1 || true
-            printf '\n--- docker compose version ---\n'
-            docker compose version 2>&1 || true
-        else
-            printf '\nDocker CLI: not installed\n'
-        fi
-    } >"$raw_dir/host/system-info.txt"
-
-    if [[ -r $script_dir/.env && ! -L $script_dir/.env ]]; then
-        cp "$script_dir/.env" "$raw_dir/host/env.raw" 2>/dev/null || true
-    fi
-    if [[ -r $script_dir/.oscar-init-state && ! -L $script_dir/.oscar-init-state ]]; then
-        cp "$script_dir/.oscar-init-state" "$raw_dir/host/init-state.txt" 2>/dev/null || true
-    fi
-    if [[ -f $script_dir/ups/status.json && ! -L $script_dir/ups/status.json && -r $script_dir/ups/status.json ]]; then
-        cp "$script_dir/ups/status.json" "$raw_dir/ups/status.json" 2>/dev/null || true
-    fi
-    if [[ -f $script_dir/host-health/status.json && ! -L $script_dir/host-health/status.json && -r $script_dir/host-health/status.json ]]; then
-        cp "$script_dir/host-health/status.json" "$raw_dir/host-health/status.json" 2>/dev/null || true
-    fi
-
-    if [[ -r $script_dir/tls/server.crt && ! -L $script_dir/tls/server.crt ]]; then
-        if command -v openssl >/dev/null 2>&1; then
-            openssl x509 -in "$script_dir/tls/server.crt" -noout -subject -issuer -dates -fingerprint -sha256 -ext subjectAltName \
-                >"$raw_dir/tls/certificate-info.txt" 2>&1 || true
-        elif docker_ready && container_image_exists "$(oscar_image)"; then
-            docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-                --workdir / --user 0:0 --entrypoint openssl --volume "$script_dir/tls:/tls:ro" "$(oscar_image)" \
-                x509 -in /tls/server.crt -noout -subject -issuer -dates -fingerprint -sha256 -ext subjectAltName \
-                >"$raw_dir/tls/certificate-info.txt" 2>&1 || true
-        fi
-    fi
-
-    if docker_ready; then
-        docker ps -a --no-trunc --filter label=com.docker.compose.project=oscar \
-            >"$raw_dir/docker/compose-ps.txt" 2>&1 || true
-        docker volume ls --filter name=oscar \
-            >"$raw_dir/docker/volumes.txt" 2>&1 || true
-
-        container_ids=$(docker ps -aq --filter label=com.docker.compose.project=oscar 2>/dev/null || true)
-        if [[ -n $container_ids ]]; then
-            # shellcheck disable=SC2086
-            docker inspect $container_ids >"$raw_dir/docker/inspect.raw.json" 2>/dev/null || true
-            for cid in $container_ids; do
-                cname=$(docker inspect --format '{{.Name}}' "$cid" 2>/dev/null | sed 's|^/||; s|[^A-Za-z0-9._-]|_|g')
-                [[ -n $cname ]] || cname=$cid
-                docker logs --timestamps --tail "$effective_tail" "$cid" \
-                    >"$raw_dir/logs/${cname}.log" 2>&1 || true
-            done
-        fi
-
-        if docker volume inspect oscar_oscar_state >/dev/null 2>&1; then
-            helper_image=$(oscar_image)
-            if ! container_image_exists "$helper_image"; then
-                helper_image=$(docker images --format '{{.Repository}}:{{.Tag}}' | awk '/^oscar:/ { print; exit }')
-            fi
-            if [[ -n $helper_image ]] && container_image_exists "$helper_image"; then
-                docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-                    --workdir / --user 10001:10001 --entrypoint sh \
-                    --volume oscar_oscar_state:/state:ro \
-                    "$helper_image" -eu -c '
-                        tail_count=$1
-                        if [ -f /state/config.json ] && [ ! -L /state/config.json ]; then
-                            printf "FILE:config.raw.json:"
-                            head -c 4194304 /state/config.json | base64 | tr -d "\r\n"
-                            printf "\n"
-                        fi
-                        if [ -f /state/logs/oscar.log ] && [ ! -L /state/logs/oscar.log ]; then
-                            printf "FILE:oscar.log:"
-                            tail -n "$tail_count" /state/logs/oscar.log | base64 | tr -d "\r\n"
-                            printf "\n"
-                        fi
-                        if [ -d /state/.moduledata ]; then
-                            count=0
-                            for mod_log in /state/.moduledata/*/log.txt; do
-                                [ -f "$mod_log" ] && [ ! -L "$mod_log" ] || continue
-                                mod_name=$(basename "$(dirname "$mod_log")" | tr -c "A-Za-z0-9._-" "_")
-                                printf "FILE:module-logs/%s.log:" "$mod_name"
-                                tail -n 200 "$mod_log" | base64 | tr -d "\r\n"
-                                printf "\n"
-                                count=$((count + 1))
-                                [ "$count" -lt 10 ] || break
-                            done
-                        fi
-                    ' support-volume-extract "$effective_tail" >"$raw_dir/volume/extracted.b64" 2>/dev/null || true
-            fi
-        fi
-
-        if [[ ${EUID:-$(id -u)} -eq 0 ]] && configured; then
-            bash "$script_dir/oscar-storage.sh" archive status >"$raw_dir/archive/status.txt" 2>&1 || true
-        fi
-        invoke_rpm_proxy_subcommand support-snapshot "$raw_dir/rpm-proxy" || true
-    fi
-
-    python3 - "$raw_dir" "$target_zip" "$generated_at" "$(release_version 2>/dev/null || echo unknown)" "$effective_tail" <<'PY'
-import base64
-import json
-import os
-import re
-import sys
-import zipfile
-from pathlib import Path
-
-raw_dir = Path(sys.argv[1])
-target_zip = Path(sys.argv[2])
-generated_at = sys.argv[3]
-release_ver = sys.argv[4]
-tail_lines = int(sys.argv[5])
-
-REDACTED = "[REDACTED]"
-REDACTED_SECRET_FILE = "[REDACTED_SECRET_FILE]"
-REDACTED_PRIVATE_KEY = "[REDACTED_PRIVATE_KEY]"
-MAX_ZIP_BYTES = 25 * 1024 * 1024
-
-SAFE_KEYS = {"cookiename", "keyalias", "idprovidertype", "authmethod", "securecookie"}
-SECRET_FILE_KEYS = {"passwordfile", "secretfile", "privatekeyfile", "keystorepath", "truststorepath"}
-SENSITIVE_EXACT = {
-    "password", "passwd", "pwd", "secret", "token", "accesstoken", "access_token",
-    "refreshtoken", "refresh_token", "idtoken", "id_token", "apikey", "api_key",
-    "authorization", "cookie", "cookies", "set-cookie", "sessioncookie", "oscar_session",
-    "jsessionid", "privatekey", "private_key", "passphrase", "credentials",
-    "clientsecret", "client_secret", "keystorepassword", "truststorepassword", "hmac",
-}
-
-PEM_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
-URI_RE = re.compile(r"((?:jdbc:)?[a-zA-Z][a-zA-Z0-9+.-]*://)([^/@\s\"'<>]+)@")
-AUTH_HDR_RE = re.compile(r"(?i)(\bAuthorization\s*[:=]\s*(?:Basic|Bearer|Digest|Token)\s+)([^\s,;\"']+)")
-AUTH_SCHEME_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{12,})")
-COOKIE_HDR_RE = re.compile(r"(?i)(\b(?:Cookie|Set-Cookie)\s*:\s*)([A-Za-z0-9._-]+)=([^;\s\"',]+)((?:\s*;\s*[A-Za-z0-9._-]+=[^;\s\"',]+)*)")
-COOKIE_PAIR_RE = re.compile(r"([A-Za-z0-9._-]+)=([^;\s\"',]+)")
-SESSION_RE = re.compile(r"(?i)\b(OSCAR_SESSION|JSESSIONID)\s*=\s*([^;\s\"',]+)")
-QUERY_RE = re.compile(r"(?i)([?&](?:password|passwd|pwd|token|access_token|refresh_token|api_key|apikey|secret|auth|session|sig|signature)=)([^&\s\"'#]+)")
-KV_RE = re.compile(r"(?i)(\"?\b(?:password|passwd|pwd|secret|api[_-]?key|(?:(?:access|refresh|id|auth|session|csrf|api)[_-]?)?token|private[_-]?key|passphrase|db_password|admin_password)\b\"?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;}\]\"]+)")
-EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
-
-stats = {
-    "jsonFieldsRedacted": 0,
-    "uriCredentialsRedacted": 0,
-    "authHeadersRedacted": 0,
-    "cookiesRedacted": 0,
-    "querySecretsRedacted": 0,
-    "keyValueSecretsRedacted": 0,
-    "pemBlocksRedacted": 0,
-    "emailsMasked": 0,
-    "containerEnvStripped": 0,
-}
-
-def is_sensitive_key(k: str) -> bool:
-    low = k.strip().lower()
-    if low in SAFE_KEYS:
-        return False
-    if low in SENSITIVE_EXACT:
-        return True
-    return low.endswith(("password", "passwd", "secret", "token", "apikey", "api_key", "privatekey", "private_key", "passphrase"))
-
-def redact_text(text: str) -> str:
-    if not text:
-        return ""
-    out, n = PEM_RE.subn(REDACTED_PRIVATE_KEY, text)
-    stats["pemBlocksRedacted"] += n
-    out, n = URI_RE.subn(lambda m: f"{m.group(1)}{REDACTED}@", out)
-    stats["uriCredentialsRedacted"] += n
-    out, n = AUTH_HDR_RE.subn(lambda m: f"{m.group(1)}{REDACTED}", out)
-    stats["authHeadersRedacted"] += n
-    out, n = AUTH_SCHEME_RE.subn(lambda m: f"{m.group(1)} {REDACTED}", out)
-    stats["authHeadersRedacted"] += n
-    def _cookie_hdr(m):
-        tail = COOKIE_PAIR_RE.sub(rf"\1={REDACTED}", m.group(4) or "")
-        return f"{m.group(1)}{m.group(2)}={REDACTED}{tail}"
-    out, n = COOKIE_HDR_RE.subn(_cookie_hdr, out)
-    stats["cookiesRedacted"] += n
-    out, n = SESSION_RE.subn(lambda m: f"{m.group(1)}={REDACTED}", out)
-    stats["cookiesRedacted"] += n
-    out, n = QUERY_RE.subn(lambda m: f"{m.group(1)}{REDACTED}", out)
-    stats["querySecretsRedacted"] += n
-    def _kv(m):
-        val = m.group(2)
-        if not val or val in ('""', "''") or REDACTED in val:
-            return m.group(0)
-        stats["keyValueSecretsRedacted"] += 1
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
-            return f"{m.group(1)}{val[0]}{REDACTED}{val[0]}"
-        return f"{m.group(1)}{REDACTED}"
-    out = KV_RE.sub(_kv, out)
-    out, n = EMAIL_RE.subn(lambda m: f"{m.group(1)}***@{m.group(2)}", out)
-    stats["emailsMasked"] += n
-    return out
-
-def redact_json(node):
-    if isinstance(node, list):
-        return [redact_json(x) for x in node]
-    if isinstance(node, dict):
-        res = {}
-        for k, v in node.items():
-            low = k.strip().lower()
-            if low in SECRET_FILE_KEYS:
-                if isinstance(v, str) and v.strip():
-                    stats["jsonFieldsRedacted"] += 1
-                    res[k] = REDACTED_SECRET_FILE
-                else:
-                    res[k] = v
-            elif is_sensitive_key(k):
-                if v in (None, ""):
-                    res[k] = v
-                else:
-                    stats["jsonFieldsRedacted"] += 1
-                    res[k] = REDACTED
-            else:
-                res[k] = redact_json(v)
-        return res
-    if isinstance(node, str):
-        return redact_text(node)
-    return node
-
-entries: dict[str, bytes] = {}
-error_lines = 0
-warn_lines = 0
-highlights: list[str] = []
-
-def add_text_entry(zip_path: str, text: str, scan_highlights: bool = False):
-    global error_lines, warn_lines
-    sanitized = redact_text(text)
-    if scan_highlights:
-        for line in sanitized.splitlines():
-            if " ERROR " in line or line.startswith("ERROR") or "Exception:" in line or "FATAL" in line:
-                error_lines += 1
-                highlights.append(f"[{zip_path}] {line[:360]}")
-                if len(highlights) > 30:
-                    highlights.pop(0)
-            elif " WARN " in line or line.startswith("WARN"):
-                warn_lines += 1
-                highlights.append(f"[{zip_path}] {line[:360]}")
-                if len(highlights) > 30:
-                    highlights.pop(0)
-    entries[zip_path] = (sanitized.rstrip("\n") + "\n").encode("utf-8")
-
-sys_info = raw_dir / "host" / "system-info.txt"
-if sys_info.is_file():
-    add_text_entry("host/system-info.txt", sys_info.read_text(encoding="utf-8", errors="replace"))
-
-env_raw = raw_dir / "host" / "env.raw"
-configured_ver = None
-if env_raw.is_file():
-    env_lines = []
-    for raw_line in env_raw.read_text(encoding="utf-8", errors="replace").splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in raw_line:
-            env_lines.append(redact_text(raw_line))
-            continue
-        k, v = raw_line.split("=", 1)
-        if k.strip() == "OSCAR_VERSION" and v.strip():
-            configured_ver = v.strip()
-        if is_sensitive_key(k) or "SECRET" in k.upper() or "KEY" in k.upper() and "BACKUP_MODE" not in k.upper():
-            if v.strip():
-                stats["keyValueSecretsRedacted"] += 1
-                env_lines.append(f"{k}={REDACTED}")
-            else:
-                env_lines.append(f"{k}=")
-        else:
-            env_lines.append(f"{k}={redact_text(v)}")
-    entries["host/env.redacted.txt"] = ("\n".join(env_lines) + "\n").encode("utf-8")
-
-init_state = raw_dir / "host" / "init-state.txt"
-if init_state.is_file():
-    add_text_entry("host/init-state.txt", init_state.read_text(encoding="utf-8", errors="replace"))
-
-cert_info = raw_dir / "tls" / "certificate-info.txt"
-if cert_info.is_file():
-    add_text_entry("tls/certificate-info.txt", cert_info.read_text(encoding="utf-8", errors="replace"))
-
-for dfile in ("compose-ps.txt", "volumes.txt"):
-    p = raw_dir / "docker" / dfile
-    if p.is_file():
-        add_text_entry(f"docker/{dfile}", p.read_text(encoding="utf-8", errors="replace"))
-
-container_summaries = []
-inspect_raw = raw_dir / "docker" / "inspect.raw.json"
-if inspect_raw.is_file():
-    try:
-        parsed_inspect = json.loads(inspect_raw.read_text(encoding="utf-8", errors="replace"))
-        sanitized_inspect = []
-        for item in parsed_inspect if isinstance(parsed_inspect, list) else []:
-            if not isinstance(item, dict):
-                continue
-            cfg = item.get("Config") or {}
-            if "Env" in cfg and cfg["Env"]:
-                stats["containerEnvStripped"] += len(cfg["Env"])
-            state = item.get("State") or {}
-            summary_obj = {
-                "name": (item.get("Name") or "").lstrip("/"),
-                "image": cfg.get("Image"),
-                "created": item.get("Created"),
-                "status": state.get("Status"),
-                "running": state.get("Running"),
-                "restarting": state.get("Restarting"),
-                "oomKilled": state.get("OOMKilled"),
-                "exitCode": state.get("ExitCode"),
-                "error": redact_text(str(state.get("Error") or "")),
-                "startedAt": state.get("StartedAt"),
-                "finishedAt": state.get("FinishedAt"),
-                "restartCount": item.get("RestartCount"),
-                "health": redact_json(state.get("Health")) if state.get("Health") else None,
-                "mounts": [
-                    {
-                        "type": m.get("Type"),
-                        "name": m.get("Name"),
-                        "destination": m.get("Destination"),
-                        "rw": m.get("RW"),
-                    }
-                    for m in (item.get("Mounts") or [])
-                    if isinstance(m, dict) and not str(m.get("Destination") or "").startswith("/run/secrets")
-                ],
-            }
-            container_summaries.append(summary_obj)
-            sanitized_inspect.append(summary_obj)
-        entries["docker/inspect.redacted.json"] = (json.dumps(sanitized_inspect, indent=2) + "\n").encode("utf-8")
-    except Exception as exc:
-        add_text_entry("docker/inspect.error.txt", str(exc))
-
-logs_dir = raw_dir / "logs"
-if logs_dir.is_dir():
-    for lf in sorted(logs_dir.glob("*.log")):
-        add_text_entry(f"logs/{lf.name}", lf.read_text(encoding="utf-8", errors="replace"), scan_highlights=True)
-
-vol_root = (raw_dir / "volume").resolve()
-extracted_b64 = vol_root / "extracted.b64"
-if extracted_b64.is_file():
-    for raw_b64_line in extracted_b64.read_text(encoding="ascii", errors="ignore").splitlines():
-        if not raw_b64_line.startswith("FILE:"):
-            continue
-        parts = raw_b64_line.split(":", 2)
-        if len(parts) != 3:
-            continue
-        rel_name, b64_payload = parts[1], parts[2]
-        dest = (vol_root / rel_name).resolve()
-        if vol_root not in dest.parents and dest != vol_root:
-            continue
-        try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(base64.b64decode(b64_payload))
-        except Exception:
-            pass
-
-vol_cfg = raw_dir / "volume" / "config.raw.json"
-if vol_cfg.is_file():
-    try:
-        cfg_parsed = json.loads(vol_cfg.read_text(encoding="utf-8", errors="replace"))
-        entries["volume/config.redacted.json"] = (json.dumps(redact_json(cfg_parsed), indent=2) + "\n").encode("utf-8")
-    except Exception as exc:
-        add_text_entry("volume/config.error.txt", str(exc))
-
-vol_log = raw_dir / "volume" / "oscar.log"
-if vol_log.is_file():
-    add_text_entry("volume/oscar.log", vol_log.read_text(encoding="utf-8", errors="replace"), scan_highlights=True)
-
-mod_logs_dir = raw_dir / "volume" / "module-logs"
-if mod_logs_dir.is_dir():
-    for mf in sorted(mod_logs_dir.glob("*.log")):
-        add_text_entry(f"volume/module-logs/{mf.name}", mf.read_text(encoding="utf-8", errors="replace"), scan_highlights=True)
-
-arch_status = raw_dir / "archive" / "status.txt"
-if arch_status.is_file() and arch_status.stat().st_size > 0:
-    add_text_entry("archive/status.txt", arch_status.read_text(encoding="utf-8", errors="replace"))
-
-ups_status = raw_dir / "ups" / "status.json"
-if ups_status.is_file() and ups_status.stat().st_size > 0:
-    try:
-        ups_parsed = json.loads(ups_status.read_text(encoding="utf-8", errors="replace"))
-        entries["ups/status.json"] = (json.dumps(redact_json(ups_parsed), indent=2) + "\n").encode("utf-8")
-    except Exception:
-        add_text_entry("ups/status.json", ups_status.read_text(encoding="utf-8", errors="replace"))
-
-host_health_status = raw_dir / "host-health" / "status.json"
-if host_health_status.is_file() and host_health_status.stat().st_size > 0:
-    try:
-        hh_parsed = json.loads(host_health_status.read_text(encoding="utf-8", errors="replace"))
-        entries["host-health/status.json"] = (json.dumps(redact_json(hh_parsed), indent=2) + "\n").encode("utf-8")
-    except Exception:
-        add_text_entry("host-health/status.json", host_health_status.read_text(encoding="utf-8", errors="replace"))
-
-rpm_proxy_dir = raw_dir / "rpm-proxy"
-if rpm_proxy_dir.is_dir():
-    for rpf in sorted(rpm_proxy_dir.iterdir()):
-        if rpf.is_file() and rpf.stat().st_size > 0:
-            add_text_entry(
-                f"rpm-proxy/{rpf.name}",
-                rpf.read_text(encoding="utf-8", errors="replace"),
-                scan_highlights=(rpf.suffix == ".log"),
-            )
-
-total_redactions = sum(stats.values())
-redaction_report = {
-    "schemaVersion": 1,
-    "generatedAt": generated_at,
-    "policy": "automatic-edge-redaction",
-    "bundleSource": "host-cli",
-    "neverCollected": ["secrets/*", "/run/secrets/*", "tls/*.key", ".keystore/*", "hivemq-data/*", ".moduledata/oscar-identity.json", ".moduledata/.break-glass-reset.*", "remote-access/*"],
-    "counts": {**stats, "totalRedactions": total_redactions},
-}
-summary = {
-    "schemaVersion": 1,
-    "bundleType": "oscar-support-bundle",
-    "bundleSource": "host-cli",
-    "platform": "linux",
-    "generatedAt": generated_at,
-    "releaseVersion": release_ver,
-    "configuredVersion": configured_ver or release_ver,
-    "tailLinesRequested": tail_lines,
-    "containers": container_summaries,
-    "logs": {
-        "errorLineCount": error_lines,
-        "warnLineCount": warn_lines,
-        "recentHighlights": highlights,
-    },
-    "redaction": {
-        "applied": True,
-        "totalRedactions": total_redactions,
-    },
-}
-
-tmp_zip = target_zip.with_name(target_zip.name + ".tmp")
-with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-    zf.writestr("summary.json", json.dumps(summary, indent=2) + "\n")
-    zf.writestr("redaction-report.json", json.dumps(redaction_report, indent=2) + "\n")
-    for name, payload in entries.items():
-        if tmp_zip.stat().st_size + len(payload) // 2 > MAX_ZIP_BYTES - 65536:
-            break
-        zf.writestr(name, payload)
-
-os.chmod(tmp_zip, 0o600)
-os.replace(tmp_zip, target_zip)
-PY
-
-    chmod 0600 "$target_zip"
-    if [[ ${EUID:-$(id -u)} -eq 0 && -n ${SUDO_UID:-} && -n ${SUDO_GID:-} && ${SUDO_UID} != 0 ]]; then
-        chown "${SUDO_UID}:${SUDO_GID}" "$target_zip" 2>/dev/null || true
-    fi
-    cleanup_support_stage
-    trap - EXIT HUP INT TERM
-    printf 'Support bundle written to: %s\n' "$target_zip"
-}
 
 case "$command_name" in
     help) usage ;;
-    check)
-        heading 'Prerequisite check'
-        printf 'Administrator: %s\n' "$([[ ${EUID:-$(id -u)} -eq 0 ]] && echo true || echo false)"
-        printf 'Docker CLI: %s\n' "$(command -v docker >/dev/null 2>&1 && echo true || echo false)"
-        printf 'Docker ready: %s\n' "$(docker_ready && echo true || echo false)"
-        printf 'Offline bundle: %s\n' "$([[ -f $script_dir/offline-images.tar ]] && echo true || echo false)"
-        printf 'Bundle verification: %s\n' "$(offline_verification_status)"
-        printf 'Configured: %s\n' "$(configured && echo true || echo false)"
-        # TODO(offline-maps): add MBTiles validation/import after deployment requirements are defined.
-        ;;
     verify)
         require_admin
         assert_deployment_paths_safe
@@ -2567,210 +2021,6 @@ case "$command_name" in
         invoke_ups_subcommand install-agent >/dev/null 2>&1 || true
         invoke_host_health_subcommand install --quiet >/dev/null 2>&1 || true
         invoke_remote_access_subcommand sync
-        ;;
-    status)
-        require_docker; compose ps
-        if configured; then
-            local_hostname=$(awk -F= '$1 == "OSCAR_HOSTNAME" { print substr($0, index($0, "=") + 1); exit }' "$script_dir/.env")
-            local_port=$(awk -F= '$1 == "OSCAR_HTTPS_PORT" { print substr($0, index($0, "=") + 1); exit }' "$script_dir/.env")
-            printf 'OSCAR URL: https://%s:%s/admin/\n' "${local_hostname:-oscar.local}" "${local_port:-443}"
-            invoke_remote_access_subcommand status || true
-            invoke_rpm_proxy_subcommand status || true
-            invoke_ups_subcommand status || true
-        fi
-        ;;
-    logs)
-        require_docker; configured || fail 'Run init before reading OSCAR logs.'
-        [[ $log_service =~ ^(all|oscar|postgres|gateway)$ ]] || fail '--service must be all, oscar, postgres, or gateway.'
-        [[ $log_tail =~ ^[0-9]+$ ]] && ((log_tail >= 1 && log_tail <= 10000)) || fail '--tail must be between 1 and 10000.'
-        log_args=(logs --tail "$log_tail")
-        $log_follow && log_args+=(--follow)
-        [[ $log_service == all ]] || log_args+=("$log_service")
-        compose "${log_args[@]}"
-        ;;
-    support-bundle)
-        export_host_support_bundle
-        ;;
-    site-reference)
-        export_site_reference
-        ;;
-    refresh-tls)
-        require_admin
-        require_supported_storage_host
-        assert_deployment_paths_safe
-        require_docker
-        configured || fail 'Run init before refreshing the TLS certificate.'
-        if [[ (-n $certificate_path || -n $private_key_path) && $tls_mode != import ]]; then
-            fail '--certificate and --private-key require --tls-mode import.'
-        fi
-        if $rotate_key && [[ $tls_mode == import ]]; then
-            fail '--rotate-key cannot be used with --tls-mode import (provide the replacement key via --private-key).'
-        fi
-        if [[ -z $hostname_value ]]; then
-            hostname_value=$(get_env_value OSCAR_HOSTNAME)
-            hostname_value=${hostname_value:-oscar.local}
-        fi
-        valid_hostname "$hostname_value" || fail "Invalid hostname or IP address: $hostname_value"
-        port_value=$(get_env_value OSCAR_HTTPS_PORT)
-        port_value=${port_value:-443}
-        resolve_tls_sans "$hostname_value"
-        # Protect CA-issued certificates before mutating .env or touching tls/ files.
-        if ! $tls_mode_explicit; then
-            inspect_existing_tls_certificate "$script_dir/tls" "$(oscar_image)" "${resolved_tls_sans[@]}" ||
-                fail 'Could not inspect the existing TLS certificate.'
-            if [[ $tls_inspect_parse_ok != true ]]; then
-                fail 'Existing TLS certificate could not be parsed. Import a replacement with --tls-mode import --certificate FILE --private-key FILE or pass --tls-mode self-signed explicitly.'
-            fi
-            if [[ $tls_inspect_origin == 'ca-issued' ]]; then
-                if [[ $tls_inspect_expired == true || $tls_inspect_key_match != true ]]; then
-                    ca_problems=()
-                    [[ $tls_inspect_expired == true ]] && ca_problems+=("certificate is expired (notAfter: ${tls_inspect_not_after:-unknown})")
-                    [[ $tls_inspect_key_match != true ]] && ca_problems+=("certificate public key does not match tls/server.key")
-                    ca_problem_summary=$(IFS='; '; printf '%s' "${ca_problems[*]}")
-                    fail "Existing CA-issued TLS certificate (issuer: ${tls_inspect_issuer:-unknown}) cannot be preserved because ${ca_problem_summary}. Refusing to overwrite a CA-issued certificate automatically. Renew with '--tls-mode import --certificate FILE --private-key FILE', or pass '--tls-mode self-signed' explicitly to revert to a self-signed certificate."
-                fi
-                printf 'Existing TLS certificate is CA-issued (issuer: %s, expires: %s); preserving it untouched.\n' \
-                    "${tls_inspect_issuer:-unknown}" "${tls_inspect_not_after:-unknown}"
-                if [[ -n $tls_inspect_missing_sans ]]; then
-                    printf 'WARNING: Existing CA-issued TLS certificate does not cover requested SAN(s): %s\n' "$tls_inspect_missing_sans" >&2
-                fi
-                printf 'To replace it with a renewed CA certificate, run:\n'
-                printf '  sudo ./oscar.sh refresh-tls --hostname %s --tls-mode import --certificate /path/to/fullchain.pem --private-key /path/to/privkey.pem\n' "$hostname_value"
-                printf 'To intentionally revert to a self-signed certificate, pass --tls-mode self-signed explicitly.\n'
-                exit 0
-            fi
-        fi
-        tls_backup_tmp=$(mktemp -d "${TMPDIR:-/tmp}/oscar-tls-refresh.XXXXXX")
-        chmod 0700 "$tls_backup_tmp"
-        cp -f "$script_dir/tls/server.crt" "$tls_backup_tmp/server.crt"
-        cp -f "$script_dir/tls/server.key" "$tls_backup_tmp/server.key"
-        [[ -f $script_dir/tls/local-ca.crt ]] && cp -f "$script_dir/tls/local-ca.crt" "$tls_backup_tmp/local-ca.crt"
-        [[ -f $script_dir/tls/local-ca.key ]] && cp -f "$script_dir/tls/local-ca.key" "$tls_backup_tmp/local-ca.key"
-        # Preserve tls/server.crt's inode for regular non-symlink files so a running
-        # oscar container's /run/secrets/tls_certificate.pem bind mount reflects the
-        # renewed certificate immediately without restarting oscar.
-        if [[ -f $script_dir/tls/server.crt && ! -L $script_dir/tls/server.crt ]]; then
-            [[ ${EUID:-$(id -u)} -eq 0 ]] && chown 0:0 "$script_dir/tls/server.crt" 2>/dev/null || true
-            chmod 644 "$script_dir/tls/server.crt"
-        else
-            rm -f "$script_dir/tls/server.crt"
-        fi
-        if [[ $tls_mode == self-signed && $rotate_key != true && -f $script_dir/tls/server.key && ! -L $script_dir/tls/server.key ]]; then
-            [[ ${EUID:-$(id -u)} -eq 0 ]] && chown 0:0 "$script_dir/tls/server.key" 2>/dev/null || true
-            chmod 644 "$script_dir/tls/server.key"
-        else
-            rm -f "$script_dir/tls/server.key"
-        fi
-        # Subshell: initialize_tls reports errors through fail (exit 1), which would otherwise
-        # end the whole script here and skip restoring the previous certificate and key.
-        if ! (initialize_tls "$hostname_value" true); then
-            if [[ -f $script_dir/tls/server.crt && ! -L $script_dir/tls/server.crt ]]; then
-                cat "$tls_backup_tmp/server.crt" >"$script_dir/tls/server.crt"
-            else
-                cp -f "$tls_backup_tmp/server.crt" "$script_dir/tls/server.crt"
-            fi
-            if [[ -f $script_dir/tls/server.key && ! -L $script_dir/tls/server.key ]]; then
-                cat "$tls_backup_tmp/server.key" >"$script_dir/tls/server.key"
-            else
-                cp -f "$tls_backup_tmp/server.key" "$script_dir/tls/server.key"
-            fi
-            if [[ -f $tls_backup_tmp/local-ca.crt ]]; then
-                cp -f "$tls_backup_tmp/local-ca.crt" "$script_dir/tls/local-ca.crt"
-            else
-                rm -f "$script_dir/tls/local-ca.crt"
-            fi
-            if [[ -f $tls_backup_tmp/local-ca.key ]]; then
-                cp -f "$tls_backup_tmp/local-ca.key" "$script_dir/tls/local-ca.key"
-            else
-                rm -f "$script_dir/tls/local-ca.key"
-            fi
-            protect_deployment_files
-            rm -rf -- "$tls_backup_tmp"
-            fail 'Failed to refresh TLS certificate; restored previous certificate/key.'
-        fi
-        rm -rf -- "$tls_backup_tmp"
-        set_env_value OSCAR_HOSTNAME "$hostname_value"
-        protect_deployment_files
-        sync_local_firefox_tls_policy "$hostname_value" "$port_value" || true
-        $add_hosts && add_local_hosts_mapping "$hostname_value"
-        if compose ps --status running gateway 2>/dev/null | grep -q gateway; then
-            compose up --detach --force-recreate --no-deps --no-build --pull never --wait gateway
-        fi
-        printf 'TLS certificate refreshed for %s.\n' "$hostname_value"
-        print_client_access_instructions
-        ;;
-    reset-admin-password)
-        require_admin
-        require_supported_storage_host
-        assert_deployment_paths_safe
-        require_docker
-        base_configured || fail 'Run init before resetting an OSCAR account password.'
-        assert_deployment_volume_ownership
-        [[ $reset_user =~ ^[A-Za-z0-9._@-]{2,64}$ ]] || fail "Invalid --user value: $reset_user"
-        [[ ${reset_user,,} != svc-fed-* ]] || fail "Cannot reset password on federation service user: $reset_user"
-
-        new_reset_pw=''
-        if $reset_password_stdin; then
-            IFS= read -r new_reset_pw || fail 'No password supplied on standard input.'
-            new_reset_pw=${new_reset_pw%$'\r'}
-            ((${#new_reset_pw} >= 14)) || fail 'Break-glass password must contain at least 14 characters.'
-        else
-            [[ -t 0 ]] || fail 'Standard input is not a terminal; prompt interactively on a TTY or pass --password-stdin.'
-            printf "Break-glass local password recovery for OSCAR user '%s' (>= 14 characters; input is hidden).\n" "$reset_user" >&2
-            while true; do
-                read -r -s -p "New password for '$reset_user': " pw_one; printf '\n' >&2
-                read -r -s -p "Confirm password for '$reset_user': " pw_two; printf '\n' >&2
-                if ((${#pw_one} < 14)); then
-                    printf 'Use at least 14 characters.\n' >&2
-                    continue
-                fi
-                if [[ $pw_one != "$pw_two" ]]; then
-                    printf 'Passwords do not match.\n' >&2
-                    continue
-                fi
-                new_reset_pw=$pw_one
-                unset pw_one pw_two
-                break
-            done
-        fi
-
-        host_short=$(hostname -s 2>/dev/null || hostname 2>/dev/null || printf 'linux-host')
-        if [[ -n ${SUDO_USER:-} ]]; then
-            reset_actor="sudo:${SUDO_USER}@${host_short}"
-        else
-            reset_actor="root@${host_short}"
-        fi
-
-        reset_tool_args=(--state-dir /var/lib/oscar --user "$reset_user" --actor "$reset_actor")
-        $reset_must_change && reset_tool_args+=(--must-change)
-
-        reset_receipt=''
-        if compose ps --status running oscar 2>/dev/null | grep -q oscar; then
-            if ! reset_receipt=$(printf '%s\n' "$new_reset_pw" | compose exec -T oscar java -classpath '/opt/oscar/lib/*' org.sensorhub.impl.security.session.BreakGlassAdminResetTool apply-live "${reset_tool_args[@]}"); then
-                if ! compose ps --status running oscar 2>/dev/null | grep -q oscar; then
-                    reset_receipt=$(printf '%s\n' "$new_reset_pw" | docker run --rm --interactive --network none --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev --workdir /var/lib/oscar --user 10001:10001 --entrypoint java --volume oscar_oscar_state:/var/lib/oscar "$(oscar_image)" -classpath '/opt/oscar/lib/*' org.sensorhub.impl.security.session.BreakGlassAdminResetTool apply-offline "${reset_tool_args[@]}")
-                else
-                    unset new_reset_pw
-                    fail 'Break-glass live password reset failed (inspect oscar container logs or stop OSCAR and retry).'
-                fi
-            fi
-        else
-            docker image inspect "$(oscar_image)" >/dev/null 2>&1 || fail "OSCAR container image $(oscar_image) is not loaded."
-            reset_receipt=$(printf '%s\n' "$new_reset_pw" | docker run --rm --interactive --network none --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev --workdir /var/lib/oscar --user 10001:10001 --entrypoint java --volume oscar_oscar_state:/var/lib/oscar "$(oscar_image)" -classpath '/opt/oscar/lib/*' org.sensorhub.impl.security.session.BreakGlassAdminResetTool apply-offline "${reset_tool_args[@]}")
-        fi
-        unset new_reset_pw
-        harden_runtime_config_permissions
-
-        if command -v logger >/dev/null 2>&1; then
-            logger -p authpriv.notice -t oscar-security "BREAK_GLASS_PASSWORD_RESET user=${reset_user} actor=${reset_actor}" 2>/dev/null || true
-        fi
-
-        reset_mode=$(printf '%s' "$reset_receipt" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')
-        revoked_cnt=$(printf '%s' "$reset_receipt" | sed -n 's/.*"revokedSessions":\([0-9]*\).*/\1/p')
-        printf "\nBreak-glass password reset applied for '%s' (mode=%s, revokedSessions=%s, actor=%s).\n" \
-            "$reset_user" "${reset_mode:-applied}" "${revoked_cnt:-0}" "$reset_actor"
-        printf 'Audit trail recorded in /var/lib/oscar/.moduledata/security-break-glass-audit.log and host syslog.\n'
-        printf 'Sign in at the browser login page, then enroll a new Passkey for the current domain under Users & Access -> My Account.\n'
         ;;
     upgrade)
         require_admin

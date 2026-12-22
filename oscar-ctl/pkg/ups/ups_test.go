@@ -296,70 +296,121 @@ func TestUPSFirstCrossingPollAndOrdered6StepShutdown(t *testing.T) {
 	}
 }
 
-// TestShadowParityAgainstUpsSh compares Go ups.Manager directly against dist/release/oscar-ups.sh
-// across all 6 simulate states and sysfs ONLINE/ON_BATTERY/LOW_BATTERY poll cycles.
-func TestShadowParityAgainstUpsSh(t *testing.T) {
+// TestUPSContractAndShimDelegation verifies Go ups.Manager directly across all 6 simulate states
+// and sysfs ONLINE/ON_BATTERY/LOW_BATTERY poll cycles (exact 19-field JSON schema + 0600/0644
+// permissions), and confirms slim dist/release/oscar-ups.sh delegates runtime verbs to oscar-ctl.
+func TestUPSContractAndShimDelegation(t *testing.T) {
 	if runtime.GOOS != "linux" {
-		t.Skip("Linux shadow parity test runs against oscar-ups.sh")
+		t.Skip("Linux UPS contract and shim delegation test runs on Linux")
 	}
 	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
 	upsScript := filepath.Join(repoRoot, "dist", "release", "oscar-ups.sh")
+	commonScript := filepath.Join(repoRoot, "dist", "release", "oscar-common.sh")
 	if _, err := os.Stat(upsScript); err != nil {
 		t.Skipf("oscar-ups.sh not found at %s", upsScript)
 	}
 
 	work := t.TempDir()
-	relBash := filepath.Join(work, "rel-bash")
+	relShim := filepath.Join(work, "rel-shim")
 	relGo := filepath.Join(work, "rel-go")
 	sysfsDir := filepath.Join(work, "sysfs")
 	devDir := filepath.Join(sysfsDir, "hid-ups0")
-	_ = os.MkdirAll(relBash, 0o755)
+	_ = os.MkdirAll(relShim, 0o755)
 	_ = os.MkdirAll(relGo, 0o755)
 	_ = os.MkdirAll(devDir, 0o755)
 
-	rawScript, err := os.ReadFile(upsScript)
+	for _, pair := range [][2]string{{upsScript, "oscar-ups.sh"}, {commonScript, "oscar-common.sh"}} {
+		raw, rerr := os.ReadFile(pair[0])
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		_ = os.WriteFile(filepath.Join(relShim, pair[1]), raw, 0o755)
+	}
+
+	// 1. Verify slim oscar-ups.sh shim delegates runtime verbs to OSCAR_CTL_BIN
+	ctlLog := filepath.Join(work, "ups-shim.log")
+	stubCtl := filepath.Join(work, "stub-oscar-ctl")
+	_ = os.WriteFile(stubCtl, []byte("#!/usr/bin/env bash\nprintf 'dir=%s args=%s\\n' \"${OSCAR_RELEASE_DIR:-}\" \"$*\" >> \""+ctlLog+"\"\n"), 0o755)
+	for _, args := range [][]string{
+		{"status", "--json"},
+		{"poll", "--dry-run"},
+		{"simulate", "--state", "ONLINE"},
+		{"shutdown", "--dry-run"},
+		{"agent-watch"},
+	} {
+		cmd := exec.Command("bash", append([]string{filepath.Join(relShim, "oscar-ups.sh")}, args...)...)
+		cmd.Env = append(os.Environ(), "OSCAR_CTL_BIN="+stubCtl)
+		if out, cerr := cmd.CombinedOutput(); cerr != nil {
+			t.Fatalf("slim oscar-ups.sh %v failed: %v\n%s", args, cerr, string(out))
+		}
+	}
+	logRaw, err := os.ReadFile(ctlLog)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = os.WriteFile(filepath.Join(relBash, "oscar-ups.sh"), rawScript, 0o755)
+	logStr := string(logRaw)
+	for _, want := range []string{
+		"dir=" + relShim + " args=ups status --dir " + relShim + " --json",
+		"dir=" + relShim + " args=ups poll --dir " + relShim + " --dry-run",
+		"dir=" + relShim + " args=ups simulate --dir " + relShim + " --state ONLINE",
+		"dir=" + relShim + " args=ups shutdown --dir " + relShim + " --dry-run",
+		"dir=" + relShim + " args=ups agent-watch --dir " + relShim,
+	} {
+		if !strings.Contains(logStr, want) {
+			t.Errorf("slim oscar-ups.sh missing expected delegation %q in:\n%s", want, logStr)
+		}
+	}
 
-	bashCfg := filepath.Join(work, "bash-ups.env")
 	goCfg := filepath.Join(work, "go-ups.env")
 	t.Setenv("OSCAR_UPS_SYSFS_ROOT", sysfsDir)
-
-	runBash := func(args ...string) string {
-		cmd := exec.Command("bash", append([]string{filepath.Join(relBash, "oscar-ups.sh")}, args...)...)
-		cmd.Env = append(os.Environ(),
-			"OSCAR_UPS_CONFIG_FILE="+bashCfg,
-			"OSCAR_UPS_SYSFS_ROOT="+sysfsDir,
-			"OSCAR_UPS_SKIP_SYSTEMD=1",
-			"OSCAR_UPS_ALLOW_NONROOT=1",
-			"OSCAR_UPS_LOCK_DIR="+filepath.Join(work, "bash.lock"),
-		)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("oscar-ups.sh %v failed: %v\n%s", args, err, string(out))
-		}
-		return string(out)
-	}
+	t.Setenv("OSCAR_UPS_ALLOW_NONROOT", "1")
 
 	mgr := NewManager(relGo, nil)
 	mgr.ConfigPath = goCfg
 	mgr.LockDir = filepath.Join(work, "go.lock")
 
-	// 1. Compare all 6 simulate states key-for-key and value-for-value
+	requiredKeys := []string{
+		"schemaVersion", "configured", "driver", "upsName", "model", "status", "rawStatus",
+		"onBattery", "lowBattery", "replaceBattery", "overload", "shutdownInProgress",
+		"batteryChargePct", "batteryRuntimeSeconds", "loadPct", "inputVoltage",
+		"shutdownPolicy", "updatedAt", "message",
+	}
+
+	// 2. Verify all 6 simulate states emit exact 19-field JSON schema & 0644 permissions
+	statusPath := filepath.Join(relGo, "ups", "status.json")
 	for _, st := range []string{"ONLINE", "ON_BATTERY", "LOW_BATTERY", "SHUTTING_DOWN", "COMMS_LOST", "UNCONFIGURED"} {
-		runBash("simulate", "--state", st)
 		if _, err := mgr.Simulate(SimulateOptions{State: st}); err != nil {
 			t.Fatalf("Go Simulate(%s): %v", st, err)
 		}
-		assertUPSJSONParity(t, "simulate "+st, filepath.Join(relBash, "ups", "status.json"), filepath.Join(relGo, "ups", "status.json"))
+		fi, err := os.Stat(statusPath)
+		if err != nil || fi.Mode().Perm() != 0o644 {
+			t.Fatalf("simulate %s expected 0644 on status.json, got %v err=%v", st, fi.Mode().Perm(), err)
+		}
+		raw, err := os.ReadFile(statusPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("simulate %s unmarshal: %v", st, err)
+		}
+		for _, k := range requiredKeys {
+			if _, ok := doc[k]; !ok {
+				t.Errorf("simulate %s missing key %q", st, k)
+			}
+		}
+		if doc["status"] != st {
+			t.Errorf("simulate %s status mismatch: got %v", st, doc["status"])
+		}
+		if doc["configured"] != (st != "UNCONFIGURED") {
+			t.Errorf("simulate %s configured mismatch: got %v", st, doc["configured"])
+		}
 	}
 
-	// 2. Compare sysfs configure + poll ONLINE -> ON_BATTERY -> LOW_BATTERY
+	// 3. Verify sysfs configure (0600 ups.env) + poll ONLINE -> ON_BATTERY -> LOW_BATTERY
 	_ = os.WriteFile(filepath.Join(devDir, "type"), []byte("UPS\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(devDir, "status"), []byte("Charging\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(devDir, "capacity"), []byte("96\n"), 0o644)
@@ -368,8 +419,7 @@ func TestShadowParityAgainstUpsSh(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(devDir, "model_name"), []byte("Smart-UPS 1500\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(devDir, "input_voltage_now"), []byte("120500000\n"), 0o644)
 
-	runBash("configure", "--driver", "sysfs", "--target", "hid-ups0", "--min-battery-pct", "25", "--min-runtime-seconds", "420", "--auto-shutdown", "true", "--poweroff-host", "false")
-	if _, err := mgr.Configure(context.Background(), Config{
+	snapOnline, err := mgr.Configure(context.Background(), Config{
 		Enabled:           true,
 		Driver:            "sysfs",
 		Target:            "hid-ups0",
@@ -377,55 +427,32 @@ func TestShadowParityAgainstUpsSh(t *testing.T) {
 		MinBatteryPct:     25,
 		MinRuntimeSeconds: 420,
 		PowerOffHost:      false,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	assertUPSJSONParity(t, "sysfs ONLINE", filepath.Join(relBash, "ups", "status.json"), filepath.Join(relGo, "ups", "status.json"))
+	cfgFi, err := os.Stat(goCfg)
+	if err != nil || cfgFi.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 on ups.env, got %v err=%v", cfgFi.Mode().Perm(), err)
+	}
+	if snapOnline.Status != "ONLINE" || snapOnline.Model == nil || *snapOnline.Model != "APC Smart-UPS 1500" || snapOnline.BatteryChargePct == nil || *snapOnline.BatteryChargePct != 96 {
+		t.Fatalf("unexpected ONLINE snapshot: %+v", snapOnline)
+	}
 
 	// ON_BATTERY
 	_ = os.WriteFile(filepath.Join(devDir, "status"), []byte("Discharging\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(devDir, "capacity"), []byte("65\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(devDir, "time_to_empty_now"), []byte("1800\n"), 0o644)
-	runBash("poll", "--dry-run")
-	if _, err := mgr.Poll(context.Background(), true); err != nil {
-		t.Fatal(err)
+	resBatt, err := mgr.Poll(context.Background(), true)
+	if err != nil || resBatt.Snapshot.Status != "ON_BATTERY" || !resBatt.Snapshot.OnBattery || resBatt.ShouldShutdown {
+		t.Fatalf("unexpected ON_BATTERY poll: res=%+v err=%v", resBatt, err)
 	}
-	assertUPSJSONParity(t, "sysfs ON_BATTERY", filepath.Join(relBash, "ups", "status.json"), filepath.Join(relGo, "ups", "status.json"))
 
 	// LOW_BATTERY threshold breach
 	_ = os.WriteFile(filepath.Join(devDir, "capacity"), []byte("18\n"), 0o644)
-	runBash("poll", "--dry-run")
-	res, err := mgr.Poll(context.Background(), true)
-	if err != nil || !res.ShouldShutdown {
-		t.Fatalf("expected Go Poll breach, got res=%+v err=%v", res, err)
-	}
-	assertUPSJSONParity(t, "sysfs LOW_BATTERY", filepath.Join(relBash, "ups", "status.json"), filepath.Join(relGo, "ups", "status.json"))
-}
-
-func assertUPSJSONParity(t *testing.T, label, bashFile, goFile string) {
-	t.Helper()
-	bRaw, err := os.ReadFile(bashFile)
-	if err != nil {
-		t.Fatalf("%s read bash: %v", label, err)
-	}
-	gRaw, err := os.ReadFile(goFile)
-	if err != nil {
-		t.Fatalf("%s read go: %v", label, err)
-	}
-	var bm, gm map[string]any
-	if err := json.Unmarshal(bRaw, &bm); err != nil {
-		t.Fatalf("%s unmarshal bash: %v", label, err)
-	}
-	if err := json.Unmarshal(gRaw, &gm); err != nil {
-		t.Fatalf("%s unmarshal go: %v", label, err)
-	}
-	delete(bm, "updatedAt")
-	delete(gm, "updatedAt")
-	bj, _ := json.Marshal(bm)
-	gj, _ := json.Marshal(gm)
-	// Verify valid JSON encoding
-	if string(bj) != string(gj) {
-		t.Errorf("UPS shadow parity mismatch for %s:\n  bash: %s\n  go:   %s", label, string(bj), string(gj))
+	resLow, err := mgr.Poll(context.Background(), true)
+	if err != nil || resLow.Snapshot.Status != "LOW_BATTERY" || !resLow.Snapshot.LowBattery || !resLow.ShouldShutdown {
+		t.Fatalf("expected Go Poll breach, got res=%+v err=%v", resLow, err)
 	}
 }
 

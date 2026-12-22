@@ -41,6 +41,28 @@ resolve_oscar_ctl() {
     find_oscar_ctl
 }
 
+is_retired_tier2_ctl_command() {
+    local cmd=${1:-} sub=${2:-}
+    case "$cmd" in
+        refresh-tls|check|status|stop|support-bundle|logs|site-reference|reset-admin-password|remote-access)
+            return 0
+            ;;
+        host-health)
+            case "$sub" in ''|snapshot|status) return 0 ;; esac
+            ;;
+        ups)
+            case "$sub" in ''|status|simulate|poll|shutdown|agent-watch) return 0 ;; esac
+            ;;
+        host-admin)
+            case "$sub" in status|process-once|heartbeat|agent-watch) return 0 ;; esac
+            ;;
+        update|self-update)
+            case "$sub" in check|apply|upgrade|channel|status|poll-bridge|run-once|write-completed-status|write-idle-status|prune-after-upgrade) return 0 ;; esac
+            ;;
+    esac
+    return 1
+}
+
 exec_menu_oscar_ctl() {
     local needs_root=$1 ctl_bin=$2
     shift 2
@@ -99,9 +121,17 @@ dispatch_menu_ported_command() {
             esac
             ;;
     esac
-    if ((use_ctl == 1)) && ctl_bin=$(resolve_oscar_ctl); then
-        exec_menu_oscar_ctl "$needs_root" "$ctl_bin" "$command_name" ${@+"$@"}
-        return $?
+    if ((use_ctl == 1)); then
+        if [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]]; then
+            printf 'ERROR: Legacy Tier 2 scripts for %s have been retired. Run without OSCAR_USE_LEGACY_SCRIPTS=1 (uses oscar-ctl %s).\n' "$command_name" "$command_name" >&2
+            return 1
+        fi
+        if ctl_bin=$(find_oscar_ctl); then
+            exec_menu_oscar_ctl "$needs_root" "$ctl_bin" "$command_name" ${@+"$@"}
+            return $?
+        fi
+        printf 'ERROR: oscar-ctl binary not found under %s/bin/ or repo build output. Use a packaged OSCAR release bundle or build oscar-ctl first.\n' "$script_dir" >&2
+        return 1
     fi
     if [[ $needs_root == 1 && ${EUID:-$(id -u)} -ne 0 ]]; then
         sudo bash "$setup_script" "$command_name" ${@+"$@"}
@@ -389,6 +419,13 @@ if [[ $(uname -s) == Darwin && -f $macos_vm_script ]]; then
     exec bash "$macos_vm_script" delegate "$@"
 fi
 
+if is_retired_tier2_ctl_command "${1:-}" "${2:-}"; then
+    if [[ ${OSCAR_USE_LEGACY_SCRIPTS:-0} == 1 ]]; then
+        printf 'ERROR: Legacy Tier 2 scripts for %s have been retired. Run without OSCAR_USE_LEGACY_SCRIPTS=1 (uses oscar-ctl %s).\n' "${1:-}" "${1:-}" >&2
+        exit 1
+    fi
+fi
+
 if oscar_ctl_bin=$(resolve_oscar_ctl); then
     case "${1:-}" in
         refresh-tls|check|status|stop|support-bundle|logs|site-reference|reset-admin-password|remote-access)
@@ -434,6 +471,11 @@ if oscar_ctl_bin=$(resolve_oscar_ctl); then
             fi
             ;;
     esac
+fi
+
+if is_retired_tier2_ctl_command "${1:-}" "${2:-}"; then
+    printf 'ERROR: oscar-ctl binary not found under %s/bin/ or repo build output. Use a packaged OSCAR release bundle or build oscar-ctl first.\n' "$script_dir" >&2
+    exit 1
 fi
 
 exec bash "$setup_script" "$@"

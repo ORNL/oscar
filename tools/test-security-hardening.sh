@@ -2,6 +2,17 @@
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+if [[ -z ${OSCAR_CTL_BIN:-} ]]; then
+    _ctl_arch=$(uname -m)
+    case "$_ctl_arch" in
+        x86_64|amd64) _ctl_arch=amd64 ;;
+        aarch64|arm64) _ctl_arch=arm64 ;;
+    esac
+    _ctl_cand="$repo_root/build/oscar-ctl/bin/oscar-ctl-linux-${_ctl_arch}"
+    if [[ -x $_ctl_cand ]]; then
+        export OSCAR_CTL_BIN="$_ctl_cand"
+    fi
+fi
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/oscar-sec-hardening-test.XXXXXX")
 cleanup() { rm -rf -- "$work_dir"; }
 trap cleanup EXIT
@@ -48,7 +59,7 @@ printf '{"action":"upgrade-staged","bundleFileName":"oscar-4.0.1.zip","expectedS
 OSCAR_UPDATE_ALLOW_NONROOT=1 OSCAR_UPDATE_CONTROL_DIR="$c4_bridge" OSCAR_UPDATE_LOCK_DIR="$c4_lock" \
     bash "$c4_deploy/oscar-update.sh" poll-bridge >/dev/null 2>&1 || true
 grep -Fq '"state": "FAILED"' "$c4_bridge/status.json" || fail "Blank expectedSha256 did not fail"
-grep -Fq 'valid 64-character SHA-256' "$c4_bridge/status.json" || fail "Missing SHA-256 error detail in status.json"
+grep -Eq 'valid 64-character SHA-256|64-hex expectedSha256' "$c4_bridge/status.json" || fail "Missing SHA-256 error detail in status.json"
 pass "Blank expectedSha256 rejected on upgrade-staged"
 
 # 1b. Malformed expectedSha256 MUST be rejected
@@ -66,27 +77,31 @@ base64 -w 0 "$c4_zip.sig.raw" >"$c4_zip.sig.b64"
 
 run_verify_sig() {
     local zip_arg=$1 req_env=${2:-false} pub_env=${3:-}
-    bash -c '
-        set -euo pipefail
-        script_dir=$1; zip_file=$2; require_flag=$3; pub_override=$4
-        export OSCAR_REQUIRE_SIGNED_UPDATES="$require_flag"
-        export OSCAR_UPDATE_ALLOW_NONROOT=1
-        if [[ -n $pub_override ]]; then
-            export OSCAR_RELEASE_SIGNING_PUBKEY="$pub_override"
-        else
-            unset OSCAR_RELEASE_SIGNING_PUBKEY || true
-        fi
-        wt=$(mktemp -d)
-        trap "rm -rf -- \"$wt\"" EXIT
-        fail() { printf "ERR: %s\n" "$*" >&2; exit 1; }
-        eval "$(sed -n "/^env_value()/,/^}/p" "$script_dir/oscar-update.sh")"
-        eval "$(sed -n "/^is_signed_updates_required()/,/^}/p" "$script_dir/oscar-update.sh")"
-        eval "$(sed -n "/^resolve_signing_pubkey()/,/^}/p" "$script_dir/oscar-update.sh")"
-        eval "$(sed -n "/^verify_release_signature()/,/^}/p" "$script_dir/oscar-update.sh")"
-        # Call it the way oscar-update.sh does (under "if !"), where errexit is suspended.
-        if verify_release_signature "$zip_file" "$wt" "" "$wt/sig.log"; then exit 0; fi
-        exit 1
-    ' _ "$c4_deploy" "$zip_arg" "$req_env" "$pub_env"
+    local wt zip_sha rc=0
+    wt=$(mktemp -d "${work_dir}/sig-check.XXXXXX")
+    zip_sha=$(sha256sum "$zip_arg" | awk '{print $1}')
+    rm -rf -- "$c4_dir/deploy/oscar-4.0.1"
+    if [[ -n $pub_env ]]; then
+        OSCAR_REQUIRE_SIGNED_UPDATES="$req_env" \
+        OSCAR_RELEASE_SIGNING_PUBKEY="$pub_env" \
+        OSCAR_UPDATE_ALLOW_NONROOT=1 \
+        OSCAR_UPDATE_DRY_RUN_UPGRADE=1 \
+        OSCAR_UPDATE_MIN_DISK_GIB=1 \
+        OSCAR_UPDATE_CONTROL_DIR="$wt/ctrl" \
+        OSCAR_UPDATE_LOCK_DIR="$wt/lock" \
+            bash "$c4_deploy/oscar-update.sh" apply --from-zip "$zip_arg" --sha256 "$zip_sha" || rc=$?
+    else
+        env -u OSCAR_RELEASE_SIGNING_PUBKEY \
+        OSCAR_REQUIRE_SIGNED_UPDATES="$req_env" \
+        OSCAR_UPDATE_ALLOW_NONROOT=1 \
+        OSCAR_UPDATE_DRY_RUN_UPGRADE=1 \
+        OSCAR_UPDATE_MIN_DISK_GIB=1 \
+        OSCAR_UPDATE_CONTROL_DIR="$wt/ctrl" \
+        OSCAR_UPDATE_LOCK_DIR="$wt/lock" \
+            bash "$c4_deploy/oscar-update.sh" apply --from-zip "$zip_arg" --sha256 "$zip_sha" || rc=$?
+    fi
+    rm -rf -- "$wt" "$c4_dir/deploy/oscar-4.0.1"
+    return "$rc"
 }
 
 # Missing .sig with pubkey present MUST fail
@@ -196,8 +211,8 @@ if run_verify_sig "$c4_zip" true "" >/dev/null 2>&1; then
 fi
 pass "OSCAR_REQUIRE_SIGNED_UPDATES=true fails closed without pubkey"
 
-# 1d. release.yml Ed25519 signing step contract, multi-key bridge support & YAML syntax
-python3 - "$repo_root/.github/workflows/release.yml" "$repo_root/dist/release/oscar-update.ps1" <<'PY' || fail "release.yml / oscar-update.ps1 C-4 Ed25519 signing contract check failed"
+# 1d. release.yml Ed25519 signing step contract, multi-key bridge support (Go oscar-ctl) & YAML syntax
+python3 - "$repo_root/.github/workflows/release.yml" "$repo_root/oscar-ctl/pkg/crypto/ed25519.go" "$repo_root/oscar-ctl/pkg/update/verify.go" <<'PY' || fail "release.yml / oscar-ctl C-4 Ed25519 signing contract check failed"
 import sys, pathlib
 txt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
 for needle in (
@@ -210,14 +225,12 @@ for needle in (
     "${{ steps.sign_release.outputs.sig_files }}",
 ):
     assert needle in txt, f"Missing expected release.yml C-4 snippet: {needle}"
-ps1 = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
-for needle in (
-    "-----BEGIN PUBLIC KEY-----",
-    "$pemMatches.Count -gt 16",
-    "UTF8Encoding($false)",
-    'key-{0:D2}.pem',
-):
-    assert needle in ps1, f"Missing expected oscar-update.ps1 multi-key snippet: {needle}"
+go_ed = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+go_upd = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
+for needle in ("MaxEd25519BundleKeys", "PUBLIC KEY", "VerifyEd25519File", "VerifyEd25519Stream"):
+    assert needle in go_ed, f"Missing expected oscar-ctl/pkg/crypto/ed25519.go multi-key snippet: {needle}"
+for needle in ("ResolveReleaseSigningPubkey", "VerifyReleaseSignature", "crypto.VerifyEd25519File"):
+    assert needle in go_upd, f"Missing expected oscar-ctl/pkg/update/verify.go snippet: {needle}"
 try:
     import yaml
     doc = yaml.safe_load(txt)
@@ -225,7 +238,7 @@ try:
 except ImportError:
     pass
 PY
-pass "release.yml and oscar-update.ps1 multi-key Ed25519 signing contracts verified"
+pass "release.yml and oscar-ctl multi-key Ed25519 signing contracts verified"
 
 # ------------------------------------------------------------------------------
 # 2. C-5: Symlink / TOCTOU resistance in update, sandbox, and USB backup bridges
@@ -252,7 +265,7 @@ printf '{"action":"upgrade-staged","bundleFileName":"oscar-4.0.1.zip","expectedS
 OSCAR_UPDATE_ALLOW_NONROOT=1 OSCAR_UPDATE_CONTROL_DIR="$c5_dir/update-bridge" OSCAR_UPDATE_LOCK_DIR="$c5_dir/lock" \
     bash "$c4_deploy/oscar-update.sh" poll-bridge >/dev/null 2>&1 || true
 grep -Fq '"state": "FAILED"' "$c5_dir/update-bridge/status.json" || fail "Symlinked staged ZIP was not rejected"
-grep -Fq 'symlink/non-regular' "$c5_dir/update-bridge/status.json" || fail "Unexpected failure reason for symlinked staged ZIP"
+grep -Eq 'symlink|symbolic link|non-regular|reparse|unsafe' "$c5_dir/update-bridge/status.json" || fail "Unexpected failure reason for symlinked staged ZIP: $(cat "$c5_dir/update-bridge/status.json")"
 [[ $(cat "$c5_sentinel") == 'UNTOUCHED-HOST-SECRET' ]] || fail "Symlinked staged ZIP modified sentinel"
 pass "oscar-update.sh rejected symlinked staged bundle ZIP"
 
@@ -350,24 +363,29 @@ assert "OSCAR_SANDBOX_TLS_CERT_FILE" in txt and "OSCAR_SANDBOX_TLS_KEY_FILE" in 
 PY
 pass "oscar-sandbox.sh never copies production server.key, mounts host TLS read-only in Nginx gateway only, and falls back to ephemeral TLS"
 
-# 3b. PowerShell C-6 & H-9 checks across all hardened .ps1 scripts
+# 3b. PowerShell & Go oscar-ctl C-4/C-6/H-9/H-11 hardening checks
 python3 - "$repo_root" <<'PY'
-import pathlib, re, sys
+import pathlib, sys
 
-root = pathlib.Path(sys.argv[1]) / "dist" / "release"
+repo = pathlib.Path(sys.argv[1])
+root = repo / "dist" / "release"
+go_pkg = repo / "oscar-ctl" / "pkg"
 
-update_ps1 = (root / "oscar-update.ps1").read_text(encoding="utf-8")
-assert r"oscar-[0-9A-Za-z._-]+\.zip" in update_ps1, "C-6: strict bundleLeaf regex missing in oscar-update.ps1"
-assert (
-    "-c $copyScript -- $bundleLeaf" in update_ps1
-    or "'-c', $copyScript, '--', $bundleLeaf" in update_ps1
-), "C-6: positional arg '-- $bundleLeaf' missing in oscar-update.ps1"
-assert "stagedTmpDir" in update_ps1 and "${stagedTmpDir}:/hosttmp" in update_ps1, "C-6: isolated temp dir mount missing in oscar-update.ps1"
-assert "Expand-ValidatedReleaseZip" in update_ps1, "H-11: Zip-Slip validator missing in oscar-update.ps1"
-assert "Assert-ReleaseSignature" in update_ps1, "C-4: Ed25519 signature verifier missing in oscar-update.ps1"
-assert "Test-ValidSha256Hex" in update_ps1, "C-4: mandatory SHA-256 validator missing in oscar-update.ps1"
+# Retired PS1 runtime bodies now live in pure-Go oscar-ctl (verify all C-4/C-6/H-9/H-11 invariants)
+upd_go = (go_pkg / "update" / "updater.go").read_text(encoding="utf-8") + (go_pkg / "update" / "verify.go").read_text(encoding="utf-8")
+assert "VerifyReleaseSignature" in upd_go, "C-4: VerifyReleaseSignature missing in oscar-ctl/pkg/update"
+assert "ExtractZipSafe" in upd_go, "H-11: bundle.ExtractZipSafe call missing in oscar-ctl/pkg/update"
+assert "ProtectSecretPath" in upd_go, "H-9: ProtectSecretPath missing in oscar-ctl/pkg/update"
+assert "resolveStagedBundlePath" in upd_go, "C-6: strict staged bundle path check missing in oscar-ctl/pkg/update"
 
-for rel in ["oscar-sandbox.ps1", "oscar-update.ps1", "oscar-remote-access.ps1", "oscar-usb-backup.ps1"]:
+ra_go = (go_pkg / "remoteaccess" / "remoteaccess.go").read_text(encoding="utf-8")
+assert "ProtectSecretPath" in ra_go, "H-9: ProtectSecretPath missing in oscar-ctl/pkg/remoteaccess"
+
+acl_go = (go_pkg / "runtime" / "acl_windows.go").read_text(encoding="utf-8")
+assert "/inheritance:r" in acl_go and "*S-1-5-18" in acl_go and "*S-1-5-32-544" in acl_go, \
+    "H-9: Windows icacls lockdown missing in oscar-ctl/pkg/runtime/acl_windows.go"
+
+for rel in ["oscar-sandbox.ps1", "oscar-usb-backup.ps1"]:
     txt = (root / rel).read_text(encoding="utf-8")
     assert "Protect-OscarSecretPath" in txt, f"H-9: Protect-OscarSecretPath missing in {rel}"
     assert "/inheritance:r" in txt and "*S-1-5-18" in txt and "*S-1-5-32-544" in txt, f"H-9: icacls lockdown missing in {rel}"
@@ -382,7 +400,7 @@ for ps1 in root.rglob("*.ps1"):
     txt = ps1.read_text(encoding="utf-8")
     assert "cat /run/secrets/" not in txt, f"Invariant violation: 'cat /run/secrets/' found in {ps1}"
 PY
-pass "Windows .ps1 scripts enforce C-4/C-6/H-9/H-11 hardening and zero cat /run/secrets regressions"
+pass "Windows .ps1 and Go oscar-ctl enforce C-4/C-6/H-9/H-11 hardening and zero cat /run/secrets regressions"
 
 # ------------------------------------------------------------------------------
 # 4. H-10 & M-12: USB backup export-backup-key authorization gate + LATEST traversal
@@ -478,20 +496,20 @@ with zipfile.ZipFile(d / "symlink.zip", "w") as zf:
     zf.writestr(zi, "/etc/passwd")
 PY
 
-# 5a. oscar-update.sh validate_and_extract_release_zip rejects all three
+# 5a. oscar-update.sh -> oscar-ctl ExtractZipSafe rejects all three pre-extraction
 for bad_zip in traversal.zip absolute.zip symlink.zip; do
-    dest="$h11_dir/out-upd-$bad_zip"
-    mkdir -p "$dest"
-    if bash -c '
-        set -euo pipefail
-        eval "$(sed -n "/^validate_and_extract_release_zip()/,/^}/p" "$1")"
-        validate_and_extract_release_zip "$2" "$3"
-    ' _ "$repo_root/dist/release/oscar-update.sh" "$h11_dir/$bad_zip" "$dest" >/dev/null 2>&1; then
+    bad_sha=$(sha256sum "$h11_dir/$bad_zip" | awk '{print $1}')
+    if OSCAR_UPDATE_ALLOW_NONROOT=1 \
+       OSCAR_UPDATE_DRY_RUN_UPGRADE=1 \
+       OSCAR_UPDATE_MIN_DISK_GIB=1 \
+       OSCAR_UPDATE_CONTROL_DIR="$h11_dir/ctrl-$bad_zip" \
+       OSCAR_UPDATE_LOCK_DIR="$h11_dir/lock-$bad_zip" \
+       bash "$c4_deploy/oscar-update.sh" apply --from-zip "$h11_dir/$bad_zip" --sha256 "$bad_sha" --allow-unsigned >/dev/null 2>&1; then
         fail "oscar-update.sh accepted malicious archive: $bad_zip"
     fi
     [[ ! -e "$h11_dir/pwned.txt" && ! -e /tmp/pwned.txt ]] || fail "Zip-Slip escaped extraction!"
 done
-pass "oscar-update.sh rejects Zip-Slip traversal, absolute paths, and symlinks pre-extraction"
+pass "oscar-update.sh (via oscar-ctl) rejects Zip-Slip traversal, absolute paths, and symlinks pre-extraction"
 
 # 5b. Standalone CIDATA offline bundle extractor (oscar-unpack-bundle.py) rejects all three
 python3 - "$repo_root/dist/release/ubuntu/autoinstall/oscar-unpack-bundle.py" "$h11_dir" <<'PY'
@@ -704,10 +722,11 @@ gradle_txt = (repo / "build.gradle").read_text(encoding="utf-8")
 assert "preserveFileTimestamps = true" in gradle_txt, "build.gradle missing preserveFileTimestamps = true"
 ps1_txt = (repo / "dist/release/oscar-setup.ps1").read_text(encoding="utf-8")
 assert "function Update-BuildContextTimestamps" in ps1_txt and "Update-BuildContextTimestamps" in ps1_txt.split("function Build-ConnectedDeploymentImages", 1)[1], "oscar-setup.ps1 missing Update-BuildContextTimestamps"
-upd_sh = (repo / "dist/release/oscar-update.sh").read_text(encoding="utf-8")
-assert "unzip -q -DD" in upd_sh, "oscar-update.sh missing unzip -DD flag"
+extract_go = (repo / "oscar-ctl/pkg/bundle/extract.go").read_text(encoding="utf-8")
+assert "func ExtractZipSafe(" in extract_go and "os.Chtimes" not in extract_go, \
+    "oscar-ctl/pkg/bundle/extract.go must create extracted files with current wall-clock mtimes (never restoring 1980 ZIP timestamps)"
 PY
-pass "BuildKit stale-mtime defenses verified across build.gradle, oscar-setup.sh/.ps1, and oscar-update.sh"
+pass "BuildKit stale-mtime defenses verified across build.gradle, oscar-setup.sh/.ps1, and oscar-ctl ExtractZipSafe"
 
 # ------------------------------------------------------------------------------
 # 9. CA-issued TLS certificate protection in refresh-tls & initialize_tls
@@ -895,7 +914,7 @@ run("openssl","ca","-batch","-config",str(ca/"self-ca.cnf"),"-startdate","202001
 PY
 
 run_setup_tls() {
-    PATH="$tls_bin:$PATH" bash "$tls_deploy/oscar-setup.sh" "$@"
+    PATH="$tls_bin:$PATH" OSCAR_LIFECYCLE_ALLOW_NONROOT=1 bash "$tls_deploy/oscar-setup.sh" "$@"
 }
 
 cert_spki_sha256() {
@@ -922,7 +941,7 @@ fi
 [[ $(sha256sum "$tls_deploy/.env" | awk '{print $1}') == "$before_env_sha" ]] || fail "TLS: --rotate-key --tls-mode import mutated .env"
 pass "TLS: --rotate-key with --tls-mode import rejected fail-fast without mutating .env or tls/"
 
-# 9b. Valid CA-issued cert preserved untouched, single docker invocation, warns on uncovered SAN, .env NOT mutated!
+# 9b. Valid CA-issued cert preserved untouched with ZERO docker runs (native Go crypto/x509), warns on uncovered SAN, .env NOT mutated!
 : >"$tls_docker_log"
 before_crt_sha=$(sha256sum "$tls_deploy/tls/server.crt" | awk '{print $1}')
 before_env_sha=$(sha256sum "$tls_deploy/.env" | awk '{print $1}')
@@ -933,8 +952,8 @@ after_env_sha=$(sha256sum "$tls_deploy/.env" | awk '{print $1}')
 [[ $before_env_sha == "$after_env_sha" ]] || fail "TLS: .env OSCAR_HOSTNAME was mutated before early CA exit!"
 [[ $ca_out == *"preserving it untouched"* && $ca_out == *"other-host.local"* ]] || fail "TLS: missing preservation/SAN warning: $ca_out"
 docker_calls=$(wc -l <"$tls_docker_log" | tr -d '[:space:]')
-[[ $docker_calls == 1 ]] || fail "TLS: expected exactly 1 sandboxed docker run for CA inspection, got $docker_calls"
-pass "TLS: valid CA-issued cert preserved in 1 docker run, warns on uncovered SAN, never mutates .env"
+[[ $docker_calls == 0 ]] || fail "TLS: expected 0 docker runs for native Go CA inspection, got $docker_calls"
+pass "TLS: valid CA-issued cert preserved with 0 docker runs (native Go x509), warns on uncovered SAN, never mutates .env"
 
 # 9c. Empty-Subject RFC 5280 SAN-only CA cert detected as ca-issued & preserved
 cp -f "$tls_ca/empty-subj-ca.crt" "$tls_deploy/tls/server.crt"
@@ -1384,16 +1403,19 @@ fi
 [[ $(cat "$ff_sentinel") == 'UNTOUCHED-FIREFOX-SENTINEL' ]] || fail "Firefox sync modified sentinel via local-ca.crt symlink!"
 rm -f "$ff_deploy/tls/local-ca.crt"
 
-# 11d. Verify oscar-setup.sh hooks sync_local_firefox_tls_policy in init, refresh-tls, and upgrade
-python3 - "$repo_root/dist/release/oscar-setup.sh" <<'PY'
+# 11d. Verify oscar-setup.sh hooks sync_local_firefox_tls_policy in init/upgrade and Go lifecycle.RefreshTLS hooks SyncLocalFirefoxTLSPolicy
+python3 - "$repo_root/dist/release/oscar-setup.sh" "$repo_root/oscar-ctl/pkg/lifecycle/lifecycle.go" <<'PY'
 import pathlib, sys
 txt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-for block_name in ("    init)\n", "    refresh-tls)\n", "    upgrade)\n"):
+for block_name in ("    init)\n", "    upgrade)\n"):
     assert block_name in txt, f"Missing command block {block_name}"
     seg = txt.split(block_name, 1)[1].split("        ;;\n", 1)[0]
     assert "sync_local_firefox_tls_policy" in seg, f"sync_local_firefox_tls_policy missing from {block_name.strip()}"
+go_lc = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+refresh_seg = go_lc.split("func (m *Manager) RefreshTLS(", 1)[1].split("\nfunc ", 1)[0]
+assert "SyncLocalFirefoxTLSPolicy(" in refresh_seg, "SyncLocalFirefoxTLSPolicy missing from Go lifecycle.RefreshTLS"
 PY
-pass "Firefox sync_local_firefox_tls_policy refuses symlinks and is wired into init, refresh-tls, and upgrade"
+pass "Firefox TLS policy sync refuses symlinks and is wired into init, upgrade, and Go refresh-tls"
 
 # ------------------------------------------------------------------------------
 # 12. verify-bundle.sh parity with verify-bundle.ps1 (post-init host-health & host-ipc)

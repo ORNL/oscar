@@ -5,6 +5,17 @@
 set -Eeuo pipefail
 
 repo_root=$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+if [[ -z ${OSCAR_CTL_BIN:-} ]]; then
+    _ctl_arch=$(uname -m)
+    case "$_ctl_arch" in
+        x86_64|amd64) _ctl_arch=amd64 ;;
+        aarch64|arm64) _ctl_arch=arm64 ;;
+    esac
+    _ctl_cand="$repo_root/build/oscar-ctl/bin/oscar-ctl-linux-${_ctl_arch}"
+    if [[ -x $_ctl_cand ]]; then
+        export OSCAR_CTL_BIN="$_ctl_cand"
+    fi
+fi
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/oscar-v440-gelato-linux.XXXXXX")
 cleanup() {
     local rc=$?
@@ -100,7 +111,7 @@ exit 99
 EOF
 chmod 0755 "$ipc_nodocker/docker"
 printf 'OSCAR_VERSION=4.4.0\n' >"$ipc_deploy/.env"
-for s in oscar-setup.sh oscar-usb-backup.sh oscar-sandbox.sh oscar-host-admin.sh oscar-update.sh; do
+for s in oscar-common.sh oscar-setup.sh oscar-usb-backup.sh oscar-sandbox.sh oscar-host-admin.sh oscar-update.sh; do
     cp "$repo_root/dist/release/$s" "$ipc_deploy/$s"
     chmod 0755 "$ipc_deploy/$s"
 done
@@ -120,12 +131,12 @@ for sub in usb-backup-control sandbox-control host-admin-control update-control;
     [[ -d "$ipc_deploy/host-ipc/$sub" && ! -L "$ipc_deploy/host-ipc/$sub" ]] || fail "Missing host-ipc subdir: $sub"
 done
 
-# 2b. All 4 bridge scripts resolve ./host-ipc/<subdir> with ZERO docker calls
+# 2b. All 4 bridge agents resolve ./host-ipc/<subdir> with ZERO docker calls:
+#     - Native bash scripts (oscar-usb-backup.sh, oscar-sandbox.sh) via resolve_control_dir
+#     - Go-backed slim shims (oscar-host-admin.sh, oscar-update.sh) via live process-once / channel
 for pair in \
     "oscar-usb-backup.sh|usb-backup-control" \
-    "oscar-sandbox.sh|sandbox-control" \
-    "oscar-host-admin.sh|host-admin-control" \
-    "oscar-update.sh|update-control"; do
+    "oscar-sandbox.sh|sandbox-control"; do
     script_name=${pair%%|*}
     ctrl_name=${pair#*|}
     resolved=$(PATH="$ipc_nodocker:/usr/bin:/bin" bash -c '
@@ -141,9 +152,23 @@ for pair in \
     [[ $resolved == "$ipc_deploy/host-ipc/$ctrl_name" ]] || fail "$script_name resolved unexpected ctrl_dir: $resolved"
 done
 
-# 2c. Symlinked ./host-ipc or ./host-ipc/<subdir> fails closed (exit 2) across all 4 scripts + oscar-setup.sh
+PATH="$ipc_nodocker:/usr/bin:/bin" \
+OSCAR_HOST_ADMIN_ALLOW_NONROOT=1 \
+OSCAR_HOST_ADMIN_SKIP_SYSTEMD=1 \
+OSCAR_HOST_ADMIN_LOCK_FILE="$ipc_root/ha.lock" \
+    bash "$ipc_deploy/oscar-host-admin.sh" process-once
+[[ -f "$ipc_deploy/host-ipc/host-admin-control/status.json" && ! -L "$ipc_deploy/host-ipc/host-admin-control/status.json" ]] \
+    || fail "oscar-host-admin.sh did not write ./host-ipc/host-admin-control/status.json with zero docker calls"
+
+printf '{"channel":"stable","updatedAt":"2026-12-01T00:00:00Z"}\n' >"$ipc_deploy/host-ipc/update-control/channel.json"
+upd_chan=$(env -u OSCAR_UPDATE_CONTROL_DIR PATH="$ipc_nodocker:/usr/bin:/bin" \
+    OSCAR_UPDATE_ALLOW_NONROOT=1 \
+    bash "$ipc_deploy/oscar-update.sh" channel)
+[[ $upd_chan == "stable" ]] || fail "oscar-update.sh did not read ./host-ipc/update-control/channel.json with zero docker calls (got '$upd_chan')"
+
+# 2c. Symlinked ./host-ipc or ./host-ipc/<subdir> fails closed across all 4 bridge agents + oscar-setup.sh
 mkdir -p "$ipc_root/evil-target"
-rmdir "$ipc_deploy/host-ipc/update-control"
+rm -rf "$ipc_deploy/host-ipc/update-control"
 ln -s "$ipc_root/evil-target" "$ipc_deploy/host-ipc/update-control"
 if bash -c '
     set -Eeuo pipefail
@@ -160,7 +185,7 @@ fi
 
 rm -rf "$ipc_deploy/host-ipc"
 ln -s "$ipc_root/evil-target" "$ipc_deploy/host-ipc"
-for script_name in oscar-usb-backup.sh oscar-sandbox.sh oscar-host-admin.sh oscar-update.sh; do
+for script_name in oscar-usb-backup.sh oscar-sandbox.sh; do
     rc=0
     PATH="$ipc_nodocker:/usr/bin:/bin" bash -c '
         set -Eeuo pipefail
@@ -174,7 +199,20 @@ for script_name in oscar-usb-backup.sh oscar-sandbox.sh oscar-host-admin.sh osca
     ' _ "$ipc_deploy" "$ipc_deploy/$script_name" >/dev/null 2>&1 || rc=$?
     [[ $rc -eq 2 ]] || fail "$script_name did not return exit 2 on symlinked ./host-ipc (got $rc)"
 done
-pass "All 4 bridge scripts + oscar-setup.sh resolve ./host-ipc with ZERO docker calls and fail closed on symlinks"
+if PATH="$ipc_nodocker:/usr/bin:/bin" \
+   OSCAR_HOST_ADMIN_ALLOW_NONROOT=1 \
+   OSCAR_HOST_ADMIN_SKIP_SYSTEMD=1 \
+   OSCAR_HOST_ADMIN_LOCK_FILE="$ipc_root/ha.lock" \
+   bash "$ipc_deploy/oscar-host-admin.sh" process-once >/dev/null 2>&1; then
+    fail "oscar-host-admin.sh accepted symlinked ./host-ipc!"
+fi
+if env -u OSCAR_UPDATE_CONTROL_DIR PATH="$ipc_nodocker:/usr/bin:/bin" \
+   OSCAR_UPDATE_ALLOW_NONROOT=1 \
+   OSCAR_UPDATE_LOCK_DIR="$ipc_root/upd.lock" \
+   bash "$ipc_deploy/oscar-update.sh" poll-bridge >/dev/null 2>&1; then
+    fail "oscar-update.sh accepted symlinked ./host-ipc!"
+fi
+pass "All 4 bridge agents + oscar-setup.sh resolve ./host-ipc with ZERO docker calls and fail closed on symlinks"
 
 # ------------------------------------------------------------------------------
 # 3. USB Backup engine scaling, v2/events, closed-month & archive short-circuiting,

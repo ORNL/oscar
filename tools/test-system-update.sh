@@ -5,6 +5,17 @@
 set -Eeuo pipefail
 
 repo_root=$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+if [[ -z ${OSCAR_CTL_BIN:-} ]]; then
+    _ctl_arch=$(uname -m)
+    case "$_ctl_arch" in
+        x86_64|amd64) _ctl_arch=amd64 ;;
+        aarch64|arm64) _ctl_arch=arm64 ;;
+    esac
+    _ctl_cand="$repo_root/build/oscar-ctl/bin/oscar-ctl-linux-${_ctl_arch}"
+    if [[ -x $_ctl_cand ]]; then
+        export OSCAR_CTL_BIN="$_ctl_cand"
+    fi
+fi
 bash -n "$repo_root/dist/release/oscar-update.sh"
 bash -n "$repo_root/dist/release/oscar-setup.sh"
 bash -n "$repo_root/dist/release/oscar.sh"
@@ -454,7 +465,29 @@ case "\${1:-} \${2:-}" in
         esac
         ;;
     "image ls")
-        cat <<'IMGS'
+        if [[ \$* == *'{{.Repository}}:{{.Tag}}'* ]]; then
+            cat <<'IMGS'
+oscar:4.0.1
+oscar:4.0.0
+oscar:3.12.0
+oscar-postgis:3.12.0
+ghcr.io/ornl/oscar-postgis:3.12.0
+oscar-gateway:3.12.0
+oscar-tunnel:4.0.1
+oscar-tunnel:4.0.0
+oscar-tunnel:3.12.0
+oscar-academy-proxy:4.0.1
+oscar-academy-proxy:4.0.0
+oscar-academy-proxy:3.12.0
+oscar-rpm-proxy:3.12.0
+oscar-sandbox:3.12.0
+nginx/nginx-unprivileged:1.30.8-alpine
+nginx/nginx-unprivileged:1.30.7-alpine
+oscar:baseline-pre-test
+thirdparty/app:1.0.0
+IMGS
+        else
+            cat <<'IMGS'
 oscar|4.0.1|sha256:id-oscar-401
 oscar|4.0.0|sha256:id-oscar-400
 oscar|3.12.0|sha256:id-oscar-3120
@@ -474,6 +507,7 @@ nginx/nginx-unprivileged|1.30.7-alpine|sha256:id-nginx-1307
 oscar|baseline-pre-test|sha256:id-baseline
 thirdparty/app|1.0.0|sha256:id-unrelated
 IMGS
+        fi
         ;;
     "image rm"|"image prune"|"builder prune"|"run --rm")
         exit 0

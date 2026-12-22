@@ -1257,9 +1257,8 @@ function Invoke-MigrateFromDockerDesktop {
             'CHECKPOINT;' | & docker exec -i $pgCid sh -c 'IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true; export PGPASSWORD; exec psql -U oscar_bootstrap -d gis -q' *> $null
         }
     } finally { $ErrorActionPreference = $prev }
-    $remoteStopScript = Join-Path $ScriptRoot 'oscar-remote-access.ps1'
-    if (Test-Path -LiteralPath $remoteStopScript -PathType Leaf) {
-        try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $remoteStopScript stop-if-enabled *> $null } catch {}
+    if (Get-Command Invoke-OscarCtl -ErrorAction SilentlyContinue) {
+        try { [void](Invoke-OscarCtl -ReleaseDir $ScriptRoot -Arguments @('remote-access', 'stop-if-enabled', '--dir', $ScriptRoot) -IgnoreErrors) } catch {}
     }
     & docker compose --project-name oscar --project-directory $ScriptRoot --env-file $envFile --file $composeFile stop
     if ($LASTEXITCODE -ne 0) { throw "Failed stopping OSCAR Compose stack on Docker Desktop (exit $LASTEXITCODE)." }
@@ -1393,12 +1392,15 @@ function Invoke-MigrateFromDockerDesktop {
 
     # Re-sync optional WireGuard remote-access sidecar and refresh host-health telemetry
     # so the migrated OSCAR-Linux stack comes back online with full parity.
-    $remoteAccessScript = Join-Path $ScriptRoot 'oscar-remote-access.ps1'
-    if (Test-Path -LiteralPath $remoteAccessScript -PathType Leaf) {
-        try {
-            & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $remoteAccessScript sync
-        } catch {
-            Write-Warning "Remote-access tunnel sync reported a warning after migration: $($_.Exception.Message)"
+    if (Get-Command Resolve-OscarCtlBinary -ErrorAction SilentlyContinue) {
+        $raCtl = Resolve-OscarCtlBinary -BaseDir $ScriptRoot -Optional
+        if (-not [string]::IsNullOrWhiteSpace($raCtl)) {
+            try {
+                $raRc = Invoke-OscarCtl -ReleaseDir $ScriptRoot -Arguments @('remote-access', 'sync', '--dir', $ScriptRoot)
+                if ($raRc -ne 0) { Write-Warning "Remote-access tunnel sync reported exit code $raRc after migration." }
+            } catch {
+                Write-Warning "Remote-access tunnel sync reported a warning after migration: $($_.Exception.Message)"
+            }
         }
     }
     $hostHealthScript = Join-Path $ScriptRoot 'oscar-host-health.ps1'
@@ -1767,9 +1769,8 @@ function Invoke-CompactWslVhdx {
             }
         } finally { $ErrorActionPreference = $prevPg }
 
-        $remoteStopScript = Join-Path $ScriptRoot 'oscar-remote-access.ps1'
-        if (Test-Path -LiteralPath $remoteStopScript -PathType Leaf) {
-            try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $remoteStopScript stop-if-enabled *> $null } catch {}
+        if (Get-Command Invoke-OscarCtl -ErrorAction SilentlyContinue) {
+            try { [void](Invoke-OscarCtl -ReleaseDir $ScriptRoot -Arguments @('remote-access', 'stop-if-enabled', '--dir', $ScriptRoot) -IgnoreErrors) } catch {}
         }
         $stopCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'stop')
         $stopRes = Invoke-OscarResolvedDockerCommand -ResolvedCommand $stopCmd -PassThruOutput
@@ -1896,9 +1897,8 @@ function Invoke-CompactWslVhdx {
         $parityOk = ($null -ne $targetParity -and $targetParity.DatabaseBytes -gt 0L -and
             ($null -eq $sourceParity -or $targetParity.TableCount -ge $sourceParity.TableCount))
 
-        $remoteAccessScript = Join-Path $ScriptRoot 'oscar-remote-access.ps1'
-        if (Test-Path -LiteralPath $remoteAccessScript -PathType Leaf) {
-            try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $remoteAccessScript sync *> $null } catch {}
+        if (Get-Command Invoke-OscarCtl -ErrorAction SilentlyContinue) {
+            try { [void](Invoke-OscarCtl -ReleaseDir $ScriptRoot -Arguments @('remote-access', 'sync', '--dir', $ScriptRoot) -IgnoreErrors) } catch {}
         }
         $hostHealthScript = Join-Path $ScriptRoot 'oscar-host-health.ps1'
         if (Test-Path -LiteralPath $hostHealthScript -PathType Leaf) {
@@ -1951,9 +1951,8 @@ VHDX COMPACTION COMPLETE AND VERIFIED:
                 }
                 $recoverCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile, 'up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '300')
                 [void](Invoke-OscarResolvedDockerCommand -ResolvedCommand $recoverCmd -Quiet)
-                $remoteRecoverScript = Join-Path $ScriptRoot 'oscar-remote-access.ps1'
-                if (Test-Path -LiteralPath $remoteRecoverScript -PathType Leaf) {
-                    try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $remoteRecoverScript sync *> $null } catch {}
+                if (Get-Command Invoke-OscarCtl -ErrorAction SilentlyContinue) {
+                    try { [void](Invoke-OscarCtl -ReleaseDir $ScriptRoot -Arguments @('remote-access', 'sync', '--dir', $ScriptRoot) -IgnoreErrors) } catch {}
                 }
             } catch {}
         }

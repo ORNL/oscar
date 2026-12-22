@@ -3,6 +3,17 @@
 set -Eeuo pipefail
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+if [[ -z ${OSCAR_CTL_BIN:-} ]]; then
+    _ctl_arch=$(uname -m)
+    case "$_ctl_arch" in
+        x86_64|amd64) _ctl_arch=amd64 ;;
+        aarch64|arm64) _ctl_arch=arm64 ;;
+    esac
+    _ctl_cand="$repo_root/build/oscar-ctl/bin/oscar-ctl-linux-${_ctl_arch}"
+    if [[ -x $_ctl_cand ]]; then
+        export OSCAR_CTL_BIN="$_ctl_cand"
+    fi
+fi
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/oscar-host-health-test.XXXXXX")
 cleanup() {
     local rc=$?
@@ -558,7 +569,7 @@ assert b"\n" not in raw.replace(b"\r\n", b""), "oscar.bat has bare LF line endin
 PY
 pass "Compose mount, Dockerfile mountpoint, packaging allowlists, CLI wiring, CRLF oscar.bat, and Windows parity verified"
 
-# 8. Wave 1 oscar.sh -> oscar-ctl dispatch & fallback boundary (snapshot/status -> Go; install/remove/legacy -> script)
+# 8. Wave 4 oscar.sh -> oscar-ctl dispatch & fail-closed retired legacy flag (snapshot/status -> Go; install/remove -> shim; OSCAR_USE_LEGACY_SCRIPTS=1 -> fail closed)
 dispatch_stage="$work_dir/wave1-dispatch"
 mkdir -p "$dispatch_stage/bin"
 cp "$repo_root/dist/release/oscar.sh" "$dispatch_stage/oscar.sh"
@@ -579,18 +590,21 @@ printf 'SCRIPT args=%s\n' "$*" >> "${WAVE1_DISPATCH_LOG:?}"
 EOF
 chmod 0755 "$dispatch_stage/bin/oscar-ctl-linux-$ctl_arch" "$dispatch_stage/oscar-setup.sh"
 : > "$dispatch_log"
-WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health status --json
-WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health snapshot --quiet
-WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health
-WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health install
-WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health remove --purge-snapshot
-WAVE1_DISPATCH_LOG="$dispatch_log" OSCAR_USE_LEGACY_SCRIPTS=1 bash "$dispatch_stage/oscar.sh" host-health status --json
+env -u OSCAR_CTL_BIN WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health status --json
+env -u OSCAR_CTL_BIN WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health snapshot --quiet
+env -u OSCAR_CTL_BIN WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health
+env -u OSCAR_CTL_BIN WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health install
+env -u OSCAR_CTL_BIN WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" host-health remove --purge-snapshot
+legacy_err=""
+if legacy_err=$(env -u OSCAR_CTL_BIN WAVE1_DISPATCH_LOG="$dispatch_log" OSCAR_USE_LEGACY_SCRIPTS=1 bash "$dispatch_stage/oscar.sh" host-health status --json 2>&1); then
+    fail "OSCAR_USE_LEGACY_SCRIPTS=1 must fail closed for retired Tier 2 host-health status"
+fi
+[[ $legacy_err == *"retired"* ]] || fail "Expected fail-closed retired message for OSCAR_USE_LEGACY_SCRIPTS=1, got: $legacy_err"
 grep -Fq "GO_CTL dir=$dispatch_stage args=host-health status --json" "$dispatch_log" || fail "oscar.sh host-health status did not route to oscar-ctl"
 grep -Fq "GO_CTL dir=$dispatch_stage args=host-health snapshot --quiet" "$dispatch_log" || fail "oscar.sh host-health snapshot did not route to oscar-ctl"
 grep -Fq "GO_CTL dir=$dispatch_stage args=host-health" "$dispatch_log" || fail "oscar.sh host-health default did not route to oscar-ctl"
 grep -Fq "SCRIPT args=host-health install" "$dispatch_log" || fail "oscar.sh host-health install must stay on native script"
 grep -Fq "SCRIPT args=host-health remove --purge-snapshot" "$dispatch_log" || fail "oscar.sh host-health remove must stay on native script"
-grep -Fq "SCRIPT args=host-health status --json" "$dispatch_log" || fail "OSCAR_USE_LEGACY_SCRIPTS=1 must fall back to native script"
-pass "Wave 1 oscar.sh host-health dispatch, installer retention, and legacy fallback verified"
+pass "Wave 4 oscar.sh host-health dispatch, installer retention, and fail-closed OSCAR_USE_LEGACY_SCRIPTS=1 verified"
 
 echo "PASS: All OSCAR Read-Only Host Health Telemetry Agent tests succeeded."

@@ -756,9 +756,16 @@ func (m *Manager) Sync(ctx context.Context, rebuild bool) error {
 }
 
 // StopIfEnabled stops any running oscar tunnel container using PR #244 label filtering
-// (works even when tunnel.env is absent; zero compose.tunnel.yaml dependency).
+// (works even when tunnel.env is absent; zero compose.tunnel.yaml dependency), while
+// skipping Docker entirely on unconfigured directories (neither .env nor tunnel.env
+// present) or under OSCAR_STORAGE_TEST_MODE=1.
 func (m *Manager) StopIfEnabled(ctx context.Context) error {
 	if IsTestModeSuppressed() || m.Runner == nil {
+		return nil
+	}
+	_, envErr := os.Stat(filepath.Join(m.ReleaseDir, ".env"))
+	_, cfgErr := os.Stat(m.ConfigPath())
+	if os.IsNotExist(envErr) && os.IsNotExist(cfgErr) {
 		return nil
 	}
 	out, _, err := m.Runner.RunDocker(ctx, nil,

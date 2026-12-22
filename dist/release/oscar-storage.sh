@@ -3749,8 +3749,15 @@ restore_backup() (
     vacuumdb_analyze_in_stages
     restored_postgres_running=false
     compose up --detach --no-deps --no-build --pull never --wait --wait-timeout 300 oscar gateway
-    if [[ (${OSCAR_STORAGE_TEST_MODE:-0} != 1 || ${OSCAR_REMOTE_ACCESS_TEST_ALLOW:-0} == 1) && -f $script_dir/oscar-remote-access.sh ]]; then
-        bash "$script_dir/oscar-remote-access.sh" sync || true
+    if [[ ${OSCAR_STORAGE_TEST_MODE:-0} != 1 || ${OSCAR_REMOTE_ACCESS_TEST_ALLOW:-0} == 1 ]]; then
+        if [[ -f "$script_dir/oscar-common.sh" && ! -L "$script_dir/oscar-common.sh" ]]; then
+            # shellcheck source=oscar-common.sh
+            source "$script_dir/oscar-common.sh"
+        fi
+        local ra_ctl=''
+        if declare -F oscar_find_ctl_bin >/dev/null 2>&1 && ra_ctl=$(oscar_find_ctl_bin "$script_dir"); then
+            OSCAR_RELEASE_DIR="$script_dir" "$ra_ctl" remote-access sync --dir "$script_dir" || true
+        fi
     fi
     trap - EXIT
     printf 'Restore complete. Pre-restore deployment credentials were preserved at %s\n' "$safety"

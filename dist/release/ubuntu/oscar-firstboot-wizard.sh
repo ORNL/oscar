@@ -576,7 +576,7 @@ apply_bench_isolation_guard() {
 }
 
 disable_restored_tunnel_for_bench() {
-    # Mirror resolve_remote_access_dir in oscar-remote-access.sh: the restored deployment keeps
+    # Mirror remoteaccess.Manager.ResolveDir in oscar-ctl: the restored deployment keeps
     # remote-access state beside OSCAR_ARCHIVE_DIR when that is an absolute path.
     local ra_env archive_dir=''
     local -a ra_envs=("$release_dir/../oscar-storage/remote-access/tunnel.env")

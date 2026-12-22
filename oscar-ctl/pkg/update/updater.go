@@ -798,12 +798,12 @@ func (m *Manager) applyUnlocked(ctx context.Context, ctrlDir string, opts ApplyO
 		return failUpdate("refusing release bundle without SHA-256 checksum (supply --sha256 or sidecar .sha256 file)", targetVer)
 	}
 
-	// Signed update policy: OSCAR_REQUIRE_SIGNED_UPDATES defaults to true
+	// Signed update policy: OSCAR_REQUIRE_SIGNED_UPDATES defaults to true.
+	// Additionally, whenever a pinned release-signing-pubkey.pem exists, signature verification
+	// is ALWAYS enforced unless explicit host CLI --allow-unsigned was passed (C-4 invariant).
+	allowUnsignedCLI := !isBridge && opts.AllowUnsigned
 	requireSigned := true
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("OSCAR_REQUIRE_SIGNED_UPDATES")), "false") {
-		requireSigned = false
-	}
-	if !isBridge && opts.AllowUnsigned {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("OSCAR_REQUIRE_SIGNED_UPDATES")), "false") || allowUnsignedCLI {
 		requireSigned = false
 	}
 	// Resolve pubkey ALWAYS first so commit 13e4506 fail-closed symlink/ownership check runs!
@@ -811,19 +811,17 @@ func (m *Manager) applyUnlocked(ctx context.Context, ctrlDir string, opts ApplyO
 	if pkErr != nil {
 		return failUpdate(pkErr.Error(), targetVer)
 	}
-	if requireSigned {
-		if pubkeyPath == "" {
+	if pubkeyPath == "" {
+		if requireSigned {
 			return failUpdate("Cryptographic release signature verification failed: no pinned release-signing-pubkey.pem was found (OSCAR_REQUIRE_SIGNED_UPDATES=true)", targetVer)
 		}
+	} else if !allowUnsignedCLI {
 		if err := VerifyReleaseSignature(ctx, localZip, localSig, pubkeyPath); err != nil {
 			return failUpdate("Cryptographic release signature verification failed: "+err.Error(), targetVer)
 		}
 		m.logf("Verified Ed25519 release signature against pinned key %s.", pubkeyPath)
-	} else if pubkeyPath != "" && localSig != "" {
-		// Even when unsigned is allowed, if both key and sig are present, verify cryptographically!
-		if err := VerifyReleaseSignature(ctx, localZip, localSig, pubkeyPath); err != nil {
-			return failUpdate("Cryptographic release signature verification failed: "+err.Error(), targetVer)
-		}
+	} else {
+		m.logf("WARNING: Proceeding without release signature verification due to explicit CLI --allow-unsigned opt-out.")
 	}
 
 	// 5. Post-verify embedded .env.example version inspection & pre-4.0 / downgrade refusal

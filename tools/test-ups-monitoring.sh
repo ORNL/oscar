@@ -3,6 +3,17 @@
 set -Eeuo pipefail
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+if [[ -z ${OSCAR_CTL_BIN:-} ]]; then
+    _ctl_arch=$(uname -m)
+    case "$_ctl_arch" in
+        x86_64|amd64) _ctl_arch=amd64 ;;
+        aarch64|arm64) _ctl_arch=arm64 ;;
+    esac
+    _ctl_cand="$repo_root/build/oscar-ctl/bin/oscar-ctl-linux-${_ctl_arch}"
+    if [[ -x $_ctl_cand ]]; then
+        export OSCAR_CTL_BIN="$_ctl_cand"
+    fi
+fi
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/oscar-ups-test.XXXXXX")
 cleanup() {
     local rc=$?
@@ -30,8 +41,9 @@ lock_dir="$work_dir/ups-shutdown.lock"
 mock_bin="$work_dir/mock-bin"
 mkdir -p "$rel_dir" "$etc_dir" "$systemd_dir" "$sysfs_dir" "$mock_bin"
 
+cp "$repo_root/dist/release/oscar-common.sh" "$rel_dir/oscar-common.sh"
 cp "$repo_root/dist/release/oscar-ups.sh" "$rel_dir/oscar-ups.sh"
-chmod 0755 "$rel_dir/oscar-ups.sh"
+chmod 0755 "$rel_dir/oscar-common.sh" "$rel_dir/oscar-ups.sh"
 cp "$repo_root/dist/release/compose.yaml" "$rel_dir/compose.yaml"
 printf 'OSCAR_VERSION=4.0.3\nOSCAR_HOSTNAME=oscar-test.local\nOSCAR_HTTPS_PORT=443\n' >"$rel_dir/.env"
 
@@ -222,7 +234,7 @@ if [[ \$1 == compose ]]; then
     shift
     while ((\$#)); do
         case "\$1" in
-            --project-name|--env-file|--file) shift 2 ;;
+            --project-name|--project-directory|--env-file|--file|-f) shift 2 ;;
             *) break ;;
         esac
     done
@@ -264,10 +276,10 @@ assert lines[3] == "compose-stop:postgres", lines
 PY
 pass "Ordered shutdown publishes SHUTTING_DOWN, stops gateway -> oscar -> PG CHECKPOINT (POSIX read) -> postgres"
 
-# 7b. Verify run_with_timeout redirects stdin from /dev/null under an interactive PTY so
-#     GNU timeout's child process group can never freeze on SIGTTIN during docker compose exec -T.
-grep -Fq 'timeout --kill-after=10s "${seconds}s" "$@" </dev/null' "$repo_root/dist/release/oscar-ups.sh" || \
-    fail "oscar-ups.sh run_with_timeout must use timeout --kill-after=10s ... </dev/null to prevent PTY SIGTTIN hangs"
+# 7b. Verify Go ups.Manager / runtime.Runner closes child stdin (cmd.Stdin = nil -> /dev/null)
+#     under an interactive PTY so docker compose exec -T can never freeze on SIGTTIN.
+grep -Fq 'cmd.Stdin = nil' "$repo_root/oscar-ctl/pkg/runtime/runtime.go" || \
+    fail "oscar-ctl/pkg/runtime/runtime.go must detach stdin (cmd.Stdin = nil) to prevent PTY SIGTTIN hangs"
 python3 - "$rel_dir/oscar-ups.sh" "$etc_dir/ups.env" "$sysfs_dir" "$mock_bin" "$sd_log" <<'PY'
 import os, pty, select, subprocess, sys, time
 
@@ -369,13 +381,13 @@ grep -Fq 'documentation/UPS_MONITORING_GUIDE.md' "$repo_root/.github/workflows/r
 grep -Fq 'ups)' "$repo_root/dist/release/oscar-setup.sh" || fail "oscar-setup.sh missing ups dispatch"
 grep -Fq '|ups|' "$repo_root/dist/release/oscar.sh" || fail "oscar.sh menu missing ups allowlist"
 grep -Fq 'if /I "%~1"=="ups" goto ups_monitor' "$repo_root/dist/release/oscar.bat" || fail "oscar.bat missing ups dispatch"
-grep -Fq 'IFS= read -r PGPASSWORD </run/secrets/postgres_bootstrap_password' "$repo_root/dist/release/oscar-ups.ps1" || fail "oscar-ups.ps1 missing POSIX secret read"
-if grep -Fq '$(cat /run/secrets' "$repo_root/dist/release/oscar-ups.ps1"; then
-    fail "oscar-ups.ps1 must never use GNU cat /run/secrets"
+grep -Fq 'IFS= read -r PGPASSWORD </run/secrets/postgres_bootstrap_password' "$repo_root/oscar-ctl/pkg/ups/ups.go" || fail "oscar-ctl/pkg/ups/ups.go missing POSIX secret read"
+if grep -Fq '$(cat /run/secrets' "$repo_root/dist/release/oscar-ups.ps1" "$repo_root/oscar-ctl/pkg/ups/ups.go"; then
+    fail "UPS shutdown must never use GNU cat /run/secrets"
 fi
 pass "Packaging allowlist, compose mount, Dockerfile mountpoint, CLI wiring, and Windows parity verified"
 
-# 10. Wave 1 oscar.sh -> oscar-ctl dispatch & fallback boundary (status/simulate/poll/shutdown -> Go; configure/install-agent/remove-agent/legacy -> script)
+# 10. Wave 4 oscar.sh -> oscar-ctl dispatch & fail-closed retired legacy flag (status/simulate/poll/shutdown -> Go; configure/install-agent/remove-agent -> shim; OSCAR_USE_LEGACY_SCRIPTS=1 -> fail closed)
 dispatch_stage="$work_dir/wave1-dispatch"
 mkdir -p "$dispatch_stage/bin"
 cp "$repo_root/dist/release/oscar.sh" "$dispatch_stage/oscar.sh"
@@ -396,14 +408,18 @@ printf 'SCRIPT args=%s\n' "$*" >> "${WAVE1_DISPATCH_LOG:?}"
 EOF
 chmod 0755 "$dispatch_stage/bin/oscar-ctl-linux-$ctl_arch" "$dispatch_stage/oscar-setup.sh"
 : > "$dispatch_log"
-WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups status --json
-WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups poll --dry-run
-WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups simulate --state ONLINE
-WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups shutdown --dry-run
-WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups configure --driver auto
-WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups install-agent
-WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups remove-agent
-WAVE1_DISPATCH_LOG="$dispatch_log" OSCAR_USE_LEGACY_SCRIPTS=1 bash "$dispatch_stage/oscar.sh" ups status --json
+env -u OSCAR_CTL_BIN WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups status --json
+env -u OSCAR_CTL_BIN WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups poll --dry-run
+env -u OSCAR_CTL_BIN WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups simulate --state ONLINE
+env -u OSCAR_CTL_BIN WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups shutdown --dry-run
+env -u OSCAR_CTL_BIN WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups configure --driver auto
+env -u OSCAR_CTL_BIN WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups install-agent
+env -u OSCAR_CTL_BIN WAVE1_DISPATCH_LOG="$dispatch_log" bash "$dispatch_stage/oscar.sh" ups remove-agent
+legacy_err=""
+if legacy_err=$(env -u OSCAR_CTL_BIN WAVE1_DISPATCH_LOG="$dispatch_log" OSCAR_USE_LEGACY_SCRIPTS=1 bash "$dispatch_stage/oscar.sh" ups status --json 2>&1); then
+    fail "OSCAR_USE_LEGACY_SCRIPTS=1 must fail closed for retired Tier 2 ups status"
+fi
+[[ $legacy_err == *"retired"* ]] || fail "Expected fail-closed retired message for OSCAR_USE_LEGACY_SCRIPTS=1, got: $legacy_err"
 grep -Fq "GO_CTL dir=$dispatch_stage args=ups status --json" "$dispatch_log" || fail "oscar.sh ups status did not route to oscar-ctl"
 grep -Fq "GO_CTL dir=$dispatch_stage args=ups poll --dry-run" "$dispatch_log" || fail "oscar.sh ups poll did not route to oscar-ctl"
 grep -Fq "GO_CTL dir=$dispatch_stage args=ups simulate --state ONLINE" "$dispatch_log" || fail "oscar.sh ups simulate did not route to oscar-ctl"
@@ -411,7 +427,6 @@ grep -Fq "GO_CTL dir=$dispatch_stage args=ups shutdown --dry-run" "$dispatch_log
 grep -Fq "SCRIPT args=ups configure --driver auto" "$dispatch_log" || fail "oscar.sh ups configure MUST stay on oscar-ups.sh to manage systemd timer"
 grep -Fq "SCRIPT args=ups install-agent" "$dispatch_log" || fail "oscar.sh ups install-agent must stay on native script"
 grep -Fq "SCRIPT args=ups remove-agent" "$dispatch_log" || fail "oscar.sh ups remove-agent must stay on native script"
-grep -Fq "SCRIPT args=ups status --json" "$dispatch_log" || fail "OSCAR_USE_LEGACY_SCRIPTS=1 must fall back to native script"
-pass "Wave 1 oscar.sh ups dispatch, configure/installer retention, and legacy fallback verified"
+pass "Wave 4 oscar.sh ups dispatch, configure/installer retention, and fail-closed OSCAR_USE_LEGACY_SCRIPTS=1 verified"
 
 echo "PASS: All OSCAR Native UPS Monitoring & Controlled Shutdown tests succeeded."

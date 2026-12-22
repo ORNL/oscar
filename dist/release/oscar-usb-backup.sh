@@ -1635,8 +1635,11 @@ EOF
     if [[ ${OSCAR_USB_RESTORE_POSTGRES_ONLY:-0} != 1 ]]; then
         heading 'Step 5/5 — Starting OSCAR application & HTTPS gateway'
         compose up --detach --no-deps --no-build --pull never --wait --wait-timeout 300 oscar gateway
-        if [[ -f "$script_dir/oscar-remote-access.sh" && -d "$(dirname "$target_archive")/remote-access" ]]; then
-            bash "$script_dir/oscar-remote-access.sh" sync || true
+        if [[ -d "$(dirname "$target_archive")/remote-access" ]]; then
+            local ra_ctl=''
+            if declare -F oscar_find_ctl_bin >/dev/null 2>&1 && ra_ctl=$(oscar_find_ctl_bin "$script_dir"); then
+                OSCAR_RELEASE_DIR="$script_dir" "$ra_ctl" remote-access sync --dir "$script_dir" || true
+            fi
         fi
     fi
 
