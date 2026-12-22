@@ -177,7 +177,9 @@ func (r *Runner) RunDockerWithEnv(ctx context.Context, extraEnv map[string]strin
 		effArgs = ConvertDockerArgsForWsl(args)
 	}
 	var env []string
-	if len(extraEnv) > 0 {
+	if detectDockerSubcommand(args) == "compose" {
+		env = appendExtraEnv(sanitizedComposeEnv(os.Environ()), extraEnv)
+	} else if len(extraEnv) > 0 {
 		env = appendExtraEnv(os.Environ(), extraEnv)
 	}
 	name, fullArgs := r.wrapCommand("docker", effArgs...)

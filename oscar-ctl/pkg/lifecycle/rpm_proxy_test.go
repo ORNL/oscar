@@ -169,13 +169,58 @@ func TestRPMProxyStatusAndSupportBundleWithStateDirOverrideAndWSLPathTranslation
 		t.Fatalf("missing OSCAR_RPM_PROXY_CONFIG_FILE in compose logs env (args=%v)", seenArgs)
 	}
 
-	// 3. Verify buildRPMProxyComposeEnv translates Windows paths for BackendWSLDistro
+	// 3. Verify buildRPMProxyComposeEnv translates Windows paths (including spaces) for BackendWSLDistro
+	//    and brackets IPv6 literals for compose.rpm-proxy.yaml's healthcheck URL.
 	wslRunner := &runtime.Runner{ReleaseDir: relDir, Backend: runtime.BackendWSLDistro, WSLDistro: "OSCAR-Linux"}
-	wslEnv := buildRPMProxyComposeEnv(wslRunner, `C:\OSCAR\oscar-storage\rpm-proxy\config.json`, "127.0.0.1", 9090)
-	if got := wslEnv["OSCAR_RPM_PROXY_CONFIG_FILE"]; got != "/mnt/c/OSCAR/oscar-storage/rpm-proxy/config.json" {
-		t.Fatalf("expected WSL-translated OSCAR_RPM_PROXY_CONFIG_FILE, got %q", got)
+	wslEnv := buildRPMProxyComposeEnv(wslRunner, `C:\Program Files\OSCAR\oscar-storage\rpm-proxy\config.json`, "::1", 9090)
+	if got := wslEnv["OSCAR_RPM_PROXY_CONFIG_FILE"]; got != "/mnt/c/Program Files/OSCAR/oscar-storage/rpm-proxy/config.json" {
+		t.Fatalf("expected WSL-translated OSCAR_RPM_PROXY_CONFIG_FILE with spaces preserved, got %q", got)
+	}
+	if got := wslEnv["OSCAR_RPM_PROXY_STATUS_CHECK_HOST"]; got != "[::1]" {
+		t.Fatalf("expected bracketed IPv6 OSCAR_RPM_PROXY_STATUS_CHECK_HOST=[::1], got %q", got)
 	}
 	if got := wslEnv["OSCAR_RPM_PROXY_STATUS_PORT"]; got != "9090" {
 		t.Fatalf("expected OSCAR_RPM_PROXY_STATUS_PORT=9090, got %q", got)
+	}
+
+	// 4. Verify inherited COMPOSE_PROFILES / OSCAR_RPM_PROXY_CONFIG_FILE shell hijack vars are stripped on compose calls
+	t.Setenv("COMPOSE_PROFILES", "hijack-profile")
+	t.Setenv("COMPOSE_FILE", "/tmp/hijack.yaml")
+	t.Setenv("OSCAR_RPM_PROXY_CONFIG_FILE", "/tmp/hijack-config.json")
+	seenEnv = nil
+	_ = mgr.readRPMProxyStatus(context.Background())
+	for _, kv := range seenEnv {
+		if strings.HasPrefix(kv, "COMPOSE_PROFILES=") || strings.HasPrefix(kv, "COMPOSE_FILE=") {
+			t.Fatalf("inherited compose hijack env leaked into rpm-proxy compose ps: %q", kv)
+		}
+		if kv == "OSCAR_RPM_PROXY_CONFIG_FILE=/tmp/hijack-config.json" {
+			t.Fatalf("inherited OSCAR_RPM_PROXY_CONFIG_FILE hijacked rpm-proxy compose ps: %q", kv)
+		}
+	}
+	// Verify WSL RunDockerWithEnv passes translated config path with spaces as a single env argv element
+	var wslGotBin string
+	var wslGotArgs []string
+	wslRunner.ExecEnvOverride = func(_ context.Context, name string, args []string, _ io.Reader, _ []string) (string, string, int, error) {
+		wslGotBin = name
+		wslGotArgs = append([]string(nil), args...)
+		return "", "", 0, nil
+	}
+	_, _, _ = wslRunner.RunDockerWithEnv(context.Background(), wslEnv, nil, "compose", "--project-name", "oscar-rpm-proxy", "--file", `C:\Program Files\OSCAR\compose.rpm-proxy.yaml`, "ps")
+	if wslGotBin != "wsl.exe" {
+		t.Fatalf("expected wsl.exe for BackendWSLDistro, got %q", wslGotBin)
+	}
+	wantEnvArg := "OSCAR_RPM_PROXY_CONFIG_FILE=/mnt/c/Program Files/OSCAR/oscar-storage/rpm-proxy/config.json"
+	wantFileArg := "/mnt/c/Program Files/OSCAR/compose.rpm-proxy.yaml"
+	foundEnv, foundFile := false, false
+	for _, a := range wslGotArgs {
+		if a == wantEnvArg {
+			foundEnv = true
+		}
+		if a == wantFileArg {
+			foundFile = true
+		}
+	}
+	if !foundEnv || !foundFile {
+		t.Fatalf("expected WSL env (%v) and translated --file (%v) in argv: %v", foundEnv, foundFile, wslGotArgs)
 	}
 }

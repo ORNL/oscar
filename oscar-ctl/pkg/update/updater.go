@@ -972,14 +972,26 @@ func (m *Manager) applyUnlocked(ctx context.Context, ctrlDir string, opts ApplyO
 	}
 	targetCtrlDir := ""
 	targetMgr := NewManager(targetDir, m.Runner)
-	if resolved, _, rerr := targetMgr.ResolveControlDir(ctx); rerr == nil {
-		targetCtrlDir = resolved
-		if targetCtrlDir == "" {
-			targetCtrlDir = filepath.Join(targetMgr.resolveHostIPCDir(), "update-control")
+	if resolved, isHostIPC, rerr := targetMgr.ResolveControlDir(ctx); rerr == nil {
+		if isHostIPC && resolved != "" {
+			targetCtrlDir = resolved
+		} else {
+			// v4.6.0+ releases always mount ${OSCAR_HOST_IPC_DIR:-./host-ipc}:/run/oscar-host-ipc:rw.
+			// Never let a legacy pre-4.4.0 oscar_oscar_state Docker volume fallback hijack
+			// targetDir's COMPLETED status when targetDir/host-ipc does not yet exist.
+			targetIPCRoot := targetMgr.resolveHostIPCDir()
+			if err := ensureHostIPCRoot(targetIPCRoot); err != nil {
+				m.logf("WARNING: refusing unsafe target host-ipc directory %s: %v", targetIPCRoot, err)
+				targetCtrlDir = ""
+			} else {
+				targetCtrlDir = filepath.Join(targetIPCRoot, "update-control")
+			}
 		}
-		if err := oscarRt.CheckPathIsSafeDir(targetCtrlDir); err != nil {
-			m.logf("WARNING: refusing unsafe target update-control directory %s: %v", targetCtrlDir, err)
-			targetCtrlDir = ""
+		if targetCtrlDir != "" {
+			if err := oscarRt.CheckPathIsSafeDir(targetCtrlDir); err != nil {
+				m.logf("WARNING: refusing unsafe target update-control directory %s: %v", targetCtrlDir, err)
+				targetCtrlDir = ""
+			}
 		}
 	} else {
 		m.logf("WARNING: could not resolve target update-control directory under %s: %v", targetDir, rerr)
@@ -1441,18 +1453,23 @@ func copyDeploymentStateToTarget(srcDir, targetDir string) error {
 		}
 	}
 	// 4. host-ipc carry-over (Linux & Windows): non-symlink channel.json & last-verify.json (<= 64 KiB).
-	//    Unix chown 10001:10001 inside atomicWriteReplaceSymlink is a no-op on Windows.
+	//    Ensure host-ipc and leaf control subdirs are symlink-checked and owned by 10001:10001 on Unix root
+	//    (no-op chown on Windows).
 	srcIPC := filepath.Join(srcDir, "host-ipc")
 	if fi, err := os.Lstat(srcIPC); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
 		dstIPC := filepath.Join(targetDir, "host-ipc")
-		_ = os.MkdirAll(dstIPC, 0o750)
+		if err := ensureHostIPCRoot(dstIPC); err != nil {
+			return err
+		}
 		for _, rel := range []string{
 			filepath.Join("update-control", "channel.json"),
 			filepath.Join("usb-backup-control", "last-verify.json"),
 		} {
 			if raw, rerr := readRegularNoFollowNonBlock(filepath.Join(srcIPC, rel), 65536); rerr == nil {
 				dstLeaf := filepath.Join(dstIPC, rel)
-				_ = os.MkdirAll(filepath.Dir(dstLeaf), 0o700)
+				if err := ensureUpdateControlDir(filepath.Dir(dstLeaf)); err != nil {
+					return err
+				}
 				_ = atomicWriteReplaceSymlink(dstLeaf, raw, 0o600, true)
 			}
 		}

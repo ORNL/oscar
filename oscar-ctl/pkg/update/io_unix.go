@@ -138,6 +138,20 @@ func atomicWriteReplaceSymlink(dstPath string, data []byte, mode os.FileMode, co
 	return nil
 }
 
+func ensureHostIPCRoot(ipcDir string) error {
+	if err := oscarRt.CheckPathIsSafeDir(ipcDir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(ipcDir, 0o750); err != nil {
+		return err
+	}
+	_ = os.Chmod(ipcDir, 0o750)
+	if os.Geteuid() == 0 {
+		_ = os.Chown(ipcDir, ContainerUID, ContainerGID)
+	}
+	return nil
+}
+
 func ensureUpdateControlDir(ctrlDir string) error {
 	if err := oscarRt.CheckPathIsSafeDir(ctrlDir); err != nil {
 		return err

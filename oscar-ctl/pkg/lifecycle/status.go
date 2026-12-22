@@ -231,9 +231,13 @@ func buildRPMProxyComposeEnv(runner *runtime.Runner, cfgPath, checkHost string, 
 	if runner != nil && runner.Backend == runtime.BackendWSLDistro {
 		cfgForCompose = runtime.WindowsToWSLPath(cfgPath)
 	}
+	composeCheckHost := checkHost
+	if strings.Contains(composeCheckHost, ":") && !strings.HasPrefix(composeCheckHost, "[") {
+		composeCheckHost = "[" + composeCheckHost + "]"
+	}
 	env := map[string]string{
 		"OSCAR_RPM_PROXY_CONFIG_FILE":       cfgForCompose,
-		"OSCAR_RPM_PROXY_STATUS_CHECK_HOST": checkHost,
+		"OSCAR_RPM_PROXY_STATUS_CHECK_HOST": composeCheckHost,
 		"OSCAR_RPM_PROXY_STATUS_PORT":       strconv.Itoa(statusPort),
 	}
 	if runner != nil && runner.ReleaseDir != "" {

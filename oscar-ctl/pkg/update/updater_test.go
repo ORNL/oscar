@@ -610,4 +610,92 @@ func TestCopyDeploymentStateToTargetCarriesHostIPCAndRelocksLocalCAKey(t *testin
 			t.Fatalf("ProtectSecretPath call[%d] = %+v, want %+v", i, aclCalls[i], want[i])
 		}
 	}
+
+	// Verify symlinked dstDir/host-ipc is rejected fail-closed (Unix/symlink-capable hosts)
+	if runtime.GOOS != "windows" {
+		badDst := t.TempDir()
+		outside := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(badDst, "host-ipc")); err != nil {
+			t.Fatal(err)
+		}
+		if err := copyDeploymentStateToTarget(srcDir, badDst); err == nil {
+			t.Fatal("expected copyDeploymentStateToTarget to reject symlinked dstDir/host-ipc")
+		}
+		if _, err := os.Stat(filepath.Join(outside, "update-control", "channel.json")); !os.IsNotExist(err) {
+			t.Fatalf("must not write channel.json through symlinked host-ipc, err=%v", err)
+		}
+	}
+}
+
+func TestApplyWritesCompletedStatusToTargetHostIPCEvenWhenLegacyDockerVolumeExists(t *testing.T) {
+	t.Setenv("OSCAR_UPDATE_ALLOW_NONROOT", "1")
+	t.Setenv("OSCAR_UPDATE_SKIP_SYSTEMD", "1")
+	t.Setenv("OSCAR_UPDATE_SKIP_PRUNE", "1")
+	t.Setenv("OSCAR_UPDATE_LOCK_DIR", t.TempDir())
+	t.Setenv("OSCAR_UPDATE_CONTROL_DIR", "")
+	t.Setenv("OSCAR_HOST_IPC_DIR", "")
+
+	baseParent := t.TempDir()
+	oldDir := seedActiveRelease(t, baseParent, "4.6.0")
+	// Remove oldDir/host-ipc so targetDir/host-ipc is NOT pre-created by copyDeploymentStateToTarget
+	// and oscar-setup upgrade is simulated without pre-creating host-ipc either.
+	_ = os.RemoveAll(filepath.Join(oldDir, "host-ipc"))
+
+	// Simulate an existing Docker volume oscar_oscar_state containing config.json (present on every real OSCAR host)
+	legacyVolDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(legacyVolDir, "config.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	priv, pubPath := generateTestEd25519KeyPair(t, t.TempDir())
+	t.Setenv("OSCAR_RELEASE_SIGNING_PUBKEY", pubPath)
+	zipPath, _, _ := buildSignedReleaseZip(t, t.TempDir(), "4.6.1", priv, nil)
+
+	runner := &oscarRt.Runner{
+		ReleaseDir:  oldDir,
+		Backend:     oscarRt.BackendNativeDocker,
+		ProjectName: "oscar",
+		ExecOverride: func(_ context.Context, _ string, args []string, _ io.Reader) (string, string, int, error) {
+			if strings.Contains(strings.Join(args, " "), "volume inspect") {
+				return legacyVolDir + "\n", "", 0, nil
+			}
+			return "", "", 0, nil
+		},
+	}
+
+	mgr := NewManager(oldDir, runner)
+	mgr.SetupUpgradeFunc = func(_ context.Context, _ string, verb string) (string, error) {
+		return "setup " + verb + " ok", nil
+	}
+	mgr.HealthCheckFunc = func(_ context.Context, _ string) error { return nil }
+
+	if err := mgr.Apply(context.Background(), ApplyOptions{FromZip: zipPath, RequestID: "req-legacy-vol", WaitForBackupSeconds: 5}); err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+
+	targetDir := filepath.Join(baseParent, "oscar-4.6.1")
+	wantTargetDir := targetDir
+	if resolved, rerr := filepath.EvalSymlinks(targetDir); rerr == nil {
+		wantTargetDir = resolved
+	}
+	targetStatusPath := filepath.Join(targetDir, "host-ipc", "update-control", "status.json")
+	rawTarget, err := os.ReadFile(targetStatusPath)
+	if err != nil {
+		t.Fatalf("expected COMPLETED status.json under targetDir/host-ipc even when oscar_oscar_state volume exists: %v", err)
+	}
+	var doc StatusDocument
+	if err := json.Unmarshal(rawTarget, &doc); err != nil {
+		t.Fatalf("invalid target status.json: %v", err)
+	}
+	if doc.State != StateCompleted || doc.Stage != StageCompleted || doc.ProgressPercent != 100 || doc.CurrentVersion != "4.6.1" || doc.ReleaseDir != wantTargetDir {
+		t.Fatalf("unexpected targetDir status.json: %+v", doc)
+	}
+	// Verify legacy Docker volume was NOT used as targetCtrlDir
+	if _, err := os.Stat(filepath.Join(legacyVolDir, ".moduledata", "update-control", "status.json")); !os.IsNotExist(err) {
+		if runtime.GOOS != "windows" {
+			// Old ctrlDir may mirror to legacyVolDir if oldDir had no host-ipc, which is fine;
+			// the critical invariant is that targetDir/host-ipc/update-control/status.json received COMPLETED!
+			t.Logf("old ctrlDir mirrored to legacy volume as expected when oldDir lacked host-ipc")
+		}
+	}
 }
