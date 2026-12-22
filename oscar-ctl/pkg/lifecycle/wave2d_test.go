@@ -103,13 +103,17 @@ func TestWave2DCheckVersionedReleaseStorageGuardrail(t *testing.T) {
 		t.Fatalf("expected 2 Windows versioned-release warnings, got %d: %v", len(wWin), wWin)
 	}
 
-	// 4. Non-release sibling name oscar-4.6.0-storage MUST NOT false-positive
+	// 4. Non-release sibling name oscar-4.6.0-storage MUST NOT false-positive (both POSIX & native layouts)
 	_ = os.WriteFile(filepath.Join(relDir, ".env"), []byte(
 		"OSCAR_ARCHIVE_DIR=/srv/oscar/oscar-4.6.0-storage/archive\n"+
 			"OSCAR_BACKUP_MODE=disabled\n",
 	), 0o600)
 	if wNon := CheckStoragePathsInVersionedRelease(relDir); len(wNon) != 0 {
 		t.Fatalf("non-release sibling oscar-4.6.0-storage triggered false positive: %v", wNon)
+	}
+	// 5. Windows drive normalization must collapse slashes to single-slash C:/... (never C://...)
+	if got := normalizeStorageProbePath(`c:\oscar-probe-nonexistent\releases\4.5.24\..\oscar-storage\archive`, relDir); got != "C:/oscar-probe-nonexistent/releases/oscar-storage/archive" {
+		t.Fatalf("unexpected Windows path normalization: %q", got)
 	}
 }
 

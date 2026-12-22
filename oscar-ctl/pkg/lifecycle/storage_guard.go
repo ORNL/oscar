@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"regexp"
 	goruntime "runtime"
@@ -68,17 +69,23 @@ func normalizeStorageProbePath(raw, baseDir string) string {
 	if cleaned == "" {
 		return ""
 	}
-	// Handle Windows drive paths deterministically even when unit-tested on Linux.
+	// When unit-testing Windows drive paths on a non-Windows OS, normalize deterministically
+	// via POSIX path.Clean without letting OS filepath semantics alter the drive prefix.
 	isWinStyle := winLocalDriveAbsRe.MatchString(cleaned) || strings.Contains(cleaned, `\`)
-	if isWinStyle {
+	if isWinStyle && goruntime.GOOS != "windows" {
 		norm := strings.ReplaceAll(cleaned, `\`, "/")
-		// Clean without altering leading drive letter
 		if len(norm) >= 2 && norm[1] == ':' {
 			drive := strings.ToUpper(norm[:2])
-			rest := filepath.ToSlash(filepath.Clean("/" + norm[2:]))
+			rest := path.Clean("/" + norm[2:])
 			return drive + rest
 		}
-		return filepath.ToSlash(filepath.Clean(norm))
+		return path.Clean(norm)
+	}
+	// On Windows, POSIX-style absolute paths (e.g. WSL /srv/oscar/... or /mnt/c/...) are NOT
+	// reported as absolute by filepath.IsAbs; treat them as standalone POSIX paths rather than
+	// joining them onto a Windows drive-letter baseDir.
+	if goruntime.GOOS == "windows" && strings.HasPrefix(cleaned, "/") && !strings.HasPrefix(cleaned, "//") {
+		return path.Clean(cleaned)
 	}
 
 	p := cleaned
@@ -89,9 +96,14 @@ func normalizeStorageProbePath(raw, baseDir string) string {
 	if err == nil {
 		p = abs
 	}
-	// Resolve symlinks along the deepest existing ancestor prefix without failing on missing leaf dirs.
+	// Resolve symlinks and Windows 8.3 short paths (e.g. RUNNER~1 -> runneradmin) along the
+	// deepest existing ancestor prefix without failing on missing leaf directories.
 	p = resolveExistingPrefixSymlinks(p)
-	return filepath.ToSlash(filepath.Clean(p))
+	slashed := filepath.ToSlash(filepath.Clean(p))
+	if len(slashed) >= 2 && slashed[1] == ':' {
+		slashed = strings.ToUpper(slashed[:2]) + slashed[2:]
+	}
+	return slashed
 }
 
 func resolveExistingPrefixSymlinks(p string) string {
