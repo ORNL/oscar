@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	oscarRt "github.com/ORNL/oscar/oscar-ctl/pkg/runtime"
 )
 
 const (
@@ -222,8 +224,10 @@ func ImportTLS(tlsDir, certSrcPath, keySrcPath string, requiredSANs []string, no
 			return nil, err
 		}
 	}
-	_ = os.Remove(caCertPath)
-	_ = os.Remove(caKeyPath)
+	for _, p := range []string{caCertPath, caKeyPath} {
+		_ = os.Chmod(p, 0o600)
+		_ = os.Remove(p)
+	}
 
 	if err := writePEMInPlaceOrAtomic(leafCertPath, certBytes, 0o644); err != nil {
 		return nil, err
@@ -669,8 +673,10 @@ func publicKeysEqual(a, b crypto.PublicKey) bool {
 }
 
 func ensureSafeTLSDir(dir string) error {
-	fi, err := os.Lstat(dir)
-	if err != nil {
+	if err := oscarRt.CheckPathIsSafeDir(dir); err != nil {
+		return fmt.Errorf("TLS directory is unsafe: %w", err)
+	}
+	if _, err := os.Lstat(dir); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
 				return mkErr
@@ -679,24 +685,37 @@ func ensureSafeTLSDir(dir string) error {
 		}
 		return err
 	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return fmt.Errorf("TLS directory must be a real directory, not a symlink: %s", dir)
-	}
 	return os.Chmod(dir, 0o700)
 }
 
 func rejectSymlink(path string) error {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-		return fmt.Errorf("TLS file must be a regular non-symlink file: %s", path)
+	if err := oscarRt.CheckPathIsSafeFile(path); err != nil {
+		return fmt.Errorf("TLS file must be a regular non-symlink file: %w", err)
 	}
 	return nil
+}
+
+// CertSHA256FingerprintColon returns the OpenSSL-compatible colon-hex SHA-256
+// fingerprint string ("sha256 Fingerprint=AA:BB:...") for pemPath in pure Go.
+func CertSHA256FingerprintColon(pemPath string) (string, error) {
+	raw, err := oscarRt.ReadRegularFileBounded(pemPath, 256*1024)
+	if err != nil {
+		return "", err
+	}
+	cert, err := parseFirstCertPEM(raw)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(cert.Raw)
+	var b strings.Builder
+	b.WriteString("sha256 Fingerprint=")
+	for i, bt := range sum {
+		if i > 0 {
+			b.WriteByte(':')
+		}
+		fmt.Fprintf(&b, "%02X", bt)
+	}
+	return b.String(), nil
 }
 
 // writePEMInPlaceOrAtomic updates an existing regular non-symlink file in place (preserving its

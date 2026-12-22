@@ -36,10 +36,15 @@ func setupTestDeployment(t *testing.T) (*Manager, string, *[]string) {
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("OSCAR_VERSION=4.5.24\nOSCAR_DEPLOYMENT_ID=11111111-2222-4333-8444-555555555555\nOSCAR_HOSTNAME=oscar-site.local\nOSCAR_HTTPS_PORT=8443\nOSCAR_BACKUP_MODE=disabled\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	_ = os.MkdirAll(filepath.Join(dir, "secrets"), 0o700)
+	_ = os.WriteFile(filepath.Join(dir, "secrets", "oscar-db-password.txt"), []byte("db-pw\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "secrets", "postgres-bootstrap-password.txt"), []byte("pg-pw\n"), 0o600)
 	mgr, err := NewManager(dir, runtime.BackendNativeDocker)
 	if err != nil {
 		t.Fatal(err)
 	}
+	mgr.IsAdminFunc = func() bool { return true }
+	mgr.AllowDarwinTest = true
 	var calls []string
 	mgr.Runner.ExecOverride = func(_ context.Context, name string, args []string, _ io.Reader) (string, string, int, error) {
 		joined := name + " " + strings.Join(args, " ")

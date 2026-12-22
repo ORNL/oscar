@@ -22,7 +22,10 @@ type NetworkDiscoveryOptions struct {
 
 var (
 	stagedNetplanIPv4Re = regexp.MustCompile(`^\s*-\s*([0-9]{1,3}(?:\.[0-9]{1,3}){3})/[0-9]{1,2}\s*$`)
-	ignoredIfacePrefix  = []string{"lo", "docker", "br-", "veth", "virbr", "cni", "podman"}
+	ignoredIfacePrefix  = []string{
+		"lo", "loopback", "docker", "br-", "veth", "vethernet",
+		"virbr", "cni", "podman", "wsl", "default switch", "teredo", "isatap",
+	}
 )
 
 // DiscoverNetworkSANs gathers host LAN IPv4 addresses, Tailscale IPv4/IPv6 addresses,
@@ -45,41 +48,7 @@ func DiscoverNetworkSANs(ctx context.Context, opts NetworkDiscoveryOptions) []st
 	}
 
 	if !opts.SkipInterfaces {
-		if ifaces, err := net.Interfaces(); err == nil {
-			for _, iface := range ifaces {
-				if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-					continue
-				}
-				if shouldIgnoreInterface(iface.Name) {
-					continue
-				}
-				isTailscale := strings.HasPrefix(strings.ToLower(iface.Name), "tailscale")
-				addrs, err := iface.Addrs()
-				if err != nil {
-					continue
-				}
-				for _, a := range addrs {
-					var ip net.IP
-					switch v := a.(type) {
-					case *net.IPNet:
-						ip = v.IP
-					case *net.IPAddr:
-						ip = v.IP
-					}
-					if ip == nil || !ip.IsGlobalUnicast() || ip.IsLinkLocalUnicast() || ip.IsLoopback() {
-						continue
-					}
-					if v4 := ip.To4(); v4 != nil {
-						add(v4.String())
-						continue
-					}
-					// Match oscar-setup.sh: omit rotating SLAAC IPv6 addresses unless on tailscale*.
-					if isTailscale {
-						add(ip.String())
-					}
-				}
-			}
-		}
+		discoverInterfaceIPs(add)
 	}
 
 	netplanPath := opts.StagedNetplanPath

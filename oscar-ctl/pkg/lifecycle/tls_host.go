@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	oscarRt "github.com/ORNL/oscar/oscar-ctl/pkg/runtime"
 	oscartls "github.com/ORNL/oscar/oscar-ctl/pkg/tls"
 )
 
@@ -26,12 +27,11 @@ type tlsFileBackup struct {
 	name    string
 	existed bool
 	mode    os.FileMode
-	path    string
+	data    []byte
 }
 
 type tlsSnapshot struct {
 	tlsDir string
-	tmpDir string
 	files  []tlsFileBackup
 }
 
@@ -45,61 +45,41 @@ var managedTLSFiles = []struct {
 	{oscartls.LocalCAKeyFile, 0o600},
 }
 
-// snapshotTLSDir copies existing regular TLS files into an owner-only (0700) temporary directory
-// so RefreshTLS can roll back atomically (preserving server.crt/server.key inodes) on failure.
+// snapshotTLSDir captures existing regular TLS files strictly IN MEMORY (never writing
+// private keys to %TEMP% or /tmp) so RefreshTLS can roll back atomically while preserving
+// server.crt/server.key inodes on failure.
 func snapshotTLSDir(tlsDir string) (*tlsSnapshot, error) {
-	if fi, err := os.Lstat(tlsDir); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-			return nil, fmt.Errorf("%w: %s", ErrSymlinkRefused, tlsDir)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+	if err := oscarRt.CheckPathIsSafeDir(tlsDir); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrSymlinkRefused, err)
 	}
-
-	tmpDir, err := os.MkdirTemp("", "oscar-tls-refresh-*")
-	if err != nil {
-		return nil, fmt.Errorf("create TLS rollback snapshot dir: %w", err)
-	}
-	_ = os.Chmod(tmpDir, 0o700)
 
 	snap := &tlsSnapshot{
 		tlsDir: tlsDir,
-		tmpDir: tmpDir,
 	}
 	for _, spec := range managedTLSFiles {
 		src := filepath.Join(tlsDir, spec.name)
 		entry := tlsFileBackup{name: spec.name, mode: spec.mode}
-		fi, err := os.Lstat(src)
+		if err := oscarRt.CheckPathIsSafeFile(src); err != nil {
+			snap.Cleanup()
+			return nil, fmt.Errorf("%w: %v", ErrSymlinkRefused, err)
+		}
+		if _, err := os.Lstat(src); errors.Is(err, os.ErrNotExist) {
+			snap.files = append(snap.files, entry)
+			continue
+		}
+		raw, err := oscarRt.ReadRegularFileBounded(src, 256*1024)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				snap.files = append(snap.files, entry)
-				continue
-			}
-			snap.Cleanup()
-			return nil, err
-		}
-		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-			snap.Cleanup()
-			return nil, fmt.Errorf("%w: %s", ErrSymlinkRefused, src)
-		}
-		raw, err := os.ReadFile(src)
-		if err != nil {
-			snap.Cleanup()
-			return nil, err
-		}
-		dst := filepath.Join(tmpDir, spec.name)
-		if err := os.WriteFile(dst, raw, 0o600); err != nil {
 			snap.Cleanup()
 			return nil, err
 		}
 		entry.existed = true
-		entry.path = dst
+		entry.data = raw
 		snap.files = append(snap.files, entry)
 	}
 	return snap, nil
 }
 
-// Restore rolls back tls/* to the exact state captured by snapshotTLSDir,
+// Restore rolls back tls/* to the exact in-memory state captured by snapshotTLSDir,
 // restoring server.crt and server.key in-place when they still exist as regular files.
 func (s *tlsSnapshot) Restore() error {
 	if s == nil {
@@ -109,33 +89,37 @@ func (s *tlsSnapshot) Restore() error {
 	for _, entry := range s.files {
 		dst := filepath.Join(s.tlsDir, entry.name)
 		if !entry.existed {
+			// Clear Windows FILE_ATTRIBUTE_READONLY (0444) before removing.
+			_ = os.Chmod(dst, 0o600)
 			if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		raw, err := os.ReadFile(entry.path)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		if err := writeFileInPlacePreserveInode(dst, raw, entry.mode); err != nil && firstErr == nil {
+		if err := writeFileInPlacePreserveInode(dst, entry.data, entry.mode); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return firstErr
 }
 
-// Cleanup removes the temporary snapshot directory.
+// Cleanup zeroes in-memory private key buffers.
 func (s *tlsSnapshot) Cleanup() {
-	if s != nil && s.tmpDir != "" {
-		_ = os.RemoveAll(s.tmpDir)
+	if s == nil {
+		return
+	}
+	for i := range s.files {
+		for j := range s.files[i].data {
+			s.files[i].data[j] = 0
+		}
+		s.files[i].data = nil
 	}
 }
 
 func writeFileInPlacePreserveInode(dst string, data []byte, mode os.FileMode) error {
+	if err := oscarRt.CheckPathIsSafeFile(dst); err != nil {
+		return fmt.Errorf("%w: %v", ErrSymlinkRefused, err)
+	}
 	fi, err := os.Lstat(dst)
 	if err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
@@ -203,6 +187,9 @@ func SyncHostsEntry(hostsPath, hostname string) (bool, error) {
 	if hostsPath == "" {
 		hostsPath = defaultHostsFilePath()
 	}
+	if err := oscarRt.CheckPathIsSafeFile(hostsPath); err != nil {
+		return false, fmt.Errorf("%w: %v", ErrSymlinkRefused, err)
+	}
 	fi, err := os.Lstat(hostsPath)
 	if err != nil {
 		return false, err
@@ -227,13 +214,17 @@ func SyncHostsEntry(hostsPath, hostname string) (bool, error) {
 		}
 	}
 
+	nl := "\n"
+	if goruntime.GOOS == "windows" {
+		nl = "\r\n"
+	}
 	var entry strings.Builder
 	if len(raw) > 0 && raw[len(raw)-1] != '\n' {
-		entry.WriteByte('\n')
+		entry.WriteString(nl)
 	}
-	entry.WriteString("\n127.0.0.1\t")
+	entry.WriteString(nl + "127.0.0.1\t")
 	entry.WriteString(host)
-	entry.WriteString("\t# OSCAR setup\n")
+	entry.WriteString("\t# OSCAR setup" + nl)
 
 	f, err := os.OpenFile(hostsPath, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {

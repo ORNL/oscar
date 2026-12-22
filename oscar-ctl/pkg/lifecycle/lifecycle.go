@@ -5,14 +5,12 @@
 package lifecycle
 
 import (
-	"archive/zip"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,7 +21,6 @@ import (
 
 	"github.com/ORNL/oscar/oscar-ctl/pkg/bundle"
 	"github.com/ORNL/oscar/oscar-ctl/pkg/crypto"
-	"github.com/ORNL/oscar/oscar-ctl/pkg/imager"
 	"github.com/ORNL/oscar/oscar-ctl/pkg/runtime"
 	oscartls "github.com/ORNL/oscar/oscar-ctl/pkg/tls"
 )
@@ -69,41 +66,29 @@ type RefreshTLSOptions struct {
 
 // RefreshTLSResult summarizes the outcome of `RefreshTLS`.
 type RefreshTLSResult struct {
-	Inspection       *oscartls.CertInspection `json:"inspection"`
-	Hostname         string                   `json:"hostname"`
-	ResolvedSANs     []string                 `json:"resolvedSans,omitempty"`
-	PreservedCA      bool                     `json:"preservedCa"`
-	GatewayRecreated bool                     `json:"gatewayRecreated"`
-	HostsUpdated     bool                     `json:"hostsUpdated"`
-	FirefoxSynced    bool                     `json:"firefoxSynced"`
-	Warnings         []string                 `json:"warnings,omitempty"`
-	Message          string                   `json:"message"`
-}
-
-// CheckReport summarizes host readiness and `.env`/secret/TLS/Docker checks.
-type CheckReport struct {
-	ReleaseDir      string   `json:"releaseDir"`
-	Backend         string   `json:"backend"`
-	Version         string   `json:"version"`
-	DeploymentID    string   `json:"deploymentId,omitempty"`
-	Hostname        string   `json:"hostname"`
-	HTTPSPort       int      `json:"httpsPort"`
-	BackupMode      string   `json:"backupMode"`
-	DockerAvailable bool     `json:"dockerAvailable"`
-	ComposePresent  bool     `json:"composePresent"`
-	SecretsPresent  bool     `json:"secretsPresent"`
-	TLSPresent      bool     `json:"tlsPresent"`
-	OK              bool     `json:"ok"`
-	Warnings        []string `json:"warnings,omitempty"`
-	Errors          []string `json:"errors,omitempty"`
+	Inspection           *oscartls.CertInspection `json:"inspection"`
+	Hostname             string                   `json:"hostname"`
+	HTTPSPort            int                      `json:"httpsPort"`
+	TLSMode              string                   `json:"tlsMode"`
+	ResolvedSANs         []string                 `json:"resolvedSans,omitempty"`
+	TrustCertPath        string                   `json:"trustCertPath,omitempty"`
+	TrustCertFingerprint string                   `json:"trustCertFingerprint,omitempty"`
+	PreservedCA          bool                     `json:"preservedCa"`
+	GatewayRecreated     bool                     `json:"gatewayRecreated"`
+	HostsUpdated         bool                     `json:"hostsUpdated"`
+	FirefoxSynced        bool                     `json:"firefoxSynced"`
+	Warnings             []string                 `json:"warnings,omitempty"`
+	Message              string                   `json:"message"`
 }
 
 // Manager coordinates lifecycle actions against a physical OSCAR release directory.
 type Manager struct {
 	Runner *runtime.Runner
-	// Optional host/clock overrides used by unit tests (zero values use real host defaults).
+	// Optional host/clock/privilege overrides used by unit tests (zero values use real host defaults).
 	NowFunc                 func() time.Time
 	DiscoverNetworkSANsFunc func(ctx context.Context) []string
+	IsAdminFunc             func() bool
+	AllowDarwinTest         bool
 	HostsFilePath           string
 	FirefoxPoliciesDir      string
 }
@@ -115,55 +100,6 @@ func NewManager(releaseDir string, backend runtime.BackendMode) (*Manager, error
 		return nil, err
 	}
 	return &Manager{Runner: r}, nil
-}
-
-// Check inspects the release bundle, .env, secrets, TLS certs, and Docker daemon.
-func (m *Manager) Check(ctx context.Context) CheckReport {
-	dir := m.Runner.ReleaseDir
-	rep := CheckReport{
-		ReleaseDir: dir,
-		Backend:    string(m.Runner.Backend),
-		OK:         true,
-	}
-	if _, err := os.Stat(filepath.Join(dir, "compose.yaml")); err == nil {
-		rep.ComposePresent = true
-	} else {
-		rep.Errors = append(rep.Errors, "compose.yaml is missing in "+dir)
-		rep.OK = false
-	}
-
-	envPath := filepath.Join(dir, ".env")
-	if _, err := os.Stat(envPath); err != nil {
-		envPath = filepath.Join(dir, ".env.example")
-	}
-	if ef, err := runtime.LoadEnvFile(envPath); err == nil {
-		rep.Version = ef.Get("OSCAR_VERSION", "unknown")
-		rep.DeploymentID = ef.Get("OSCAR_DEPLOYMENT_ID", "")
-		rep.Hostname = ef.Get("OSCAR_HOSTNAME", "oscar.local")
-		rep.BackupMode = ef.Get("OSCAR_BACKUP_MODE", "disabled")
-		if p, err := strconv.Atoi(ef.Get("OSCAR_HTTPS_PORT", "443")); err == nil {
-			rep.HTTPSPort = p
-		}
-	}
-
-	if _, err := os.Stat(filepath.Join(dir, "secrets", "oscar-db-password.txt")); err == nil {
-		rep.SecretsPresent = true
-	} else {
-		rep.Warnings = append(rep.Warnings, "secrets/oscar-db-password.txt not initialized yet (run oscar-ctl init)")
-	}
-	if _, err := os.Stat(filepath.Join(dir, "tls", "server.crt")); err == nil {
-		rep.TLSPresent = true
-	} else {
-		rep.Warnings = append(rep.Warnings, "tls/server.crt not initialized yet (run oscar-ctl init)")
-	}
-
-	if _, _, err := m.Runner.RunDocker(ctx, nil, "info", "--format", "{{.ServerVersion}}"); err == nil {
-		rep.DockerAvailable = true
-	} else {
-		rep.Errors = append(rep.Errors, "Docker daemon unreachable: "+err.Error())
-		rep.OK = false
-	}
-	return rep
 }
 
 // Verify runs bundle cryptographic verification (Ed25519 + SHA-256 + reserved-path guard).
@@ -333,88 +269,17 @@ func (m *Manager) InitOrUpgrade(ctx context.Context, opts InitOptions) error {
 	return nil
 }
 
-// Start brings up the OSCAR Docker Compose stack.
-func (m *Manager) Start(ctx context.Context) error {
-	_, _, err := m.Runner.Compose(ctx, nil, nil, "up", "-d")
-	return err
-}
-
-// Stop gracefully stops the OSCAR Compose stack (flushing PostgreSQL CHECKPOINT first).
-func (m *Manager) Stop(ctx context.Context) error {
-	const pgCheckpointCmd = `IFS= read -r PGPASSWORD </run/secrets/postgres_bootstrap_password && export PGPASSWORD && exec psql --set=ON_ERROR_STOP=1 --username oscar_bootstrap --dbname gis -c 'CHECKPOINT;'`
-	var checkpointErr error
-	if psOut, _, psErr := m.Runner.Compose(ctx, nil, nil, "ps", "--status", "running", "postgres"); psErr == nil && strings.Contains(psOut, "postgres") {
-		if _, stderr, err := m.Runner.ComposeExec(ctx, "postgres", nil, "sh", "-eu", "-c", pgCheckpointCmd); err != nil {
-			detail := strings.TrimSpace(stderr)
-			if detail != "" {
-				checkpointErr = fmt.Errorf("PostgreSQL CHECKPOINT failed: %w (%s)", err, detail)
-			} else {
-				checkpointErr = fmt.Errorf("PostgreSQL CHECKPOINT failed: %w", err)
-			}
-		}
-	}
-	_, _, stopErr := m.Runner.Compose(ctx, nil, nil, "stop")
-	if stopErr != nil && checkpointErr != nil {
-		return fmt.Errorf("%v; docker compose stop also failed: %w", checkpointErr, stopErr)
-	}
-	if stopErr != nil {
-		return stopErr
-	}
-	return checkpointErr
-}
-
-// Restart gracefully restarts the OSCAR Compose stack.
-func (m *Manager) Restart(ctx context.Context) error {
-	if err := m.Stop(ctx); err != nil {
-		return err
-	}
-	return m.Start(ctx)
-}
-
-// Status returns `docker compose ps` output.
-func (m *Manager) Status(ctx context.Context, formatJSON bool) (string, error) {
-	args := []string{"ps"}
-	if formatJSON {
-		args = append(args, "--format", "json")
-	}
-	out, _, err := m.Runner.Compose(ctx, nil, nil, args...)
-	return out, err
-}
-
-// Logs streams container logs for a specific service or all services.
-func (m *Manager) Logs(ctx context.Context, service string, tail int, follow bool, stdout, stderr io.Writer) error {
-	args := []string{"logs"}
-	if tail > 0 {
-		args = append(args, "--tail", strconv.Itoa(tail))
-	}
-	if follow {
-		args = append(args, "--follow")
-	}
-	if service != "" {
-		if !isSafeServiceName(service) {
-			return fmt.Errorf("invalid service name %q", service)
-		}
-		args = append(args, service)
-	}
-	return m.Runner.ComposeStreaming(ctx, nil, stdout, stderr, args...)
-}
-
 // RefreshTLS renews or imports the deployment TLS certificate with full parity to oscar-setup.{sh,ps1}:
-//   - Fail-fast validation of --tls-mode, --certificate/--private-key, and --rotate-key + import
+//   - Fail-fast validation of --tls-mode, --certificate/--private-key, and --rotate-key + import BEFORE admin check
+//   - Admin / root privilege check, supported-host check, path-safety, configured & managed .env binding checks
 //   - CA-issued certificate guard (never overwrites an external CA cert unless explicit --tls-mode)
-//   - Atomic tls/* snapshot & in-place rollback on failure
+//   - In-memory tls/* rollback snapshot (zero private keys in %TEMP%) & in-place inode-preserving restore
 //   - Preserves leaf server.key & SPKI SHA-256 on planned self-signed renewal unless RotateKey=true
 //   - Writes server.crt in-place without unlinking its inode (for live Docker file-secret mounts)
-//   - Updates .env OSCAR_HOSTNAME, Linux Firefox Enterprise CA policy, and /etc/hosts
+//   - Enforces Windows H-9 docker-users RX ACLs on tls/, updates .env OSCAR_HOSTNAME, Linux Firefox CA policy, and hosts
 //   - Recreates running gateway container (`compose up -d --force-recreate --no-deps ... gateway`)
 func (m *Manager) RefreshTLS(ctx context.Context, opts RefreshTLSOptions) (*RefreshTLSResult, error) {
-	dir := m.Runner.ReleaseDir
-	lock, err := runtime.AcquireDeployLock(filepath.Join(dir, ".locks"), "lifecycle", 10*time.Second)
-	if err != nil {
-		return nil, err
-	}
-	defer lock.Release()
-
+	// Ordering invariant: flag fail-fast validation MUST run BEFORE admin check (oscar-setup.ps1:2881-2887).
 	tlsMode, explicit, err := validateTLSModeFlags(opts.TLSMode, opts.TLSModeExplicit, opts.CertificatePath, opts.PrivateKeyPath, opts.RotateKey)
 	if err != nil {
 		return nil, err
@@ -423,10 +288,34 @@ func (m *Manager) RefreshTLS(ctx context.Context, opts RefreshTLSOptions) (*Refr
 		return nil, errors.New("--add-hosts-entry and --skip-hosts-entry cannot be combined")
 	}
 
+	if err := m.AssertAdmin(); err != nil {
+		return nil, err
+	}
+	if err := m.AssertSupportedHost(); err != nil {
+		return nil, err
+	}
+	if err := m.AssertDeploymentPathsSafe(); err != nil {
+		return nil, err
+	}
+
+	dir := m.Runner.ReleaseDir
 	envPath := filepath.Join(dir, ".env")
 	if _, err := os.Stat(envPath); errors.Is(err, os.ErrNotExist) {
 		return nil, errors.New("run init before refreshing the TLS certificate (.env not found)")
 	}
+	if !m.IsConfigured() {
+		return nil, errors.New("run init before refreshing the TLS certificate (required deployment secrets or TLS files are missing)")
+	}
+	if err := m.AssertManagedEnvironmentBindings(); err != nil {
+		return nil, err
+	}
+
+	lock, err := runtime.AcquireDeployLock(filepath.Join(dir, ".locks"), "lifecycle", 10*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Release()
+
 	ef, err := runtime.LoadEnvFile(envPath)
 	if err != nil {
 		return nil, err
@@ -485,6 +374,8 @@ func (m *Manager) RefreshTLS(ctx context.Context, opts RefreshTLSOptions) (*Refr
 			return &RefreshTLSResult{
 				Inspection:   insp,
 				Hostname:     hostname,
+				HTTPSPort:    port,
+				TLSMode:      tlsMode,
 				ResolvedSANs: resolvedSANs,
 				PreservedCA:  true,
 				Warnings:     warnings,
@@ -521,6 +412,11 @@ func (m *Manager) RefreshTLS(ctx context.Context, opts RefreshTLSOptions) (*Refr
 			return nil, fmt.Errorf("failed to refresh TLS certificate (%w); rollback also encountered error: %v", refreshErr, rerr)
 		}
 		return nil, fmt.Errorf("failed to refresh TLS certificate; restored previous certificate/key: %w", refreshErr)
+	}
+
+	// Enforce Windows H-9 NTFS DACLs (docker-users:RX on tls/ & mounted certs, None on host-only local-ca.key).
+	if err := protectTLSDirACLs(tlsDir); err != nil {
+		return nil, err
 	}
 
 	// Only persist OSCAR_HOSTNAME after the certificate/key replacement succeeds and validates.
@@ -576,16 +472,29 @@ func (m *Manager) RefreshTLS(ctx context.Context, opts RefreshTLSOptions) (*Refr
 		}
 	}
 
+	trustCertPath := filepath.Join(tlsDir, oscartls.ServerCertFile)
+	if tlsMode == "self-signed" {
+		localCAPath := filepath.Join(tlsDir, oscartls.LocalCACertFile)
+		if fi, err := os.Lstat(localCAPath); err == nil && fi.Mode().IsRegular() {
+			trustCertPath = localCAPath
+		}
+	}
+	trustFP, _ := oscartls.CertSHA256FingerprintColon(trustCertPath)
+
 	return &RefreshTLSResult{
-		Inspection:       info,
-		Hostname:         hostname,
-		ResolvedSANs:     resolvedSANs,
-		PreservedCA:      false,
-		GatewayRecreated: gatewayRecreated,
-		HostsUpdated:     hostsUpdated,
-		FirefoxSynced:    firefoxSynced,
-		Warnings:         warnings,
-		Message:          fmt.Sprintf("TLS certificate refreshed for %s.", hostname),
+		Inspection:           info,
+		Hostname:             hostname,
+		HTTPSPort:            port,
+		TLSMode:              tlsMode,
+		ResolvedSANs:         resolvedSANs,
+		TrustCertPath:        trustCertPath,
+		TrustCertFingerprint: trustFP,
+		PreservedCA:          false,
+		GatewayRecreated:     gatewayRecreated,
+		HostsUpdated:         hostsUpdated,
+		FirefoxSynced:        firefoxSynced,
+		Warnings:             warnings,
+		Message:              fmt.Sprintf("TLS certificate refreshed for %s.", hostname),
 	}, nil
 }
 
@@ -747,172 +656,70 @@ func validateTLSModeFlags(mode string, explicit bool, certPath, keyPath string, 
 	return m, isExplicit, nil
 }
 
-// ResetAdminPassword hashes a new OSCAR web admin password with PBKDF2_PREENCODED (310k)
-// and writes it atomically to ./secrets/oscar-admin-password.txt (0600).
-func (m *Manager) ResetAdminPassword(ctx context.Context, newPassword string) error {
-	if err := crypto.ValidatePassword(newPassword, "OSCAR web admin password", 14); err != nil {
+func protectTLSDirACLs(tlsDir string) error {
+	if goruntime.GOOS != "windows" {
+		return nil
+	}
+	if err := runtime.ProtectSecretPath(tlsDir, "RX"); err != nil {
 		return err
 	}
-	hash, err := crypto.EncodeOscarAdminPBKDF2(newPassword)
-	if err != nil {
-		return err
+	for _, f := range []string{oscartls.ServerCertFile, oscartls.ServerKeyFile, oscartls.LocalCACertFile} {
+		p := filepath.Join(tlsDir, f)
+		if _, err := os.Lstat(p); err == nil {
+			if err := runtime.ProtectSecretPath(p, "RX"); err != nil {
+				return err
+			}
+		}
 	}
-	secretPath := filepath.Join(m.Runner.ReleaseDir, "secrets", "oscar-admin-password.txt")
-	if err := runtime.WriteSecretFile(secretPath, hash); err != nil {
-		return err
+	caKey := filepath.Join(tlsDir, oscartls.LocalCAKeyFile)
+	if _, err := os.Lstat(caKey); err == nil {
+		if err := runtime.ProtectSecretPath(caKey, "None"); err != nil {
+			return err
+		}
 	}
-	// Restart oscar container so it picks up the refreshed bootstrap hash cleanly
-	_, _, _ = m.Runner.Compose(ctx, nil, nil, "restart", "oscar")
 	return nil
 }
 
-// CollectSupportBundle generates a strictly redacted diagnostic ZIP bundle containing
-// compose status, redacted `.env`, UPS telemetry, host-health snapshot, and bounded logs.
-// Never includes secrets/, TLS private keys, or credentials.
-func (m *Manager) CollectSupportBundle(ctx context.Context, outPath string) (string, error) {
-	if outPath == "" {
-		ts := time.Now().UTC().Format("20060102-150405")
-		outPath = filepath.Join(m.Runner.ReleaseDir, "oscar-support-bundle-"+ts+".zip")
+// FormatClientAccessInstructions renders client trust & URL guidance matching
+// print_client_access_instructions (oscar-setup.sh:434-462 / oscar-setup.ps1:610-635).
+func FormatClientAccessInstructions(res *RefreshTLSResult) string {
+	if res == nil {
+		return ""
 	}
-	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
-		return "", err
+	port := res.HTTPSPort
+	if port <= 0 {
+		port = 443
 	}
-	zw := zip.NewWriter(f)
-
-	addText := func(name, content string) error {
-		w, err := zw.Create(name)
-		if err != nil {
-			return err
+	var b strings.Builder
+	b.WriteString("\nOSCAR client URLs covered by this certificate:\n")
+	for _, san := range res.ResolvedSANs {
+		host := san
+		if ip := net.ParseIP(san); ip != nil && ip.To4() == nil {
+			host = "[" + san + "]"
 		}
-		_, err = io.WriteString(w, imager.RedactLogLine(content))
-		return err
+		fmt.Fprintf(&b, "  https://%s:%d/\n", host, port)
 	}
-
-	// 1. Redacted .env
-	if raw, err := os.ReadFile(filepath.Join(m.Runner.ReleaseDir, ".env")); err == nil {
-		var redLines []string
-		for _, ln := range strings.Split(string(raw), "\n") {
-			k, _, hasEq := strings.Cut(ln, "=")
-			uk := strings.ToUpper(strings.TrimSpace(k))
-			if hasEq && (strings.Contains(uk, "PASS") || strings.Contains(uk, "SECRET") || strings.Contains(uk, "TOKEN") || strings.Contains(uk, "KEY")) && !strings.HasSuffix(uk, "_FILE") {
-				redLines = append(redLines, k+"=[REDACTED]")
-			} else {
-				redLines = append(redLines, ln)
-			}
+	trustBase := filepath.Base(res.TrustCertPath)
+	if res.TLSMode == "self-signed" {
+		if trustBase == oscartls.LocalCACertFile {
+			fmt.Fprintf(&b, "LAN/Tailscale clients must trust the local Root CA certificate: %s\n", res.TrustCertPath)
+		} else {
+			fmt.Fprintf(&b, "LAN/Tailscale clients must trust the public certificate: %s\n", res.TrustCertPath)
 		}
-		_ = addText("env-redacted.txt", strings.Join(redLines, "\n"))
+	} else {
+		fmt.Fprintf(&b, "LAN/Tailscale clients must trust the imported certificate issuer chain presented by: %s\n", res.TrustCertPath)
 	}
-
-	// 2. Host check JSON
-	checkBytes, _ := json.MarshalIndent(m.Check(ctx), "", "  ")
-	_ = addText("host-check.json", string(checkBytes))
-
-	// 3. UPS & host-health status snapshots if present
-	for _, rel := range []string{"ups/status.json", "host-health/status.json"} {
-		if raw, err := os.ReadFile(filepath.Join(m.Runner.ReleaseDir, rel)); err == nil {
-			_ = addText(strings.ReplaceAll(rel, "/", "-"), string(raw))
-		}
+	if res.TrustCertFingerprint != "" {
+		fmt.Fprintf(&b, "Verify before trusting: %s\n", res.TrustCertFingerprint)
 	}
-
-	// 4. Docker compose ps & bounded logs
-	if psOut, _, err := m.Runner.Compose(ctx, nil, nil, "ps", "-a"); err == nil {
-		_ = addText("compose-ps.txt", psOut)
+	if trustBase == oscartls.LocalCACertFile {
+		b.WriteString("Copy only local-ca.crt to clients; never copy tls/local-ca.key or tls/server.key.\n")
+	} else {
+		b.WriteString("Copy only server.crt to clients; never copy tls/server.key.\n")
 	}
-	if logOut, _, err := m.Runner.Compose(ctx, nil, nil, "logs", "--tail", "300"); err == nil {
-		_ = addText("compose-logs-tail300.txt", logOut)
-	}
-
-	if err := zw.Close(); err != nil {
-		_ = f.Close()
-		return "", err
-	}
-	if err := f.Close(); err != nil {
-		return "", err
-	}
-	return outPath, nil
-}
-
-// SiteReferencePayload describes a zero-secret operational site reference document.
-type SiteReferencePayload struct {
-	Version      string `json:"version"`
-	DeploymentID string `json:"deploymentId"`
-	Hostname     string `json:"hostname"`
-	HTTPSPort    int    `json:"httpsPort"`
-	OscarURL     string `json:"oscarUrl"`
-	Timezone     string `json:"timezone"`
-	BackupMode   string `json:"backupMode"`
-	Backend      string `json:"backend"`
-	GeneratedUTC string `json:"generatedUtc"`
-}
-
-// GenerateSiteReference emits a zero-secret site reference in JSON or HTML format.
-func (m *Manager) GenerateSiteReference(format, lang, outPath string) (string, error) {
-	ef, _ := runtime.LoadEnvFile(filepath.Join(m.Runner.ReleaseDir, ".env"))
-	if ef == nil || !ef.Has("OSCAR_VERSION") {
-		ef, _ = runtime.LoadEnvFile(filepath.Join(m.Runner.ReleaseDir, ".env.example"))
-	}
-	hostname := "oscar.local"
-	port := 443
-	ver := "unknown"
-	depID := ""
-	tz := "UTC"
-	bMode := "disabled"
-	if ef != nil {
-		hostname = ef.Get("OSCAR_HOSTNAME", "oscar.local")
-		if p, err := strconv.Atoi(ef.Get("OSCAR_HTTPS_PORT", "443")); err == nil {
-			port = p
-		}
-		ver = ef.Get("OSCAR_VERSION", "unknown")
-		depID = ef.Get("OSCAR_DEPLOYMENT_ID", "")
-		tz = ef.Get("OSCAR_TIMEZONE", "UTC")
-		bMode = ef.Get("OSCAR_BACKUP_MODE", "disabled")
-	}
-	url := fmt.Sprintf("https://%s/", hostname)
-	if port != 443 {
-		url = fmt.Sprintf("https://%s:%d/", hostname, port)
-	}
-	payload := SiteReferencePayload{
-		Version:      ver,
-		DeploymentID: depID,
-		Hostname:     hostname,
-		HTTPSPort:    port,
-		OscarURL:     url,
-		Timezone:     tz,
-		BackupMode:   bMode,
-		Backend:      string(m.Runner.Backend),
-		GeneratedUTC: time.Now().UTC().Format(time.RFC3339),
-	}
-
-	if strings.EqualFold(format, "json") {
-		b, err := json.MarshalIndent(payload, "", "  ")
-		if err != nil {
-			return "", err
-		}
-		if outPath != "" {
-			if err := runtime.AtomicWriteFile(outPath, append(b, '\n'), 0o644); err != nil {
-				return "", err
-			}
-		}
-		return string(b), nil
-	}
-
-	// Default HTML format (zero secrets, 11-language interactive guide)
-	if outPath == "" {
-		outPath = filepath.Join(m.Runner.ReleaseDir, "OSCAR-Site-Reference.html")
-	}
-	if err := imager.WriteHandoverHTML(outPath, imager.HandoverHTMLPayload{
-		TargetLanguage: lang,
-		Hostname:       hostname,
-		InstallProfile: "local",
-		Username:       "admin",
-		Timezone:       tz,
-		BundleName:     "OSCAR " + ver,
-		GeneratedUTC:   payload.GeneratedUTC,
-	}, false); err != nil {
-		return "", err
-	}
-	return outPath, nil
+	b.WriteString("DNS names must resolve to this host on each client. Direct IP URLs require that IP in the list above.\n")
+	fmt.Fprintf(&b, "The gateway listens on host interfaces. Permit inbound TCP %d only from approved LAN/Tailscale clients; permit TCP 80 only when the hostname redirect is required.\n", port)
+	return b.String()
 }
 
 var semverMajorRe = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)`)

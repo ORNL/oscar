@@ -3,10 +3,12 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -45,7 +47,14 @@ func cmdRefreshTLS(args []string, stdout, stderr io.Writer) error {
 	var sans multiStringFlag
 	fs.Var(&sans, "tls-san", "additional TLS SAN (repeatable or comma-separated)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(stdout, "Usage: oscar-ctl refresh-tls [--dir DIR] [--hostname HOST] [--tls-san SAN] [--tls-mode self-signed|import] [--certificate FILE] [--private-key FILE] [--no-auto-network-sans] [--add-hosts-entry] [--skip-hosts-entry] [--rotate-key] [--json]")
+			return nil
+		}
 		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected refresh-tls argument: %s", fs.Arg(0))
 	}
 	tlsModeExplicit := false
 	fs.Visit(func(f *flag.Flag) {
@@ -80,13 +89,19 @@ func cmdRefreshTLS(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintf(stderr, "WARNING: %s\n", w)
 	}
 	if res.PreservedCA {
-		fmt.Fprintf(stdout, "To replace it with a renewed CA certificate, run:\n  oscar-ctl refresh-tls --hostname %s --tls-mode import --certificate /path/to/fullchain.pem --private-key /path/to/privkey.pem\n", res.Hostname)
-		fmt.Fprintln(stdout, "To intentionally revert to a self-signed certificate, pass --tls-mode self-signed explicitly.")
+		if runtime.GOOS == "windows" {
+			fmt.Fprintf(stdout, "To replace it with a renewed CA certificate, run:\n  .\\oscar.bat refresh-tls -Hostname %s -TlsMode import -CertificatePath C:\\path\\to\\fullchain.pem -PrivateKeyPath C:\\path\\to\\privkey.pem\n", res.Hostname)
+			fmt.Fprintln(stdout, "To intentionally revert to a self-signed certificate, pass -TlsMode self-signed explicitly.")
+		} else {
+			fmt.Fprintf(stdout, "To replace it with a renewed CA certificate, run:\n  sudo ./oscar.sh refresh-tls --hostname %s --tls-mode import --certificate /path/to/fullchain.pem --private-key /path/to/privkey.pem\n", res.Hostname)
+			fmt.Fprintln(stdout, "To intentionally revert to a self-signed certificate, pass --tls-mode self-signed explicitly.")
+		}
 		return nil
 	}
 	if res.Inspection != nil {
 		fmt.Fprintf(stdout, "TLS refreshed: spkiSha256=%s notAfter=%s\n", res.Inspection.SPKISHA256Base64, res.Inspection.NotAfter.Format(time.RFC3339))
 	}
+	fmt.Fprint(stdout, lifecycle.FormatClientAccessInstructions(res))
 	return nil
 }
 

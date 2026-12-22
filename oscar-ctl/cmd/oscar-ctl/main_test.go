@@ -86,9 +86,13 @@ func TestCLIInteractiveMenuREPL(t *testing.T) {
 }
 
 func TestCLIRefreshTLSAndHostAdminTLSRefreshWiring(t *testing.T) {
+	t.Setenv("OSCAR_LIFECYCLE_ALLOW_NONROOT", "1")
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services:\n  oscar: {}\n  gateway: {}\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("OSCAR_VERSION=4.5.24\nOSCAR_HOSTNAME=oscar-gate.local\nOSCAR_HTTPS_PORT=443\nOSCAR_BACKUP_MODE=disabled\n"), 0o600)
+	_ = os.MkdirAll(filepath.Join(dir, "secrets"), 0o700)
+	_ = os.WriteFile(filepath.Join(dir, "secrets", "oscar-db-password.txt"), []byte("db-pw\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "secrets", "postgres-bootstrap-password.txt"), []byte("pg-pw\n"), 0o600)
 
 	// Seed 2-tier PKI
 	tlsDir := filepath.Join(dir, "tls")
@@ -304,17 +308,13 @@ func TestAllUnportedTier2CommandsFailClosed(t *testing.T) {
 	cases := [][]string{
 		{"init"},
 		{"upgrade"},
-		{"check"},
 		{"host-check"},
 		{"verify"},
 		{"start"},
 		{"stop"},
 		{"restart"},
 		{"status"},
-		{"logs"},
-		{"reset-admin-password"},
 		{"support-bundle"},
-		{"site-reference"},
 		{"backup"},
 		{"backup-verify", "20261222T000000Z"},
 		{"restore"},
