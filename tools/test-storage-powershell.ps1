@@ -2036,7 +2036,7 @@ public static class OscarLongPathTestHelper {
     # slim oscar-update.ps1 OS-scheduler shim contracts.
     & {
         $updShimTxt = [IO.File]::ReadAllText($updateScript)
-        Assert-True ($updShimTxt.Contains('Invoke-OscarCtl') -and $updShimTxt.Contains('OSCAR-UpdateAgent')) `
+        Assert-True ($updShimTxt.Contains('Invoke-UpdateCtl') -and $updShimTxt.Contains('Resolve-OscarCtlBinary') -and $updShimTxt.Contains('OSCAR-UpdateAgent')) `
             'Slim oscar-update.ps1 must delegate runtime verbs to oscar-ctl and keep OSCAR-UpdateAgent installer.'
 
         $goSemver = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\update\semver.go'))
