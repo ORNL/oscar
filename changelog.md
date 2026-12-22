@@ -1,6 +1,24 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.5.24 — 2026-12-21
+
+**OSCAR 4.5.24** completes **Track 3 (`ORNL/oscar#326`, Milestone `#17`)** of the Pre-Public-Test Modernization Program: ships the native cross-platform Wails v3 **OSCAR Installer & Imager** desktop application (`.exe` / `.dmg` / `.deb` / `.AppImage`) and embeds the unified static Go **`oscar-ctl`** binary inside every OSCAR release with default-on native dispatch, Ed25519-signed `imager-manifest.json` catalog discovery, retirement of 11 legacy USB/browser/WinForms installer scripts (`-11,498 LOC` net), and refreshed Screenshot `#55` and NVENC Video Guide `#31` across all 11 languages.
+
+### Added, Fixed & Improved
+
+- **Native Cross-Platform Wails v3 OSCAR Installer & Imager (`oscar-imager/`, `.github/workflows/release.yml`, `ORNL/oscar#326`):**
+  - Delivers a signed native desktop installer for Windows 11 (`.exe`), macOS Apple Silicon & Intel (`.dmg`), and Ubuntu Linux (`.deb` / `.AppImage`) running in **Least-Privilege Mode** (non-root GUI with single-prompt elevation strictly to the signed adjacent `oscar-ctl` helper) across all **11 languages** (including RTL Arabic and Urdu).
+  - Supports **Install OSCAR on This Computer** (Windows WSL 2, macOS Apple `vz`/Lima VM, Ubuntu host install/upgrade), **Dedicated Server USB (`server`)**, and **Standalone Desktop Workstation USB (`desktop`)** on a unified 3-partition UEFI Secure Boot GPT layout, generating the offline 11-language Interactive Handover HTML and printable 2-page duplex Technician Handover One-Sheet PDF.
+  - Consumes an Ed25519-signed **`imager-manifest.json`** release catalog with SHA-256 verification and pruned-release recovery, plus a collapsible offline local-file override for air-gapped staging.
+- **Embedded Static Go `oscar-ctl` Engine & Default-On Native Dispatch (`oscar-ctl/`, `build.gradle`, `dist/release/`):**
+  - Embeds static `CGO_ENABLED=0` `oscar-ctl` binaries (`bin/oscar-ctl-{linux-amd64,linux-arm64,darwin-arm64,darwin-amd64,windows-amd64.exe}`) inside every connected and offline OSCAR release archive at `0755` permissions.
+  - Promotes default-on native `oscar-ctl` dispatch from `oscar.sh` and `oscar.bat` for `create-autoinstall-usb` / `image`, `refresh-tls` (with leaf SPKI continuity and `--rotate-key` / `-RotateKey`), `verify-bundle`, `verify-signature`, `tls-ensure`, `tls-inspect`, and `locales`, alongside host-admin and operational subcommand lockstep.
+  - Retires 11 legacy Tier 1 USB, browser-bridge, and WinForms installer scripts (`-11,498 LOC` net) while reserving remaining Tier 2 OS-daemon/WSL2/netplan script retirement for a later major upgrade (`v4.6.0 Empanada`).
+- **Refreshed 11-Language Visual Media & Documentation Sync (`ORNL/osh-oakridge-modules#212`, `ORNL/oscar-viewer#203`, `ORNL/oscar-video-guides#37`, `ORNL/oscar`):**
+  - Refreshes Operator Manual Screenshot `#55` (`55-bare-metal-autoinstall-usb-creator.png`) and NVENC 1080p Video Guide `#31` (`31-bare-metal-autoinstall-usb-creator.mp4`, `58.5s`, `2020.6 KiB`) across all 11 caption languages (`en`/`es`/`fr`/`el`/`zh`/`hi`/`ar`/`bn`/`pt`/`ru`/`ur`).
+  - Synchronizes all 11 localized Operator Manuals, Viewer Help / `WhatsNewCatalog` packs, and `docs/ARCHITECTURAL_ROADMAP.md` (marking Milestone `#17` Tracks 1–4 completed). Zero PostgreSQL DDL breaking changes (`4.0.0+` / `4.5.23` → `4.5.24` seamless in-place upgrade).
+
 ## 4.5.23 — 2026-12-21
 
 **OSCAR 4.5.23** completes **Track 2 (`ORNL/oscar#325`, Milestone `#17`)** of the Pre-Public-Test Modernization Program: decomposes nine backend storage, service, authentication, and Viewer monoliths with pre-extraction characterization tests and zero behavior change, fixes scoped wallboard live arrival races and `/lane-view` `<Collapse>` layout shifts, enforces an automated initial-route JS bundle-size CI gate, hardens external parsers across Cargo UFF, `.spe`/`.chn`, CSV lane import, and fleet JSON imports, preserves leaf TLS SPKI pins across planned `refresh-tls` renewals (fixing 2-tier Local Root CA mobile QR pairing and adding `--rotate-key` / `-RotateKey`), and adds opt-in RFC 5424/5425 SIEM syslog-over-TLS audit forwarding.
@@ -1186,7 +1204,7 @@ OSCAR `3.12.1` is the current general-availability patch release on the `3.12` l
 ### Highlights in `3.12.1`
 
 - **Printable 1-Page Technician Handover One-Sheet PDF in Autoinstall USB Creator (`ORNL/oscar#91`):**
-  - Adds an automatic zero-dependency Letter-size (8.5×11 in) PDF 1.4 generator to both [`dist/release/ubuntu/create-autoinstall-usb.sh`](https://github.com/ORNL/oscar/blob/main/dist/release/ubuntu/create-autoinstall-usb.sh) (Python 3 stdlib via private `fd 3` pipe, `0600` permissions) and [`dist/release/ubuntu/create-autoinstall-usb.ps1`](https://github.com/ORNL/oscar/blob/main/dist/release/ubuntu/create-autoinstall-usb.ps1) (native C# / `.NET` writer with restricted user/SYSTEM/Administrators NTFS ACLs).
+  - Adds an automatic zero-dependency Letter-size (8.5×11 in) PDF 1.4 generator to both `dist/release/ubuntu/create-autoinstall-usb.sh` (Python 3 stdlib via private `fd 3` pipe, `0600` permissions) and `dist/release/ubuntu/create-autoinstall-usb.ps1` (native C# / `.NET` writer with restricted user/SYSTEM/Administrators NTFS ACLs).
   - Summarizes every site-specific deployment parameter on one printable sheet — Linux login, sudo policy, SSH authorized keys, LUKS disk-encryption passphrase, OSCAR web `admin` password and portal URLs, pre-staged `backup-key.txt` and dual-NIC `site-network.env`, ISO and offline-bundle filenames + SHA-256 checksums, `lanes.csv`, and a post-install verification checklist with technician sign-off.
   - Saved strictly locally on the workstation running the USB Creator (never written onto `CIDATA` or `OSCAR_MEDIA`, with an additional `*OneSheet*` exclusion guard in `autoinstall/user-data.yaml`), with CLI overrides (`--one-sheet-pdf` / `-OneSheetPdfPath`, `--no-one-sheet-pdf` / `-NoOneSheetPdf`, `--render-one-sheet-pdf-only` / `-RenderOneSheetPdfOnly`) and GUI Open-to-Print integration.
 - **Training Sandbox 2-Hour TTL Auto-Shutdown Hardening (`ORNL/oscar#90`):**

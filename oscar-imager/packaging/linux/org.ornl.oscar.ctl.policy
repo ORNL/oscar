@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Oak Ridge National Laboratory (OSCAR)</vendor>
+  <vendor_url>https://github.com/ORNL/oscar</vendor_url>
+  <action id="org.ornl.oscar.ctl.exec">
+    <description>Write an OSCAR Bare-Metal Autoinstall USB drive or install/upgrade OSCAR locally</description>
+    <message>Authentication is required for oscar-ctl to write removable USB media or manage the local OSCAR installation.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/oscar-imager/oscar-ctl</annotate>
+  </action>
+</policyconfig>

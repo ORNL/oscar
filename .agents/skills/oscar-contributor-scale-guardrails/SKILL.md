@@ -12,9 +12,10 @@ description: >-
 
 Use this skill before proposing, implementing, or reviewing changes in [`ORNL/oscar`](https://github.com/ORNL/oscar), [`ORNL/osh-core`](https://github.com/ORNL/osh-core), [`ORNL/osh-addons`](https://github.com/ORNL/osh-addons), [`ORNL/osh-oakridge-modules`](https://github.com/ORNL/osh-oakridge-modules), or [`ORNL/oscar-viewer`](https://github.com/ORNL/oscar-viewer).
 
-## Step 1 — Check Architectural Context First
-1. Read [`AGENTS.md`](../../../AGENTS.md) and [`docs/ARCHITECTURAL_ROADMAP.md`](../../../docs/ARCHITECTURAL_ROADMAP.md).
+## Step 1 — Check Architectural Context & Run Subagent PR-History Review First
+1. Read [`AGENTS.md`](../../../AGENTS.md), [`.agents/rules/pr-history-subagent-review.md`](../../rules/pr-history-subagent-review.md), and [`docs/ARCHITECTURAL_ROADMAP.md`](../../../docs/ARCHITECTURAL_ROADMAP.md).
 2. If editing `include/osh-oakridge-modules` or `web/oscar-viewer`, also read the submodule's `AGENTS.md`.
+3. **Mandatory Subagent PR-History & Strategy Reflection Gate:** For any non-trivial code, optimization, dependency, schema, or roadmap proposal, delegate a fresh, skeptical, read-only subagent to audit git/PR history (`git log`, `git log -S`, `git log -L`, `gh pr list`/`gh pr view`) across the affected `ORNL/*` repos and return an evidence-backed `PROCEED` / `NARROW_SCOPE` / `DO_NOT_DO` verdict checking: (a) already solved/superseded, (b) prior closed security/cross-OS/50-lane hazards, (c) hardware/test-harness/batch-window noise vs. product bug, (d) cross-surface blast radius, and (e) YAGNI / minimal scope.
 
 ## Step 2 — Verify Storage, Query & Concurrency Invariants
 1. **`PARQUET_PRIMARY` Hot/Cold Routing:**

@@ -1,0 +1,329 @@
+#cloud-config
+# OSCAR Declarative Bare-Metal Ubuntu 26.04 / 24.04 LTS Offline Autoinstall Profile
+#
+# HOW TO USE (Zero-Touch / Air-Gapped Bare-Metal USB Install):
+#   Prefer running the native OSCAR Installer & Imager app or `oscar-ctl image` (`oscar.sh` / `oscar.bat create-autoinstall-usb`),
+#   which builds a single UEFI Secure Boot GPT USB with UBUNTU_LIVE, CIDATA, and OSCAR_MEDIA (exFAT).
+#   For manual two-stick staging:
+#     1. Format a small FAT32 partition with volume label: CIDATA
+#     2. Copy THIS file onto CIDATA renamed to: user-data   (no .yaml extension!)
+#     3. Copy meta-data, stage-oscar.sh, oscar-unpack-bundle.py, and oscar-wizard alongside it on CIDATA.
+#     4. Boot from Ubuntu Server or Desktop 26.04 LTS (recommended) or 24.04 LTS with CIDATA attached.
+#
+# WHAT THIS SOLVES AUTOMATICALLY:
+#   - Works 100% offline with zero internet or DHCP required ('apt.fallback: offline-install',
+#     'geoip: false', 'source.search_drivers: false', and zero non-ISO-pool APT dependencies;
+#     'oscar.sh prepare-host --offline' installs Docker CE, chrony, ethtool, jq, ntfs-3g, etc.).
+#   - Dynamically pins LVM ('sizing-policy: all' — 100% of disk) strictly to the target machine's
+#     internal non-USB NVMe/SSD so USB installer or backup drives can never be selected or wiped.
+#   - Fail-soft copy-only media staging via standalone CIDATA/stage-oscar.sh: never extracts the
+#     1+ GiB offline archive inside Subiquity and never aborts the Ubuntu OS install on USB errors;
+#     SHA-256 verification and Zip-Slip-safe extraction happen on first boot inside /usr/local/bin/oscar-wizard.
+#   - Never installs Snap-confined Docker.
+#   - Enables OpenSSH server from the Ubuntu ISO pool (server profile) and configures non-blocking
+#     'optional: true' networking so air-gapped sites boot in seconds instead of hanging 2 minutes.
+#
+# BEFORE PRODUCTION USE: Replace 'password' below with a fresh SHA-512 hash generated via:
+#   openssl passwd -6 'ChangeMeBeforeInstall!'
+
+autoinstall:
+  version: 1
+  locale: en_US.UTF-8
+  timezone: UTC
+  keyboard:
+    layout: us
+
+  source:
+    id: ubuntu-server
+    search_drivers: false
+
+  apt:
+    geoip: false
+    fallback: offline-install
+    preserve_sources_list: false
+
+  drivers:
+    install: false
+
+  codecs:
+    install: false
+
+  identity:
+    hostname: oscar-host
+    username: oscaradmin
+    # Default hash corresponds to 'OscarChangeMe!24' — replace with `openssl passwd -6` before production use!
+    password: "$6$oscar3110field$B6BEPK3spFszW4DqG2E2K5g4MRdho0pjvuQJ8BtTfd9UJMZgCDHRhXeLvm2DQPTc8l47rUnfFDzkt8jRPUcVG0"
+
+  ssh:
+    install-server: true
+    allow-pw: true
+    authorized-keys: []
+
+  # Dynamically pin storage.layout to the largest internal non-USB NVMe/SSD (>= 32 GiB)
+  # so USB installer sticks/SSDs and OSCAR_BACKUP drives can never be touched.
+  early-commands:
+    - |
+      python3 - <<'EOS'
+      import json, os, subprocess, sys, yaml
+
+      out = subprocess.check_output(
+          ["lsblk", "-J", "-b", "-p", "-o", "NAME,PKNAME,TRAN,RM,TYPE,SIZE,LABEL,MOUNTPOINT,MOUNTPOINTS"],
+          text=True,
+      )
+      data = json.loads(out)
+      excluded_disks = set()
+
+      def walk(nodes, top_disk=None):
+          for n in nodes or []:
+              cur_top = n["name"] if n.get("type") == "disk" else top_disk
+              lbl = (n.get("label") or "").upper()
+              mps = [m for m in (n.get("mountpoints") or [n.get("mountpoint")]) if m]
+              if lbl in {"CIDATA", "OSCAR_MEDIA", "OSCAR_BACKUP"} or any(
+                  m.startswith("/cdrom") or m.startswith("/media") for m in mps
+              ):
+                  if cur_top:
+                      excluded_disks.add(cur_top)
+              walk(n.get("children"), cur_top)
+
+      walk(data.get("blockdevices"))
+
+      candidates = []
+      for n in data.get("blockdevices") or []:
+          if n.get("type") != "disk":
+              continue
+          name = n["name"]
+          tran = (n.get("tran") or "").lower()
+          size = int(n.get("size") or 0)
+          if name in excluded_disks or tran == "usb" or size < 32 * 1024**3:
+              continue
+          is_nvme = 1 if (tran == "nvme" or "nvme" in name) else 0
+          candidates.append((is_nvme, size, name))
+
+      if not candidates:
+          sys.stderr.write(
+              f"FATAL: No internal non-USB target disk >=32GiB found (excluded={sorted(excluded_disks)})! Refusing to touch USB media.\n"
+          )
+          subprocess.run(
+              [
+                  "bash",
+                  "-c",
+                  'DEV=$(blkid -L CIDATA 2>/dev/null || true); MNT=$([ -n "$DEV" ] && findmnt -rn -o TARGET "$DEV" 2>/dev/null | head -n 1 || true); if [ -n "$DEV" ] && [ -z "$MNT" ]; then mkdir -p /mnt/oscar-cidata && mount -o ro "$DEV" /mnt/oscar-cidata 2>/dev/null && MNT=/mnt/oscar-cidata; fi; if [ -n "$MNT" ] && [ -f "$MNT/oscar-capture-install-failure.sh" ]; then bash "$MNT/oscar-capture-install-failure.sh" no-disk "$MNT" || true; fi',
+              ],
+              check=False,
+          )
+          sys.exit(1)
+
+      candidates.sort(reverse=True)
+      target_disk = candidates[0][2]
+      cfg_path = os.environ.get("OSCAR_AUTOINSTALL_CFG", "/autoinstall.yaml")
+      with open(cfg_path, "r", encoding="utf-8") as fh:
+          cfg = yaml.safe_load(fh)
+      root = cfg["autoinstall"] if isinstance(cfg, dict) and "autoinstall" in cfg else cfg
+      root.setdefault("storage", {})["layout"] = {
+          "name": "lvm",
+          "sizing-policy": "all",
+          "match": {"path": target_disk},
+      }
+      with open(cfg_path, "w", encoding="utf-8") as fh:
+          yaml.safe_dump(cfg, fh, sort_keys=False)
+      print(f"Pinned Subiquity target disk to internal drive: {target_disk} (excluded={sorted(excluded_disks)})")
+      EOS
+
+  # Use 100% of the primary disk (eliminates Ubuntu's 100 GiB ubuntu-lv root partition trap)
+  storage:
+    layout:
+      name: lvm
+      sizing-policy: all
+
+  # Start on non-blocking DHCP so hotel-room staging works immediately AND air-gapped sites never hang at boot.
+  network:
+    version: 2
+    ethernets:
+      all-en:
+        match:
+          name: "en*"
+        dhcp4: true
+        dhcp6: false
+        optional: true
+      all-eth:
+        match:
+          name: "eth*"
+        dhcp4: true
+        dhcp6: false
+        optional: true
+
+  # Intentionally empty snaps & packages lists so 100% offline ISO installs never fail seeking
+  # online APT mirrors (curl, ca-certificates, ufw, ntfs-3g, lvm2, python3 are in default
+  # ubuntu-server; openssh-server is installed from /cdrom/pool via ssh.install-server; and
+  # `sudo bash oscar.sh prepare-host --offline` installs Docker CE, chrony, ethtool, jq, etc.).
+  snaps: []
+  packages: []
+
+  # Self-healing failure diagnostics: on any Subiquity error, save a zero-secret redacted
+  # diagnostic ZIP directly to USB OSCAR_MEDIA and display localized recovery instructions.
+  error-commands:
+    - |
+      bash -c '
+      DEV=$(blkid -L CIDATA 2>/dev/null || true)
+      MNT=""
+      MOUNTED=0
+      if [ -n "$DEV" ]; then
+        MNT=$(findmnt -rn -o TARGET "$DEV" 2>/dev/null | head -n 1 || true)
+        if [ -z "$MNT" ]; then
+          mkdir -p /mnt/oscar-cidata-err
+          if mount -o ro "$DEV" /mnt/oscar-cidata-err 2>/dev/null; then
+            MNT="/mnt/oscar-cidata-err"
+            MOUNTED=1
+          fi
+        fi
+        if [ -n "$MNT" ] && [ -f "$MNT/oscar-capture-install-failure.sh" ]; then
+          bash "$MNT/oscar-capture-install-failure.sh" subiquity-error "$MNT" || true
+        fi
+        if [ "$MOUNTED" -eq 1 ]; then
+          umount /mnt/oscar-cidata-err 2>/dev/null || true
+        fi
+      fi
+      '
+
+  late-commands:
+    # Passwordless sudo for administrative convenience if desired (remove if site policy requires password prompt)
+    - curtin in-target --target=/target -- sh -c 'echo "oscaradmin ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-oscaradmin && chmod 0440 /etc/sudoers.d/90-oscaradmin'
+    # Disable automatic unattended-upgrade reboots and mask sleep/suspend targets from first boot
+    - curtin in-target --target=/target -- sh -c 'printf "Unattended-Upgrade::Automatic-Reboot \"false\";\n" > /etc/apt/apt.conf.d/52oscar-unattended-upgrades'
+    - curtin in-target --target=/target -- sh -c 'mkdir -p /etc/ssh/sshd_config.d && printf "PermitRootLogin no\nX11Forwarding no\nMaxAuthTries 4\n" > /etc/ssh/sshd_config.d/90-oscar-hardening.conf && chmod 0644 /etc/ssh/sshd_config.d/90-oscar-hardening.conf'
+    - curtin in-target --target=/target -- systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+    - curtin in-target --target=/target -- sh -c 'mkdir -p /etc/systemd/system/systemd-networkd-wait-online.service.d && printf "[Service]\nExecStart=\nExecStart=/lib/systemd/systemd-networkd-wait-online --any --timeout=10\n" > /etc/systemd/system/systemd-networkd-wait-online.service.d/oscar-timeout.conf'
+    # Pre-configure USB-to-NVMe Bulk-Only Transport (:u) + No-LPM (:k) quirks from first boot
+    # so Realtek RTL9210, JMicron JMS583/562/578, and ASMedia ASM2362 enclosures never hang on UAS or U1/U2
+    - |
+      curtin in-target --target=/target -- bash -euc '
+      mkdir -p /etc/modprobe.d /etc/default/grub.d /etc/udev/rules.d
+      cat >/etc/modprobe.d/oscar-usb-nvme-quirks.conf <<EOF
+      options usb-storage quirks=0bda:9210:u,152d:0583:u,174c:2362:u,152d:0562:u,152d:0578:u
+      options usbcore quirks=0bda:9210:k,152d:0583:k,174c:2362:k,152d:0562:k,152d:0578:k
+      EOF
+      cat >/etc/default/grub.d/90-oscar-usb-quirks.cfg <<\EOF
+      GRUB_CMDLINE_LINUX_DEFAULT="${GRUB_CMDLINE_LINUX_DEFAULT} usb-storage.quirks=0bda:9210:u,152d:0583:u,174c:2362:u,152d:0562:u,152d:0578:u usbcore.quirks=0bda:9210:k,152d:0583:k,174c:2362:k,152d:0562:k,152d:0578:k"
+      EOF
+      cat >/etc/udev/rules.d/98-oscar-usb-nosuspend.rules <<\EOF
+      ACTION=="add", SUBSYSTEM=="usb", ATTR{bInterfaceClass}=="08", TEST=="power/control", ATTR{power/control}="on"
+      ACTION=="add", SUBSYSTEM=="usb", DRIVERS=="uas|usb-storage", TEST=="power/control", ATTR{power/control}="on"
+      ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="sd[a-z]", ENV{ID_BUS}=="usb", TEST=="queue/max_sectors_kb", ATTR{queue/max_sectors_kb}="1024"
+      ACTION=="add|change", SUBSYSTEM=="scsi_disk", DRIVERS=="sd", ENV{ID_BUS}=="usb", TEST=="provisioning_mode", ATTR{provisioning_mode}="disabled"
+      EOF
+      update-grub || true
+      '
+    # Optional: fail-soft copy of OSCAR offline bundle + seed files from OSCAR_MEDIA via standalone CIDATA script
+    # (zero nested YAML/Python quoting; ZIP verification & extraction happen on first boot in oscar-wizard)
+    - |
+      bash -c '
+      mkdir -p /mnt/oscar-cidata
+      CIDEV=$(blkid -L CIDATA 2>/dev/null || true)
+      if [ -n "$CIDEV" ]; then
+        CIMNT=$(findmnt -rn -o TARGET "$CIDEV" 2>/dev/null | head -n 1 || true)
+        MOUNTED=0
+        if [ -z "$CIMNT" ] && mount -o ro "$CIDEV" /mnt/oscar-cidata 2>/dev/null; then
+          CIMNT="/mnt/oscar-cidata"
+          MOUNTED=1
+        fi
+        if [ -n "$CIMNT" ] && [ -f "$CIMNT/stage-oscar.sh" ]; then
+          bash "$CIMNT/stage-oscar.sh" "oscaradmin" "$CIMNT" || true
+        fi
+        if [ "$MOUNTED" -eq 1 ]; then
+          umount /mnt/oscar-cidata 2>/dev/null || true
+        fi
+      fi
+      '
+    # Enable unattended first-boot provisioning service and interactive login auto-launch
+    - |
+      curtin in-target --target=/target -- bash -euc '
+      cat >/etc/systemd/system/oscar-autoprovision.service <<\EOF
+      [Unit]
+      Description=OSCAR Turnkey First-Boot Unattended Provisioning
+      After=network.target local-fs.target
+      ConditionPathExists=/srv/oscar/seed/auto-provision.env
+      ConditionPathExists=!/etc/oscar/wizard-completed
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/bin/bash -euc "umask 077; touch /var/log/oscar-autoprovision.log; chmod 0600 /var/log/oscar-autoprovision.log; /usr/local/bin/oscar-wizard --non-interactive --auto-seed >>/var/log/oscar-autoprovision.log 2>&1"
+      TimeoutStartSec=1800
+
+      [Install]
+      WantedBy=multi-user.target
+      EOF
+      mkdir -p /etc/systemd/system/multi-user.target.wants
+      ln -sf /etc/systemd/system/oscar-autoprovision.service /etc/systemd/system/multi-user.target.wants/oscar-autoprovision.service
+      cat >/etc/systemd/system/oscar-wifi-seed.service <<\EOF
+      [Unit]
+      Description=OSCAR One-Time Optional Wi-Fi Seed Provisioning
+      After=local-fs.target network.target
+      ConditionPathExists=/srv/oscar/seed/wifi.env
+      ConditionPathExists=!/srv/oscar/seed/auto-provision.env
+
+      [Service]
+      Type=oneshot
+      ExecStart=/bin/bash -euc "umask 077; touch /var/log/oscar-wifi-seed.log; chmod 0600 /var/log/oscar-wifi-seed.log; /usr/local/bin/oscar-wizard --apply-wifi-seed-only >>/var/log/oscar-wifi-seed.log 2>&1"
+      TimeoutStartSec=900
+
+      [Install]
+      WantedBy=multi-user.target
+      EOF
+      ln -sf /etc/systemd/system/oscar-wifi-seed.service /etc/systemd/system/multi-user.target.wants/oscar-wifi-seed.service
+      cat >/etc/systemd/system/oscar-appliance-console.service <<\EOF
+      [Unit]
+      Description=OSCAR 11-Language Headless Appliance Console on tty1
+      After=systemd-user-sessions.service plymouth-quit-wait.service network-online.target
+      Conflicts=getty@tty1.service
+      ConditionPathExists=/usr/local/bin/oscar-appliance-console.py
+      ConditionPathExists=!/etc/oscar/desktop-profile
+
+      [Service]
+      Type=simple
+      ExecStart=/usr/bin/python3 /usr/local/bin/oscar-appliance-console.py
+      StandardInput=tty
+      StandardOutput=tty
+      StandardError=tty
+      TTYPath=/dev/tty1
+      TTYReset=yes
+      TTYVHangup=yes
+      Restart=always
+      RestartSec=2
+
+      [Install]
+      WantedBy=multi-user.target
+      EOF
+      ln -sf /etc/systemd/system/oscar-appliance-console.service /etc/systemd/system/multi-user.target.wants/oscar-appliance-console.service
+      cat >/etc/profile.d/99-oscar-firstboot-wizard.sh <<\EOF
+      # Launch OSCAR First-Boot Provisioning Wizard on interactive login until initialized or dismissed
+      if [ -t 0 ] && [ -t 1 ] && [ -x /usr/local/bin/oscar-wizard ] && [ -z "${OSCAR_WIZARD_ACTIVE:-}" ] && [ ! -f /etc/oscar/wizard-completed ] && [ ! -f /etc/oscar/wizard-dismissed ]; then
+        if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet oscar-autoprovision.service 2>/dev/null; then
+          echo "==> OSCAR unattended first-boot provisioning is currently running in the background."
+          echo "    Monitor live progress with: sudo tail -f /var/log/oscar-autoprovision.log"
+        elif command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet oscar-wifi-seed.service 2>/dev/null; then
+          echo "==> OSCAR first-boot optional Wi-Fi setup is currently running in the background."
+          echo "    Monitor live progress with: sudo tail -f /var/log/oscar-wifi-seed.log"
+        elif [ -f /etc/oscar/media-stage-error.txt ]; then
+          /usr/local/bin/oscar-wizard || true
+        else
+          for _oscar_d in /srv/oscar/oscar-*-ubuntu-x86_64-offline-full /srv/oscar/oscar-*; do
+            if [ -f "$_oscar_d/oscar.sh" ] && [ ! -f "$_oscar_d/.env" ]; then
+              /usr/local/bin/oscar-wizard || true
+              break
+            fi
+          done
+          if [ ! -f /etc/oscar/wizard-completed ]; then
+            for _oscar_z in /srv/oscar/oscar-*-ubuntu-x86_64-offline-full.zip; do
+              if [ -f "$_oscar_z" ]; then
+                /usr/local/bin/oscar-wizard || true
+                break
+              fi
+            done
+          fi
+          unset _oscar_d _oscar_z
+        fi
+      fi
+      EOF
+      chmod 0644 /etc/profile.d/99-oscar-firstboot-wizard.sh
+      '

@@ -1305,7 +1305,7 @@ def build_wifi_seed_env(
 
 
 # ---------------------------------------------------------------------------
-# 5. CLI Entrypoint (used by create-autoinstall-usb.sh and automated tests)
+# 5. CLI Entrypoint (used by target-appliance helpers and automated tests)
 # ---------------------------------------------------------------------------
 
 

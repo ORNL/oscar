@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>OSCAR Installer &amp; Imager</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("oscar-imager-theme");
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        if (meta && (saved === "light" || saved === "dark")) {
+          meta.content = saved;
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="live-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">O</div>
+      <div class="brand-text">
+        <h1 id="app-title">OSCAR Installer &amp; Imager</h1>
+        <p id="app-subtitle">Native Cross-Platform Host Installer &amp; Bare-Metal Autoinstall USB Imager</p>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <span id="host-badge" class="pill pill-muted">Detecting host…</span>
+      <label class="lang-picker">
+        <span class="sr-only" id="lang-label">Installer Language</span>
+        <select id="ui-lang-select" aria-label="Installer Language"></select>
+      </label>
+      <button type="button" id="bios-help-btn" class="btn btn-ghost">BIOS &amp; Boot Keys</button>
+      <button type="button" id="theme-toggle-btn" class="btn btn-ghost" aria-pressed="false" title="Toggle color theme">Theme</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section id="security-banner" class="banner banner-info" aria-label="Privilege separation status">
+      <strong>Least-Privilege Mode Active:</strong>
+      <span id="security-banner-text">
+        This interface runs unprivileged. Downloads, SHA-256 checksums, and Ed25519 release signatures are verified before a single OS elevation prompt runs the signed <code>oscar-ctl</code> helper.
+      </span>
+    </section>
+
+    <section id="existing-install-banner" class="banner banner-upgrade" hidden>
+      <div>
+        <strong id="existing-install-title">Existing OSCAR installation detected</strong>
+        <p id="existing-install-desc"></p>
+      </div>
+    </section>
+
+    <section id="imager-update-banner" class="banner banner-upgrade" hidden>
+      <div class="progress-top">
+        <div>
+          <strong>Newer OSCAR Installer &amp; Imager Recommended</strong>
+          <p id="imager-update-desc"></p>
+        </div>
+        <button type="button" id="open-imager-update-btn" class="btn btn-secondary">Open GitHub Releases</button>
+      </div>
+    </section>
+
+    <!-- Raspberry Pi Imager-inspired 3-Card Layout -->
+    <div class="cards-grid" id="config-cards">
+      <!-- CARD 1: Mode & Release -->
+      <section class="card" aria-labelledby="card1-heading">
+        <div class="card-header">
+          <span class="step-badge">1</span>
+          <h2 id="card1-heading">Choose Setup &amp; Release</h2>
+        </div>
+
+        <div class="mode-list" role="radiogroup" aria-labelledby="card1-heading">
+          <label class="mode-option">
+            <input type="radio" name="setup-mode" value="local" checked>
+            <div class="mode-body">
+              <div class="mode-title-row">
+                <span class="mode-title" data-i18n="step1.localTitle">Install OSCAR on This Computer</span>
+                <span class="pill pill-accent" data-i18n="step1.localBadge">No USB Needed</span>
+              </div>
+              <p class="mode-desc" data-i18n="step1.localDesc">Installs or upgrades OSCAR directly on this Windows 11, macOS, or Ubuntu computer.</p>
+            </div>
+          </label>
+
+          <label class="mode-option">
+            <input type="radio" name="setup-mode" value="server">
+            <div class="mode-body">
+              <div class="mode-title-row">
+                <span class="mode-title" data-i18n="step1.serverTitle">Dedicated Server USB</span>
+                <span class="pill pill-ok" data-i18n="step1.serverBadge">Recommended for Portal Rooms</span>
+              </div>
+              <p class="mode-desc" data-i18n="step1.serverDesc">Self-installing UEFI Secure Boot USB drive for a dedicated headless Ubuntu Server PC.</p>
+            </div>
+          </label>
+
+          <label class="mode-option">
+            <input type="radio" name="setup-mode" value="desktop">
+            <div class="mode-body">
+              <div class="mode-title-row">
+                <span class="mode-title" data-i18n="step1.desktopTitle">Standalone Desktop Workstation USB</span>
+                <span class="pill pill-muted" data-i18n="step1.desktopBadge">Single PC + Training Sandbox</span>
+              </div>
+              <p class="mode-desc" data-i18n="step1.desktopDesc">Self-installing USB drive for an all-in-one Ubuntu Desktop workstation with Firefox pre-trusted for OSCAR.</p>
+            </div>
+          </label>
+        </div>
+
+        <div class="field-group usb-only" hidden>
+          <label for="ubuntu-series" data-i18n="step2.ubuntuVersionLabel">Ubuntu LTS Version</label>
+          <select id="ubuntu-series">
+            <option value="26.04" data-i18n="step2.ubuntu26">Ubuntu 26.04 LTS (Recommended — newest hardware support)</option>
+            <option value="24.04" data-i18n="step2.ubuntu24">Ubuntu 24.04 LTS (Proven legacy LTS)</option>
+          </select>
+        </div>
+
+        <div id="release-manifest-pill" class="cache-box">Checking Latest OSCAR release on GitHub…</div>
+        <div id="cache-status-pill" class="cache-box">Checking local verified cache…</div>
+
+        <details class="drawer">
+          <summary data-i18n="step2.offlineDrawer">Use local files instead (Offline / Air-Gapped / Custom)</summary>
+          <p class="hint" data-i18n="step2.offlineHint">Already downloaded files on another computer or working offline? Pick them here.</p>
+
+          <div class="field-group local-only">
+            <label for="local-zip-path" data-i18n="step2.localZipLabel">Local OSCAR Release Archive (.zip)</label>
+            <div class="input-row">
+              <input id="local-zip-path" type="text" placeholder="Auto-download signed latest release">
+              <button type="button" class="btn btn-secondary" data-browse="zip" data-target="local-zip-path" data-i18n="app.browse">Browse…</button>
+            </div>
+          </div>
+
+          <div class="field-group usb-only" hidden>
+            <label for="iso-path" data-i18n="step2.isoLabel">Ubuntu ISO File (.iso)</label>
+            <div class="input-row">
+              <input id="iso-path" type="text" placeholder="Auto-download verified Ubuntu LTS ISO">
+              <button type="button" class="btn btn-secondary" data-browse="iso" data-target="iso-path" data-i18n="app.browse">Browse…</button>
+            </div>
+          </div>
+
+          <div class="field-group usb-only" hidden>
+            <label for="bundle-path" data-i18n="step2.bundleLabel">OSCAR Offline Bundle (.zip)</label>
+            <div class="input-row">
+              <input id="bundle-path" type="text" placeholder="Auto-download signed OSCAR offline bundle">
+              <button type="button" class="btn btn-secondary" data-browse="zip" data-target="bundle-path" data-i18n="app.browse">Browse…</button>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- CARD 2: Target (Local Folder/Runtime OR Safe USB Drive) -->
+      <section class="card" aria-labelledby="card2-heading">
+        <div class="card-header">
+          <span class="step-badge">2</span>
+          <h2 id="card2-heading">Choose Target</h2>
+        </div>
+
+        <!-- Local Host Target Panel -->
+        <div id="target-local-panel" class="local-only">
+          <div class="field-group">
+            <label for="install-dir" data-i18n="step2.installDirLabel">Install Folder on This Computer</label>
+            <div class="input-row">
+              <input id="install-dir" type="text" required>
+              <button type="button" class="btn btn-secondary" data-browse="dir" data-target="install-dir" data-i18n="app.browse">Browse…</button>
+            </div>
+            <p class="hint" id="install-dir-status" data-i18n="step2.installDirHint">OSCAR will be unpacked and verified in this folder.</p>
+          </div>
+
+          <div class="field-group">
+            <label for="local-runtime">Container Runtime</label>
+            <select id="local-runtime">
+              <option value="auto">Automatic (Recommended for this OS)</option>
+              <option value="docker">Native Docker Engine (Linux)</option>
+              <option value="wsl-native">WSL 2 Native OSCAR-Linux Distro (Windows 11 Recommended)</option>
+              <option value="docker-desktop">Docker Desktop (Windows 11 Legacy Fallback)</option>
+              <option value="lima">Lima Dedicated oscar-linux VM (macOS)</option>
+            </select>
+          </div>
+
+          <div class="field-row">
+            <div class="field-group">
+              <label for="https-port">HTTPS Port</label>
+              <input id="https-port" type="number" min="1" max="65535" value="443">
+            </div>
+            <div class="field-group">
+              <label for="backup-mode">USB / Disk Backup Mode</label>
+              <select id="backup-mode">
+                <option value="disabled">Configure Later</option>
+                <option value="continual">Continual USB NVMe Backup</option>
+                <option value="single">Single-Snapshot Backup</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-group mac-only" hidden>
+            <label class="checkbox-row">
+              <input type="checkbox" id="install-mac-daemon" checked>
+              <span>Install macOS LaunchDaemon auto-start &amp; UPS monitor</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Removable USB Target Panel -->
+        <div id="target-usb-panel" class="usb-only" hidden>
+          <div class="toolbar-row">
+            <p class="hint" data-i18n="step4.introUsb">Only removable USB drives are shown. Internal OS drives and OSCAR_BACKUP drives are automatically hidden and protected.</p>
+            <button type="button" id="refresh-drives-btn" class="btn btn-secondary" data-i18n="app.refresh">Refresh Drives</button>
+          </div>
+          <div id="drive-list" class="drive-list" role="radiogroup" aria-label="Removable USB drives"></div>
+        </div>
+      </section>
+
+      <!-- CARD 3: Customize & Launch -->
+      <section class="card" aria-labelledby="card3-heading">
+        <div class="card-header">
+          <span class="step-badge">3</span>
+          <h2 id="card3-heading">Customize &amp; Write</h2>
+        </div>
+
+        <dl class="summary-list" id="settings-summary">
+          <div>
+            <dt data-i18n="step4.summaryProfile">Setup Type</dt>
+            <dd id="sum-mode">Local Host Install</dd>
+          </div>
+          <div>
+            <dt data-i18n="step4.summaryHostname">Computer Name</dt>
+            <dd id="sum-hostname">oscar-host</dd>
+          </div>
+          <div>
+            <dt data-i18n="step4.summaryTargetLang">Target Language &amp; Keyboard</dt>
+            <dd id="sum-lang">English (us) · UTC</dd>
+          </div>
+          <div>
+            <dt>Credentials &amp; Site Kit</dt>
+            <dd id="sum-security">Auto-generate strong passwords</dd>
+          </div>
+        </dl>
+
+        <button type="button" id="open-settings-btn" class="btn btn-secondary btn-full">
+          Edit Site Settings, Passwords &amp; Network…
+        </button>
+
+        <div class="cta-block">
+          <p id="validation-summary" class="field-error" hidden></p>
+          <button type="button" id="start-job-btn" class="btn btn-primary btn-lg btn-full">
+            Install OSCAR on This Computer
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <!-- LIVE PROGRESS & COMPLETION PANEL -->
+    <section id="progress-panel" class="card progress-panel" hidden aria-labelledby="progress-heading">
+      <div class="progress-top">
+        <div>
+          <h2 id="progress-heading">Working…</h2>
+          <p id="progress-message" class="hint">Preparing verified artifacts…</p>
+        </div>
+        <div class="progress-actions">
+          <span id="progress-metrics" class="pill pill-muted"></span>
+          <button type="button" id="cancel-job-btn" class="btn btn-danger" data-i18n="app.cancel">Cancel</button>
+        </div>
+      </div>
+
+      <ol class="phase-steps" id="phase-steps">
+        <li data-phase="0">1. Download &amp; Verify</li>
+        <li data-phase="1">2. Single Admin Elevation</li>
+        <li data-phase="2">3. Write / Install &amp; Verify</li>
+        <li data-phase="3">4. Handover Ready</li>
+      </ol>
+
+      <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar-wrap">
+        <div class="progress-fill" id="progress-fill" style="width: 0%"></div>
+      </div>
+
+      <div id="completion-panel" class="completion-box" hidden>
+        <h3 id="completion-title">Ready to Use</h3>
+        <p id="completion-desc"></p>
+        <div class="completion-buttons">
+          <button type="button" id="btn-open-oscar" class="btn btn-primary" hidden data-i18n="step5.openOscarNow">Open OSCAR Console</button>
+          <button type="button" id="btn-open-pdf" class="btn btn-primary" hidden data-i18n="step5.openHandoverPdf">Open Printable Handover Sheet (PDF)</button>
+          <button type="button" id="btn-open-html" class="btn btn-secondary" hidden data-i18n="step5.openHandoverHtml">Open 11-Language Handover Guide (HTML)</button>
+          <button type="button" id="btn-new-job" class="btn btn-ghost" data-i18n="step5.createAnotherUsb">Create Another / Return</button>
+        </div>
+      </div>
+
+      <details class="drawer" id="log-drawer" open>
+        <summary data-i18n="step4.techLogDrawer">Technical Verification &amp; Progress Log</summary>
+        <pre id="job-log" class="log-output" aria-live="off"></pre>
+      </details>
+    </section>
+  </main>
+
+  <!-- NATIVE MODAL: Site Settings & Customization -->
+  <dialog id="settings-dialog" aria-labelledby="settings-dialog-title">
+    <form method="dialog" id="settings-form" class="dialog-shell" novalidate>
+      <header class="dialog-header">
+        <h2 id="settings-dialog-title" data-i18n="step3.heading">Site Settings &amp; Customization</h2>
+        <button type="submit" value="cancel" class="btn btn-ghost" aria-label="Close">✕</button>
+      </header>
+
+      <div class="dialog-body">
+        <fieldset class="form-section">
+          <legend data-i18n="step3.identitySection">Computer Name &amp; Passwords</legend>
+          <div class="field-row">
+            <div class="field-group">
+              <label for="cfg-hostname" data-i18n="step3.hostnameLabel">Computer Name (Hostname)</label>
+              <input id="cfg-hostname" type="text" value="oscar-host" pattern="^[A-Za-z0-9][A-Za-z0-9\-]{0,62}$" aria-describedby="err-hostname">
+              <span id="err-hostname" class="field-error" hidden>Letters, numbers, and hyphens only.</span>
+            </div>
+            <div class="field-group usb-only" hidden>
+              <label for="cfg-username" data-i18n="step3.linuxUserLabel">System Administrator Username</label>
+              <input id="cfg-username" type="text" value="oscaradmin" pattern="^[a-z_][a-z0-9_\-]{0,30}$" aria-describedby="err-username">
+              <span id="err-username" class="field-error" hidden>Lowercase letters, numbers, underscores, or hyphens.</span>
+            </div>
+          </div>
+
+          <div class="field-group usb-only" hidden>
+            <label for="cfg-linux-pass" data-i18n="step3.linuxPassLabel">System Administrator Password (12+ chars, or blank to auto-generate)</label>
+            <div class="input-row">
+              <input id="cfg-linux-pass" type="password" minlength="12" autocomplete="new-password" aria-describedby="err-linux-pass">
+              <button type="button" class="btn btn-secondary" data-gen-pass="cfg-linux-pass" data-i18n="app.generate">Generate Strong</button>
+            </div>
+            <span id="err-linux-pass" class="field-error" hidden>Enter at least 12 characters or leave blank to auto-generate.</span>
+          </div>
+
+          <div class="field-group">
+            <label for="cfg-oscar-pass" data-i18n="step3.oscarPassLabel">OSCAR Web Administrator Password (14+ chars, optional)</label>
+            <div class="input-row">
+              <input id="cfg-oscar-pass" type="password" minlength="14" autocomplete="new-password" aria-describedby="err-oscar-pass">
+              <button type="button" class="btn btn-secondary" data-gen-pass="cfg-oscar-pass" data-i18n="app.generate">Generate Strong</button>
+            </div>
+            <span id="err-oscar-pass" class="field-error" hidden>OSCAR web password must be blank or at least 14 characters.</span>
+          </div>
+
+          <div class="field-row desktop-only" hidden>
+            <div class="field-group">
+              <label for="cfg-op-user" data-i18n="step3.operatorUserLabel">Desktop Operator Username</label>
+              <input id="cfg-op-user" type="text" value="oscarop" pattern="^[a-z_][a-z0-9_\-]{0,30}$">
+            </div>
+            <div class="field-group">
+              <label for="cfg-op-pass" data-i18n="step3.operatorPassLabel">Desktop Operator Password (10+ chars)</label>
+              <div class="input-row">
+                <input id="cfg-op-pass" type="password" minlength="10" autocomplete="new-password">
+                <button type="button" class="btn btn-secondary" data-gen-pass="cfg-op-pass" data-i18n="app.generate">Generate</button>
+              </div>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="form-section">
+          <legend data-i18n="step3.langSection">Target Language, Keyboard &amp; Timezone</legend>
+          <div class="field-row-3">
+            <div class="field-group">
+              <label for="cfg-target-lang" data-i18n="step3.targetLangLabel">Target Language</label>
+              <select id="cfg-target-lang"></select>
+            </div>
+            <div class="field-group">
+              <label for="cfg-keyboard" data-i18n="step3.keyboardLabel">Keyboard Layout</label>
+              <input id="cfg-keyboard" type="text" value="us">
+            </div>
+            <div class="field-group">
+              <label for="cfg-timezone" data-i18n="step3.timezoneLabel">Timezone</label>
+              <input id="cfg-timezone" type="text" value="UTC">
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="form-section local-only">
+          <legend>Local Host Options</legend>
+          <div class="field-group">
+            <label for="cfg-federation-url">Optional Federation Hub URL (Mode 3)</label>
+            <input id="cfg-federation-url" type="url" placeholder="https://hub.example.org">
+          </div>
+          <div class="field-group">
+            <label for="cfg-backup-dir">Optional Backup Folder</label>
+            <div class="input-row">
+              <input id="cfg-backup-dir" type="text" placeholder="Leave blank for default">
+              <button type="button" class="btn btn-secondary" data-browse="dir" data-target="cfg-backup-dir">Browse…</button>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="form-section usb-only" hidden>
+          <legend data-i18n="step3.siteKitDrawer">Pre-Load Site Kit, Network &amp; Hardening (Optional)</legend>
+          <label class="checkbox-row">
+            <input type="checkbox" id="cfg-auto-init" checked>
+            <span data-i18n="step3.autoInitLabel">Zero-Touch First Boot (Automatically initialize OSCAR offline)</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="cfg-require-sudo">
+            <span data-i18n="step3.requireSudoLabel">Require password for sudo administrative commands</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="cfg-ssh-keys-only">
+            <span data-i18n="step3.sshKeysOnlyLabel">Disable SSH password sign-in (SSH keys only)</span>
+          </label>
+
+          <div class="field-row">
+            <div class="field-group">
+              <label for="cfg-lanes-file" data-i18n="step3.lanesLabel">Pre-Configured Lanes / Config File</label>
+              <div class="input-row">
+                <input id="cfg-lanes-file" type="text" placeholder="Optional lanes.csv or config.json">
+                <button type="button" class="btn btn-secondary" data-browse="lanes" data-target="cfg-lanes-file">Browse…</button>
+              </div>
+            </div>
+            <div class="field-group">
+              <label for="cfg-ssh-key" data-i18n="step3.sshKeyLabel">SSH Public Key (.pub)</label>
+              <div class="input-row">
+                <input id="cfg-ssh-key" type="text" placeholder="Optional id_ed25519.pub">
+                <button type="button" class="btn btn-secondary" data-browse="pubkey" data-target="cfg-ssh-key">Browse…</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field-group">
+              <label for="cfg-luks-pass" data-i18n="step3.luksLabel">LUKS2 Full-Disk Encryption Passphrase (12+ chars)</label>
+              <input id="cfg-luks-pass" type="password" minlength="12" autocomplete="new-password" placeholder="Leave blank for unattended power-loss reboot">
+            </div>
+            <div class="field-group">
+              <label for="cfg-seed-dir" data-i18n="step3.seedDirLabel">Extra Seed Folder (offline .pmtiles, etc.)</label>
+              <div class="input-row">
+                <input id="cfg-seed-dir" type="text" placeholder="Optional folder">
+                <button type="button" class="btn btn-secondary" data-browse="dir" data-target="cfg-seed-dir">Browse…</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field-group">
+              <label for="cfg-static-ip" data-i18n="step3.staticIpLabel">Static IP / CIDR</label>
+              <input id="cfg-static-ip" type="text" placeholder="e.g. 192.0.2.20/24">
+            </div>
+            <div class="field-group">
+              <label for="cfg-gateway" data-i18n="step3.gatewayLabel">Gateway IP</label>
+              <input id="cfg-gateway" type="text" placeholder="e.g. 192.0.2.1">
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field-group">
+              <label for="cfg-dns" data-i18n="step3.dnsLabel">DNS Server</label>
+              <input id="cfg-dns" type="text" placeholder="Optional">
+            </div>
+            <div class="field-group">
+              <label for="cfg-ntp" data-i18n="step3.ntpLabel">Local NTP Server</label>
+              <input id="cfg-ntp" type="text" placeholder="Optional">
+            </div>
+          </div>
+
+          <div class="field-row-3">
+            <div class="field-group">
+              <label for="cfg-wifi-ssid" data-i18n="step3.wifiSsidLabel">Wi-Fi SSID (Optional)</label>
+              <input id="cfg-wifi-ssid" type="text" maxlength="32" placeholder="Leave blank for Ethernet">
+            </div>
+            <div class="field-group">
+              <label for="cfg-wifi-sec" data-i18n="step3.wifiSecurityLabel">Wi-Fi Security</label>
+              <select id="cfg-wifi-sec">
+                <option value="wpa2-psk">WPA2-Personal (Hashed PSK)</option>
+                <option value="wpa3-sae">WPA3-Personal (SAE)</option>
+                <option value="open">Open Network</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="cfg-wifi-country" data-i18n="step3.wifiCountryLabel">Country Code</label>
+              <input id="cfg-wifi-country" type="text" value="US" maxlength="2" pattern="^[A-Za-z]{2}$">
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field-group">
+              <label for="cfg-wifi-pass" data-i18n="step3.wifiPassLabel">Wi-Fi Passphrase (8–63 chars)</label>
+              <input id="cfg-wifi-pass" type="password" autocomplete="new-password">
+            </div>
+            <div class="field-group align-end">
+              <label class="checkbox-row">
+                <input type="checkbox" id="cfg-wifi-hidden">
+                <span data-i18n="step3.wifiHiddenLabel">Hidden network</span>
+              </label>
+            </div>
+          </div>
+        </fieldset>
+      </div>
+
+      <footer class="dialog-footer">
+        <button type="submit" value="cancel" class="btn btn-ghost" data-i18n="app.cancel">Cancel</button>
+        <button type="submit" value="save" class="btn btn-primary" autofocus>Save Settings</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- NATIVE MODAL: Destructive USB Erase Confirmation (autofocus on Cancel!) -->
+  <dialog id="confirm-usb-dialog" aria-labelledby="confirm-usb-title">
+    <form method="dialog" class="dialog-shell dialog-narrow">
+      <header class="dialog-header">
+        <h2 id="confirm-usb-title" data-i18n="step4.confirmTitle">Confirm Erase USB Drive</h2>
+      </header>
+      <div class="dialog-body">
+        <p data-i18n="step4.confirmBody">All existing files on this USB drive will be permanently erased:</p>
+        <div id="confirm-drive-summary" class="danger-callout"></div>
+        <div class="field-group">
+          <label for="confirm-erase-input" data-i18n="step4.confirmTypeLabel">Type ERASE-USB to confirm</label>
+          <input id="confirm-erase-input" type="text" autocomplete="off" spellcheck="false" placeholder="ERASE-USB">
+        </div>
+      </div>
+      <footer class="dialog-footer">
+        <button type="submit" value="cancel" class="btn btn-secondary" autofocus data-i18n="app.cancel">Cancel</button>
+        <button type="submit" id="confirm-erase-submit" value="confirm" class="btn btn-danger" disabled data-i18n="step4.confirmProceed">Erase &amp; Build USB</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- NATIVE MODAL: BIOS & UEFI Boot Keys -->
+  <dialog id="bios-dialog" closedby="any" aria-labelledby="bios-dialog-title">
+    <form method="dialog" class="dialog-shell dialog-narrow">
+      <header class="dialog-header">
+        <h2 id="bios-dialog-title" data-i18n="bios.title">BIOS / UEFI Boot Keys &amp; Safe Settings</h2>
+        <button type="submit" value="close" class="btn btn-ghost" aria-label="Close">✕</button>
+      </header>
+      <div class="dialog-body">
+        <h3 data-i18n="bios.bootKeysHeading">One-Time Boot Menu Keys</h3>
+        <table class="bios-table">
+          <tbody id="bios-keys-tbody"></tbody>
+        </table>
+        <h3 data-i18n="bios.safeRulesHeading">Important UEFI Rules</h3>
+        <ul class="safe-rules">
+          <li data-i18n="bios.safeRule1">Keep UEFI Boot and Secure Boot ENABLED.</li>
+          <li data-i18n="bios.safeRule2">Do NOT enable Legacy/CSM mode or clear Secure Boot keys.</li>
+          <li data-i18n="bios.safeRule3">Only switch Intel VMD / RAID On to AHCI / NVMe if no internal disk is found.</li>
+        </ul>
+      </div>
+      <footer class="dialog-footer">
+        <button type="submit" value="close" class="btn btn-primary" autofocus data-i18n="app.close">Close</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,98 @@
+package backend
+
+import (
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestImagerServiceBindingFQN(t *testing.T) {
+	// Because ImagerService lives in non-main package "backend", its Go PkgPath is
+	// identical across both `go test` and `go build` binaries!
+	typ := reflect.TypeOf(ImagerService{})
+	want := "github.com/ORNL/oscar/oscar-imager/backend.ImagerService."
+	if got := typ.PkgPath() + "." + typ.Name() + "."; got != want {
+		t.Fatalf("unexpected Wails v3 service prefix: got %q, want %q", got, want)
+	}
+	js, err := os.ReadFile("../frontend/app.js")
+	if err != nil {
+		t.Fatalf("read ../frontend/app.js: %v", err)
+	}
+	if !strings.Contains(string(js), `const SERVICE_PREFIX = "`+want+`";`) {
+		t.Fatalf("frontend/app.js SERVICE_PREFIX does not match Go FQN %q", want)
+	}
+}
+
+func TestImagerServiceBootstrapAndArtifactAllowlist(t *testing.T) {
+	svc := NewImagerService()
+	info, err := svc.Bootstrap()
+	if err != nil {
+		t.Fatalf("Bootstrap failed: %v", err)
+	}
+	if len(info.Locales.Index.Languages) != 11 {
+		t.Fatalf("expected 11 locales in Bootstrap, got %d", len(info.Locales.Index.Languages))
+	}
+	if info.DefaultInstallDir == "" {
+		t.Fatal("expected non-empty DefaultInstallDir")
+	}
+	pw, err := svc.GeneratePassword(4, 4)
+	if err != nil || len(pw) != 19 {
+		t.Fatalf("unexpected generated password %q (err=%v)", pw, err)
+	}
+	// Arbitrary unallowlisted artifact kind must be rejected
+	if err := svc.OpenArtifact("arbitrary-evil-path"); err == nil {
+		t.Fatal("expected unallowlisted artifact kind to be rejected")
+	}
+}
+
+func TestInspectCacheDetectsStaleVersionVsLatest(t *testing.T) {
+	cdir := t.TempDir()
+	t.Setenv("OSCAR_INSTALLER_CACHE_DIR", cdir)
+
+	iso := cdir + "/ubuntu-26.04.1-live-server-amd64.iso"
+	bundle := cdir + "/oscar-4.5.17-ubuntu-x86_64-offline-full.zip"
+	for _, f := range []string{iso, iso + ".verified.sha256", bundle, bundle + ".verified.sha256"} {
+		if err := os.WriteFile(f, []byte("ok"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svc := NewImagerService()
+	stale := svc.InspectCache("server", "26.04", "4.5.24")
+	if stale.MatchesLatestUSB || stale.ReadyForUSB {
+		t.Fatalf("expected cached 4.5.17 NOT to match latest 4.5.24: %+v", stale)
+	}
+	if stale.BundleCachedVersion != "4.5.17" {
+		t.Fatalf("expected BundleCachedVersion=4.5.17, got %q", stale.BundleCachedVersion)
+	}
+
+	fresh := svc.InspectCache("server", "26.04", "4.5.17")
+	if !fresh.MatchesLatestUSB || !fresh.ReadyForUSB {
+		t.Fatalf("expected cached 4.5.17 to match latest 4.5.17: %+v", fresh)
+	}
+}
+
+func TestFrontendContractHiddenAndJSONFields(t *testing.T) {
+	css, err := os.ReadFile("../frontend/styles.css")
+	if err != nil {
+		t.Fatalf("read ../frontend/styles.css: %v", err)
+	}
+	if !strings.Contains(string(css), "[hidden]") || !strings.Contains(string(css), "display: none !important") {
+		t.Fatal("frontend/styles.css must enforce [hidden] { display: none !important; } so author display rules cannot reveal hidden panels")
+	}
+
+	js, err := os.ReadFile("../frontend/app.js")
+	if err != nil {
+		t.Fatalf("read ../frontend/app.js: %v", err)
+	}
+	jsStr := string(js)
+	for _, needle := range []string{"d.id", "d.label", "d.bus", "found.defaultKeyboard", "installedVersion", "st.message", "existing.message"} {
+		if !strings.Contains(jsStr, needle) {
+			t.Fatalf("frontend/app.js missing canonical backend JSON field %q", needle)
+		}
+	}
+	if strings.Contains(jsStr, "currentVersion") {
+		t.Fatal("frontend/app.js must read installedVersion (matching imager.LocalInstallStatus JSON), not stale currentVersion")
+	}
+}

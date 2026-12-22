@@ -19,8 +19,88 @@ permissions:
 env:
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
+  GO_VERSION: '1.26'
 
 jobs:
+  oscar-ctl-go:
+    name: oscar-ctl Go unit tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: oscar-ctl/go.mod
+
+      - name: Vet and test oscar-ctl (race detector)
+        working-directory: oscar-ctl
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Verify static CGO_ENABLED=0 cross-compilation for all 5 release targets
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: oscar-ctl
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          out_dir="${RUNNER_TEMP}/oscar-ctl-cross"
+          mkdir -p "$out_dir"
+          for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            ext=""
+            [ "$os" = "windows" ] && ext=".exe"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" \
+              -o "${out_dir}/oscar-ctl-${os}-${arch}${ext}" ./cmd/oscar-ctl
+          done
+          ls -lh "$out_dir"
+
+  oscar-imager-go:
+    name: oscar-imager Wails v3 build and tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: oscar-imager/go.mod
+
+      - name: Vet and test oscar-imager
+        working-directory: oscar-imager
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            CGO_ENABLED=0 go vet ./...
+            CGO_ENABLED=0 go test -count=1 ./...
+            CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H=windowsgui" -o "${RUNNER_TEMP}/oscar-imager.exe" .
+          else
+            CGO_ENABLED=0 go vet -tags purego ./...
+            CGO_ENABLED=0 go test -tags purego -count=1 ./...
+            CGO_ENABLED=0 go build -tags purego -trimpath -ldflags="-s -w" -o "${RUNNER_TEMP}/oscar-imager" .
+          fi
+
   windows-storage-powershell:
     name: Windows PowerShell 5.1 storage safety
     runs-on: windows-latest
@@ -39,12 +119,11 @@ jobs:
         shell: powershell
         run: .\tools\test-usb-backup-powershell.ps1
 
-      - name: Validate Windows Autoinstall USB Creator & Day-0 harness scripts (PowerShell 5.1)
+      - name: Validate Windows Autoinstall USB E2E & Day-0 harness scripts (PowerShell 5.1)
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           foreach ($s in @(
-            'dist\release\ubuntu\create-autoinstall-usb.ps1',
             'tools\test-windows-autoinstall-usb-e2e.ps1',
             'tools\test-windows-day0-deployment.ps1'
           )) {
@@ -54,8 +133,6 @@ jobs:
               throw "PowerShell 5.1 parse error in $s"
             }
           }
-          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dist\release\ubuntu\create-autoinstall-usb.ps1 -ListDrives | Out-Host
-          if ($LASTEXITCODE -ne 0) { throw "create-autoinstall-usb.ps1 -ListDrives failed with exit $LASTEXITCODE" }
 
   macos-autoinstall-and-vm:
     name: macOS Autoinstall USB Creator & Lima VM (Darwin Bash 3.2)
@@ -67,9 +144,14 @@ jobs:
         with:
           submodules: false
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: oscar-ctl/go.mod
+
       - name: Verify stock macOS /bin/bash syntax across macOS-facing scripts
         run: |
-          /bin/bash -n dist/release/ubuntu/create-autoinstall-usb.sh
           /bin/bash -n dist/release/oscar-macos-vm.sh
           /bin/bash -n tools/test-macos-autoinstall-usb-e2e.sh
           /bin/bash -n tools/test-macos-day0-provision.sh
@@ -77,7 +159,7 @@ jobs:
       - name: Install PyYAML for rendered cloud-init user-data validation
         run: python3 -m pip install --quiet --user pyyaml || python3 -m pip install --quiet --break-system-packages pyyaml
 
-      - name: Run standalone Autoinstall USB Creator test suite natively on macOS
+      - name: Run oscar-ctl Autoinstall USB & CIDATA test suite natively on macOS
         run: /bin/bash ./tools/test-autoinstall-usb-creator.sh
 
       - name: Run macOS Lima VM provisioning, maintenance timer, and delegation test suite natively on macOS
@@ -121,6 +203,12 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: web/oscar-viewer/package-lock.json
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: oscar-ctl/go.mod
 
       - name: Verify release metadata, architectural invariants, and shell script syntax
         run: |

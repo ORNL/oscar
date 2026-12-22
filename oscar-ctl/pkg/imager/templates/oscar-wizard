@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# First-boot OSCAR provisioning launcher.
+# Verifies and extracts any staged offline .zip bundle on first boot (outside Subiquity)
+# before delegating cleanly to oscar.sh wizard. Also supports USB media recovery if
+# removable-media staging was deferred or interrupted during OS installation.
+set -Eeuo pipefail
+
+if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+    exec sudo /usr/local/bin/oscar-wizard "$@"
+fi
+
+SRV_DIR="/srv/oscar"
+ERR_FILE="/etc/oscar/media-stage-error.txt"
+
+find_unpacked_bundle() {
+    local d
+    for d in "${SRV_DIR}"/oscar-*-ubuntu-x86_64-offline-full "${SRV_DIR}"/oscar-*; do
+        if [ -f "${d}/oscar.sh" ]; then
+            printf '%s\n' "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+try_copy_from_usb_media() {
+    local dev mnt mounted_here=false f base sf_priv kf
+    dev=$(blkid -L OSCAR_MEDIA 2>/dev/null || true)
+    [ -n "$dev" ] || return 1
+    mnt=$(findmnt -rn -o TARGET "$dev" 2>/dev/null | head -n 1 || true)
+    if [ -z "$mnt" ]; then
+        mnt="/mnt/oscar-media-recover"
+        mkdir -p "$mnt"
+        if mount -o ro "$dev" "$mnt" 2>/dev/null \
+            || mount -t ntfs3 -o ro,force "$dev" "$mnt" 2>/dev/null \
+            || (command -v ntfs-3g >/dev/null 2>&1 && ntfs-3g -o ro "$dev" "$mnt" 2>/dev/null); then
+            mounted_here=true
+        else
+            return 1
+        fi
+    fi
+    echo "==> Found attached OSCAR_MEDIA USB (${dev}); copying offline bundle and seed files into ${SRV_DIR}..."
+    mkdir -p "$SRV_DIR"
+    shopt -s nullglob
+    for f in \
+        "${mnt}"/oscar-*-ubuntu-x86_64-offline-full.zip \
+        "${mnt}"/*.sha256 \
+        "${mnt}"/*SHA256SUMS* \
+        "${mnt}"/*.sig \
+        "${mnt}"/*.pdf \
+        "${mnt}"/README*.txt; do
+        [ -f "$f" ] || continue
+        base=$(basename "$f")
+        case "$base" in
+            *OneSheet*|*one-sheet*|*onesheet*) continue ;;
+        esac
+        cp -f -- "$f" "${SRV_DIR}/${base}"
+    done
+    if [ -d "${mnt}/seed" ]; then
+        mkdir -p "${SRV_DIR}/seed"
+        cp -a "${mnt}/seed/." "${SRV_DIR}/seed/" || true
+        chmod 0700 "${SRV_DIR}/seed" 2>/dev/null || true
+        for sf_priv in "${SRV_DIR}"/seed/*key*.txt "${SRV_DIR}"/seed/*password*.txt "${SRV_DIR}"/seed/*.env; do
+            [ -f "$sf_priv" ] && chmod 0600 "$sf_priv" 2>/dev/null || true
+        done
+    fi
+    for kf in "${mnt}"/*backup*key*.txt; do
+        [ -f "$kf" ] || continue
+        mkdir -p "${SRV_DIR}/seed"
+        chmod 0700 "${SRV_DIR}/seed" 2>/dev/null || true
+        cp -f -- "$kf" "${SRV_DIR}/seed/"
+        chmod 0600 "${SRV_DIR}/seed/$(basename "$kf")" 2>/dev/null || true
+    done
+    shopt -u nullglob
+    if $mounted_here; then
+        umount "$mnt" 2>/dev/null || true
+    fi
+    return 0
+}
+
+unpack_staged_zip_if_needed() {
+    local zf sha_file owner_user
+    if find_unpacked_bundle >/dev/null 2>&1; then
+        return 0
+    fi
+
+    if [ -f "$ERR_FILE" ]; then
+        echo "========================================================================" >&2
+        echo "NOTICE: Media staging reported an issue during OS installation:" >&2
+        cat "$ERR_FILE" >&2
+        echo "Full log: /var/log/oscar-media-stage.log" >&2
+        echo "========================================================================" >&2
+    fi
+
+    shopt -s nullglob
+    local zips=("${SRV_DIR}"/oscar-*-ubuntu-x86_64-offline-full.zip)
+    shopt -u nullglob
+
+    if [ "${#zips[@]}" -eq 0 ]; then
+        try_copy_from_usb_media || true
+        shopt -s nullglob
+        zips=("${SRV_DIR}"/oscar-*-ubuntu-x86_64-offline-full.zip)
+        shopt -u nullglob
+    fi
+
+    if [ "${#zips[@]}" -eq 0 ]; then
+        echo "OSCAR offline bundle was not found under ${SRV_DIR}." >&2
+        echo "Insert the OSCAR Autoinstall USB (OSCAR_MEDIA) and re-run: sudo oscar-wizard" >&2
+        return 1
+    fi
+
+    # Select the highest-versioned staged archive deterministically
+    zf=$(printf '%s\n' "${zips[@]}" | sort -V | tail -n 1)
+    sha_file="${zf}.sha256"
+    if [ -f "$sha_file" ]; then
+        echo "==> Verifying SHA-256 checksum of $(basename "$zf")..."
+        (cd "$SRV_DIR" && sha256sum -c "$(basename "$sha_file")")
+    fi
+
+    echo "==> Extracting $(basename "$zf") into ${SRV_DIR}..."
+    python3 /usr/local/libexec/oscar-unpack-bundle.py "$zf" "$SRV_DIR"
+
+    owner_user=$(stat -c '%U' "$SRV_DIR" 2>/dev/null || echo root)
+    if [ -n "$owner_user" ] && [ "$owner_user" != "root" ] && id -u "$owner_user" >/dev/null 2>&1; then
+        chown -R "${owner_user}:${owner_user}" "$SRV_DIR"
+    fi
+    rm -f "$ERR_FILE"
+}
+
+unpack_staged_zip_if_needed
+BUNDLE_DIR=$(find_unpacked_bundle) || {
+    echo "OSCAR bundle directory was not found under ${SRV_DIR} after extraction." >&2
+    exit 1
+}
+
+exec bash "${BUNDLE_DIR}/oscar.sh" wizard "$@"

@@ -2,7 +2,7 @@
 # OSCAR Declarative Bare-Metal Ubuntu 26.04 / 24.04 LTS Offline Autoinstall Profile
 #
 # HOW TO USE (Zero-Touch / Air-Gapped Bare-Metal USB Install):
-#   Prefer running create-autoinstall-usb.bat (Windows) or create-autoinstall-usb.sh (Ubuntu),
+#   Prefer running the native OSCAR Installer & Imager app or `oscar-ctl image` (`oscar.sh` / `oscar.bat create-autoinstall-usb`),
 #   which builds a single UEFI Secure Boot GPT USB with UBUNTU_LIVE, CIDATA, and OSCAR_MEDIA (exFAT).
 #   For manual two-stick staging:
 #     1. Format a small FAT32 partition with volume label: CIDATA

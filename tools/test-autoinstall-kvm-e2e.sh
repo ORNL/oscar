@@ -4,8 +4,8 @@
 #
 # Prerequisites on Linux KVM host (e.g. Nimo):
 #   qemu-system-x86_64, qemu-img, ovmf (/usr/share/OVMF/OVMF_CODE_4M.ms.fd),
-#   sgdisk, mkfs.vfat, mkfs.exfat, losetup, ssh, python3, and passwordless sudo
-#   (for create-autoinstall-usb.sh --output-image).
+#   sgdisk, mkfs.vfat, mkfs.exfat, losetup, ssh, python3, go (or prebuilt oscar-ctl),
+#   and passwordless sudo (for oscar-ctl image --output-image).
 #
 # Example:
 #   bash tools/test-autoinstall-kvm-e2e.sh \
@@ -16,7 +16,7 @@
 set -Eeuo pipefail
 
 repo_root=$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-creator_script="$repo_root/dist/release/ubuntu/create-autoinstall-usb.sh"
+oscar_ctl_bin=""
 ovmf_code="/usr/share/OVMF/OVMF_CODE_4M.ms.fd"
 ovmf_vars_tpl="/usr/share/OVMF/OVMF_VARS_4M.ms.fd"
 
@@ -48,7 +48,7 @@ Usage:
       [--ssh-key-file /path/to/vm_ed25519] \
       [--ssh-port auto|PORT] \
       [--expect-offline-bundle auto|true|false] \
-      [--creator /path/to/create-autoinstall-usb.sh] \
+      [--oscar-ctl /path/to/oscar-ctl] \
       [--work-dir /path/to/run-dir] \
       [--ram-mb 8192] [--cpus 4] [--nvme-size 40G] \
       [--keep-artifacts]
@@ -68,7 +68,8 @@ while (($# > 0)); do
         --ssh-key-file) external_ssh_key=${2:?missing --ssh-key-file}; shift 2 ;;
         --ssh-port) ssh_port=${2:?missing --ssh-port}; shift 2 ;;
         --expect-offline-bundle) expect_offline_bundle=${2:?missing --expect-offline-bundle}; shift 2 ;;
-        --creator) creator_script=${2:?missing --creator}; shift 2 ;;
+        --creator) fail "--creator legacy bash script was retired; use --oscar-ctl /path/to/oscar-ctl (or omit to auto-build oscar-ctl)" ;;
+        --oscar-ctl) oscar_ctl_bin=${2:?missing --oscar-ctl}; shift 2 ;;
         --work-dir) work_root=${2:?missing --work-dir}; shift 2 ;;
         --ram-mb) vm_ram_mb=${2:?missing --ram-mb}; shift 2 ;;
         --cpus) vm_cpus=${2:?missing --cpus}; shift 2 ;;
@@ -81,7 +82,16 @@ done
 
 [[ $profile == server || $profile == desktop || $profile == both ]] || fail "Invalid --profile: $profile"
 if [[ -z $usb_image ]]; then
-    [[ -f $creator_script ]] || fail "Creator script not found: $creator_script"
+    if [[ -n $oscar_ctl_bin ]]; then
+        [[ -x $oscar_ctl_bin ]] || fail "oscar-ctl binary not executable: $oscar_ctl_bin"
+    else
+        arch_tag="amd64"
+        [[ $(uname -m) == aarch64 || $(uname -m) == arm64 ]] && arch_tag="arm64"
+        prebuilt="$repo_root/build/oscar-ctl/bin/oscar-ctl-linux-${arch_tag}"
+        if [[ -x $prebuilt ]]; then
+            oscar_ctl_bin="$prebuilt"
+        fi
+    fi
 else
     [[ -f $usb_image ]] || fail "Prebuilt --usb-image not found: $usb_image"
     [[ $profile != both ]] || fail "--usb-image requires --profile server or --profile desktop (not both)."
@@ -114,6 +124,16 @@ if [[ -z $work_root ]]; then
     work_root=$(mktemp -d "${TMPDIR:-/tmp}/oscar-kvm-e2e.XXXXXX")
 else
     mkdir -p "$work_root"
+fi
+
+if [[ -z $usb_image && -z $oscar_ctl_bin ]]; then
+    go_bin=$(command -v go || true)
+    [[ -z $go_bin && -x "$HOME/.local/go/bin/go" ]] && go_bin="$HOME/.local/go/bin/go"
+    [[ -z $go_bin && -x /usr/local/go/bin/go ]] && go_bin="/usr/local/go/bin/go"
+    [[ -n $go_bin ]] || fail "go toolchain not found and no --oscar-ctl binary provided"
+    oscar_ctl_bin="$work_root/oscar-ctl"
+    info "Building native oscar-ctl binary into $oscar_ctl_bin..."
+    (cd "$repo_root/oscar-ctl" && CGO_ENABLED=0 "$go_bin" build -trimpath -o "$oscar_ctl_bin" ./cmd/oscar-ctl)
 fi
 
 active_pids=()
@@ -293,8 +313,8 @@ run_server_certification() {
                 ;;
         esac
     else
-        info "[Server] Building unified 3-partition UEFI Secure Boot Autoinstall USB image (exFAT + standalone CIDATA)..."
-        sudo bash "$creator_script" \
+        info "[Server] Building unified 3-partition UEFI Secure Boot Autoinstall USB image via native oscar-ctl image..."
+        sudo "$oscar_ctl_bin" image \
             --profile server \
             --iso "$iso_server" \
             --offline-bundle "$offline_bundle" \
@@ -451,12 +471,12 @@ run_desktop_certification() {
     local nvme_img="$run_dir/nvme-target.qcow2"
     local ovmf_vars="$run_dir/OVMF_VARS.fd"
 
-    info "[Desktop] Building unified 3-partition UEFI Secure Boot Desktop Autoinstall USB image (exFAT + standalone CIDATA)..."
+    info "[Desktop] Building unified 3-partition UEFI Secure Boot Desktop Autoinstall USB image via native oscar-ctl image..."
     local -a bundle_args=()
     if [[ -n $offline_bundle && -f $offline_bundle ]]; then
         bundle_args=(--offline-bundle "$offline_bundle")
     fi
-    sudo bash "$creator_script" \
+    sudo "$oscar_ctl_bin" image \
         --profile desktop \
         --iso "$iso_desktop" \
         "${bundle_args[@]+"${bundle_args[@]}"}" \

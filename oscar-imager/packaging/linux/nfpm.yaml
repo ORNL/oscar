@@ -1,0 +1,42 @@
+name: oscar-imager
+arch: "${ARCH}"
+platform: linux
+version: "${VERSION}"
+maintainer: "ORNL OSCAR Maintainers <https://github.com/ORNL/oscar>"
+description: |
+  OSCAR Installer & Imager (Native Wails v3 GTK4/WebKitGTK 6.0 GUI + Static oscar-ctl Helper)
+  Installs or upgrades OSCAR on Ubuntu 24.04/26.04 LTS or creates UEFI Secure Boot Bare-Metal Autoinstall USB drives.
+homepage: "https://github.com/ORNL/oscar"
+license: "MPL-2.0"
+depends:
+  - libgtk-4-1
+  - libwebkitgtk-6.0-4
+  - polkitd | policykit-1
+  - gdisk
+  - dosfstools
+  - exfatprogs
+contents:
+  - src: ./build/bin/oscar-imager
+    dst: /usr/bin/oscar-imager
+    file_info:
+      mode: 0755
+  - src: ./build/bin/oscar-ctl
+    dst: /usr/lib/oscar-imager/oscar-ctl
+    file_info:
+      mode: 0755
+  - src: ./packaging/linux/org.ornl.oscar.ctl.policy
+    dst: /usr/share/polkit-1/actions/org.ornl.oscar.ctl.policy
+    file_info:
+      mode: 0644
+  - src: ./packaging/linux/oscar-imager.desktop
+    dst: /usr/share/applications/oscar-imager.desktop
+    file_info:
+      mode: 0644
+  - src: ./packaging/appicon.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/oscar-imager.svg
+    file_info:
+      mode: 0644
+  - src: ../dist/release/release-signing-pubkey.pem
+    dst: /usr/share/oscar-imager/release-signing-pubkey.pem
+    file_info:
+      mode: 0644
