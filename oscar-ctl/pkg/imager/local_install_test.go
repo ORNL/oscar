@@ -67,6 +67,34 @@ func TestDetectLocalInstallationJSONAndMessages(t *testing.T) {
 	if !strings.Contains(st3.Message, "pre-4.0.0") || !strings.Contains(st3.Message, "3.14.2") {
 		t.Fatalf("expected pre-4.0.0 rejection message, got %q", st3.Message)
 	}
+
+	// 4. Numeric semver ordering: oscar-4.5.23 MUST win over oscar-4.5.9 (never lexicographical '9' > '2'),
+	//    and an uninitialized oscar-4.5.24 dir without .env must be skipped.
+	rootMulti := t.TempDir()
+	for _, ver := range []string{"4.5.9", "4.5.23", "4.5.2"} {
+		d := filepath.Join(rootMulti, "oscar-"+ver)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, ".env"), []byte("OSCAR_VERSION="+ver+"\nOSCAR_HOSTNAME=site.local\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Empty dir with higher version name but no .env must NOT shadow initialized 4.5.23
+	if err := os.MkdirAll(filepath.Join(rootMulti, "oscar-4.5.24"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stMulti := DetectLocalInstallation(rootMulti)
+	if !stMulti.Installed || stMulti.InstalledVersion != "4.5.23" || !strings.HasSuffix(stMulti.InstallDir, "oscar-4.5.23") {
+		t.Fatalf("expected numeric semver to pick 4.5.23 over 4.5.9 and skip empty 4.5.24, got %+v", stMulti)
+	}
+
+	// 5. Lima VM probe output parser ranks semver descending and sets runtime=lima
+	limaRaw := "__OSCAR_DIR__=/srv/oscar/oscar-4.5.9\nOSCAR_VERSION=4.5.9\nOSCAR_HOSTNAME=mac.local\n__OSCAR_NEXT__\n__OSCAR_DIR__=/srv/oscar/oscar-4.5.23\nOSCAR_VERSION=4.5.23\nOSCAR_HOSTNAME=mac.local\nOSCAR_HTTPS_PORT=8443\n"
+	stLima, ok := parseLimaProbeOutput(limaRaw)
+	if !ok || !stLima.Installed || stLima.InstalledVersion != "4.5.23" || stLima.Runtime != "lima" || stLima.InstallDir != "/srv/oscar/oscar-4.5.23" {
+		t.Fatalf("unexpected parseLimaProbeOutput result: ok=%v st=%+v", ok, stLima)
+	}
 }
 
 func TestStageUpgradeCredentialsPermissionsAndSymlinkRefusal(t *testing.T) {

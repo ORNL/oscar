@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -426,14 +427,25 @@ func (s *ImagerService) runWorker(ctx context.Context, req StartJobRequest) {
 		})
 	}
 
-	helperPath, err := elevation.ResolveAdjacentHelper()
-	if err != nil {
-		s.failJob(err)
+	if req.Mode == "local" {
+		// On macOS, limactl must run unprivileged as the normal GUI user (limactl refuses euid == 0).
+		// Only resolve the elevated helper upfront on Linux/Windows or when macOS LaunchDaemon install is requested.
+		helperPath := ""
+		if runtime.GOOS != "darwin" || req.InstallMacDaemon {
+			var err error
+			helperPath, err = elevation.ResolveAdjacentHelper()
+			if err != nil {
+				s.failJob(err)
+				return
+			}
+		}
+		s.runLocalHostJob(ctx, req, dl, cacheDir, pubKeyPath, helperPath, dlProgress)
 		return
 	}
 
-	if req.Mode == "local" {
-		s.runLocalHostJob(ctx, req, dl, cacheDir, pubKeyPath, helperPath, dlProgress)
+	helperPath, err := elevation.ResolveAdjacentHelper()
+	if err != nil {
+		s.failJob(err)
 		return
 	}
 	s.runUSBImagerJob(ctx, req, dl, cacheDir, pubKeyPath, helperPath, dlProgress)
@@ -512,48 +524,121 @@ func (s *ImagerService) runLocalHostJob(ctx context.Context, req StartJobRequest
 		oscarPWHash = h
 	}
 
-	jobSpec := elevation.JobSpec{
-		Kind:                   elevation.JobKindLocalInstall,
-		ExpectedArchiveSHA256:  archiveSHA,
-		ExpectedArchiveSigPath: archiveSig,
-		PubKeyPEMPath:          pubKeyPath,
-		LocalInstall: &imager.LocalInstallSpec{
-			ArchivePath:      archivePath,
-			InstallDir:       installDir,
-			Hostname:         hostname,
-			HTTPSPort:        port,
-			Runtime:          req.LocalRuntime,
-			BackupMode:       req.BackupMode,
-			BackupDir:        req.BackupDir,
-			FederationHubURL: req.FederationHubURL,
-			Language:         req.TargetLanguage,
-			Timezone:         req.Timezone,
-			OscarAdminPWHash: oscarPWHash,
-			IsUpgrade:        isUpgrade,
-			InstallDaemon:    req.InstallMacDaemon,
-		},
-	}
-
-	job, err := elevation.PrepareJob(jobSpec, nil)
-	if err != nil {
-		s.failJob(err)
-		return
-	}
-	defer job.Scrub()
-
-	s.setStatus(1, "elevate", 48, "Requesting single administrator elevation for oscar-ctl...")
-	finalRec, err := elevation.RunElevated(ctx, helperPath, job, s.handleElevatedEvent)
-	if err != nil {
-		s.failJob(err)
-		return
+	localSpec := imager.LocalInstallSpec{
+		ArchivePath:      archivePath,
+		InstallDir:       installDir,
+		Hostname:         hostname,
+		HTTPSPort:        port,
+		Runtime:          req.LocalRuntime,
+		BackupMode:       req.BackupMode,
+		BackupDir:        req.BackupDir,
+		FederationHubURL: req.FederationHubURL,
+		Language:         req.TargetLanguage,
+		Timezone:         req.Timezone,
+		OscarAdminPWHash: oscarPWHash,
+		IsUpgrade:        isUpgrade,
+		InstallDaemon:    req.InstallMacDaemon,
 	}
 
 	oscarURL := fmt.Sprintf("https://%s/", hostname)
 	if port != 443 {
 		oscarURL = fmt.Sprintf("https://%s:%d/", hostname, port)
 	}
-	if finalRec != nil && finalRec.LocalRes != nil && finalRec.LocalRes.OscarURL != "" {
-		oscarURL = finalRec.LocalRes.OscarURL
+
+	if runtime.GOOS == "darwin" {
+		// macOS Lima/vz VM management MUST run unprivileged as the normal GUI user because
+		// limactl refuses euid == 0. Run ExecuteLocalInstall directly in-process with InstallDaemon=false,
+		// then perform a single elevated helper invocation ONLY if LaunchDaemon installation was requested.
+		localSpec.InstallDaemon = false
+		maxPct := 98
+		if req.InstallMacDaemon {
+			maxPct = 92
+		}
+		localSink := func(ev imager.ProgressEvent) {
+			s.updateState(func(st *JobSnapshot) {
+				if ev.PhaseIndex > st.PhaseIndex && ev.PhaseIndex < 3 {
+					st.PhaseIndex = ev.PhaseIndex
+				}
+				if ev.Phase != "" && ev.Phase != "done" {
+					st.Phase = ev.Phase
+				}
+				if ev.Percent > st.Percent {
+					st.Percent = min(ev.Percent, maxPct)
+				}
+				if ev.Message != "" {
+					st.Message = ev.Message
+				}
+				if ev.Metrics != "" {
+					st.Metrics = ev.Metrics
+				}
+				if ev.LogLine != "" {
+					st.Logs = appendBoundedLog(st.Logs, imager.RedactLogLine(ev.LogLine))
+				}
+			})
+		}
+
+		localRes, err := imager.ExecuteLocalInstall(ctx, localSpec, localSink)
+		if err != nil {
+			s.failJob(err)
+			return
+		}
+		if localRes != nil && localRes.OscarURL != "" {
+			oscarURL = localRes.OscarURL
+		}
+
+		if req.InstallMacDaemon {
+			ownerUser := ""
+			if u, uerr := user.Current(); uerr == nil && strings.TrimSpace(u.Username) != "" {
+				ownerUser = strings.TrimSpace(u.Username)
+			}
+			if ownerUser == "" {
+				ownerUser = strings.TrimSpace(os.Getenv("USER"))
+			}
+			daemonJob, err := elevation.PrepareJob(elevation.JobSpec{
+				Kind: elevation.JobKindMacOSDaemon,
+				MacOSDaemon: &imager.MacOSDaemonSpec{
+					ReleaseDir:  localRes.ReleaseDir,
+					OwnerUser:   ownerUser,
+					HardenPower: true,
+				},
+			}, nil)
+			if err != nil {
+				s.failJob(err)
+				return
+			}
+			defer daemonJob.Scrub()
+
+			s.setStatus(2, "elevate-daemon", 93, "Requesting administrator permission to install macOS LaunchDaemons...")
+			if _, err := elevation.RunElevated(ctx, helperPath, daemonJob, s.handleElevatedEvent); err != nil {
+				s.failJob(err)
+				return
+			}
+		}
+	} else {
+		jobSpec := elevation.JobSpec{
+			Kind:                   elevation.JobKindLocalInstall,
+			ExpectedArchiveSHA256:  archiveSHA,
+			ExpectedArchiveSigPath: archiveSig,
+			PubKeyPEMPath:          pubKeyPath,
+			LocalInstall:           &localSpec,
+		}
+
+		job, err := elevation.PrepareJob(jobSpec, nil)
+		if err != nil {
+			s.failJob(err)
+			return
+		}
+		defer job.Scrub()
+
+		s.setStatus(1, "elevate", 48, "Requesting single administrator elevation for oscar-ctl...")
+		finalRec, err := elevation.RunElevated(ctx, helperPath, job, s.handleElevatedEvent)
+		if err != nil {
+			s.failJob(err)
+			return
+		}
+		if finalRec != nil && finalRec.LocalRes != nil && finalRec.LocalRes.OscarURL != "" {
+			oscarURL = finalRec.LocalRes.OscarURL
+		}
 	}
 
 	// Emit local 0600 2-page Technician Handover One-Sheet PDF under normal user ownership!

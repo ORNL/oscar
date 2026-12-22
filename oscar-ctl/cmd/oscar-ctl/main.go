@@ -98,15 +98,14 @@ func printUsage(w io.Writer) {
 
 Usage:
   oscar-ctl [--menu]
-  oscar-ctl init | upgrade | check | verify | start | stop | restart | status | logs
-  oscar-ctl refresh-tls | reset-admin-password | support-bundle | site-reference
-  oscar-ctl backup | backup-verify | archive <status|verify|shard-legacy-buckets>
-  oscar-ctl usb-backup <list-drives|mode|sync|status|verify|restore>
+  oscar-ctl image [--list-drives | --render-user-data-only PATH | --iso FILE (--device DEV | --output-image IMG) --confirm ERASE-USB]
+  oscar-ctl refresh-tls [--hostname HOST] [--tls-san SAN] [--tls-mode self-signed|import] [--rotate-key]
+  oscar-ctl verify-bundle | verify-signature | tls-ensure | tls-inspect | locales | version
+  oscar-ctl archive <status|verify> | usb-backup <list-drives|status>
   oscar-ctl ups <configure|status|poll|simulate|shutdown|disable>
   oscar-ctl host-health <snapshot|status> | host-admin <status|process-once>
+  oscar-ctl init | upgrade | check | verify | start | stop | restart | status | logs | reset-admin-password | support-bundle | site-reference
   oscar-ctl update <check|apply> | sandbox | academy | rpm-proxy | remote-access | os-patch | identify-nics | macos
-  oscar-ctl image [--list-drives | --render-user-data-only PATH | --iso FILE (--device DEV | --output-image IMG) --confirm ERASE-USB]
-  oscar-ctl version | verify-bundle | verify-signature | tls-ensure | tls-inspect | locales
 `, version.Version, runtime.GOOS, runtime.GOARCH)
 }
 

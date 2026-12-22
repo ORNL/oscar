@@ -366,6 +366,8 @@ func TestUnportedMutatingBackupCommandsFailClosed(t *testing.T) {
 	cases := [][]string{
 		{"backup"},
 		{"backup-verify", "20261222T000000Z"},
+		{"archive", "shard-legacy-buckets"},
+		{"archive", "shard-legacy-buckets", "--dry-run"},
 		{"usb-backup", "sync"},
 		{"usb-backup", "restore", "--confirm", "RESTORE"},
 		{"usb-backup", "mode", "continual"},
@@ -379,6 +381,23 @@ func TestUnportedMutatingBackupCommandsFailClosed(t *testing.T) {
 		}
 		if !strings.Contains(errBuf.String(), "oscar.sh") || !strings.Contains(errBuf.String(), "oscar.bat") {
 			t.Fatalf("expected guidance pointing to oscar.sh / oscar.bat for %v, got: %s", argv, errBuf.String())
+		}
+	}
+
+	// Usage output must not advertise fail-closed unported stubs
+	var helpOut, helpErr bytes.Buffer
+	if code := run([]string{"help"}, &helpOut, &helpErr); code != 0 {
+		t.Fatalf("help failed (%d): %s", code, helpErr.String())
+	}
+	helpStr := helpOut.String()
+	for _, forbidden := range []string{"backup-verify", "shard-legacy-buckets", "usb-backup <list-drives|mode"} {
+		if strings.Contains(helpStr, forbidden) {
+			t.Fatalf("printUsage still advertises fail-closed stub %q:\n%s", forbidden, helpStr)
+		}
+	}
+	for _, expected := range []string{"archive <status|verify>", "usb-backup <list-drives|status>", "refresh-tls", "image"} {
+		if !strings.Contains(helpStr, expected) {
+			t.Fatalf("printUsage missing expected command %q:\n%s", expected, helpStr)
 		}
 	}
 }

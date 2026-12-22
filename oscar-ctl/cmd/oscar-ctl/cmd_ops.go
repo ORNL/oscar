@@ -460,22 +460,22 @@ func cmdStorage(cmd string, args []string, stdout io.Writer) error {
 	if cmd == "backup" || cmd == "backup-verify" {
 		return fmt.Errorf("oscar-ctl %s is not yet migrated to Schema v2; run 'oscar.sh %s' (Linux/macOS) or 'oscar.bat %s' (Windows) instead", cmd, cmd, cmd)
 	}
-	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	dir := fs.String("dir", "", "release directory")
-	workers := fs.Int("workers", 0, "parallel verify workers")
-	dryRun := fs.Bool("dry-run", false, "dry-run")
-	buckets := fs.String("buckets", "", "comma-separated legacy buckets")
-
 	sub := cmd
 	parseArgs := args
 	if cmd == "archive" {
 		if len(args) == 0 {
-			return errors.New("usage: oscar-ctl archive <status|verify|shard-legacy-buckets>")
+			return errors.New("usage: oscar-ctl archive <status|verify>")
 		}
 		sub = "archive-" + strings.ToLower(args[0])
+		if sub == "archive-shard-legacy-buckets" {
+			return errors.New("oscar-ctl archive shard-legacy-buckets is not yet migrated; run 'oscar.sh archive shard-legacy-buckets' (Linux/macOS) or 'oscar.bat archive shard-legacy-buckets' (Windows) instead")
+		}
 		parseArgs = args[1:]
 	}
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	dir := fs.String("dir", "", "release directory")
+	workers := fs.Int("workers", 0, "parallel verify workers")
 	if err := fs.Parse(parseArgs); err != nil {
 		return err
 	}
@@ -499,16 +499,6 @@ func cmdStorage(cmd string, args []string, stdout io.Writer) error {
 			return err
 		}
 		return writeJSON(stdout, rep)
-	case "archive-shard-legacy-buckets":
-		var bList []string
-		if *buckets != "" {
-			bList = strings.Split(*buckets, ",")
-		}
-		moved, err := mgr.ShardLegacyBuckets(bList, *dryRun)
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, map[string]any{"moved": moved, "dryRun": *dryRun})
 	default:
 		return fmt.Errorf("unknown storage command %q", sub)
 	}

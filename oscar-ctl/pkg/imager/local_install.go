@@ -8,7 +8,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ORNL/oscar/oscar-ctl/pkg/bundle"
 	"github.com/ORNL/oscar/oscar-ctl/pkg/crypto"
@@ -31,6 +34,14 @@ type LocalInstallSpec struct {
 	IsUpgrade          bool   `json:"isUpgrade,omitempty"`
 	SkipStart          bool   `json:"skipStart,omitempty"`
 	InstallDaemon      bool   `json:"installDaemon,omitempty"`
+	DaemonOwnerUser    string `json:"daemonOwnerUser,omitempty"`
+}
+
+// MacOSDaemonSpec configures elevated macOS LaunchDaemon installation for an already-staged release.
+type MacOSDaemonSpec struct {
+	ReleaseDir  string `json:"releaseDir"`
+	OwnerUser   string `json:"ownerUser"`
+	HardenPower bool   `json:"hardenPower"`
 }
 
 // LocalInstallStatus describes an existing OSCAR installation on this host (if any).
@@ -70,54 +81,262 @@ func DefaultLocalInstallDir() string {
 }
 
 // DetectLocalInstallation inspects candidateDir for an existing OSCAR 4.0.0+ deployment.
+// Candidate oscar-* subdirectories containing .env are ranked by parsed numeric semver descending
+// (e.g. 4.5.23 > 4.5.9). On macOS, when no host-side .env is found, it also performs a bounded
+// best-effort check of a running oscar-linux Lima VM.
 func DetectLocalInstallation(candidateDir string) LocalInstallStatus {
 	if strings.TrimSpace(candidateDir) == "" {
 		candidateDir = DefaultLocalInstallDir()
 	}
 	st := LocalInstallStatus{InstallDir: candidateDir}
 
-	envPaths := []string{filepath.Join(candidateDir, ".env")}
+	// Direct release directory (.env directly inside candidateDir) takes highest priority.
+	if direct, ok := loadLocalStatusFromEnvFile(filepath.Join(candidateDir, ".env"), ""); ok {
+		return direct
+	}
+
+	type detectedCandidate struct {
+		status LocalInstallStatus
+		ver    parsedSemver
+		name   string
+	}
+	var candidates []detectedCandidate
 	if entries, err := os.ReadDir(candidateDir); err == nil {
-		for i := len(entries) - 1; i >= 0; i-- {
-			e := entries[i]
-			if e.IsDir() && strings.HasPrefix(strings.ToLower(e.Name()), "oscar-") {
-				envPaths = append(envPaths, filepath.Join(candidateDir, e.Name(), ".env"))
+		for _, e := range entries {
+			if !e.IsDir() || !strings.HasPrefix(strings.ToLower(e.Name()), "oscar-") {
+				continue
+			}
+			ep := filepath.Join(candidateDir, e.Name(), ".env")
+			if cand, ok := loadLocalStatusFromEnvFile(ep, ""); ok {
+				candidates = append(candidates, detectedCandidate{
+					status: cand,
+					ver:    parseNumericSemver(cand.InstalledVersion),
+					name:   e.Name(),
+				})
 			}
 		}
 	}
-	for _, ep := range envPaths {
-		data, err := os.ReadFile(ep)
-		if err != nil {
-			continue
-		}
-		kv := parseSimpleEnv(string(data))
-		if ver := kv["OSCAR_VERSION"]; ver != "" {
-			st.Installed = true
-			st.InstallDir = filepath.Dir(ep)
-			st.InstalledVersion = ver
-			st.Hostname = kv["OSCAR_HOSTNAME"]
-			st.HTTPSPort = kv["OSCAR_HTTPS_PORT"]
-			st.Runtime = kv["OSCAR_WINDOWS_RUNTIME"]
-			if st.Runtime == "" {
-				switch runtime.GOOS {
-				case "darwin":
-					st.Runtime = "lima"
-				case "windows":
-					st.Runtime = "wsl-native"
-				default:
-					st.Runtime = "docker"
-				}
+	if len(candidates) > 0 {
+		sort.SliceStable(candidates, func(i, j int) bool {
+			if cmp := compareSemver(candidates[i].ver, candidates[j].ver); cmp != 0 {
+				return cmp > 0
 			}
-			st.UpgradeEligible = isVersionAtLeast4(ver)
-			if st.UpgradeEligible {
-				st.Message = fmt.Sprintf("Existing OSCAR %s deployment found at %s. Upgrading preserves .env, secrets, TLS certificates, database, and Parquet archives.", ver, st.InstallDir)
-			} else {
-				st.Message = fmt.Sprintf("Existing OSCAR %s deployment at %s is pre-4.0.0 and cannot be upgraded in place (requires OSCAR 4.0.0+).", ver, st.InstallDir)
-			}
-			return st
+			return candidates[i].name > candidates[j].name
+		})
+		return candidates[0].status
+	}
+
+	if runtime.GOOS == "darwin" {
+		if limaSt, ok := detectMacOSLimaInstallation(); ok {
+			return limaSt
 		}
 	}
 	return st
+}
+
+func loadLocalStatusFromEnvFile(envPath, runtimeOverride string) (LocalInstallStatus, bool) {
+	data, err := os.ReadFile(envPath)
+	if err != nil {
+		return LocalInstallStatus{}, false
+	}
+	return buildLocalStatusFromEnv(filepath.Dir(envPath), string(data), runtimeOverride)
+}
+
+func buildLocalStatusFromEnv(installDir, envText, runtimeOverride string) (LocalInstallStatus, bool) {
+	kv := parseSimpleEnv(envText)
+	ver := kv["OSCAR_VERSION"]
+	if ver == "" {
+		return LocalInstallStatus{}, false
+	}
+	rt := runtimeOverride
+	if rt == "" {
+		rt = kv["OSCAR_WINDOWS_RUNTIME"]
+	}
+	if rt == "" {
+		switch runtime.GOOS {
+		case "darwin":
+			rt = "lima"
+		case "windows":
+			rt = "wsl-native"
+		default:
+			rt = "docker"
+		}
+	}
+	eligible := isVersionAtLeast4(ver)
+	msg := fmt.Sprintf("Existing OSCAR %s deployment found at %s. Upgrading preserves .env, secrets, TLS certificates, database, and Parquet archives.", ver, installDir)
+	if !eligible {
+		msg = fmt.Sprintf("Existing OSCAR %s deployment at %s is pre-4.0.0 and cannot be upgraded in place (requires OSCAR 4.0.0+).", ver, installDir)
+	}
+	return LocalInstallStatus{
+		Installed:        true,
+		InstallDir:       installDir,
+		InstalledVersion: ver,
+		Hostname:         kv["OSCAR_HOSTNAME"],
+		HTTPSPort:        kv["OSCAR_HTTPS_PORT"],
+		Runtime:          rt,
+		UpgradeEligible:  eligible,
+		Message:          msg,
+	}, true
+}
+
+func detectMacOSLimaInstallation() (LocalInstallStatus, bool) {
+	limactl, err := exec.LookPath("limactl")
+	if err != nil {
+		return LocalInstallStatus{}, false
+	}
+	vmName := strings.TrimSpace(os.Getenv("OSCAR_MACOS_VM_NAME"))
+	if vmName == "" {
+		vmName = "oscar-linux"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	// Check whether the VM exists and is currently Running (never wake/start a stopped VM during passive detection).
+	listCmd := exec.CommandContext(ctx, limactl, "list", "--format", "{{.Name}}|{{.Status}}")
+	listCmd.Stdin = nil
+	listOut, err := listCmd.Output()
+	if err != nil {
+		return LocalInstallStatus{}, false
+	}
+	running := false
+	for _, ln := range strings.Split(string(listOut), "\n") {
+		parts := strings.SplitN(strings.TrimSpace(ln), "|", 2)
+		if len(parts) == 2 && parts[0] == vmName && strings.EqualFold(strings.TrimSpace(parts[1]), "Running") {
+			running = true
+			break
+		}
+	}
+	if !running {
+		return LocalInstallStatus{}, false
+	}
+
+	probeScript := `rel=$(cat /srv/oscar/.active-release 2>/dev/null || true)
+if [ -n "$rel" ] && [ -f "$rel/.env" ]; then
+  printf '__OSCAR_DIR__=%s\n' "$rel"
+  cat "$rel/.env"
+else
+  for d in /srv/oscar/oscar-*; do
+    if [ -f "$d/.env" ]; then
+      printf '__OSCAR_DIR__=%s\n' "$d"
+      cat "$d/.env"
+      printf '\n__OSCAR_NEXT__\n'
+    fi
+  done
+fi`
+	shCmd := exec.CommandContext(ctx, limactl, "shell", "--workdir", "/", vmName, "--", "sudo", "sh", "-c", probeScript)
+	shCmd.Stdin = nil
+	out, err := shCmd.Output()
+	if err != nil {
+		return LocalInstallStatus{}, false
+	}
+	return parseLimaProbeOutput(string(out))
+}
+
+func parseLimaProbeOutput(raw string) (LocalInstallStatus, bool) {
+	type cand struct {
+		status LocalInstallStatus
+		ver    parsedSemver
+	}
+	var cands []cand
+	for _, block := range strings.Split(raw, "__OSCAR_NEXT__") {
+		block = strings.TrimSpace(block)
+		if block == "" {
+			continue
+		}
+		dir := "/srv/oscar"
+		var envLines []string
+		for _, ln := range strings.Split(block, "\n") {
+			trimmed := strings.TrimSpace(strings.TrimSuffix(ln, "\r"))
+			if after, ok := strings.CutPrefix(trimmed, "__OSCAR_DIR__="); ok {
+				if strings.TrimSpace(after) != "" {
+					dir = strings.TrimSpace(after)
+				}
+				continue
+			}
+			envLines = append(envLines, ln)
+		}
+		if st, ok := buildLocalStatusFromEnv(dir, strings.Join(envLines, "\n"), "lima"); ok {
+			cands = append(cands, cand{status: st, ver: parseNumericSemver(st.InstalledVersion)})
+		}
+	}
+	if len(cands) == 0 {
+		return LocalInstallStatus{}, false
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		return compareSemver(cands[i].ver, cands[j].ver) > 0
+	})
+	return cands[0].status, true
+}
+
+type parsedSemver struct {
+	valid bool
+	major int
+	minor int
+	patch int
+	pre   string
+}
+
+func parseNumericSemver(raw string) parsedSemver {
+	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
+	if s == "" {
+		return parsedSemver{}
+	}
+	core, pre, _ := strings.Cut(s, "-")
+	core, _, _ = strings.Cut(core, "+")
+	parts := strings.Split(core, ".")
+	if len(parts) == 0 {
+		return parsedSemver{}
+	}
+	nums := [3]int{}
+	for i := 0; i < len(parts) && i < 3; i++ {
+		n, err := strconv.Atoi(parts[i])
+		if err != nil || n < 0 {
+			return parsedSemver{}
+		}
+		nums[i] = n
+	}
+	return parsedSemver{valid: true, major: nums[0], minor: nums[1], patch: nums[2], pre: pre}
+}
+
+func compareSemver(a, b parsedSemver) int {
+	if a.valid != b.valid {
+		if a.valid {
+			return 1
+		}
+		return -1
+	}
+	if a.major != b.major {
+		if a.major > b.major {
+			return 1
+		}
+		return -1
+	}
+	if a.minor != b.minor {
+		if a.minor > b.minor {
+			return 1
+		}
+		return -1
+	}
+	if a.patch != b.patch {
+		if a.patch > b.patch {
+			return 1
+		}
+		return -1
+	}
+	// Stable release (empty pre-release) outranks pre-release of the same major.minor.patch.
+	if a.pre == b.pre {
+		return 0
+	}
+	if a.pre == "" {
+		return 1
+	}
+	if b.pre == "" {
+		return -1
+	}
+	if a.pre > b.pre {
+		return 1
+	}
+	return -1
 }
 
 // ExecuteLocalInstall extracts a verified OSCAR release ZIP and runs fresh init or 4.0.0+ in-place upgrade
@@ -308,12 +527,83 @@ func invokeHostLifecycle(ctx context.Context, relDir, action string, spec LocalI
 		return fmt.Errorf("OSCAR local %s failed: %w", action, err)
 	}
 	if runtime.GOOS == "darwin" && spec.InstallDaemon {
-		dm := exec.CommandContext(ctx, "bash", filepath.Join(relDir, "oscar.sh"), "macos", "install-daemon", "--harden-power")
-		dm.Dir = relDir
-		dm.Stdin = nil
-		_ = dm.Run()
+		if err := InstallMacOSDaemon(ctx, relDir, spec.DaemonOwnerUser, true, sink); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// InstallMacOSDaemon installs com.oscar.macos-vm and com.oscar.macos-ups LaunchDaemons
+// using the release's oscar.sh macos install-daemon helper (which writes /Library/LaunchDaemons
+// and must run elevated with --user <non-root-owner>).
+func InstallMacOSDaemon(ctx context.Context, relDir, ownerUser string, hardenPower bool, sink ProgressSink) error {
+	if runtime.GOOS != "darwin" {
+		return errors.New("macOS LaunchDaemon installation is only supported on macOS")
+	}
+	absDir, err := filepath.Abs(strings.TrimSpace(relDir))
+	if err != nil || absDir == "" {
+		return fmt.Errorf("invalid release directory: %q", relDir)
+	}
+	if err := bundle.AssertNoSymlinkComponents(absDir); err != nil {
+		return fmt.Errorf("unsafe release directory for macOS daemon install: %w", err)
+	}
+	oscarSh := filepath.Join(absDir, "oscar.sh")
+	if fi, err := os.Lstat(oscarSh); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return fmt.Errorf("missing or unsafe oscar.sh in %s", absDir)
+	}
+	vmSh := filepath.Join(absDir, "oscar-macos-vm.sh")
+	if fi, err := os.Lstat(vmSh); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return fmt.Errorf("missing or unsafe oscar-macos-vm.sh in %s", absDir)
+	}
+
+	args := []string{oscarSh, "macos", "install-daemon"}
+	if hardenPower {
+		args = append(args, "--harden-power")
+	}
+	owner := strings.TrimSpace(ownerUser)
+	if owner != "" {
+		if owner == "root" || !isValidMacOSOwnerUsername(owner) {
+			return fmt.Errorf("invalid macOS LaunchDaemon owner username: %q", owner)
+		}
+		args = append(args, "--user", owner)
+	}
+
+	emit(sink, ProgressEvent{
+		PhaseIndex: 2, Phase: "install-daemon", Percent: 95,
+		Message: "Installing macOS LaunchDaemons for headless boot & UPS sync...",
+		LogLine: fmt.Sprintf("Installing macOS LaunchDaemons (owner=%s, hardenPower=%v)", owner, hardenPower),
+	})
+
+	dm := exec.CommandContext(ctx, "bash", args...)
+	dm.Dir = absDir
+	dm.Stdin = nil
+	out, err := dm.CombinedOutput()
+	for _, ln := range strings.Split(string(out), "\n") {
+		if strings.TrimSpace(ln) != "" {
+			emit(sink, ProgressEvent{PhaseIndex: 2, Phase: "install-daemon", Percent: 97, LogLine: ln})
+		}
+	}
+	if err != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail != "" {
+			return fmt.Errorf("macOS install-daemon failed: %w: %s", err, detail)
+		}
+		return fmt.Errorf("macOS install-daemon failed: %w", err)
+	}
+	return nil
+}
+
+func isValidMacOSOwnerUsername(name string) bool {
+	if name == "" || name == "root" {
+		return false
+	}
+	for _, r := range name {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func parseSimpleEnv(text string) map[string]string {

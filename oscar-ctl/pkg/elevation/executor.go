@@ -125,6 +125,23 @@ func ExecuteJobFile(ctx context.Context, jobFile, eventsFile string) error {
 		})
 		return nil
 
+	case JobKindMacOSDaemon:
+		if spec.MacOSDaemon == nil {
+			err := errors.New("macos-install-daemon job spec missing macosDaemon payload")
+			AppendEvent(eventsFile, EventRecord{Done: true, Error: err.Error()})
+			return err
+		}
+		if err := imager.InstallMacOSDaemon(ctx, spec.MacOSDaemon.ReleaseDir, spec.MacOSDaemon.OwnerUser, spec.MacOSDaemon.HardenPower, sink); err != nil {
+			AppendEvent(eventsFile, EventRecord{Done: true, Error: err.Error()})
+			return err
+		}
+		AppendEvent(eventsFile, EventRecord{
+			PhaseIndex: 3, Phase: "done", Percent: 100,
+			Message: "macOS LaunchDaemons installed.",
+			Done:    true,
+		})
+		return nil
+
 	default:
 		err := fmt.Errorf("unknown job kind %q", spec.Kind)
 		AppendEvent(eventsFile, EventRecord{Done: true, Error: err.Error()})

@@ -19,6 +19,7 @@ import (
 const (
 	JobKindUSBImage     = "usb-image"
 	JobKindLocalInstall = "local-install"
+	JobKindMacOSDaemon  = "macos-install-daemon"
 	ProtocolVersion     = 1
 )
 
@@ -45,6 +46,7 @@ type JobSpec struct {
 
 	USB          *imager.USBSpec          `json:"usb,omitempty"`
 	LocalInstall *imager.LocalInstallSpec `json:"localInstall,omitempty"`
+	MacOSDaemon  *imager.MacOSDaemonSpec  `json:"macosDaemon,omitempty"`
 }
 
 // EventRecord is one JSON-lines record appended to events.ndjson by the elevated helper.
@@ -72,7 +74,7 @@ type PreparedJob struct {
 // PrepareJob creates an owner-only 0700 staging directory, writes 0600 secret files and job-spec.json,
 // and prepares an empty events.ndjson file for real-time redacted progress streaming across UAC/pkexec.
 func PrepareJob(spec JobSpec, secrets map[string]string) (*PreparedJob, error) {
-	if spec.Kind != JobKindUSBImage && spec.Kind != JobKindLocalInstall {
+	if spec.Kind != JobKindUSBImage && spec.Kind != JobKindLocalInstall && spec.Kind != JobKindMacOSDaemon {
 		return nil, fmt.Errorf("unsupported job kind %q", spec.Kind)
 	}
 	spec.Version = ProtocolVersion

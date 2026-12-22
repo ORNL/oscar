@@ -100,4 +100,25 @@ func TestElevationProtocolSecurityAndTOCTOUDefense(t *testing.T) {
 			t.Fatal("expected world-writable job dir to be rejected")
 		}
 	}
+
+	// 6. JobKindMacOSDaemon prepares & validates cleanly
+	dmJob, err := PrepareJob(JobSpec{
+		Kind: JobKindMacOSDaemon,
+		MacOSDaemon: &imager.MacOSDaemonSpec{
+			ReleaseDir:  tmp,
+			OwnerUser:   "operator",
+			HardenPower: true,
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("PrepareJob(JobKindMacOSDaemon) failed: %v", err)
+	}
+	defer dmJob.Scrub()
+	dmSpec, _, err := ValidateJobFileSecurity(dmJob.JobFile)
+	if err != nil {
+		t.Fatalf("ValidateJobFileSecurity(JobKindMacOSDaemon) failed: %v", err)
+	}
+	if dmSpec.Kind != JobKindMacOSDaemon || dmSpec.MacOSDaemon == nil || dmSpec.MacOSDaemon.OwnerUser != "operator" || !dmSpec.MacOSDaemon.HardenPower {
+		t.Fatalf("unexpected validated MacOSDaemon spec: %+v", dmSpec)
+	}
 }
