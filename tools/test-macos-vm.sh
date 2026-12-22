@@ -305,11 +305,16 @@ fi
 
 for wave2_cmd in \
     "check" \
+    "status" \
+    "stop" \
+    "support-bundle --tail 10" \
     "logs --service oscar --tail 5" \
     "site-reference --format json" \
     "reset-admin-password --help" \
     "remote-access status" \
-    "host-admin status --json"; do
+    "host-admin status --json" \
+    "update status --json" \
+    "update check --json"; do
     : >"$DARWIN_ROUTE_LOG"
     # shellcheck disable=SC2086
     PATH="$darwin_stage/fakebin:$PATH" bash "$darwin_stage/oscar.sh" $wave2_cmd

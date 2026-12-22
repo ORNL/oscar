@@ -326,7 +326,7 @@ fi
 
 if oscar_ctl_bin=$(resolve_oscar_ctl); then
     case "${1:-}" in
-        refresh-tls|check|logs|site-reference|reset-admin-password|remote-access)
+        refresh-tls|check|status|stop|support-bundle|logs|site-reference|reset-admin-password|remote-access)
             OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
             ;;
         host-health)
@@ -350,6 +350,15 @@ if oscar_ctl_bin=$(resolve_oscar_ctl); then
             # on oscar-host-admin.sh.
             case "${2:-}" in
                 status|process-once|heartbeat)
+                    OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
+                    ;;
+            esac
+            ;;
+        update|self-update)
+            # Keep bare help, enable-ui-bridge, install-agent, and disable-ui-bridge
+            # (systemd unit/timer setup) on oscar-update.sh.
+            case "${2:-}" in
+                check|apply|upgrade|channel|status|poll-bridge|run-once|write-completed-status|prune-after-upgrade)
                     OSCAR_RELEASE_DIR="$script_dir" exec "$oscar_ctl_bin" "$@"
                     ;;
             esac

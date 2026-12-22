@@ -46,6 +46,9 @@ if not "%OSCAR_USE_LEGACY_SCRIPTS%"=="1" if exist "%OSCAR_CTL%" (
     if /I "%~1"=="logs" goto run_oscar_ctl
     if /I "%~1"=="site-reference" goto run_oscar_ctl
     if /I "%~1"=="reset-admin-password" goto run_oscar_ctl
+    if /I "%~1"=="status" goto run_oscar_ctl
+    if /I "%~1"=="stop" goto run_oscar_ctl
+    if /I "%~1"=="support-bundle" goto run_oscar_ctl
     if "%OSCAR_USE_GO_CTL%"=="1" goto run_oscar_ctl
 )
 if /I "%~1"=="remote-access" goto remote_access
@@ -127,6 +130,17 @@ for /f "tokens=1* delims= " %%A in ("%OSCAR_SUBARGS%") do (
 exit /b %errorlevel%
 
 :system_update
+if not "%OSCAR_USE_LEGACY_SCRIPTS%"=="1" if exist "%OSCAR_CTL%" (
+    if /I "%~2"=="check" goto run_oscar_ctl
+    if /I "%~2"=="apply" goto run_oscar_ctl
+    if /I "%~2"=="upgrade" goto run_oscar_ctl
+    if /I "%~2"=="channel" goto run_oscar_ctl
+    if /I "%~2"=="status" goto run_oscar_ctl
+    if /I "%~2"=="poll-bridge" goto run_oscar_ctl
+    if /I "%~2"=="run-once" goto run_oscar_ctl
+    if /I "%~2"=="write-completed-status" goto run_oscar_ctl
+    if /I "%~2"=="prune-after-upgrade" goto run_oscar_ctl
+)
 if "%~2"=="" (
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0oscar-update.ps1"
     exit /b %errorlevel%
