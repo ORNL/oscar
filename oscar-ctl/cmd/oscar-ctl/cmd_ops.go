@@ -105,7 +105,7 @@ func cmdRefreshTLS(args []string, stdout, stderr io.Writer) error {
 func runInteractiveMenu(stdin io.Reader, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, "OSCAR Imager & Host Utility (oscar-ctl)")
 	fmt.Fprintln(stdout, "=======================================")
-	fmt.Fprintln(stdout, "Certified commands: image, refresh-tls, check, logs, site-reference, reset-admin-password, host-health, ups, remote-access, host-admin, tls-ensure, tls-inspect, verify-bundle, verify-signature, locales, version, help, exit.")
+	fmt.Fprintln(stdout, "Certified commands: image, refresh-tls, check, status, stop, logs, support-bundle, site-reference, reset-admin-password, host-health, ups, remote-access, host-admin, tls-ensure, tls-inspect, verify-bundle, verify-signature, locales, version, help, exit.")
 	fmt.Fprintln(stdout, "For remaining host lifecycle, storage, backup, and agent commands, use oscar.sh (Linux/macOS) or oscar.bat (Windows).")
 	sc := bufio.NewScanner(stdin)
 	for {

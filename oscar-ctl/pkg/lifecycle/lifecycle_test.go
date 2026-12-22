@@ -29,6 +29,7 @@ func seedConfiguredRelease(t *testing.T) (*Manager, string) {
 			"OSCAR_TLS_DIR=./tls\n",
 	), 0o600)
 	_ = os.MkdirAll(filepath.Join(dir, "secrets"), 0o700)
+	_ = os.WriteFile(filepath.Join(dir, "secrets", "oscar-admin-password.txt"), []byte("admin-pw\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "secrets", "oscar-db-password.txt"), []byte("db-pw\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "secrets", "postgres-bootstrap-password.txt"), []byte("pg-pw\n"), 0o600)
 	if _, err := oscartls.EnsureSelfSignedPKI(oscartls.GenerateOptions{

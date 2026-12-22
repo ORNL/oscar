@@ -61,6 +61,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdRefreshTLS(subArgs, stdout, stderr)
 	case "check":
 		err = cmdCheck(subArgs, stdout)
+	case "status":
+		err = cmdStatus(subArgs, stdout)
+	case "stop":
+		err = cmdStop(subArgs, stdout)
+	case "support-bundle":
+		err = cmdSupportBundle(subArgs, stdout, stderr)
 	case "logs":
 		err = cmdLogs(subArgs, stdout, stderr)
 	case "site-reference":
@@ -75,8 +81,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdRemoteAccess(subArgs, stdout, stderr)
 	case "host-admin":
 		err = cmdHostAdmin(subArgs, stdout, stderr)
-	case "init", "upgrade", "host-check", "verify", "start", "stop", "restart", "status",
-		"support-bundle",
+	case "init", "upgrade", "host-check", "verify", "start", "restart",
 		"backup", "backup-verify", "restore", "archive",
 		"usb-backup", "continual-backup",
 		"update", "self-update",
@@ -102,7 +107,7 @@ Usage:
   oscar-ctl [--menu]
   oscar-ctl image [--list-drives | --render-user-data-only PATH | --iso FILE (--device DEV | --output-image IMG) --confirm ERASE-USB]
   oscar-ctl refresh-tls [--hostname HOST] [--tls-san SAN] [--tls-mode self-signed|import] [--rotate-key]
-  oscar-ctl check | logs | site-reference | reset-admin-password
+  oscar-ctl check | status | stop | logs | support-bundle | site-reference | reset-admin-password
   oscar-ctl host-health <snapshot|status> [--dir DIR] [--json] [--quiet]
   oscar-ctl ups <status|simulate|poll|configure|shutdown> [--dir DIR] [--json]
   oscar-ctl remote-access <enable|status|logs|rotate-key|disable|sync|stop-if-enabled> [--dir DIR]
@@ -112,7 +117,7 @@ Usage:
   oscar-ctl locales | version | help
 
 Other host lifecycle, storage, backup, and extension commands (init, upgrade,
-start, stop, status, backup, archive, usb-backup, sandbox, academy, update,
+start, restart, backup, archive, usb-backup, sandbox, academy, update,
 and host-admin/ups/host-health agent installation) are invoked via oscar.sh
 (Linux/macOS) or oscar.bat (Windows).
 `, version.Version, runtime.GOOS, runtime.GOARCH)

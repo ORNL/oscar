@@ -36,6 +36,7 @@ type CheckReport struct {
 	SecretsPresent     bool     `json:"secretsPresent"`
 	TLSPresent         bool     `json:"tlsPresent"`
 	OK                 bool     `json:"ok"`
+	StorageWarnings    []string `json:"storageWarnings,omitempty"`
 	Warnings           []string `json:"warnings,omitempty"`
 	Errors             []string `json:"errors,omitempty"`
 }
@@ -88,6 +89,10 @@ func (m *Manager) Check(ctx context.Context) CheckReport {
 		rep.Warnings = append(rep.Warnings, "tls/server.crt not initialized yet (run oscar init)")
 	}
 	rep.Configured = m.IsConfigured()
+	if sw := CheckStoragePathsInVersionedRelease(dir); len(sw) > 0 {
+		rep.StorageWarnings = sw
+		rep.Warnings = append(rep.Warnings, sw...)
+	}
 
 	// Offline bundle & verification status matching offline_verification_status()
 	if fi, err := os.Lstat(filepath.Join(dir, "offline-images.tar")); err == nil && fi.Mode().IsRegular() {
@@ -139,6 +144,9 @@ func FormatCheckReport(rep CheckReport) string {
 	fmt.Fprintf(&b, "Offline bundle: %t\n", rep.OfflineBundle)
 	fmt.Fprintf(&b, "Bundle verification: %s\n", rep.BundleVerification)
 	fmt.Fprintf(&b, "Configured: %t\n", rep.Configured)
+	for _, w := range rep.StorageWarnings {
+		fmt.Fprintf(&b, "WARNING: %s\n", w)
+	}
 	return b.String()
 }
 

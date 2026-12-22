@@ -66,9 +66,6 @@ func (m *Manager) ResetAdminPassword(ctx context.Context, opts ResetPasswordOpti
 	if !m.IsBaseConfigured() {
 		return nil, errors.New("run init before resetting an OSCAR account password")
 	}
-	if err := m.AssertDeploymentVolumeOwnership(ctx); err != nil {
-		return nil, err
-	}
 
 	targetUser := strings.TrimSpace(opts.User)
 	if targetUser == "" {
@@ -92,6 +89,10 @@ func (m *Manager) ResetAdminPassword(ctx context.Context, opts ResetPasswordOpti
 
 	newPW, err := readBreakGlassPassword(targetUser, opts.PasswordStdin, stdin, stderr)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := m.AssertDeploymentVolumeOwnership(ctx); err != nil {
 		return nil, err
 	}
 
