@@ -111,11 +111,33 @@ function Invoke-HostAdminCtl([string[]]$CtlArgs, [switch]$IgnoreErrors) {
 }
 
 function Stop-RunningHostAdminWatchers {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try {
-        Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match 'oscar-host-admin\.ps1' -and $_.CommandLine -match 'agent-watch' } |
-            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    } catch {}
+        try {
+            Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.ProcessId -ne $PID -and $null -ne $_.CommandLine -and $_.CommandLine -match 'oscar-host-admin\.ps1' -and $_.CommandLine -match 'agent-watch' } |
+                ForEach-Object {
+                    try {
+                        & taskkill.exe /T /F /PID $_.ProcessId *> $null
+                        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+                    } catch {}
+                }
+        } catch {}
+        try {
+            Get-CimInstance Win32_Process -Filter "Name LIKE 'oscar-ctl%.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.ProcessId -ne $PID -and $null -ne $_.CommandLine -and $_.CommandLine -match '\bhost-admin\s+agent-watch\b' } |
+                ForEach-Object {
+                    try {
+                        & taskkill.exe /T /F /PID $_.ProcessId *> $null
+                        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+                    } catch {}
+                }
+        } catch {}
+        $global:LASTEXITCODE = 0
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
 }
 
 function Invoke-InstallAgent {

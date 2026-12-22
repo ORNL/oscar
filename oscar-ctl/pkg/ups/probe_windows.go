@@ -161,42 +161,5 @@ func probeWin32NativePower(target string) (ProbeReading, error) {
 	if r1 == 0 {
 		return ProbeReading{}, fmt.Errorf("GetSystemPowerStatus failed: %w", err)
 	}
-	// BatteryFlag 128 = no system battery, 255 = unknown status
-	if (st.BatteryFlag&128) != 0 || st.BatteryFlag == 255 {
-		return ProbeReading{}, errors.New("no Windows system battery or USB-HID UPS present")
-	}
-	name := target
-	if name == "" {
-		name = "Win32_Battery"
-	}
-	r := ProbeReading{
-		Driver:    "win32",
-		UPSName:   name,
-		Model:     "Windows HID UPS",
-		RawStatus: fmt.Sprintf("ACLineStatus=%d BatteryFlag=%d", st.ACLineStatus, st.BatteryFlag),
-		Status:    "ONLINE",
-		Message:   "UPS is online (AC utility power).",
-	}
-	if st.BatteryLifePercent <= 100 {
-		pct := float64(st.BatteryLifePercent)
-		r.BatteryPct = &pct
-	}
-	if st.BatteryLifeTime != 0xFFFFFFFF && st.BatteryLifeTime < 1000000*60 {
-		sec := int(st.BatteryLifeTime)
-		r.RuntimeSeconds = &sec
-	}
-	if st.ACLineStatus == 0 {
-		r.OnBattery = true
-		r.Status = "ON_BATTERY"
-		r.Message = "Windows HID UPS running on battery power (Windows HID UPS)."
-	}
-	// BatteryFlag bit 0x02 = Low (<33%), bit 0x04 = Critical (<5%)
-	if (st.BatteryFlag&0x04) != 0 || (r.OnBattery && (st.BatteryFlag&0x02) != 0) {
-		r.LowBattery = true
-		if r.OnBattery {
-			r.Status = "LOW_BATTERY"
-			r.Message = "Windows HID UPS on battery with low charge (Windows HID UPS)."
-		}
-	}
-	return r, nil
+	return ParseWin32SystemPowerStatus(target, st.ACLineStatus, st.BatteryFlag, st.BatteryLifePercent, st.BatteryLifeTime)
 }

@@ -607,4 +607,12 @@ grep -Fq "SCRIPT args=host-health install" "$dispatch_log" || fail "oscar.sh hos
 grep -Fq "SCRIPT args=host-health remove --purge-snapshot" "$dispatch_log" || fail "oscar.sh host-health remove must stay on native script"
 pass "Wave 4 oscar.sh host-health dispatch, installer retention, and fail-closed OSCAR_USE_LEGACY_SCRIPTS=1 verified"
 
+# 9. P3 #5: uninstall --quiet must NOT bypass root privilege check
+if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+    if OSCAR_HOST_HEALTH_ALLOW_NONROOT=0 OSCAR_HOST_HEALTH_SKIP_SYSTEMD=1 OSCAR_HOST_HEALTH_SYSTEMD_DIR="$work_dir/nonroot-sysd" bash "$rel_dir/oscar-host-health.sh" uninstall --quiet >/dev/null 2>&1; then
+        fail "oscar-host-health.sh uninstall --quiet bypassed root privilege check"
+    fi
+    pass "oscar-host-health.sh uninstall --quiet enforces root privilege check"
+fi
+
 echo "PASS: All OSCAR Read-Only Host Health Telemetry Agent tests succeeded."

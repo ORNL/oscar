@@ -530,4 +530,21 @@ func TestCLIWave1HostHealthAndUPSShadowCommands(t *testing.T) {
 	if err != nil || !strings.Contains(string(stBytes), `"state": "IDLE"`) {
 		t.Fatalf("expected IDLE status.json written by write-idle-status, err=%v raw=%q", err, string(stBytes))
 	}
+
+	// Verify cleaned runner.ReleaseDir is passed to update.NewManager even when --dir has a trailing path separator
+	out.Reset()
+	errBuf.Reset()
+	dirWithSlash := updDir + string(os.PathSeparator)
+	if code := run([]string{"update", "status", "--dir", dirWithSlash, "--json"}, &out, &errBuf); code != 0 {
+		t.Fatalf("update status --dir with trailing slash failed (%d): %s", code, errBuf.String())
+	}
+	var stDoc map[string]any
+	if jerr := json.Unmarshal([]byte(out.String()), &stDoc); jerr != nil {
+		t.Fatalf("invalid update status JSON: %v (%q)", jerr, out.String())
+	}
+	gotRelDir, _ := stDoc["releaseDir"].(string)
+	wantRelDir, _ := filepath.EvalSymlinks(updDir)
+	if gotRelDir != wantRelDir {
+		t.Fatalf("expected cleaned releaseDir %q (no trailing slash), got %q", wantRelDir, gotRelDir)
+	}
 }

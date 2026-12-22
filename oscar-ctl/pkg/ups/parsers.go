@@ -465,6 +465,54 @@ func ProbeSysfsDir(sysfsRoot, target string) (ProbeReading, error) {
 	return r, nil
 }
 
+// ParseWin32SystemPowerStatus decodes Win32 SYSTEM_POWER_STATUS fields returned by
+// kernel32.dll GetSystemPowerStatus into a ProbeReading.
+// Only Win32 BATTERY_FLAG_CRITICAL (0x04, <5%) sets hardware LowBattery=true,
+// matching Linux sysfs CapacityLevel=="Critical". Win32 BATTERY_FLAG_LOW (0x02)
+// is hardcoded to <33% by Windows and must NOT force premature shutdown ahead of
+// EvaluatePolicy's configurable MinBatteryPct (default 20%, valid 5..95%).
+func ParseWin32SystemPowerStatus(target string, acLineStatus, batteryFlag, batteryLifePercent byte, batteryLifeTime uint32) (ProbeReading, error) {
+	// BatteryFlag 128 = no system battery, 255 = unknown status
+	if (batteryFlag&128) != 0 || batteryFlag == 255 {
+		return ProbeReading{}, errors.New("no Windows system battery or USB-HID UPS present")
+	}
+	name := target
+	if name == "" {
+		name = "Win32_Battery"
+	}
+	r := ProbeReading{
+		Driver:    "win32",
+		UPSName:   name,
+		Model:     "Windows HID UPS",
+		RawStatus: fmt.Sprintf("ACLineStatus=%d BatteryFlag=%d", acLineStatus, batteryFlag),
+		Status:    "ONLINE",
+		Message:   "UPS is online (AC utility power).",
+	}
+	if batteryLifePercent <= 100 {
+		pct := float64(batteryLifePercent)
+		r.BatteryPct = &pct
+	}
+	if batteryLifeTime != 0xFFFFFFFF && batteryLifeTime < 1000000*60 {
+		sec := int(batteryLifeTime)
+		r.RuntimeSeconds = &sec
+	}
+	if acLineStatus == 0 {
+		r.OnBattery = true
+		r.Status = "ON_BATTERY"
+		r.Message = "Windows HID UPS running on battery power (Windows HID UPS)."
+	}
+	// Only BATTERY_FLAG_CRITICAL (0x04, <5%) triggers immediate hardware LowBattery;
+	// BATTERY_FLAG_LOW (0x02, <33%) is left to EvaluatePolicy MinBatteryPct/MinRuntimeSeconds.
+	if (batteryFlag & 0x04) != 0 {
+		r.LowBattery = true
+		if r.OnBattery {
+			r.Status = "LOW_BATTERY"
+			r.Message = "Windows HID UPS on battery with critical charge (Windows HID UPS)."
+		}
+	}
+	return r, nil
+}
+
 func readTrimmedFile(path string) string {
 	raw, err := os.ReadFile(path)
 	if err != nil {

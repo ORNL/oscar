@@ -1807,7 +1807,7 @@ function Invoke-OscarCtl {
             return 0
         }
         $ErrorActionPreference = 'Continue'
-        & $ctlExe @Arguments
+        & $ctlExe @Arguments | Out-Host
         return [int]$LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prevEap

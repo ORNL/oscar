@@ -715,15 +715,25 @@ func (m *Manager) stopSandboxIfRunning(ctx context.Context) {
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	out, _, err := m.Runner.RunDocker(cctx, nil, "ps", "-q", "--filter", "label=com.docker.compose.project=oscar-sandbox")
 	cancel()
-	if err != nil || strings.TrimSpace(out) == "" {
+	if err != nil {
 		return
 	}
-	// Strictly bind project name to oscar-sandbox so prod oscar containers are NEVER targeted.
-	sbRunner := *m.Runner
-	sbRunner.ProjectName = "oscar-sandbox"
+	var ids []string
+	for _, ln := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		if id := strings.TrimSpace(ln); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	// Stop discovered oscar-sandbox container IDs directly (matching stopTunnelIfRunning)
+	// rather than invoking compose.sandbox.yaml, which binds ${OSCAR_SANDBOX_RUNTIME_DIR}
+	// that is absent from .env and stripped by Runner.sanitizedComposeEnv.
 	sctx, scancel := context.WithTimeout(ctx, 30*time.Second)
 	defer scancel()
-	_, _, _ = sbRunner.Compose(sctx, []string{"compose.sandbox.yaml"}, nil, "stop")
+	args := append([]string{"stop", "-t", "10"}, ids...)
+	_, _, _ = m.Runner.RunDocker(sctx, nil, args...)
 }
 
 func (m *Manager) stopTunnelIfRunning(ctx context.Context) {

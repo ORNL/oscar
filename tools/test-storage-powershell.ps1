@@ -4307,6 +4307,58 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
         }
     }
 
+    # Regression checks for Wave 4 remediation (P1-2 Invoke-OscarCtl pipeline purity, P1-5 orphan oscar-ctl sweep,
+    # P2-2 oscar-update.ps1 PositionalBinding=$false, P3 #5 unconditional Assert-Administrator on uninstall/remove-agent)
+    $p12Stage = Join-Path $temporaryRoot 'p12-invoke-ctl'
+    New-Item -ItemType Directory -Path $p12Stage -Force | Out-Null
+    $fakeCtlCmd = Join-Path $p12Stage 'fake-ctl.cmd'
+    [IO.File]::WriteAllText($fakeCtlCmd, "@echo off`r`necho remote-access-sync-stdout`r`nexit /b %1`r`n", (New-Object Text.ASCIIEncoding))
+    $prevCtlBinP12 = $env:OSCAR_CTL_BIN
+    try {
+        $env:OSCAR_CTL_BIN = $fakeCtlCmd
+        $rcZero = Invoke-OscarCtl -ReleaseDir $p12Stage -Arguments @('0')
+        Assert-True ($rcZero -is [int] -and $rcZero -eq 0) "P1-2: Invoke-OscarCtl returned non-scalar or non-zero when child printed stdout (type=$($rcZero.GetType().FullName), val=$rcZero)."
+        Assert-True (-not ($rcZero -ne 0)) 'P1-2: Invoke-OscarCtl scalar 0 must evaluate false for ($rc -ne 0).'
+        $rcSeven = Invoke-OscarCtl -ReleaseDir $p12Stage -Arguments @('7')
+        Assert-True ($rcSeven -is [int] -and $rcSeven -eq 7) "P1-2: Invoke-OscarCtl expected scalar int 7, got type=$($rcSeven.GetType().FullName), val=$rcSeven."
+    } finally {
+        if ($null -eq $prevCtlBinP12) { Remove-Item Env:OSCAR_CTL_BIN -ErrorAction SilentlyContinue } else { $env:OSCAR_CTL_BIN = $prevCtlBinP12 }
+    }
+
+    $p22Stage = Join-Path $temporaryRoot 'p22-update-pos'
+    New-Item -ItemType Directory -Path $p22Stage -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'dist\release\oscar-update.ps1') -Destination (Join-Path $p22Stage 'oscar-update.ps1') -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'dist\release\oscar-windows-runtime.ps1') -Destination (Join-Path $p22Stage 'oscar-windows-runtime.ps1') -Force
+    $p22Log = Join-Path $p22Stage 'ctl-args.log'
+    $p22FakeCtl = Join-Path $p22Stage 'fake-update-ctl.cmd'
+    [IO.File]::WriteAllText($p22FakeCtl, "@echo off`r`necho %*>> `"$p22Log`"`r`nexit /b 0`r`n", (New-Object Text.ASCIIEncoding))
+    $prevCtlBinP22 = $env:OSCAR_CTL_BIN
+    try {
+        $env:OSCAR_CTL_BIN = $p22FakeCtl
+        $updShim = Join-Path $p22Stage 'oscar-update.ps1'
+        & $psExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updShim channel dev | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) 'P2-2: oscar-update.ps1 channel dev exited non-zero.'
+        & $psExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updShim prune-after-upgrade 'C:\OSCAR\oscar-4.5.24' | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) 'P2-2: oscar-update.ps1 prune-after-upgrade exited non-zero.'
+        & $psExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $updShim write-completed-status 4.6.1 req-99 upgrade-online | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) 'P2-2: oscar-update.ps1 write-completed-status exited non-zero.'
+        $p22Lines = @([IO.File]::ReadAllLines($p22Log))
+        Assert-True ($p22Lines.Count -eq 3) "P2-2: expected 3 forwarded calls, got $($p22Lines.Count)."
+        Assert-True ($p22Lines[0] -match 'update\s+channel\s+--dir\s+.+\s+dev$' -and $p22Lines[0] -notmatch '--version') "P2-2: 'channel dev' misbound positional arg: $($p22Lines[0])"
+        Assert-True ($p22Lines[1] -match 'update\s+prune-after-upgrade\s+--dir\s+.+oscar-4\.5\.24' -and $p22Lines[1] -notmatch '--version') "P2-2: 'prune-after-upgrade' misbound positional arg: $($p22Lines[1])"
+        Assert-True ($p22Lines[2] -match 'update\s+write-completed-status\s+--dir\s+.+\s+4\.6\.1\s+req-99\s+upgrade-online' -and $p22Lines[2] -notmatch '--version|--channel|--from-zip') "P2-2: 'write-completed-status' misbound positional args: $($p22Lines[2])"
+    } finally {
+        if ($null -eq $prevCtlBinP22) { Remove-Item Env:OSCAR_CTL_BIN -ErrorAction SilentlyContinue } else { $env:OSCAR_CTL_BIN = $prevCtlBinP22 }
+    }
+
+    $haShimText = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-host-admin.ps1'))
+    Assert-True ($haShimText.Contains('taskkill.exe /T /F /PID') -and $haShimText.Contains("Name LIKE 'oscar-ctl%.exe'")) 'P1-5: oscar-host-admin.ps1 missing process-tree taskkill and oscar-ctl orphan sweep.'
+    $upsShimText = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-ups.ps1'))
+    Assert-True ($upsShimText.Contains('taskkill.exe /T /F /PID') -and $upsShimText.Contains("Name LIKE 'oscar-ctl%.exe'")) 'P1-5: oscar-ups.ps1 missing process-tree taskkill and oscar-ctl orphan sweep.'
+    Assert-True (-not $upsShimText.Contains('if (-not $Quiet) { Assert-Administrator }')) 'P3 #5: oscar-ups.ps1 Invoke-RemoveAgent must not bypass Assert-Administrator on -Quiet.'
+    $hhShimText = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-host-health.ps1'))
+    Assert-True (-not $hhShimText.Contains('if (-not $quiet) { Assert-Administrator }')) 'P3 #5: oscar-host-health.ps1 Invoke-Uninstall must not bypass Assert-Administrator on -Quiet.'
+
     Write-Host 'OSCAR Windows PowerShell 5.1 storage safety tests passed.' -ForegroundColor Green
 } finally {
     if ($null -eq $savedRuntimeManifestEnv) { Remove-Item Env:OSCAR_RUNTIME_MANIFEST_PATH -ErrorAction SilentlyContinue } else { $env:OSCAR_RUNTIME_MANIFEST_PATH = $savedRuntimeManifestEnv }

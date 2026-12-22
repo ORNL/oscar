@@ -958,16 +958,40 @@ func (m *Manager) applyUnlocked(ctx context.Context, ctrlDir string, opts ApplyO
 	m.PruneAfterUpgrade(ctx, targetDir, physSrc, m.logf)
 	postUpgradeHostHousekeeping(ctx, targetDir, isDryRun, opts.CompactVHDX, m.Runner, m.logf)
 
-	// Write final COMPLETED status anchored to new targetDir & targetVer
-	_ = m.writeStatus(ctx, ctrlDir, StateCompleted, StageCompleted, 100,
-		fmt.Sprintf("Successfully upgraded OSCAR to v%s.", targetVer),
-		statusExtra{
-			TargetVer:  targetVer,
-			RequestID:  opts.RequestID,
-			Action:     opts.Action,
-			ReleaseDir: targetDir,
-			CurrentVer: targetVer,
-		})
+	// Write final COMPLETED status anchored to new targetDir & targetVer.
+	// On default deployments (./host-ipc), the newly booted container mounts
+	// targetDir/host-ipc, so publish COMPLETED into targetDir's control dir first
+	// and also mirror to the prior ctrlDir when distinct.
+	completedMsg := fmt.Sprintf("Successfully upgraded OSCAR to v%s.", targetVer)
+	completedExtra := statusExtra{
+		TargetVer:  targetVer,
+		RequestID:  opts.RequestID,
+		Action:     opts.Action,
+		ReleaseDir: targetDir,
+		CurrentVer: targetVer,
+	}
+	targetCtrlDir := ""
+	targetMgr := NewManager(targetDir, m.Runner)
+	if resolved, _, rerr := targetMgr.ResolveControlDir(ctx); rerr == nil {
+		targetCtrlDir = resolved
+		if targetCtrlDir == "" {
+			targetCtrlDir = filepath.Join(targetMgr.resolveHostIPCDir(), "update-control")
+		}
+		if err := oscarRt.CheckPathIsSafeDir(targetCtrlDir); err != nil {
+			m.logf("WARNING: refusing unsafe target update-control directory %s: %v", targetCtrlDir, err)
+			targetCtrlDir = ""
+		}
+	} else {
+		m.logf("WARNING: could not resolve target update-control directory under %s: %v", targetDir, rerr)
+	}
+	if targetCtrlDir != "" {
+		_ = m.writeStatus(ctx, targetCtrlDir, StateCompleted, StageCompleted, 100, completedMsg, completedExtra)
+	}
+	if ctrlDir != "" && (targetCtrlDir == "" || filepath.Clean(ctrlDir) != filepath.Clean(targetCtrlDir)) {
+		if oscarRt.CheckPathIsSafeDir(ctrlDir) == nil {
+			_ = m.writeStatus(ctx, ctrlDir, StateCompleted, StageCompleted, 100, completedMsg, completedExtra)
+		}
+	}
 
 	if checkAcademyRefreshNotice(ctx) {
 		m.logf("NOTE: oscar-academy-agent.service is active/enabled; refresh it from %s if desired.", targetDir)
@@ -1335,9 +1359,55 @@ func copyDirNoSymlinks(src, dst string) error {
 	})
 }
 
+var protectSecretPathFunc = oscarRt.ProtectSecretPath
+
+// parseSchtasksListStatus extracts the normalized Status field value (e.g. "ready",
+// "running", "disabled") from `schtasks.exe /Query /TN <name> /FO LIST` output.
+func parseSchtasksListStatus(raw string) string {
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(k), "status") {
+			return strings.ToLower(strings.TrimSpace(v))
+		}
+	}
+	return ""
+}
+
+// pauseWindowsScheduledTaskWithRunner disables an active scheduled task for the
+// duration of an upgrade and returns an idempotent restore closure. If the task is
+// absent or already Disabled, it leaves the task untouched and returns a no-op.
+func pauseWindowsScheduledTaskWithRunner(
+	ctx context.Context,
+	queryFn func(context.Context) (string, error),
+	disableFn func(context.Context) error,
+	enableFn func(context.Context) error,
+) func() {
+	out, err := queryFn(ctx)
+	if err != nil {
+		return func() {}
+	}
+	if parseSchtasksListStatus(out) == "disabled" {
+		return func() {}
+	}
+	if err := disableFn(ctx); err != nil {
+		return func() {}
+	}
+	restored := false
+	return func() {
+		if restored {
+			return
+		}
+		restored = true
+		_ = enableFn(context.Background())
+	}
+}
+
 // copyDeploymentStateToTarget carries over .env, secrets/, tls/, .oscar-init-state,
-// and Linux host-ipc JSON state, enforcing Windows PR #239 docker-users ACLs
-// (.env=None, secrets=RX, tls=RX).
+// and host-ipc JSON state across Linux and Windows, enforcing Windows PR #239
+// docker-users ACLs (.env=None, secrets=RX, tls=RX, tls/local-ca.key=None).
 func copyDeploymentStateToTarget(srcDir, targetDir string) error {
 	// 1. .env (0600, Windows docker-users=None)
 	if raw, err := readRegularNoFollowNonBlock(filepath.Join(srcDir, ".env"), 256*1024); err == nil {
@@ -1345,13 +1415,14 @@ func copyDeploymentStateToTarget(srcDir, targetDir string) error {
 		if err := atomicWriteReplaceSymlink(dstEnv, raw, 0o600, false); err != nil {
 			return err
 		}
-		_ = oscarRt.ProtectSecretPath(dstEnv, "None")
+		_ = protectSecretPathFunc(dstEnv, "None")
 	}
 	// 2. .oscar-init-state
 	if raw, err := readRegularNoFollowNonBlock(filepath.Join(srcDir, ".oscar-init-state"), 65536); err == nil {
 		_ = atomicWriteReplaceSymlink(filepath.Join(targetDir, ".oscar-init-state"), raw, 0o600, false)
 	}
-	// 3. secrets/ and tls/ (Windows PR #239: docker-users=RX so WSL 2 / Docker Desktop mounts work!)
+	// 3. secrets/ and tls/ (Windows PR #239: docker-users=RX so WSL 2 / Docker Desktop mounts work;
+	//    H-9 defense-in-depth: immediately re-lock tls/local-ca.key to None!)
 	for _, sub := range []string{"secrets", "tls"} {
 		srcSub := filepath.Join(srcDir, sub)
 		if fi, err := os.Lstat(srcSub); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
@@ -1360,24 +1431,29 @@ func copyDeploymentStateToTarget(srcDir, targetDir string) error {
 			if err := copyDirNoSymlinks(srcSub, dstSub); err != nil {
 				return err
 			}
-			_ = oscarRt.ProtectSecretPath(dstSub, "RX")
+			_ = protectSecretPathFunc(dstSub, "RX")
+			if sub == "tls" {
+				caKey := filepath.Join(dstSub, "local-ca.key")
+				if kfi, kerr := os.Lstat(caKey); kerr == nil && kfi.Mode().IsRegular() && kfi.Mode()&os.ModeSymlink == 0 {
+					_ = protectSecretPathFunc(caKey, "None")
+				}
+			}
 		}
 	}
-	// 4. Linux host-ipc carry-over: non-symlink channel.json & last-verify.json (<= 64 KiB)
-	if runtime.GOOS != "windows" {
-		srcIPC := filepath.Join(srcDir, "host-ipc")
-		if fi, err := os.Lstat(srcIPC); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
-			dstIPC := filepath.Join(targetDir, "host-ipc")
-			_ = os.MkdirAll(dstIPC, 0o750)
-			for _, rel := range []string{
-				filepath.Join("update-control", "channel.json"),
-				filepath.Join("usb-backup-control", "last-verify.json"),
-			} {
-				if raw, rerr := readRegularNoFollowNonBlock(filepath.Join(srcIPC, rel), 65536); rerr == nil {
-					dstLeaf := filepath.Join(dstIPC, rel)
-					_ = os.MkdirAll(filepath.Dir(dstLeaf), 0o700)
-					_ = atomicWriteReplaceSymlink(dstLeaf, raw, 0o600, true)
-				}
+	// 4. host-ipc carry-over (Linux & Windows): non-symlink channel.json & last-verify.json (<= 64 KiB).
+	//    Unix chown 10001:10001 inside atomicWriteReplaceSymlink is a no-op on Windows.
+	srcIPC := filepath.Join(srcDir, "host-ipc")
+	if fi, err := os.Lstat(srcIPC); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+		dstIPC := filepath.Join(targetDir, "host-ipc")
+		_ = os.MkdirAll(dstIPC, 0o750)
+		for _, rel := range []string{
+			filepath.Join("update-control", "channel.json"),
+			filepath.Join("usb-backup-control", "last-verify.json"),
+		} {
+			if raw, rerr := readRegularNoFollowNonBlock(filepath.Join(srcIPC, rel), 65536); rerr == nil {
+				dstLeaf := filepath.Join(dstIPC, rel)
+				_ = os.MkdirAll(filepath.Dir(dstLeaf), 0o700)
+				_ = atomicWriteReplaceSymlink(dstLeaf, raw, 0o600, true)
 			}
 		}
 	}

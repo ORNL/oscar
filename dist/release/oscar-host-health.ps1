@@ -36,7 +36,7 @@ function Fail([string]$Message) {
 }
 
 function Assert-Administrator {
-    if ($env:OSCAR_HOST_HEALTH_ALLOW_NONADMIN -eq '1') { return }
+    if ($env:OSCAR_HOST_HEALTH_ALLOW_NONADMIN -eq '1' -or $env:OSCAR_HOST_HEALTH_ALLOW_NONROOT -eq '1') { return }
     $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         Fail 'Run this command from an Administrator PowerShell window.'
@@ -165,7 +165,7 @@ function Invoke-Uninstall([string[]]$Tokens = @()) {
         Fail "Unknown uninstall option: $tok"
     }
 
-    if (-not $quiet) { Assert-Administrator }
+    Assert-Administrator
     if ($env:OSCAR_HOST_HEALTH_SKIP_TASK -ne '1') {
         if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
             Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue

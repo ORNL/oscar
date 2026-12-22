@@ -6,7 +6,7 @@ Manages the OSCAR-UpdateAgent Windows Scheduled Task and delegates runtime updat
 discovery, Ed25519 signature verification, staging, apply/rollback, bridge polling,
 and post-upgrade pruning to `oscar-ctl update`.
 #>
-[CmdletBinding()]
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Position = 0)]
     [string]$Action = 'help',

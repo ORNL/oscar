@@ -252,7 +252,7 @@ func TestUPSFirstCrossingPollAndOrdered6StepShutdown(t *testing.T) {
 		t.Fatalf("expected prior telemetry carried forward into SHUTTING_DOWN: %+v", after)
 	}
 
-	// Verify exact call order: sandbox(--project-name oscar-sandbox) -> tunnel -> gateway -> oscar -> PG CHECKPOINT -> postgres
+	// Verify exact call order: sandbox(direct docker stop -t 10 <ids>) -> tunnel -> gateway -> oscar -> PG CHECKPOINT -> postgres
 	if len(calls) != 6 {
 		t.Fatalf("expected 6 ordered container shutdown steps, got %d:\n%s", len(calls), strings.Join(calls, "\n"))
 	}
@@ -261,7 +261,7 @@ func TestUPSFirstCrossingPollAndOrdered6StepShutdown(t *testing.T) {
 		contains []string
 		forbids  []string
 	}{
-		{0, []string{"--project-name oscar-sandbox", "compose.sandbox.yaml", "stop"}, []string{"--project-name oscar "}},
+		{0, []string{"docker stop -t 10 sandbox123"}, []string{"compose.sandbox.yaml", "--project-name oscar "}},
 		{1, []string{"docker stop tunnel123"}, nil},
 		{2, []string{"stop gateway"}, nil},
 		{3, []string{"stop oscar"}, nil},
@@ -502,5 +502,113 @@ func TestUPSAgentWatchDisabledAndCancelled(t *testing.T) {
 	}
 	if got := mgr.ReadStatus(); got.Status != "ONLINE" {
 		t.Fatalf("expected ONLINE status written by AgentWatch, got %+v", got)
+	}
+}
+
+func TestStopSandboxIfRunningDirectContainerStop(t *testing.T) {
+	tmp := t.TempDir()
+	runner := &oscarRt.Runner{ReleaseDir: tmp, Backend: oscarRt.BackendNativeDocker, ProjectName: "oscar"}
+
+	// Case 1: multiple sandbox containers (CRLF + blank lines) -> single `docker stop -t 10 id1 id2` without compose.sandbox.yaml
+	var calls []string
+	runner.ExecOverride = func(_ context.Context, name string, args []string, _ io.Reader) (string, string, int, error) {
+		joined := name + " " + strings.Join(args, " ")
+		if strings.Contains(joined, "label=com.docker.compose.project=oscar-sandbox") {
+			return "sb_oscar_1\r\n  \nsb_gw_2\n", "", 0, nil
+		}
+		calls = append(calls, joined)
+		return "", "", 0, nil
+	}
+	mgr := NewManager(tmp, runner)
+	mgr.stopSandboxIfRunning(context.Background())
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 docker stop call for sandbox IDs, got %d: %v", len(calls), calls)
+	}
+	if calls[0] != "docker stop -t 10 sb_oscar_1 sb_gw_2" {
+		t.Fatalf("unexpected sandbox stop command: %q", calls[0])
+	}
+
+	// Case 2: no running sandbox containers -> zero docker stop calls
+	calls = nil
+	runner.ExecOverride = func(_ context.Context, name string, args []string, _ io.Reader) (string, string, int, error) {
+		joined := name + " " + strings.Join(args, " ")
+		if strings.Contains(joined, "label=com.docker.compose.project=oscar-sandbox") {
+			return "   \n", "", 0, nil
+		}
+		calls = append(calls, joined)
+		return "", "", 0, nil
+	}
+	mgr.stopSandboxIfRunning(context.Background())
+	if len(calls) != 0 {
+		t.Fatalf("expected 0 stop calls when no sandbox containers running, got %v", calls)
+	}
+}
+
+func TestParseWin32SystemPowerStatusLowVsCriticalBatteryFlag(t *testing.T) {
+	cfg := Config{
+		Enabled:           true,
+		Driver:            "win32",
+		AutoShutdown:      true,
+		MinBatteryPct:     20,
+		MinRuntimeSeconds: 300,
+	}
+
+	// 1. On battery at 28% with Win32 BATTERY_FLAG_LOW (0x02, <33%) and 600s runtime:
+	// MUST NOT trigger premature shutdown ahead of MinBatteryPct=20.
+	rLow, err := ParseWin32SystemPowerStatus("", 0, 0x02, 28, 600)
+	if err != nil {
+		t.Fatalf("ParseWin32SystemPowerStatus(low 28%%): %v", err)
+	}
+	if !rLow.OnBattery || rLow.LowBattery || rLow.Status != "ON_BATTERY" {
+		t.Fatalf("expected ON_BATTERY with LowBattery=false for BATTERY_FLAG_LOW (0x02) at 28%%, got %+v", rLow)
+	}
+	snap, reason, shouldStop := EvaluatePolicy(rLow, cfg, "2026-12-22T12:00:00Z")
+	if shouldStop || reason != "" || snap.Status != "ON_BATTERY" {
+		t.Fatalf("BATTERY_FLAG_LOW at 28%% must not trigger shutdown with MinBatteryPct=20: status=%s reason=%q stop=%v",
+			snap.Status, reason, shouldStop)
+	}
+
+	// 2. On battery at 20% with BATTERY_FLAG_LOW (0x02): EvaluatePolicy honors MinBatteryPct=20.
+	rThresh, err := ParseWin32SystemPowerStatus("USB-UPS", 0, 0x02, 20, 600)
+	if err != nil {
+		t.Fatalf("ParseWin32SystemPowerStatus(20%%): %v", err)
+	}
+	snap2, reason2, shouldStop2 := EvaluatePolicy(rThresh, cfg, "2026-12-22T12:00:00Z")
+	if !shouldStop2 || snap2.Status != "LOW_BATTERY" || !strings.Contains(reason2, "20% <= threshold 20%") {
+		t.Fatalf("expected threshold shutdown at 20%%, got status=%s reason=%q stop=%v", snap2.Status, reason2, shouldStop2)
+	}
+
+	// 3. On battery with Win32 BATTERY_FLAG_CRITICAL (0x04, <5%): triggers immediate hardware LowBattery shutdown.
+	rCrit, err := ParseWin32SystemPowerStatus("", 0, 0x04, 4, 90)
+	if err != nil {
+		t.Fatalf("ParseWin32SystemPowerStatus(critical): %v", err)
+	}
+	if !rCrit.LowBattery || rCrit.Status != "LOW_BATTERY" {
+		t.Fatalf("expected LowBattery=true + LOW_BATTERY for BATTERY_FLAG_CRITICAL (0x04), got %+v", rCrit)
+	}
+	snap3, _, shouldStop3 := EvaluatePolicy(rCrit, cfg, "2026-12-22T12:00:00Z")
+	if !shouldStop3 || snap3.Status != "LOW_BATTERY" {
+		t.Fatalf("expected shutdown on BATTERY_FLAG_CRITICAL, got status=%s stop=%v", snap3.Status, shouldStop3)
+	}
+
+	// 4. On AC power even with critical flag (e.g. recovering from <5%): ONLINE, no shutdown.
+	rAcCrit, err := ParseWin32SystemPowerStatus("", 1, 0x04|0x08, 4, 0xFFFFFFFF)
+	if err != nil {
+		t.Fatalf("ParseWin32SystemPowerStatus(AC critical): %v", err)
+	}
+	if rAcCrit.OnBattery || rAcCrit.Status != "ONLINE" || rAcCrit.RuntimeSeconds != nil {
+		t.Fatalf("expected ONLINE on AC power, got %+v", rAcCrit)
+	}
+	_, _, shouldStopAc := EvaluatePolicy(rAcCrit, cfg, "2026-12-22T12:00:00Z")
+	if shouldStopAc {
+		t.Fatal("must not shut down while on AC power")
+	}
+
+	// 5. No battery (128) or unknown (255) returns error.
+	if _, err := ParseWin32SystemPowerStatus("", 1, 128, 255, 0xFFFFFFFF); err == nil {
+		t.Fatal("expected error for BatteryFlag=128 (no battery)")
+	}
+	if _, err := ParseWin32SystemPowerStatus("", 1, 255, 255, 0xFFFFFFFF); err == nil {
+		t.Fatal("expected error for BatteryFlag=255 (unknown)")
 	}
 }

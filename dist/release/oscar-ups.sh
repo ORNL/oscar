@@ -102,9 +102,8 @@ cmd_remove_agent() {
     local quiet=false
     if [[ ${1:-} == --quiet ]]; then
         quiet=true
-    else
-        require_root
     fi
+    require_root
     if [[ $skip_systemd != 1 ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl --no-ask-password disable --now oscar-ups-monitor.timer oscar-ups-monitor.service >/dev/null 2>&1 || true
         rm -f -- "$systemd_dir/oscar-ups-monitor.timer" "$systemd_dir/oscar-ups-monitor.service"

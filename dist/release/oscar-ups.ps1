@@ -117,17 +117,39 @@ function Invoke-UpsCtl([string[]]$CtlArgs, [switch]$IgnoreErrors) {
 }
 
 function Invoke-RemoveAgent([switch]$Quiet) {
-    if (-not $Quiet) { Assert-Administrator }
+    Assert-Administrator
     if ($env:OSCAR_UPS_SKIP_TASK -ne '1') {
         if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
             Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
             Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
         }
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
         try {
-            Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
-                Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match 'oscar-ups\.ps1' -and $_.CommandLine -match 'agent-watch' } |
-                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        } catch {}
+            try {
+                Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
+                    Where-Object { $_.ProcessId -ne $PID -and $null -ne $_.CommandLine -and $_.CommandLine -match 'oscar-ups\.ps1' -and $_.CommandLine -match 'agent-watch' } |
+                    ForEach-Object {
+                        try {
+                            & taskkill.exe /T /F /PID $_.ProcessId *> $null
+                            Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+                        } catch {}
+                    }
+            } catch {}
+            try {
+                Get-CimInstance Win32_Process -Filter "Name LIKE 'oscar-ctl%.exe'" -ErrorAction SilentlyContinue |
+                    Where-Object { $_.ProcessId -ne $PID -and $null -ne $_.CommandLine -and $_.CommandLine -match '\bups\s+agent-watch\b' } |
+                    ForEach-Object {
+                        try {
+                            & taskkill.exe /T /F /PID $_.ProcessId *> $null
+                            Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+                        } catch {}
+                    }
+            } catch {}
+            $global:LASTEXITCODE = 0
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
     }
     if (-not $Quiet) {
         Write-Host 'Removed OSCAR UPS monitoring Scheduled Task.' -ForegroundColor Green

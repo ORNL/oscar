@@ -100,6 +100,10 @@ update_lock_dir() {
 }
 
 enable_ui_bridge() {
+    local auto_install=false
+    if [[ ${1:-} == --auto-install ]]; then
+        auto_install=true
+    fi
     require_root
     command -v systemctl >/dev/null 2>&1 || fail 'systemd is required for enable-ui-bridge.'
     rm -f -- /etc/oscar-update-bridge.disabled
@@ -176,7 +180,11 @@ EOF
     lock_dir=$(update_lock_dir)
     if [[ ! -f "$lock_dir/.active-update.lock" ]]; then
         ctl_bin=$(resolve_ctl_bin)
-        OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" update write-idle-status --dir "$script_dir" --preserve-terminal --action enable-ui-bridge --message 'GUI System Update agent active.' >/dev/null 2>&1 || true
+        local status_args=(update write-idle-status --dir "$script_dir" --action enable-ui-bridge --message 'GUI System Update agent active.')
+        if [[ $auto_install == true ]]; then
+            status_args+=(--preserve-terminal)
+        fi
+        OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" "${status_args[@]}" >/dev/null 2>&1 || true
     fi
 }
 
@@ -190,7 +198,7 @@ install_agent() {
         return 0
     fi
     if [[ -d $systemd_runtime_dir ]] && command -v systemctl >/dev/null 2>&1; then
-        enable_ui_bridge >/dev/null 2>&1 || true
+        enable_ui_bridge --auto-install >/dev/null 2>&1 || true
     else
         ctl_bin=$(resolve_ctl_bin)
         OSCAR_RELEASE_DIR="$script_dir" "$ctl_bin" update write-idle-status --dir "$script_dir" --preserve-terminal >/dev/null 2>&1 || true
@@ -200,10 +208,12 @@ install_agent() {
 disable_ui_bridge() {
     require_root
     touch /etc/oscar-update-bridge.disabled 2>/dev/null || true
-    if command -v systemctl >/dev/null 2>&1; then
+    if [[ ${OSCAR_UPDATE_SKIP_SYSTEMD:-0} != "1" ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl disable --now oscar-update-agent.path oscar-update-agent.timer >/dev/null 2>&1 || true
         rm -f -- "$systemd_dir/oscar-update-agent.path" "$systemd_dir/oscar-update-agent.timer" "$systemd_dir/oscar-update-agent.service"
         systemctl daemon-reload || true
+    else
+        rm -f -- "$systemd_dir/oscar-update-agent.path" "$systemd_dir/oscar-update-agent.timer" "$systemd_dir/oscar-update-agent.service" 2>/dev/null || true
     fi
     local ctl_bin
     ctl_bin=$(resolve_ctl_bin)

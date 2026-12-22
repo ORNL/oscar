@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -136,10 +137,127 @@ func FormatStatusReport(rep StatusReport) string {
 	return b.String()
 }
 
+const defaultRPMProxyStatusPort = 9090
+
+func resolveRPMProxyDir(releaseDir string) string {
+	if env := strings.TrimSpace(os.Getenv("OSCAR_RPM_PROXY_STATE_DIR")); env != "" {
+		return env
+	}
+	storageRoot := runtime.ResolveStorageRoot(releaseDir)
+	return filepath.Join(storageRoot, "rpm-proxy")
+}
+
+func parseRPMProxyListenEndpoint(raw string) (string, int, bool) {
+	st := strings.TrimSpace(raw)
+	if st == "" {
+		return "", 0, false
+	}
+	host, portStr, err := net.SplitHostPort(st)
+	if err != nil {
+		idx := strings.LastIndex(st, ":")
+		if idx <= 0 || idx == len(st)-1 {
+			return "", 0, false
+		}
+		host = st[:idx]
+		portStr = st[idx+1:]
+	}
+	port, perr := strconv.Atoi(strings.TrimSpace(portStr))
+	if perr != nil || port <= 0 || port > 65535 {
+		return "", 0, false
+	}
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return host, port, true
+}
+
+func resolveRPMProxyStatusEndpoint(rpmDir string) (string, int) {
+	checkHost := "127.0.0.1"
+	statusPort := defaultRPMProxyStatusPort
+
+	// 1. Authoritative source: config.json status_listen (matching oscar-rpm-proxy.{sh,ps1}).
+	if cfgRaw, err := runtime.ReadRegularFileBounded(filepath.Join(rpmDir, "config.json"), 256*1024); err == nil {
+		var doc struct {
+			StatusListen string `json:"status_listen"`
+		}
+		if json.Unmarshal(cfgRaw, &doc) == nil {
+			if h, p, ok := parseRPMProxyListenEndpoint(doc.StatusListen); ok {
+				return h, p
+			}
+		}
+	}
+
+	// 2. Fallback: rpm-proxy.env (RPM_PROXY_STATUS_HOST preferred, RPM_PROXY_STATUS_BIND legacy alias).
+	if envRaw, rerr := runtime.ReadRegularFileBounded(filepath.Join(rpmDir, "rpm-proxy.env"), 64*1024); rerr == nil {
+		statusHostSet := false
+		for _, ln := range strings.Split(strings.ReplaceAll(string(envRaw), "\r\n", "\n"), "\n") {
+			k, v, ok := strings.Cut(strings.TrimSpace(ln), "=")
+			if !ok {
+				continue
+			}
+			key := strings.TrimSpace(k)
+			v = strings.Trim(strings.TrimSpace(v), `"'`)
+			switch key {
+			case "RPM_PROXY_STATUS_HOST":
+				if v != "" {
+					hv := strings.Trim(v, "[]")
+					if hv == "0.0.0.0" || hv == "::" {
+						checkHost = "127.0.0.1"
+					} else {
+						checkHost = hv
+					}
+					statusHostSet = true
+				}
+			case "RPM_PROXY_STATUS_BIND":
+				if !statusHostSet && v != "" {
+					hv := strings.Trim(v, "[]")
+					if hv != "0.0.0.0" && hv != "::" {
+						checkHost = hv
+					}
+				}
+			case "RPM_PROXY_STATUS_PORT":
+				if n, nerr := strconv.Atoi(v); nerr == nil && n > 0 && n <= 65535 {
+					statusPort = n
+				}
+			}
+		}
+	}
+	return checkHost, statusPort
+}
+
+func buildRPMProxyComposeEnv(runner *runtime.Runner, cfgPath, checkHost string, statusPort int) map[string]string {
+	cfgForCompose := cfgPath
+	if runner != nil && runner.Backend == runtime.BackendWSLDistro {
+		cfgForCompose = runtime.WindowsToWSLPath(cfgPath)
+	}
+	env := map[string]string{
+		"OSCAR_RPM_PROXY_CONFIG_FILE":       cfgForCompose,
+		"OSCAR_RPM_PROXY_STATUS_CHECK_HOST": checkHost,
+		"OSCAR_RPM_PROXY_STATUS_PORT":       strconv.Itoa(statusPort),
+	}
+	if runner != nil && runner.ReleaseDir != "" {
+		if ef, err := runtime.LoadEnvFile(filepath.Join(runner.ReleaseDir, ".env")); err == nil {
+			if v := strings.TrimSpace(ef.Get("OSCAR_VERSION", "")); v != "" {
+				env["OSCAR_VERSION"] = v
+			}
+			if tz := strings.TrimSpace(ef.Get("OSCAR_TIMEZONE", "")); tz != "" {
+				env["OSCAR_TIMEZONE"] = tz
+			}
+		}
+	}
+	return env
+}
+
 func (m *Manager) readRPMProxyStatus(ctx context.Context) RPMProxyStatus {
-	storageRoot := runtime.ResolveStorageRoot(m.Runner.ReleaseDir)
-	rpmDir := filepath.Join(storageRoot, "rpm-proxy")
+	rpmDir := resolveRPMProxyDir(m.Runner.ReleaseDir)
 	cfgPath := filepath.Join(rpmDir, "config.json")
+	if runtime.CheckPathIsSafeFile(cfgPath) != nil {
+		return RPMProxyStatus{
+			Configured: false,
+			RawOutput:  "RPM Edge Proxy: disabled (not configured)",
+		}
+	}
 	fi, err := os.Lstat(cfgPath)
 	if err != nil || !fi.Mode().IsRegular() || fi.Mode()&os.ModeSymlink != 0 {
 		return RPMProxyStatus{
@@ -158,11 +276,14 @@ func (m *Manager) readRPMProxyStatus(ctx context.Context) RPMProxyStatus {
 	lines = append(lines, "===========================")
 	lines = append(lines, fmt.Sprintf("Config: %s", cfgPath))
 
+	checkHost, statusPort := resolveRPMProxyStatusEndpoint(rpmDir)
+	rpmComposeEnv := buildRPMProxyComposeEnv(m.Runner, cfgPath, checkHost, statusPort)
+
 	composeFile := filepath.Join(m.Runner.ReleaseDir, "compose.rpm-proxy.yaml")
 	if cfi, cerr := os.Lstat(composeFile); cerr == nil && cfi.Mode().IsRegular() {
 		pctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		psOut, _, perr := m.Runner.RunDocker(
-			pctx, nil,
+		psOut, _, perr := m.Runner.RunDockerWithEnv(
+			pctx, rpmComposeEnv, nil,
 			"compose", "--project-name", "oscar-rpm-proxy", "--file", composeFile, "ps",
 		)
 		cancel()
@@ -172,28 +293,7 @@ func (m *Manager) readRPMProxyStatus(ctx context.Context) RPMProxyStatus {
 		}
 	}
 
-	checkHost := "127.0.0.1"
-	statusPort := 19100
-	if envRaw, rerr := runtime.ReadRegularFileBounded(filepath.Join(rpmDir, "rpm-proxy.env"), 32768); rerr == nil {
-		for _, ln := range strings.Split(strings.ReplaceAll(string(envRaw), "\r\n", "\n"), "\n") {
-			k, v, ok := strings.Cut(strings.TrimSpace(ln), "=")
-			if !ok {
-				continue
-			}
-			v = strings.Trim(strings.TrimSpace(v), `"'`)
-			switch strings.TrimSpace(k) {
-			case "RPM_PROXY_STATUS_BIND":
-				if v != "" && v != "0.0.0.0" && v != "::" {
-					checkHost = v
-				}
-			case "RPM_PROXY_STATUS_PORT":
-				if n, nerr := strconv.Atoi(v); nerr == nil && n > 0 && n <= 65535 {
-					statusPort = n
-				}
-			}
-		}
-	}
-	st.LiveStatusURL = fmt.Sprintf("http://%s:%d/status", checkHost, statusPort)
+	st.LiveStatusURL = fmt.Sprintf("http://%s/status", net.JoinHostPort(checkHost, strconv.Itoa(statusPort)))
 	hctx, hcancel := context.WithTimeout(ctx, 2*time.Second)
 	defer hcancel()
 	if req, rerr := http.NewRequestWithContext(hctx, http.MethodGet, st.LiveStatusURL, nil); rerr == nil {

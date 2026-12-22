@@ -429,3 +429,181 @@ func TestBridgeDowngradeLockAndStagedShaRequirement(t *testing.T) {
 		t.Fatalf("unexpected status JSON: %s", string(raw))
 	}
 }
+
+func TestPauseWindowsScheduledTaskSkipsDisabledAndRestoresReadyOnce(t *testing.T) {
+	// 1. parseSchtasksListStatus handles CRLF / spacing / case cleanly
+	if got := parseSchtasksListStatus("TaskName: \\OSCAR-ContinualBackup\r\nStatus:   Disabled\r\n"); got != "disabled" {
+		t.Fatalf("expected disabled, got %q", got)
+	}
+	if got := parseSchtasksListStatus("TaskName: \\OSCAR-ContinualBackup\nStatus: Running\n"); got != "running" {
+		t.Fatalf("expected running, got %q", got)
+	}
+	if got := parseSchtasksListStatus("TaskName: \\OSCAR-ContinualBackup\nStatus: Ready\n"); got != "ready" {
+		t.Fatalf("expected ready, got %q", got)
+	}
+
+	// 2. Already-Disabled task must NEVER be disabled or re-enabled
+	disabledCalls, enabledCalls := 0, 0
+	restore := pauseWindowsScheduledTaskWithRunner(
+		context.Background(),
+		func(context.Context) (string, error) {
+			return "Folder: \\\r\nTaskName: \\OSCAR-ContinualBackup\r\nStatus: Disabled\r\n", nil
+		},
+		func(context.Context) error { disabledCalls++; return nil },
+		func(context.Context) error { enabledCalls++; return nil },
+	)
+	restore()
+	if disabledCalls != 0 || enabledCalls != 0 {
+		t.Fatalf("already-disabled task must not be toggled: disable=%d enable=%d", disabledCalls, enabledCalls)
+	}
+
+	// 3. Missing task (query error) must return no-op
+	restore = pauseWindowsScheduledTaskWithRunner(
+		context.Background(),
+		func(context.Context) (string, error) { return "", errors.New("not found") },
+		func(context.Context) error { disabledCalls++; return nil },
+		func(context.Context) error { enabledCalls++; return nil },
+	)
+	restore()
+	if disabledCalls != 0 || enabledCalls != 0 {
+		t.Fatalf("missing task must not be toggled: disable=%d enable=%d", disabledCalls, enabledCalls)
+	}
+
+	// 4. Ready task is disabled once and restored exactly once even when restore is invoked twice
+	restore = pauseWindowsScheduledTaskWithRunner(
+		context.Background(),
+		func(context.Context) (string, error) { return "Status: Ready\r\n", nil },
+		func(context.Context) error { disabledCalls++; return nil },
+		func(context.Context) error { enabledCalls++; return nil },
+	)
+	if disabledCalls != 1 || enabledCalls != 0 {
+		t.Fatalf("expected 1 disable call and 0 enable calls before restore, got %d/%d", disabledCalls, enabledCalls)
+	}
+	restore()
+	restore()
+	if enabledCalls != 1 {
+		t.Fatalf("expected idempotent single enable call on restore, got %d", enabledCalls)
+	}
+}
+
+func TestApplyWritesCompletedStatusToTargetDirAndOldDirWhenDistinct(t *testing.T) {
+	t.Setenv("OSCAR_UPDATE_ALLOW_NONROOT", "1")
+	t.Setenv("OSCAR_UPDATE_SKIP_SYSTEMD", "1")
+	t.Setenv("OSCAR_UPDATE_SKIP_PRUNE", "1")
+	t.Setenv("OSCAR_UPDATE_LOCK_DIR", t.TempDir())
+	t.Setenv("OSCAR_UPDATE_CONTROL_DIR", "")
+	t.Setenv("OSCAR_HOST_IPC_DIR", "")
+
+	baseParent := t.TempDir()
+	oldDir := seedActiveRelease(t, baseParent, "4.6.0")
+	// Add host-ipc/usb-backup-control/last-verify.json & dev channel to verify carry-over
+	_ = os.WriteFile(filepath.Join(oldDir, "host-ipc", "update-control", "channel.json"), []byte(`{"channel":"dev"}`), 0o600)
+	_ = os.MkdirAll(filepath.Join(oldDir, "host-ipc", "usb-backup-control"), 0o700)
+	_ = os.WriteFile(filepath.Join(oldDir, "host-ipc", "usb-backup-control", "last-verify.json"), []byte(`{"passed":true}`), 0o600)
+
+	priv, pubPath := generateTestEd25519KeyPair(t, t.TempDir())
+	t.Setenv("OSCAR_RELEASE_SIGNING_PUBKEY", pubPath)
+	zipPath, _, _ := buildSignedReleaseZip(t, t.TempDir(), "4.6.1", priv, nil)
+
+	// Default deployment: mgr.ControlDir is empty -> resolves to oldDir/host-ipc/update-control
+	mgr := NewManager(oldDir, nil)
+	mgr.SetupUpgradeFunc = func(_ context.Context, dir, verb string) (string, error) {
+		// Simulate oscar-setup upgrade -> install-agent writing IDLE into the new release's host-ipc
+		newCtrl := filepath.Join(dir, "host-ipc", "update-control")
+		_ = os.MkdirAll(newCtrl, 0o700)
+		_ = os.WriteFile(filepath.Join(newCtrl, "status.json"), []byte(`{"state":"IDLE","stage":"IDLE","progressPercent":0}`), 0o600)
+		return "setup " + verb + " ok", nil
+	}
+	mgr.HealthCheckFunc = func(_ context.Context, _ string) error { return nil }
+
+	if err := mgr.Apply(context.Background(), ApplyOptions{FromZip: zipPath, RequestID: "req-p1-6", WaitForBackupSeconds: 5}); err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+
+	targetDir := filepath.Join(baseParent, "oscar-4.6.1")
+	targetStatusPath := filepath.Join(targetDir, "host-ipc", "update-control", "status.json")
+	rawTarget, err := os.ReadFile(targetStatusPath)
+	if err != nil {
+		t.Fatalf("expected COMPLETED status.json under new targetDir %s: %v", targetStatusPath, err)
+	}
+	var targetDoc StatusDocument
+	if err := json.Unmarshal(rawTarget, &targetDoc); err != nil {
+		t.Fatalf("invalid target status.json: %v", err)
+	}
+	if targetDoc.State != StateCompleted || targetDoc.Stage != StageCompleted || targetDoc.ProgressPercent != 100 || targetDoc.CurrentVersion != "4.6.1" || targetDoc.ReleaseDir != targetDir {
+		t.Fatalf("expected targetDir status.json to be COMPLETED/100%%/4.6.1/%s (not stuck on IDLE), got %+v", targetDir, targetDoc)
+	}
+	if targetDoc.ActiveJob == nil || targetDoc.ActiveJob.RequestID != "req-p1-6" {
+		t.Fatalf("expected activeJob.requestId=req-p1-6 in targetDir status.json, got %+v", targetDoc.ActiveJob)
+	}
+
+	// Old ctrlDir must also receive COMPLETED mirror when distinct
+	oldStatusPath := filepath.Join(oldDir, "host-ipc", "update-control", "status.json")
+	rawOld, err := os.ReadFile(oldStatusPath)
+	if err != nil {
+		t.Fatalf("expected COMPLETED status.json mirrored in oldDir %s: %v", oldStatusPath, err)
+	}
+	var oldDoc StatusDocument
+	if err := json.Unmarshal(rawOld, &oldDoc); err != nil || oldDoc.State != StateCompleted || oldDoc.ReleaseDir != targetDir {
+		t.Fatalf("unexpected oldDir mirrored status.json: %+v err=%v", oldDoc, err)
+	}
+}
+
+func TestCopyDeploymentStateToTargetCarriesHostIPCAndRelocksLocalCAKey(t *testing.T) {
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+
+	_ = os.MkdirAll(filepath.Join(srcDir, "secrets"), 0o700)
+	_ = os.MkdirAll(filepath.Join(srcDir, "tls"), 0o700)
+	_ = os.MkdirAll(filepath.Join(srcDir, "host-ipc", "update-control"), 0o700)
+	_ = os.MkdirAll(filepath.Join(srcDir, "host-ipc", "usb-backup-control"), 0o700)
+
+	_ = os.WriteFile(filepath.Join(srcDir, ".env"), []byte("OSCAR_VERSION=4.6.0\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(srcDir, "secrets", "oscar-db-password.txt"), []byte("secret\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(srcDir, "tls", "server.crt"), []byte("CERT\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(srcDir, "tls", "local-ca.key"), []byte("CA-KEY\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(srcDir, "host-ipc", "update-control", "channel.json"), []byte(`{"channel":"dev"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(srcDir, "host-ipc", "usb-backup-control", "last-verify.json"), []byte(`{"passed":true,"mode":"continual"}`), 0o600)
+
+	type aclCall struct {
+		path   string
+		access string
+	}
+	var aclCalls []aclCall
+	origProtect := protectSecretPathFunc
+	protectSecretPathFunc = func(p, access string) error {
+		aclCalls = append(aclCalls, aclCall{path: p, access: access})
+		return nil
+	}
+	t.Cleanup(func() { protectSecretPathFunc = origProtect })
+
+	if err := copyDeploymentStateToTarget(srcDir, dstDir); err != nil {
+		t.Fatalf("copyDeploymentStateToTarget failed: %v", err)
+	}
+
+	// Verify host-ipc carry-over (both channel.json and last-verify.json, across all OSes including Windows)
+	chRaw, err := os.ReadFile(filepath.Join(dstDir, "host-ipc", "update-control", "channel.json"))
+	if err != nil || !strings.Contains(string(chRaw), `"dev"`) {
+		t.Fatalf("expected channel.json carried over, err=%v raw=%q", err, string(chRaw))
+	}
+	verRaw, err := os.ReadFile(filepath.Join(dstDir, "host-ipc", "usb-backup-control", "last-verify.json"))
+	if err != nil || !strings.Contains(string(verRaw), `"continual"`) {
+		t.Fatalf("expected last-verify.json carried over, err=%v raw=%q", err, string(verRaw))
+	}
+
+	// Verify H-9 ACL call order: tls gets RX followed immediately by tls/local-ca.key re-locked to None
+	want := []aclCall{
+		{filepath.Join(dstDir, ".env"), "None"},
+		{filepath.Join(dstDir, "secrets"), "RX"},
+		{filepath.Join(dstDir, "tls"), "RX"},
+		{filepath.Join(dstDir, "tls", "local-ca.key"), "None"},
+	}
+	if len(aclCalls) != len(want) {
+		t.Fatalf("unexpected ProtectSecretPath call count: got %+v, want %+v", aclCalls, want)
+	}
+	for i := range want {
+		if aclCalls[i] != want[i] {
+			t.Fatalf("ProtectSecretPath call[%d] = %+v, want %+v", i, aclCalls[i], want[i])
+		}
+	}
+}

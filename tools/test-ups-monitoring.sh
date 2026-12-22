@@ -429,4 +429,12 @@ grep -Fq "SCRIPT args=ups install-agent" "$dispatch_log" || fail "oscar.sh ups i
 grep -Fq "SCRIPT args=ups remove-agent" "$dispatch_log" || fail "oscar.sh ups remove-agent must stay on native script"
 pass "Wave 4 oscar.sh ups dispatch, configure/installer retention, and fail-closed OSCAR_USE_LEGACY_SCRIPTS=1 verified"
 
+# 11. P3 #5: remove-agent --quiet must NOT bypass root privilege check
+if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+    if OSCAR_UPS_ALLOW_NONROOT=0 OSCAR_UPS_SKIP_SYSTEMD=1 OSCAR_UPS_SYSTEMD_DIR="$work_dir/nonroot-sysd" bash "$rel_dir/oscar-ups.sh" remove-agent --quiet >/dev/null 2>&1; then
+        fail "oscar-ups.sh remove-agent --quiet bypassed root privilege check"
+    fi
+    pass "oscar-ups.sh remove-agent --quiet enforces root privilege check"
+fi
+
 echo "PASS: All OSCAR Native UPS Monitoring & Controlled Shutdown tests succeeded."

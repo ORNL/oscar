@@ -180,9 +180,7 @@ cmd_uninstall() {
         esac
     done
 
-    if [[ $quiet != true ]]; then
-        require_root
-    fi
+    require_root
 
     if [[ $skip_systemd != 1 ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl --no-ask-password disable --now oscar-host-health.timer oscar-host-health.service >/dev/null 2>&1 || true
