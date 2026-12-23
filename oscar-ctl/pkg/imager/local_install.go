@@ -139,7 +139,32 @@ func loadLocalStatusFromEnvFile(envPath, runtimeOverride string) (LocalInstallSt
 	if err != nil {
 		return LocalInstallStatus{}, false
 	}
-	return buildLocalStatusFromEnv(filepath.Dir(envPath), string(data), runtimeOverride)
+	relDir := filepath.Dir(envPath)
+	st, ok := buildLocalStatusFromEnv(relDir, string(data), runtimeOverride)
+	if !ok {
+		return LocalInstallStatus{}, false
+	}
+	// For 4.x host deployments, require an initialized credential/TLS artifact matching
+	// oscar-setup.sh base_configured() so a partial failed `init` (.env + empty secrets/)
+	// never traps retry attempts in `upgrade` mode. Pre-4.0 fail-safe detection stays intact.
+	if st.UpgradeEligible && !hasInitializedArtifacts(relDir) {
+		return LocalInstallStatus{}, false
+	}
+	return st, true
+}
+
+func hasInitializedArtifacts(relDir string) bool {
+	for _, rel := range []string{
+		filepath.Join("tls", "server.crt"),
+		filepath.Join("secrets", "oscar-db-password.txt"),
+	} {
+		p := filepath.Join(relDir, rel)
+		fi, err := os.Lstat(p)
+		if err == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() && fi.Size() > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func buildLocalStatusFromEnv(installDir, envText, runtimeOverride string) (LocalInstallStatus, bool) {
@@ -179,8 +204,49 @@ func buildLocalStatusFromEnv(installDir, envText, runtimeOverride string) (Local
 	}, true
 }
 
+func resolveMacOSLimactl() (string, error) {
+	if p, err := exec.LookPath("limactl"); err == nil && p != "" {
+		return p, nil
+	}
+	for _, cand := range []string{"/opt/homebrew/bin/limactl", "/usr/local/bin/limactl"} {
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() && fi.Mode().Perm()&0o111 != 0 {
+			return cand, nil
+		}
+	}
+	return "", errors.New("limactl not found in PATH, /opt/homebrew/bin, or /usr/local/bin")
+}
+
+func darwinAugmentedEnv(extra ...string) []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env)+len(extra)+1)
+	hasPath := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "PATH=") {
+			hasPath = true
+			cur := strings.TrimPrefix(kv, "PATH=")
+			for _, dir := range []string{"/usr/local/bin", "/opt/homebrew/bin"} {
+				if !strings.Contains(":"+cur+":", ":"+dir+":") {
+					if cur == "" {
+						cur = dir
+					} else {
+						cur = dir + ":" + cur
+					}
+				}
+			}
+			out = append(out, "PATH="+cur)
+			continue
+		}
+		out = append(out, kv)
+	}
+	if !hasPath {
+		out = append(out, "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+	}
+	out = append(out, extra...)
+	return out
+}
+
 func detectMacOSLimaInstallation() (LocalInstallStatus, bool) {
-	limactl, err := exec.LookPath("limactl")
+	limactl, err := resolveMacOSLimactl()
 	if err != nil {
 		return LocalInstallStatus{}, false
 	}
@@ -193,6 +259,7 @@ func detectMacOSLimaInstallation() (LocalInstallStatus, bool) {
 
 	// Check whether the VM exists and is currently Running (never wake/start a stopped VM during passive detection).
 	listCmd := exec.CommandContext(ctx, limactl, "list", "--format", "{{.Name}}|{{.Status}}")
+	listCmd.Env = darwinAugmentedEnv()
 	listCmd.Stdin = nil
 	listOut, err := listCmd.Output()
 	if err != nil {
@@ -224,6 +291,7 @@ else
   done
 fi`
 	shCmd := exec.CommandContext(ctx, limactl, "shell", "--workdir", "/", vmName, "--", "sudo", "sh", "-c", probeScript)
+	shCmd.Env = darwinAugmentedEnv()
 	shCmd.Stdin = nil
 	out, err := shCmd.Output()
 	if err != nil {
@@ -460,12 +528,12 @@ func invokeHostLifecycle(ctx context.Context, relDir, action string, spec LocalI
 			if spec.Runtime == "wsl-native" || spec.Runtime == "docker-desktop" {
 				args = append(args, "-Runtime", spec.Runtime)
 			}
-		}
-		if spec.BackupMode == "single" && spec.BackupDir != "" {
-			args = append(args, "-BackupMode", "single", "-BackupDir", spec.BackupDir)
-		}
-		if spec.SkipStart && action == "init" {
-			args = append(args, "-SkipStart")
+			if spec.BackupMode == "single" && spec.BackupDir != "" {
+				args = append(args, "-BackupMode", "single", "-BackupDir", spec.BackupDir)
+			}
+			if spec.SkipStart {
+				args = append(args, "-SkipStart")
+			}
 		}
 		cmd = exec.CommandContext(ctx, "powershell.exe", args...)
 	case "darwin":
@@ -478,6 +546,7 @@ func invokeHostLifecycle(ctx context.Context, relDir, action string, spec LocalI
 			}
 			prov := exec.CommandContext(ctx, "bash", provArgs...)
 			prov.Dir = relDir
+			prov.Env = darwinAugmentedEnv()
 			prov.Stdin = nil
 			if out, err := prov.CombinedOutput(); err != nil {
 				return fmt.Errorf("macOS Lima VM provision failed: %v: %s", err, strings.TrimSpace(string(out)))
@@ -489,13 +558,15 @@ func invokeHostLifecycle(ctx context.Context, relDir, action string, spec LocalI
 			if spec.Timezone != "" {
 				args = append(args, "--timezone", spec.Timezone)
 			}
-		}
-		if spec.BackupMode == "single" && spec.BackupDir != "" {
-			args = append(args, "--backup-mode", "single", "--backup-dir", spec.BackupDir)
+			if spec.BackupMode == "single" && spec.BackupDir != "" {
+				args = append(args, "--backup-mode", "single", "--backup-dir", spec.BackupDir)
+			}
 		}
 		cmd = exec.CommandContext(ctx, "bash", args...)
 		if action == "init" && darwinInitAdminPW != "" {
-			cmd.Env = append(os.Environ(), "OSCAR_SETUP_ADMIN_PASSWORD="+darwinInitAdminPW)
+			cmd.Env = darwinAugmentedEnv("OSCAR_SETUP_ADMIN_PASSWORD=" + darwinInitAdminPW)
+		} else {
+			cmd.Env = darwinAugmentedEnv()
 		}
 	default:
 		oscarSh := filepath.Join(relDir, "oscar.sh")
@@ -505,12 +576,12 @@ func invokeHostLifecycle(ctx context.Context, relDir, action string, spec LocalI
 			if spec.Timezone != "" {
 				args = append(args, "--timezone", spec.Timezone)
 			}
-		}
-		if spec.BackupMode == "single" && spec.BackupDir != "" {
-			args = append(args, "--backup-mode", "single", "--backup-dir", spec.BackupDir)
-		}
-		if spec.SkipStart && action == "init" {
-			args = append(args, "--skip-start")
+			if spec.BackupMode == "single" && spec.BackupDir != "" {
+				args = append(args, "--backup-mode", "single", "--backup-dir", spec.BackupDir)
+			}
+			if spec.SkipStart {
+				args = append(args, "--skip-start")
+			}
 		}
 		cmd = exec.CommandContext(ctx, "bash", args...)
 	}
@@ -577,6 +648,7 @@ func InstallMacOSDaemon(ctx context.Context, relDir, ownerUser string, hardenPow
 
 	dm := exec.CommandContext(ctx, "bash", args...)
 	dm.Dir = absDir
+	dm.Env = darwinAugmentedEnv()
 	dm.Stdin = nil
 	out, err := dm.CombinedOutput()
 	for _, ln := range strings.Split(string(out), "\n") {
@@ -672,10 +744,96 @@ func stageUpgradeCredentials(srcDir, dstDir string) error {
 	if err := copyRegularPrivateFileNoSymlink(filepath.Join(srcDir, ".env"), filepath.Join(dstDir, ".env"), 0o600); err != nil {
 		return fmt.Errorf("stage .env: %w", err)
 	}
+	// Optional .oscar-init-state carry-over (mirrors pkg/update/updater.go copyDeploymentStateToTarget)
+	initStateSrc := filepath.Join(srcDir, ".oscar-init-state")
+	if _, err := os.Lstat(initStateSrc); err == nil {
+		if err := copyRegularPrivateFileNoSymlink(initStateSrc, filepath.Join(dstDir, ".oscar-init-state"), 0o600); err != nil {
+			return fmt.Errorf("stage .oscar-init-state: %w", err)
+		}
+	}
 	for _, sub := range []string{"secrets", "tls"} {
 		if err := copyPrivateDirNoSymlink(filepath.Join(srcDir, sub), filepath.Join(dstDir, sub)); err != nil {
 			return fmt.Errorf("stage %s/: %w", sub, err)
 		}
+	}
+	// Optional host-ipc leaf state carry-over (strictly channel.json & last-verify.json <= 64 KiB,
+	// never copying ephemeral request.json/status.json/staged/ or ups/host-health snapshots).
+	if err := stageOptionalHostIPCLeaves(srcDir, dstDir); err != nil {
+		return fmt.Errorf("stage host-ipc state: %w", err)
+	}
+	return nil
+}
+
+const oscarContainerUID = 10001
+
+func stageOptionalHostIPCLeaves(srcDir, dstDir string) error {
+	srcIPC := filepath.Join(srcDir, "host-ipc")
+	sfi, err := os.Lstat(srcIPC)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if sfi.Mode()&os.ModeSymlink != 0 || !sfi.IsDir() {
+		return fmt.Errorf("refusing symlink or non-directory host-ipc source: %s", srcIPC)
+	}
+
+	leaves := []string{
+		filepath.Join("update-control", "channel.json"),
+		filepath.Join("usb-backup-control", "last-verify.json"),
+	}
+	for _, rel := range leaves {
+		srcLeaf := filepath.Join(srcIPC, rel)
+		lfi, lerr := os.Lstat(srcLeaf)
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				continue
+			}
+			return lerr
+		}
+		if lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular() {
+			return fmt.Errorf("refusing symlink or non-regular host-ipc leaf: %s", srcLeaf)
+		}
+		if lfi.Size() > 65536 {
+			return fmt.Errorf("refusing oversized host-ipc leaf (%d bytes): %s", lfi.Size(), srcLeaf)
+		}
+
+		dstIPC := filepath.Join(dstDir, "host-ipc")
+		if err := ensureOwnedDirNoSymlink(dstIPC, 0o750, true); err != nil {
+			return err
+		}
+		dstLeaf := filepath.Join(dstIPC, rel)
+		if err := ensureOwnedDirNoSymlink(filepath.Dir(dstLeaf), 0o700, true); err != nil {
+			return err
+		}
+		if err := copyRegularPrivateFileNoSymlink(srcLeaf, dstLeaf, 0o600); err != nil {
+			return err
+		}
+		if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+			_ = os.Chown(dstLeaf, oscarContainerUID, oscarContainerUID)
+		}
+	}
+	return nil
+}
+
+func ensureOwnedDirNoSymlink(dir string, mode os.FileMode, chownOscar bool) error {
+	if fi, err := os.Lstat(dir); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return fmt.Errorf("refusing symlink or non-directory destination: %s", dir)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	} else {
+		if mkErr := os.MkdirAll(dir, mode); mkErr != nil {
+			return mkErr
+		}
+	}
+	if err := os.Chmod(dir, mode); err != nil {
+		return err
+	}
+	if chownOscar && runtime.GOOS != "windows" && os.Geteuid() == 0 {
+		_ = os.Chown(dir, oscarContainerUID, oscarContainerUID)
 	}
 	return nil
 }

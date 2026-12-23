@@ -59,8 +59,8 @@ func main() {
 
 	app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:     fmt.Sprintf("OSCAR Installer & Imager (%s)", version.Version),
-		Width:     1080,
-		Height:    780,
+		Width:     1160,
+		Height:    820,
 		MinWidth:  860,
 		MinHeight: 620,
 		URL:       "/",

@@ -27,9 +27,15 @@ var (
 	reNetworkV2     = regexp.MustCompile(`(?m)(^  network:\n    version: 2\n)`)
 	reSSHInstallSrv = regexp.MustCompile(`(?m)^(\s*install-server:\s*)true(\s*)$`)
 
-	reGrubTimeout = regexp.MustCompile(`(?m)^(\s*set\s+timeout=)30(\s*)$`)
-	reGrubKernel  = regexp.MustCompile(`(?m)^(\s*linux(?:efi)?\s+/casper/(?:hwe-)?vmlinuz\b[^\n]*?)\s+(---[^\n]*)$`)
-	reHasAutoInst = regexp.MustCompile(`(?:^|\s)autoinstall(?:\s|$)`)
+	reGrubTimeout   = regexp.MustCompile(`(?m)^(\s*set\s+timeout=)30(\s*)$`)
+	reGrubKernel    = regexp.MustCompile(`(?m)^(\s*linux(?:efi)?\s+/casper/(?:hwe-)?vmlinuz\b[^\n]*?)\s+(---[^\n]*)$`)
+	reGrubMenuEntry = regexp.MustCompile(`(?s)menuentry\s+["']([^"']+)["']\s*\{([^}]*)\}`)
+	reHasAutoInst   = regexp.MustCompile(`(?:^|\s)autoinstall(?:\s|$)`)
+)
+
+const (
+	grubPatchedSafeMarker       = "# OSCAR_GRUB_PATCHED_V2 mode=safe"
+	grubPatchedUnattendedMarker = "# OSCAR_GRUB_PATCHED_V2 mode=unattended"
 )
 
 const grubAutoinstallInject = "autoinstall ds=nocloud " +
@@ -447,9 +453,18 @@ chmod 0644 /etc/firefox/policies/policies.json
 		"    - curtin in-target --target=/target -- sh -c \"mkdir -p /etc/dconf/profile /etc/dconf/db/local.d && printf 'user-db:user\\nsystem-db:local\\n' > /etc/dconf/profile/user && printf \\\"[org/gnome/settings-daemon/plugins/power]\\nsleep-inactive-ac-type='nothing'\\nsleep-inactive-ac-timeout=0\\n\\n[com/ubuntu/update-notifier]\\nno-show-notifications=true\\n\\\" > /etc/dconf/db/local.d/00-oscar-workstation && chmod 0644 /etc/dconf/profile/user /etc/dconf/db/local.d/00-oscar-workstation && dconf update || true\"\n", nil
 }
 
-// PatchGrubCfg injects unattended autoinstall + USB-NVMe stability quirks into grub.cfg
-// atomically (refusing symlinks), preserving UEFI Secure Boot signatures.
-func PatchGrubCfg(grubCfgPath string) error {
+// PatchGrubCfg rewrites boot/grub/grub.cfg on UBUNTU_LIVE atomically (refusing symlinks),
+// preserving UEFI Secure Boot signatures (only built-in shim_lock-safe GRUB commands are used).
+//
+// When unattended is false (the default for all OSCAR Imager GUI builds and default CLI builds),
+// entry 0 is a Safe Default ("Cancel - Boot Existing OS") that runs `exit 1` after 30 seconds so
+// leaving the USB plugged into any workstation or server across a reboot can NEVER accidentally
+// wipe an internal drive. Intentional installation requires two explicit confirmations via the
+// "INSTALL OSCAR (ERASES Internal NVMe/SSD) ->" submenu.
+//
+// When unattended is true (--unattended CLI opt-in for KVM CI or blank-server factory imaging),
+// entry 0 auto-boots the OSCAR autoinstall after a 5-second countdown.
+func PatchGrubCfg(grubCfgPath string, unattended bool) error {
 	fi, err := os.Lstat(grubCfgPath)
 	if err != nil {
 		return fmt.Errorf("grub.cfg not found: %w", err)
@@ -462,26 +477,113 @@ func PatchGrubCfg(grubCfgPath string) error {
 		return err
 	}
 	text := string(raw)
-	text = reGrubTimeout.ReplaceAllString(text, "${1}5${2}")
 
-	patchedCount := 0
-	newText := reGrubKernel.ReplaceAllStringFunc(text, func(match string) string {
-		sub := reGrubKernel.FindStringSubmatch(match)
-		if len(sub) != 3 {
-			return match
+	wantMarker := grubPatchedSafeMarker
+	otherMarker := grubPatchedUnattendedMarker
+	if unattended {
+		wantMarker = grubPatchedUnattendedMarker
+		otherMarker = grubPatchedSafeMarker
+	}
+	if strings.Contains(text, wantMarker) {
+		return nil
+	}
+	if strings.Contains(text, otherMarker) {
+		return fmt.Errorf("grub.cfg was already patched in a different boot mode: %s", grubCfgPath)
+	}
+
+	type grubEntry struct {
+		title string
+		body  string
+	}
+	var bootEntries []grubEntry
+	matches := reGrubMenuEntry.FindAllStringSubmatch(text, -1)
+	for _, m := range matches {
+		origTitle := strings.TrimSpace(m[1])
+		body := m[2]
+		if !reGrubKernel.MatchString(body) {
+			continue
 		}
-		patchedCount++
-		prefix, suffix := sub[1], sub[2]
-		if reHasAutoInst.MatchString(prefix) {
-			return match
-		}
-		return strings.TrimRight(prefix, " \t") + " " + grubAutoinstallInject + " " + suffix
-	})
-	if patchedCount == 0 {
+		patchedBody := reGrubKernel.ReplaceAllStringFunc(body, func(line string) string {
+			sub := reGrubKernel.FindStringSubmatch(line)
+			if len(sub) != 3 {
+				return line
+			}
+			prefix, suffix := sub[1], sub[2]
+			if reHasAutoInst.MatchString(prefix) {
+				return line
+			}
+			return strings.TrimRight(prefix, " \t") + " " + grubAutoinstallInject + " " + suffix
+		})
+		bootEntries = append(bootEntries, grubEntry{title: origTitle, body: strings.Trim(patchedBody, "\r\n")})
+	}
+	if len(bootEntries) == 0 {
 		return fmt.Errorf("no /casper/vmlinuz kernel boot entry found in %s", grubCfgPath)
 	}
 
-	return writeFileAtomic(grubCfgPath, []byte(newText), 0o644)
+	entryFlavor := func(origTitle string, idx int) string {
+		if idx == 0 {
+			return ""
+		}
+		low := strings.ToLower(origTitle)
+		switch {
+		case strings.Contains(low, "hwe"):
+			return " (HWE kernel)"
+		case strings.Contains(low, "safe graphics"):
+			return " (safe graphics)"
+		default:
+			return fmt.Sprintf(" (%s)", origTitle)
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString(wantMarker + "\n")
+	b.WriteString("set default=0\n")
+	if unattended {
+		b.WriteString("set timeout=5\n\n")
+	} else {
+		b.WriteString("set timeout=30\n\n")
+	}
+	b.WriteString("loadfont unicode\n\n")
+	b.WriteString("set menu_color_normal=white/black\n")
+	b.WriteString("set menu_color_highlight=black/light-gray\n\n")
+
+	if unattended {
+		for i, e := range bootEntries {
+			label := "INSTALL OSCAR (Unattended - ERASES Internal NVMe/SSD)" + entryFlavor(e.title, i)
+			b.WriteString(fmt.Sprintf("menuentry %q {\n", label))
+			for _, ln := range strings.Split(e.body, "\n") {
+				b.WriteString("\t" + strings.TrimSpace(ln) + "\n")
+			}
+			b.WriteString("}\n")
+		}
+		b.WriteString("\ngrub_platform\nif [ \"$grub_platform\" = \"efi\" ]; then\n")
+		b.WriteString("menuentry 'Boot from next volume' {\n\texit 1\n}\n")
+		b.WriteString("menuentry 'UEFI Firmware Settings' {\n\tfwsetup\n}\n")
+		b.WriteString("fi\n")
+	} else {
+		b.WriteString("menuentry \"Cancel - Boot Existing OS (Safe Default)\" {\n")
+		b.WriteString("\texit 1\n")
+		b.WriteString("}\n\n")
+		b.WriteString("submenu \"INSTALL OSCAR (ERASES Internal NVMe/SSD) ->\" {\n")
+		b.WriteString("\tset default=0\n")
+		b.WriteString("\tmenuentry \"Cancel - Go Back / Boot Existing OS\" {\n")
+		b.WriteString("\t\texit 1\n")
+		b.WriteString("\t}\n")
+		for i, e := range bootEntries {
+			label := "CONFIRM: ERASE Internal NVMe/SSD & Install OSCAR" + entryFlavor(e.title, i)
+			b.WriteString(fmt.Sprintf("\tmenuentry %q {\n", label))
+			for _, ln := range strings.Split(e.body, "\n") {
+				b.WriteString("\t\t" + strings.TrimSpace(ln) + "\n")
+			}
+			b.WriteString("\t}\n")
+		}
+		b.WriteString("}\n\n")
+		b.WriteString("grub_platform\nif [ \"$grub_platform\" = \"efi\" ]; then\n")
+		b.WriteString("menuentry 'UEFI Firmware Settings' {\n\tfwsetup\n}\n")
+		b.WriteString("fi\n")
+	}
+
+	return writeFileAtomic(grubCfgPath, []byte(b.String()), 0o644)
 }
 
 func replaceFirstSubmatch(re *regexp.Regexp, src, replacement string) string {

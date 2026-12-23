@@ -76,14 +76,14 @@ $out = foreach ($d in $disks) {
 
 func hasOscarBackupLabel(labels []string) bool {
 	for _, l := range labels {
-		if strings.EqualFold(strings.TrimSpace(l), "OSCAR_BACKUP") {
+		if isProtectedOscarLabel(l) {
 			return true
 		}
 	}
 	return false
 }
 
-// ListSafeUSBDrives enumerates removable USB drives on Windows 11 while excluding boot/system/OSCAR_BACKUP disks.
+// ListSafeUSBDrives enumerates removable USB drives on Windows 11 while excluding boot/system/OSCAR/multi-TB backup disks.
 func ListSafeUSBDrives(ctx context.Context) ([]DriveInfo, error) {
 	records, err := queryWindowsDisks(ctx)
 	if err != nil {
@@ -91,7 +91,7 @@ func ListSafeUSBDrives(ctx context.Context) ([]DriveInfo, error) {
 	}
 	var drives []DriveInfo
 	for _, d := range records {
-		if !strings.EqualFold(d.BusType, "USB") || d.IsBoot || d.IsSystem || d.Size < minDisplayUSBBytes {
+		if !strings.EqualFold(d.BusType, "USB") || d.IsBoot || d.IsSystem || d.Size < minDisplayUSBBytes || d.Size >= maxCandidateUSBBytes {
 			continue
 		}
 		if hasOscarBackupLabel(d.VolumeLabels) {
@@ -142,19 +142,14 @@ func ValidateSafeUSBDevice(ctx context.Context, targetDevice, profile string) (*
 		return nil, fmt.Errorf("refusing non-USB Windows disk %d (BusType=%s)", num, found.BusType)
 	}
 	if hasOscarBackupLabel(found.VolumeLabels) {
-		return nil, fmt.Errorf("refusing Windows disk %d because it contains an OSCAR_BACKUP volume", num)
+		return nil, fmt.Errorf("refusing Windows disk %d because it contains a protected OSCAR volume", num)
 	}
 	if found.IsReadOnly {
 		return nil, fmt.Errorf("Windows USB disk %d is read-only (hardware write-protect or corporate DLP policy)", num)
 	}
-	minBytes := uint64(minUSBBytesServer)
-	minGiB := 8
-	if profile == ProfileDesktop {
-		minBytes = uint64(minUSBBytesDesktop)
-		minGiB = 16
-	}
+	minBytes, retailGB := requiredUSBBytes(profile)
 	if found.Size < minBytes {
-		return nil, fmt.Errorf("USB disk %d (%s) is smaller than %d GiB required for profile %s", num, FormatBytesHuman(found.Size), minGiB, profile)
+		return nil, fmt.Errorf("USB disk %d (%s) is smaller than the %d GB (%s minimum) required for profile %s", num, FormatBytesHuman(found.Size), retailGB, FormatBytesHuman(minBytes), profile)
 	}
 	if found.FriendlyName == "" {
 		return nil, errors.New("unexpected empty disk friendly name")

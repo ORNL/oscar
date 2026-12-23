@@ -96,3 +96,31 @@ func TestFrontendContractHiddenAndJSONFields(t *testing.T) {
 		t.Fatal("frontend/app.js must read installedVersion (matching imager.LocalInstallStatus JSON), not stale currentVersion")
 	}
 }
+
+func TestResolveUSBWebAdminPasswordAutoInitDefault(t *testing.T) {
+	// 1. Auto-init enabled with blank password (the default GUI setting!) must auto-generate a strong password + PBKDF2 hash
+	plain, hash, err := resolveUSBWebAdminPassword(true, "")
+	if err != nil {
+		t.Fatalf("resolveUSBWebAdminPassword(true, empty) failed: %v", err)
+	}
+	if len(plain) < 14 {
+		t.Fatalf("expected auto-generated OSCAR web password >= 14 chars, got %q", plain)
+	}
+	if !strings.HasPrefix(hash, "# PBKDF2_PREENCODED:PBKDF2WithHmacSHA256:") {
+		t.Fatalf("expected PBKDF2_PREENCODED hash, got %q", hash)
+	}
+	if strings.Contains(hash, plain) {
+		t.Fatal("hash must never contain plaintext password")
+	}
+
+	// 2. Auto-init disabled with blank password returns empty without error
+	plain2, hash2, err := resolveUSBWebAdminPassword(false, "")
+	if err != nil || plain2 != "" || hash2 != "" {
+		t.Fatalf("expected empty result when autoInit=false & blank, got plain=%q hash=%q err=%v", plain2, hash2, err)
+	}
+
+	// 3. Explicit weak password (< 14 chars) is still rejected
+	if _, _, err := resolveUSBWebAdminPassword(true, "too-short"); err == nil {
+		t.Fatal("expected weak OSCAR web password to be rejected")
+	}
+}

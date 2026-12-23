@@ -1070,6 +1070,8 @@ case "$mode_val" in
             merge_imported_config_json "$import_json" "$keep_imported_users" "$csv_rel"
         elif [[ -n $csv_rel ]]; then
             # Attach CSV path into OSCARServiceConfig using empty module import
+            mkdir -p "$wizard_mount_root"
+            chmod 0700 "$wizard_mount_root"
             empty_json="$wizard_mount_root/empty-import.json"
             printf '[]\n' >"$empty_json"
             merge_imported_config_json "$empty_json" false "$csv_rel"

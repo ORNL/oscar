@@ -52,6 +52,7 @@ $cliArgs = @(
     '--username', 'oscaradmin',
     '--password-file', $pwFile,
     '--one-sheet-pdf', $sheetPath,
+    '--unattended',
     '--confirm', 'ERASE-USB'
 )
 if ($OfflineBundle) {

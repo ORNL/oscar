@@ -122,46 +122,128 @@ func TestRenderUserDataServerAndDesktopParity(t *testing.T) {
 	}
 }
 
-func TestPatchGrubCfgIdempotentAndQuirks(t *testing.T) {
-	tmp := t.TempDir()
-	grubPath := filepath.Join(tmp, "grub.cfg")
-	orig := `set timeout=30
+func TestPatchGrubCfgSafeDefaultAndUnattended(t *testing.T) {
+	isoCases := []struct {
+		name string
+		orig string
+		want []string
+	}{
+		{
+			name: "ubuntu-24.04-server",
+			orig: `set timeout=30
 menuentry "Try or Install Ubuntu Server" {
-	linux	/casper/vmlinuz quiet ---
+	set gfxpayload=keep
+	linux	/casper/vmlinuz  ---
 	initrd	/casper/initrd
 }
-`
-	if err := os.WriteFile(grubPath, []byte(orig), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := PatchGrubCfg(grubPath); err != nil {
-		t.Fatalf("PatchGrubCfg failed: %v", err)
-	}
-	patched, _ := os.ReadFile(grubPath)
-	s := string(patched)
-	if !strings.Contains(s, "set timeout=5") ||
-		!strings.Contains(s, "autoinstall ds=nocloud") ||
-		!strings.Contains(s, "usb-storage.quirks=0bda:9210:u") ||
-		!strings.Contains(s, "usbcore.quirks=0bda:9210:k") {
-		t.Fatalf("patched grub.cfg missing expected autoinstall/quirks:\n%s", s)
+menuentry "Ubuntu Server with the HWE kernel" {
+	set gfxpayload=keep
+	linux	/casper/hwe-vmlinuz  ---
+	initrd	/casper/hwe-initrd
+}
+`,
+			want: []string{"/casper/vmlinuz", "/casper/hwe-vmlinuz", "(HWE kernel)"},
+		},
+		{
+			name: "ubuntu-26.04-desktop",
+			orig: `set timeout=30
+menuentry "Try or Install Ubuntu" {
+    set gfxpayload=keep
+    linux  /casper/vmlinuz  --- quiet splash
+    initrd /casper/initrd
+}
+menuentry "Ubuntu (safe graphics)" {
+    set gfxpayload=keep
+    linux  /casper/vmlinuz nomodeset  --- quiet splash
+    initrd /casper/initrd
+}
+`,
+			want: []string{"/casper/vmlinuz", "nomodeset", "(safe graphics)"},
+		},
 	}
 
-	// Idempotent second pass
-	if err := PatchGrubCfg(grubPath); err != nil {
-		t.Fatalf("second PatchGrubCfg failed: %v", err)
-	}
-	patched2, _ := os.ReadFile(grubPath)
-	if string(patched2) != s {
-		t.Fatal("PatchGrubCfg was not idempotent")
-	}
+	for _, tc := range isoCases {
+		t.Run(tc.name+"-safe-default", func(t *testing.T) {
+			tmp := t.TempDir()
+			grubPath := filepath.Join(tmp, "grub.cfg")
+			if err := os.WriteFile(grubPath, []byte(tc.orig), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := PatchGrubCfg(grubPath, false); err != nil {
+				t.Fatalf("PatchGrubCfg(safe) failed: %v", err)
+			}
+			patched, _ := os.ReadFile(grubPath)
+			s := string(patched)
+			for _, needle := range append([]string{
+				"set default=0",
+				"set timeout=30",
+				`menuentry "Cancel - Boot Existing OS (Safe Default)"`,
+				`submenu "INSTALL OSCAR (ERASES Internal NVMe/SSD) ->"`,
+				`menuentry "Cancel - Go Back / Boot Existing OS"`,
+				`menuentry "CONFIRM: ERASE Internal NVMe/SSD & Install OSCAR"`,
+				"autoinstall ds=nocloud",
+				"usb-storage.quirks=0bda:9210:u",
+				"usbcore.quirks=0bda:9210:k",
+			}, tc.want...) {
+				if !strings.Contains(s, needle) {
+					t.Fatalf("safe-default grub.cfg missing %q:\n%s", needle, s)
+				}
+			}
+			if strings.Contains(s, "Try or Install Ubuntu") {
+				t.Fatalf("safe-default grub.cfg must replace misleading 'Try or Install Ubuntu' label:\n%s", s)
+			}
+			// Idempotent second pass
+			if err := PatchGrubCfg(grubPath, false); err != nil {
+				t.Fatalf("second PatchGrubCfg(safe) failed: %v", err)
+			}
+			patched2, _ := os.ReadFile(grubPath)
+			if string(patched2) != s {
+				t.Fatal("PatchGrubCfg(safe) was not idempotent")
+			}
+			// Mode mismatch refusal
+			if err := PatchGrubCfg(grubPath, true); err == nil {
+				t.Fatal("expected PatchGrubCfg to reject patching safe grub.cfg as unattended")
+			}
+		})
 
-	// Symlink refusal
-	if runtime.GOOS != "windows" {
-		link := filepath.Join(tmp, "grub-link.cfg")
-		_ = os.Symlink(grubPath, link)
-		if err := PatchGrubCfg(link); err == nil {
-			t.Fatal("expected PatchGrubCfg to refuse symlink")
-		}
+		t.Run(tc.name+"-unattended", func(t *testing.T) {
+			tmp := t.TempDir()
+			grubPath := filepath.Join(tmp, "grub.cfg")
+			if err := os.WriteFile(grubPath, []byte(tc.orig), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := PatchGrubCfg(grubPath, true); err != nil {
+				t.Fatalf("PatchGrubCfg(unattended) failed: %v", err)
+			}
+			patched, _ := os.ReadFile(grubPath)
+			s := string(patched)
+			for _, needle := range append([]string{
+				"set default=0",
+				"set timeout=5",
+				`menuentry "INSTALL OSCAR (Unattended - ERASES Internal NVMe/SSD)"`,
+				"autoinstall ds=nocloud",
+				"usb-storage.quirks=0bda:9210:u",
+				"usbcore.quirks=0bda:9210:k",
+			}, tc.want...) {
+				if !strings.Contains(s, needle) {
+					t.Fatalf("unattended grub.cfg missing %q:\n%s", needle, s)
+				}
+			}
+			if err := PatchGrubCfg(grubPath, true); err != nil {
+				t.Fatalf("second PatchGrubCfg(unattended) failed: %v", err)
+			}
+			patched2, _ := os.ReadFile(grubPath)
+			if string(patched2) != s {
+				t.Fatal("PatchGrubCfg(unattended) was not idempotent")
+			}
+			if runtime.GOOS != "windows" {
+				link := filepath.Join(tmp, "grub-link.cfg")
+				_ = os.Symlink(grubPath, link)
+				if err := PatchGrubCfg(link, true); err == nil {
+					t.Fatal("expected PatchGrubCfg to refuse symlink")
+				}
+			}
+		})
 	}
 }
 

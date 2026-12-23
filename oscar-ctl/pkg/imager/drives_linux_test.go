@@ -35,7 +35,38 @@ func TestFilterSafeLinuxDrivesProtectsOSAndBackupDisks(t *testing.T) {
 			Name: "/dev/sdc", Type: "disk", Tran: strp("usb"), RM: true, Size: float64(1 * 1024 * 1024 * 1024),
 			Model: strp("Tiny USB"),
 		},
-		// 5. Valid 32 GiB removable USB flash drive — MUST be included
+		// 5. Fixed 7.3 TB USB HDD carrying OSCAR_VAULT mounted under /mnt/oscar-vault — MUST be excluded
+		{
+			Name: "/dev/sde", Type: "disk", Tran: strp("usb"), RM: false, Size: float64(8001563221504),
+			Model: strp("Expansion HDD"),
+			Children: []lsblkNode{
+				{Name: "/dev/sde1", Type: "part", Label: strp("OSCAR_VAULT"), Mountpoints: []*string{strp("/mnt/oscar-vault/oscar-10yr")}},
+			},
+		},
+		// 6. Fixed 232.9 GB unmounted USB SSD carrying OSCAR_10YR — MUST be excluded
+		{
+			Name: "/dev/sdf", Type: "disk", Tran: strp("usb"), RM: false, Size: float64(250059350016),
+			Model: strp("MobileDataStar"),
+			Children: []lsblkNode{
+				{Name: "/dev/sdf1", Type: "part", Label: strp("OSCAR_10YR")},
+			},
+		},
+		// 7. Fixed 2 TB unlabeled external USB HDD — MUST be excluded (>= 1 TiB non-removable)
+		{
+			Name: "/dev/sdg", Type: "disk", Tran: strp("usb"), RM: false, Size: float64(2000398934016),
+			Model: strp("External Backup HDD"),
+		},
+		// 8. Previously-imaged 16 GB retail OSCAR autoinstall USB (UBUNTU_LIVE + CIDATA + OSCAR_MEDIA) — MUST remain re-flashable
+		{
+			Name: "/dev/sdh", Type: "disk", Tran: strp("usb"), RM: true, RO: false, Size: float64(15525216256),
+			Model: strp("USB DISK 2.0"), Serial: strp("REFLASH1"),
+			Children: []lsblkNode{
+				{Name: "/dev/sdh1", Type: "part", Label: strp("UBUNTU_LIVE")},
+				{Name: "/dev/sdh2", Type: "part", Label: strp("CIDATA")},
+				{Name: "/dev/sdh3", Type: "part", Label: strp("OSCAR_MEDIA")},
+			},
+		},
+		// 9. Valid 32 GiB removable USB flash drive — MUST be included
 		{
 			Name: "/dev/sdd", Type: "disk", Tran: strp("usb"), RM: true, RO: false, Size: float64(32 * 1024 * 1024 * 1024),
 			Model: strp("SanDisk Ultra 3.2"), Serial: strp("ABC123"),
@@ -43,10 +74,10 @@ func TestFilterSafeLinuxDrivesProtectsOSAndBackupDisks(t *testing.T) {
 	}
 
 	got := FilterSafeLinuxDrives(devices)
-	if len(got) != 1 {
-		t.Fatalf("expected exactly 1 safe USB drive, got %d: %+v", len(got), got)
+	if len(got) != 2 {
+		t.Fatalf("expected exactly 2 safe USB drives (/dev/sdh + /dev/sdd), got %d: %+v", len(got), got)
 	}
-	if got[0].ID != "/dev/sdd" || got[0].Label != "SanDisk Ultra 3.2" || got[0].Bus != "USB" {
-		t.Fatalf("unexpected safe drive entry: %+v", got[0])
+	if got[0].ID != "/dev/sdh" || got[1].ID != "/dev/sdd" || got[1].Label != "SanDisk Ultra 3.2" || got[1].Bus != "USB" {
+		t.Fatalf("unexpected safe drive entries: %+v", got)
 	}
 }

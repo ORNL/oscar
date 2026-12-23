@@ -135,6 +135,11 @@ func DetectBackendWithManifest(manifestPath string) (BackendMode, string) {
 		if _, err := exec.LookPath("limactl"); err == nil {
 			return BackendLimaVM, DefaultWSLDistroName
 		}
+		for _, cand := range []string{"/opt/homebrew/bin/limactl", "/usr/local/bin/limactl"} {
+			if fi, err := os.Stat(cand); err == nil && !fi.IsDir() && fi.Mode().Perm()&0o111 != 0 {
+				return BackendLimaVM, DefaultWSLDistroName
+			}
+		}
 		return BackendNativeDocker, DefaultWSLDistroName
 	default:
 		return BackendNativeDocker, DefaultWSLDistroName

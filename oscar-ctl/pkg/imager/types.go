@@ -12,8 +12,11 @@ const (
 
 	ConfirmEraseUSB = "ERASE-USB"
 
-	minUSBBytesServer  = 8 * 1024 * 1024 * 1024
-	minUSBBytesDesktop = 16 * 1024 * 1024 * 1024
+	// Retail 8 GB sticks report ~7.2-7.5 GiB; retail 16 GB sticks report ~14.4-14.9 GiB.
+	// Using 7 GiB (server, ~4.4 GiB payload) and 13 GiB (desktop, ~7.5 GiB payload) accepts
+	// every standard retail 8 GB / 16 GB USB flash drive while preserving >2.5-5 GiB headroom.
+	minUSBBytesServer  = 7 * 1024 * 1024 * 1024
+	minUSBBytesDesktop = 13 * 1024 * 1024 * 1024
 	minDisplayUSBBytes = 2 * 1024 * 1024 * 1024
 )
 
@@ -106,6 +109,10 @@ type USBSpec struct {
 	HandoverHTMLPath string `json:"handoverHtmlPath,omitempty"`
 	NoHandoverHTML   bool   `json:"noHandoverHtml,omitempty"`
 	EjectAfterWrite  bool   `json:"ejectAfterWrite,omitempty"`
+
+	// UnattendedBoot disables the default 2-step GRUB safe-boot confirmation menu
+	// (opt-in CLI-only flag for automated KVM CI and bulk blank-server rack imaging).
+	UnattendedBoot bool `json:"unattendedBoot,omitempty"`
 }
 
 // BuildResult summarizes a completed USB or image build.

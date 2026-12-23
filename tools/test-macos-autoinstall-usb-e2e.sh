@@ -77,6 +77,7 @@ CREATOR_ARGS=(
     --target-lang es
     --one-sheet-pdf "$PDF_PATH"
     --handover-html "$HTML_PATH"
+    --unattended
     --confirm ERASE-USB
 )
 if [ -n "$OFFLINE_BUNDLE" ]; then

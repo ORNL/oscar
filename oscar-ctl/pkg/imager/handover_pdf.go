@@ -488,7 +488,7 @@ func RenderTechnicianOneSheetPDF(d OneSheetData) []byte {
 		opHint = fmt.Sprintf(" (daily operators sign in as '%s')", opUser)
 	}
 	checklist := []string{
-		"1. Boot Target Machine: Insert this USB into the target x86-64 machine (no internet needed) and select USB in UEFI Boot Menu.",
+		"1. Boot Target Machine: Insert this USB into the target x86-64 machine (no internet needed), select USB in UEFI Boot Menu, then choose 'INSTALL OSCAR (ERASES Internal NVMe/SSD)' -> 'CONFIRM: ERASE Internal NVMe/SSD & Install OSCAR'.",
 		fmt.Sprintf("2. Complete Unattended Install: Ubuntu (%s) installs onto the internal NVMe/SSD (100%% LVM; USB drives protected) and stages OSCAR into /srv/oscar/ (verified & unpacked on first boot). Remove USB when prompted and press Enter.", profKind),
 		fmt.Sprintf("3. Unlock & Sign In: %sLog in as admin '%s'%s.", luksHint, username, opHint),
 		step4,

@@ -1,9 +1,9 @@
-# OSCAR 4.6.0 Field Installation, Operations & Troubleshooting Guide
+# OSCAR 4.6.1 Field Installation, Operations & Troubleshooting Guide
 
 > [!IMPORTANT]
 > **Active Development Notice:** OSCAR is an open-source research and development project from Oak Ridge National Laboratory (ORNL) that is **still under active development**. Features, APIs, workflows, and configuration defaults may evolve between releases, and sites should evaluate releases in a non-operational test environment and validate them against local operational requirements before field use. Please report bugs or share feedback via [GitHub Issues](https://github.com/ORNL/oscar/issues).
 
-This unified guide provides plain-language, step-by-step troubleshooting for **OSCAR 4.6.0 (Empanada)** across pre-boot BIOS/UEFI preparation, Bare-Metal Ubuntu Autoinstall USB recovery, network & TLS trust, IP cameras (H.264 vs. H.265/HEVC), radiation detectors, storage & backups, and Windows/macOS appliance maintenance. Runtime operator sections are also mirrored directly inside OSCAR Viewer's **in-app Help (`?`)** across all 11 supported languages.
+This unified guide provides plain-language, step-by-step troubleshooting for **OSCAR 4.6.1 (Empanada)** across pre-boot BIOS/UEFI preparation, Bare-Metal Ubuntu Autoinstall USB recovery, network & TLS trust, IP cameras (H.264 vs. H.265/HEVC), radiation detectors, storage & backups, and Windows/macOS appliance maintenance. Runtime operator sections are also mirrored directly inside OSCAR Viewer's **in-app Help (`?`)** across all 11 supported languages.
 
 ---
 

@@ -20,8 +20,9 @@ For the full step-by-step field manual, read [UBUNTU_FIELD_SETUP_GUIDE.md](../..
    - **Windows 11:** **`OSCAR-Imager-*-windows-x86_64.exe`**
    - **macOS (Apple Silicon & Intel):** **`OSCAR-Imager-*-macos-universal.dmg`**
    - **Ubuntu Linux:** **`OSCAR-Imager-*-linux-amd64.deb`** or **`.AppImage`**
-2. For USB installs, plug in a **16+ GiB external USB flash drive or USB SSD** (internal OS drives and `OSCAR_BACKUP` drives are automatically hidden and protected; drives `> 512 GB` display a large-drive caution badge).
+2. For USB installs, plug in a retail **8 GB+ (`server`)** or **16 GB+ (`desktop`)** external USB flash drive or USB SSD (`>= 7 GiB` / `>= 13 GiB` usable; internal OS drives, fixed server mounts, `>= 1 TiB` external HDDs, and `OSCAR_BACKUP` / `OSCAR_VAULT` / `OSCAR_10YR` drives are automatically hidden and protected, while previously flashed `UBUNTU_LIVE`/`CIDATA`/`OSCAR_MEDIA` installer sticks remain re-flashable).
 3. Launch **OSCAR Installer & Imager** (privilege-separated — no admin rights are requested until the final USB write or local install step), pick your language at the top right, choose **Dedicated Server USB**, **Desktop Workstation USB**, or **Install on This Computer**, configure site settings, and click **Build USB Drive**. *(Expand **"Use local files instead (Offline / Custom)"** if staging strictly air-gapped without internet access.)*
+4. **2-Step Safe-Default UEFI Boot Confirmation:** Generated USB drives default to a signed UEFI Secure Boot GRUB menu highlighting **`Cancel - Boot Existing OS (Safe Default)`** (30-second countdown). Technicians explicitly choose **`INSTALL OSCAR (ERASES Internal NVMe/SSD) ->`** then **`CONFIRM: ERASE Internal NVMe/SSD & Install OSCAR`** so leaving an autoinstall stick plugged in during a reboot never wipes an existing hard drive. Headless CI/bench automation can opt into unattended 5-second boot via CLI `--unattended`.
 
 ### Headless / Scripted CLI Mode (`oscar-ctl image` / `create-autoinstall-usb`)
 
