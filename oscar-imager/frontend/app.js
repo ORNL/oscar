@@ -255,9 +255,13 @@ function driveTransport(d) {
 
 function driveTooSmall(d) {
   if (!d) return false;
-  if (typeof d.tooSmall === "boolean") return d.tooSmall;
-  const minBytes = state.mode === "desktop" ? 16 * 1024 * 1024 * 1024 : 8 * 1024 * 1024 * 1024;
-  return typeof d.sizeBytes === "number" && d.sizeBytes > 0 && d.sizeBytes < minBytes;
+  // Retail 16 GB USB flash sticks report ~14.4–14.9 GiB (13 GiB floor for Desktop);
+  // retail 8 GB sticks report ~7.2–7.5 GiB (7 GiB floor for Server).
+  if (typeof d.sizeBytes === "number" && d.sizeBytes > 0) {
+    const minBytes = state.mode === "desktop" ? 13 * 1024 * 1024 * 1024 : 7 * 1024 * 1024 * 1024;
+    return d.sizeBytes < minBytes;
+  }
+  return Boolean(d.tooSmall);
 }
 
 function renderDrives() {
@@ -329,7 +333,11 @@ function updateSummary() {
   $("sum-lang").textContent = `${targetLang.toUpperCase()} (${kbd}) · ${tz}`;
 
   const bits = [];
-  if ($("cfg-oscar-pass").value) bits.push("Custom Web Admin PW");
+  if ($("cfg-oscar-pass").value) {
+    bits.push("Custom Web Admin PW");
+  } else if (state.mode !== "local" && $("cfg-auto-init").checked) {
+    bits.push("Auto-Gen Web Admin PW");
+  }
   if (state.mode !== "local") {
     bits.push($("cfg-linux-pass").value ? "Custom Linux PW" : "Auto-Gen Strong Linux PW");
     if ($("cfg-luks-pass").value) bits.push("LUKS2");

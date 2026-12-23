@@ -773,19 +773,10 @@ func (s *ImagerService) runUSBImagerJob(ctx context.Context, req StartJobRequest
 		opHash = h
 	}
 
-	oscarPW := req.OscarWebPassword
-	oscarHash := ""
-	if oscarPW != "" {
-		if err := crypto.ValidatePassword(oscarPW, "OSCAR web admin password", 14); err != nil {
-			s.failJob(err)
-			return
-		}
-		h, err := crypto.EncodeOscarAdminPBKDF2(oscarPW)
-		if err != nil {
-			s.failJob(err)
-			return
-		}
-		oscarHash = h
+	oscarPW, oscarHash, err := resolveUSBWebAdminPassword(req.AutoInitOscar, req.OscarWebPassword)
+	if err != nil {
+		s.failJob(err)
+		return
 	}
 
 	var sshKeys []string
@@ -1124,4 +1115,29 @@ func fallbackStr(v, def string) string {
 		return strings.TrimSpace(v)
 	}
 	return def
+}
+
+// resolveUSBWebAdminPassword validates or auto-generates an OSCAR web admin password for
+// GUI USB builds. When Zero-Touch First Boot (autoInit) is enabled and the user left the
+// optional web password blank, it auto-generates a strong 4x4 passphrase (19 chars) so the
+// local 0600 Technician Handover PDF/HTML records it and only the PBKDF2 hash goes to USB.
+func resolveUSBWebAdminPassword(autoInit bool, provided string) (plain string, hash string, err error) {
+	plain = provided
+	if plain == "" {
+		if !autoInit {
+			return "", "", nil
+		}
+		gen, gerr := crypto.GenerateRandomPassphrase(4, 4)
+		if gerr != nil {
+			return "", "", gerr
+		}
+		plain = gen
+	} else if verr := crypto.ValidatePassword(plain, "OSCAR web admin password", 14); verr != nil {
+		return "", "", verr
+	}
+	h, herr := crypto.EncodeOscarAdminPBKDF2(plain)
+	if herr != nil {
+		return "", "", herr
+	}
+	return plain, h, nil
 }

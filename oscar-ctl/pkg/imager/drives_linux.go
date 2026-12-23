@@ -85,16 +85,18 @@ func queryLSBLK(ctx context.Context) (*lsblkOutput, error) {
 
 func protectedLinuxDisks(nodes []lsblkNode) map[string]string {
 	protected := make(map[string]string)
-	var walk func(list []lsblkNode, topDisk string)
-	walk = func(list []lsblkNode, topDisk string) {
+	var walk func(list []lsblkNode, topDisk string, topRM bool)
+	walk = func(list []lsblkNode, topDisk string, topRM bool) {
 		for _, n := range list {
 			curTop := topDisk
+			curRM := topRM
 			if n.Type == "disk" {
 				curTop = n.Name
+				curRM = parseLSBLKBool(n.RM)
 			}
-			lbl := strings.ToUpper(strPtr(n.Label))
-			if lbl == "OSCAR_BACKUP" && curTop != "" {
-				protected[curTop] = "contains OSCAR_BACKUP partition"
+			lbl := strPtr(n.Label)
+			if isProtectedOscarLabel(lbl) && curTop != "" {
+				protected[curTop] = fmt.Sprintf("contains protected OSCAR volume %q", lbl)
 			}
 			var mps []string
 			if mp := strPtr(n.Mountpoint); mp != "" {
@@ -106,17 +108,19 @@ func protectedLinuxDisks(nodes []lsblkNode) map[string]string {
 				}
 			}
 			for _, mp := range mps {
-				if mp == "/" || mp == "/boot" || mp == "/boot/efi" || mp == "/var" || mp == "/home" ||
-					strings.HasPrefix(mp, "/srv/oscar") {
-					if curTop != "" {
-						protected[curTop] = fmt.Sprintf("mounted system/OSCAR path %s", mp)
-					}
+				if curTop == "" {
+					continue
+				}
+				if isProtectedLinuxMountpoint(mp) {
+					protected[curTop] = fmt.Sprintf("mounted system/OSCAR path %s", mp)
+				} else if !curRM && isNonRemovableSystemMount(mp) {
+					protected[curTop] = fmt.Sprintf("non-removable disk mounted at %s", mp)
 				}
 			}
-			walk(n.Children, curTop)
+			walk(n.Children, curTop, curRM)
 		}
 	}
-	walk(nodes, "")
+	walk(nodes, "", false)
 	return protected
 }
 
@@ -152,6 +156,9 @@ func FilterSafeLinuxDrives(devices []lsblkNode) []DriveInfo {
 		}
 		sz := parseLSBLKUint64(n.Size)
 		if sz < minDisplayUSBBytes {
+			continue
+		}
+		if !rm && sz >= maxCandidateUSBBytes {
 			continue
 		}
 		label := strPtr(n.Model)
@@ -224,15 +231,13 @@ func ValidateSafeUSBDevice(ctx context.Context, targetDevice, profile string) (*
 		return nil, fmt.Errorf("USB drive %s is read-only (hardware write-protect or DLP policy)", realDev)
 	}
 
-	minBytes := uint64(minUSBBytesServer)
-	minGiB := 8
-	if profile == ProfileDesktop {
-		minBytes = uint64(minUSBBytesDesktop)
-		minGiB = 16
-	}
+	minBytes, retailGB := requiredUSBBytes(profile)
 	sz := parseLSBLKUint64(matched.Size)
+	if !rm && sz >= maxCandidateUSBBytes {
+		return nil, fmt.Errorf("refusing non-removable multi-terabyte external USB disk %s (%s)", realDev, FormatBytesHuman(sz))
+	}
 	if sz < minBytes {
-		return nil, fmt.Errorf("USB drive %s (%s) is smaller than %d GiB required for profile %s", realDev, FormatBytesHuman(sz), minGiB, profile)
+		return nil, fmt.Errorf("USB drive %s (%s) is smaller than the %d GB (%s minimum) required for profile %s", realDev, FormatBytesHuman(sz), retailGB, FormatBytesHuman(minBytes), profile)
 	}
 	label := strPtr(matched.Model)
 	if label == "" {

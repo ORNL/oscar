@@ -86,18 +86,36 @@ func TestElevationProtocolSecurityAndTOCTOUDefense(t *testing.T) {
 		t.Fatal("expected redacted log event in events.ndjson")
 	}
 
-	// 5. Group/world-writable job directory must be rejected on POSIX
+	// 5. Group/world-accessible job directory, job file, and secret files must be rejected on POSIX
 	if runtime.GOOS != "windows" {
-		badJob, err := PrepareJob(JobSpec{Kind: JobKindUSBImage}, nil)
+		badJob, err := PrepareJob(JobSpec{Kind: JobKindUSBImage}, map[string]string{"wifi_pw": "SecretWiFi!2026"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer badJob.Scrub()
-		if err := os.Chmod(badJob.Dir, 0o777); err != nil {
+		if err := os.Chmod(badJob.Dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := ValidateJobFileSecurity(badJob.JobFile); err == nil {
-			t.Fatal("expected world-writable job dir to be rejected")
+			t.Fatal("expected group/world-readable (0755) job dir to be rejected")
+		}
+		if err := os.Chmod(badJob.Dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(badJob.JobFile, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ValidateJobFileSecurity(badJob.JobFile); err == nil {
+			t.Fatal("expected group/world-readable (0644) job-spec.json to be rejected")
+		}
+		if err := os.Chmod(badJob.JobFile, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(badJob.Dir, "secret-wifi_pw.txt"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ValidateJobFileSecurity(badJob.JobFile); err == nil {
+			t.Fatal("expected group-readable (0640) secret file to be rejected")
 		}
 	}
 

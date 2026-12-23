@@ -341,11 +341,19 @@ body {
   overflow-wrap: anywhere;
 }
 
+#target-local-panel,
+#target-usb-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 /* Forms & Validation */
 .field-group {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-inline-size: 0;
 }
 
 .field-group label {
@@ -357,12 +365,18 @@ body {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+  align-items: end;
+}
+
+.field-row-port-backup {
+  grid-template-columns: minmax(88px, 0.36fr) minmax(0, 1fr);
 }
 
 .field-row-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+  align-items: end;
 }
 
 .input-row {
@@ -381,6 +395,7 @@ input[type="number"],
 input[type="url"],
 select {
   width: 100%;
+  min-block-size: 38px;
   padding: 7px 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
@@ -652,6 +667,7 @@ dialog::backdrop {
 .dialog-body {
   padding: 16px 18px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
   gap: 14px;

@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > **Active Development Notice:** OSCAR is an open-source research and development project from Oak Ridge National Laboratory (ORNL) that is **still under active development**. Features, APIs, workflows, and configuration defaults may evolve between releases, and sites should evaluate releases in a non-operational test environment and validate them against local operational requirements before field use. Please report bugs or share feedback via [GitHub Issues](https://github.com/ORNL/oscar/issues).
 
-OSCAR 4.6.0 supports deployment and storage operation on Windows 11 x86-64 (Docker Desktop or headless `OSCAR-Linux` WSL 2), Ubuntu Server 24.04 LTS or 26.04 LTS x86-64/ARM64 (Docker Engine/Compose), and macOS Apple Silicon or Intel via the dedicated headless `OSCAR-Linux` Apple `vz` / Lima `ext4` VM (`bash oscar.sh macos provision && bash oscar.sh init`; see [`MACOS_DEPLOYMENT_GUIDE.md`](../../docs/MACOS_DEPLOYMENT_GUIDE.md)). Raw Docker Desktop for Mac host bind mounts remain blocked fail-closed. Before sizing a host or configuring camera H.264 resolution, frame
+OSCAR 4.6.1 supports deployment and storage operation on Windows 11 x86-64 (Docker Desktop or headless `OSCAR-Linux` WSL 2), Ubuntu Server 24.04 LTS or 26.04 LTS x86-64/ARM64 (Docker Engine/Compose), and macOS Apple Silicon or Intel via the dedicated headless `OSCAR-Linux` Apple `vz` / Lima `ext4` VM (`bash oscar.sh macos provision && bash oscar.sh init`; see [`MACOS_DEPLOYMENT_GUIDE.md`](../../docs/MACOS_DEPLOYMENT_GUIDE.md)). Raw Docker Desktop for Mac host bind mounts remain blocked fail-closed. Before sizing a host or configuring camera H.264 resolution, frame
 rate, and keyframe intervals for `1–50` RPMs and `2–100` cameras (or optional per-lane OCR and
 federation hub VMs), review *Recommended hardware and capacity sizing* in
 [`DEPLOYMENT.md`](DEPLOYMENT.md#recommended-hardware-and-capacity-sizing).
@@ -27,9 +27,9 @@ federation hub VMs), review *Recommended hardware and capacity sizing* in
 Build a single air-gap-ready appliance installer stick (or install OSCAR directly onto your current computer) from **Windows 11**, **macOS**, or **Ubuntu Linux** with **one small download**:
 
 1. Download the native **OSCAR Installer & Imager** for your operating system from [GitHub Releases](https://github.com/ORNL/oscar/releases) (all packages include mandatory Ed25519 `.sig` and SHA-256 verification):
-   - **Windows 11:** **`OSCAR-Imager-4.6.0-windows-x86_64-setup.exe`** (or portable **`OSCAR-Imager-4.6.0-windows-x86_64-portable.zip`**, or CLI `.\oscar.bat create-autoinstall-usb` / `oscar-ctl image`).
-   - **macOS (Apple Silicon & Intel):** **`OSCAR-Imager-4.6.0-macos-universal.dmg`** (or CLI `sudo bash oscar.sh create-autoinstall-usb` / `oscar-ctl image`).
-   - **Ubuntu Linux:** **`OSCAR-Imager-4.6.0-linux-amd64.deb`** / **`.AppImage`** (or CLI `sudo bash oscar.sh create-autoinstall-usb` / `oscar-ctl image`).
+   - **Windows 11:** **`OSCAR-Imager-4.6.1-windows-x86_64-setup.exe`** (or portable **`OSCAR-Imager-4.6.1-windows-x86_64-portable.zip`**, or CLI `.\oscar.bat create-autoinstall-usb` / `oscar-ctl image`).
+   - **macOS (Apple Silicon & Intel):** **`OSCAR-Imager-4.6.1-macos-universal.dmg`** (or CLI `sudo bash oscar.sh create-autoinstall-usb` / `oscar-ctl image`).
+   - **Ubuntu Linux:** **`OSCAR-Imager-4.6.1-linux-amd64.deb`** / **`.AppImage`** (or CLI `sudo bash oscar.sh create-autoinstall-usb` / `oscar-ctl image`).
 2. Insert a `16+ GiB` USB drive (for Server or Desktop USB installs) and launch **OSCAR Installer & Imager**.
 3. Choose your language (all 11 languages supported live, including RTL Arabic and Urdu), pick **Dedicated Server USB (`server`, default)**, **Standalone Desktop Workstation USB (`desktop`)**, or **Install OSCAR on This Computer**, and set your site name, credentials, and optional target language. The wizard automatically downloads and cryptographically verifies (`Ed25519` + `SHA-256`) the official Ubuntu 26.04 / 24.04 LTS ISO and signed OSCAR release (or expand *"Use local files instead"* for strictly offline staging), and writes an offline **11-language Interactive Handover Guide HTML** plus a local printable **Technician Handover One-Sheet PDF**.
 4. Boot the target machine from the USB stick (~4–6 minutes, zero prompts), remove the USB stick on reboot, and confirm the live **Headless Appliance Console** (`https://<IP>/` + QR code + `[L]` language/keyboard switcher) on `server` portals — or sign in as `oscarop` and double-click **OSCAR Console** on `desktop` workstations.
@@ -40,7 +40,7 @@ See [`UBUNTU_FIELD_SETUP_GUIDE.md`](../../docs/UBUNTU_FIELD_SETUP_GUIDE.md) for 
 
 For full hotel-room Wi-Fi/DHCP staging, static-IP cutover, and unknown camera/RPM discovery walkthroughs, read [`UBUNTU_FIELD_SETUP_GUIDE.md`](../../docs/UBUNTU_FIELD_SETUP_GUIDE.md).
 
-1. Choose `oscar-4.6.0-ubuntu-x86_64-offline-full.zip` for air-gapped sites (or slow Wi-Fi), or `oscar-4.6.0.zip` over fast internet.
+1. Choose `oscar-4.6.1-ubuntu-x86_64-offline-full.zip` for air-gapped sites (or slow Wi-Fi), or `oscar-4.6.1.zip` over fast internet.
 2. Prepare the host (installs Docker Engine + Compose v2 from bundled `.deb`s or APT, expands Ubuntu's default `100 GiB` LVM root volume, configures UFW, masks sleep/suspend, disables unattended reboots, and tunes socket buffers):
 
 ```sh
@@ -68,7 +68,7 @@ On a graphical Ubuntu installation, double-click `oscar.sh` to open the interact
 
 ## 3. Windows 11 x86-64 + WSL 2 (`oscar.bat`)
 
-1. Choose `oscar-4.6.0-windows-x86_64-offline-full.zip` when Docker Desktop or WSL may need installation, `oscar-4.6.0-windows-x86_64-offline-images.zip` when Docker Desktop + WSL 2 are already running, or `oscar-4.6.0.zip` for connected installs.
+1. Choose `oscar-4.6.1-windows-x86_64-offline-full.zip` when Docker Desktop or WSL may need installation, `oscar-4.6.1-windows-x86_64-offline-images.zip` when Docker Desktop + WSL 2 are already running, or `oscar-4.6.1.zip` for connected installs.
 2. Extract the ZIP to a local NTFS directory.
 3. Assign a static IPv4 address (or router DHCP reservation) so DHCP lease renewals cannot invalidate `tls/server.crt` IP SANs, then apply unattended 24/7 host settings from an Administrator Windows PowerShell 5.1 window:
 
@@ -181,7 +181,7 @@ sudo bash oscar.sh archive verify
 
 ### Upgrades & workstation trust
 
-- **Continual `4.0.0+` in-place upgrades:** Pre-4.0 pilot sites (`3.5`–`3.12`) perform a one-time clean `oscar init` onto OSCAR 4.6.0 (preserving any required pilot export separately). Every `4.0.0+` deployment upgrades cleanly in place via **Users & Access -> System Update** (`/users?tab=update`), `oscar update apply`, or clean-directory `oscar upgrade` — never direct `docker compose up`. Setup enforces the `>= 4.0.0` floor, validates volumes (`oscar_oscar_state`, `oscar_postgres_data`) and `.oscar-storage-root` markers, performs any future PostgreSQL major upgrade side-by-side with zero-copy rollback, and waits for full recursive module startup readiness. Delete a prior release folder only after verifying container health and mount sources, and never delete persistent external archive or backup roots.
+- **Continual `4.0.0+` in-place upgrades:** Pre-4.0 pilot sites (`3.5`–`3.12`) perform a one-time clean `oscar init` onto OSCAR 4.6.1 (preserving any required pilot export separately). Every `4.0.0+` deployment upgrades cleanly in place via **Users & Access -> System Update** (`/users?tab=update`), `oscar update apply`, or clean-directory `oscar upgrade` — never direct `docker compose up`. Setup enforces the `>= 4.0.0` floor, validates volumes (`oscar_oscar_state`, `oscar_postgres_data`) and `.oscar-storage-root` markers, performs any future PostgreSQL major upgrade side-by-side with zero-copy rollback, and waits for full recursive module startup readiness. Delete a prior release folder only after verifying container health and mount sources, and never delete persistent external archive or backup roots.
 - **Workstation HTTPS trust:** Setup maps `oscar.local` on the OSCAR host and prints all SAN-covered URLs (port `80` redirects to HTTPS). Other workstations must resolve a printed hostname via DNS/`hosts` (or use a printed IP URL) and trust public `tls/server.crt` — **never** copy `tls/server.key`. See [`DEPLOYMENT.md`](DEPLOYMENT.md) for certificate trust, firewalls, security checks, and full upgrade steps.
 
 The release `documentation/` folder includes all deployment, operational, storage, and backup guides plus all four localized operator manuals (`en`, `es`, `fr`, `el`). Official GitHub releases also publish version-labeled operator manual PDFs.

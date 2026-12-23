@@ -174,7 +174,7 @@
     "openOscarNow": "Open OSCAR Console",
     "usbStepsTitle": "4 Easy Steps on the Target Computer",
     "usbStep1": "Plug this USB drive into the target computer (keep Ethernet plugged in if available; no internet is needed).",
-    "usbStep2": "Turn the computer on and press its One-Time Boot Menu key (see table below), then select the USB drive.",
+    "usbStep2": "Turn the computer on and press its One-Time Boot Menu key (see table below), select the USB drive, then choose 'INSTALL OSCAR (ERASES Internal NVMe/SSD)' -> 'CONFIRM' in the boot menu (leaving the USB plugged in boots the existing OS safely by default).",
     "usbStep3": "Wait 5–12 minutes while Ubuntu installs automatically. When prompted on screen, unplug the USB drive and press Enter to reboot.",
     "usbStep4Server": "Wait 3–5 minutes on first boot while OSCAR finishes setup automatically. The screen will show the OSCAR URL, QR code, and [L] to switch language anytime.",
     "usbStep4Desktop": "Wait 3–5 minutes on first boot while OSCAR finishes setup automatically, then sign in as the operator user and double-click 'OSCAR Console' on the Desktop.",

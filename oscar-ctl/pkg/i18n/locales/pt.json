@@ -174,7 +174,7 @@
     "openOscarNow": "Abrir Console OSCAR",
     "usbStepsTitle": "4 passos fáceis no computador de destino",
     "usbStep1": "Conecte este USB no computador de destino (mantenha o cabo Ethernet conectado se disponível; sem internet).",
-    "usbStep2": "Ligue o computador, pressione a tecla do Menu de Boot Único (tabela abaixo) e escolha a unidade USB.",
+    "usbStep2": "Ligue o computador e pressione a tecla do Menu de Inicialização Única (veja a tabela abaixo), selecione a unidade USB e escolha 'INSTALL OSCAR (ERASES Internal NVMe/SSD)' -> 'CONFIRM' no menu de inicialização (deixar o USB conectado inicia o sistema existente com segurança por padrão).",
     "usbStep3": "Aguarde 5–12 minutos enquanto o Ubuntu é instalado automaticamente. Quando solicitado na tela, remova o USB e pressione Enter.",
     "usbStep4Server": "Aguarde 3–5 minutos na primeira inicialização enquanto o OSCAR conclui tudo sozinho. A tela exibirá a URL, o código QR e [L] para trocar o idioma.",
     "usbStep4Desktop": "Aguarde 3–5 minutos na primeira inicialização, entre como operador e dê um duplo clique em 'OSCAR Console'.",

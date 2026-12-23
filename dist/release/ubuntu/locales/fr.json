@@ -174,7 +174,7 @@
     "openOscarNow": "Ouvrir la Console OSCAR",
     "usbStepsTitle": "4 étapes simples sur l'ordinateur cible",
     "usbStep1": "Branchez cette clé USB sur l'ordinateur cible (branchez le câble Ethernet si disponible ; aucun accès internet requis).",
-    "usbStep2": "Allumez l'ordinateur, appuyez sur la touche du Menu de Démarrage Unique (tableau ci-dessous) et choisissez la clé USB.",
+    "usbStep2": "Allumez l'ordinateur et appuyez sur la touche du menu de démarrage unique (voir le tableau ci-dessous), sélectionnez la clé USB, puis choisissez 'INSTALL OSCAR (ERASES Internal NVMe/SSD)' -> 'CONFIRM' dans le menu de démarrage (laisser la clé branchée démarre le système existant en toute sécurité par défaut).",
     "usbStep3": "Patientez 5 à 12 minutes pendant l'installation automatique d'Ubuntu. Lorsque demandé à l'écran, retirez la clé USB et appuyez sur Entrée.",
     "usbStep4Server": "Patientez 3 à 5 minutes au premier démarrage pendant qu'OSCAR se configure seul. L'écran affichera l'URL d'OSCAR, un QR code et [L] pour changer de langue.",
     "usbStep4Desktop": "Patientez 3 à 5 minutes au premier démarrage pendant qu'OSCAR se configure seul, puis connectez-vous comme opérateur et double-cliquez sur « OSCAR Console ».",

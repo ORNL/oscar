@@ -164,8 +164,8 @@ func darwinDiskProtectedReason(listDict map[string]any, diskID string) string {
 			if p == nil {
 				continue
 			}
-			if strings.EqualFold(plistString(p, "VolumeName"), "OSCAR_BACKUP") {
-				return "contains OSCAR_BACKUP partition"
+			if vn := plistString(p, "VolumeName"); isProtectedOscarLabel(vn) {
+				return fmt.Sprintf("contains protected OSCAR volume %q", vn)
 			}
 			mp := plistString(p, "MountPoint")
 			if mp == "/" || mp == "/System/Volumes/Data" {
@@ -210,7 +210,7 @@ func ListSafeUSBDrives(ctx context.Context) ([]DriveInfo, error) {
 		if sz == 0 {
 			sz = plistUint64(info, "Size")
 		}
-		if sz < minDisplayUSBBytes {
+		if sz < minDisplayUSBBytes || sz >= maxCandidateUSBBytes {
 			continue
 		}
 		label := plistString(info, "MediaName")
@@ -271,15 +271,10 @@ func ValidateSafeUSBDevice(ctx context.Context, targetDevice, profile string) (*
 		return nil, fmt.Errorf("disk %s is read-only", clean)
 	}
 
-	minBytes := uint64(minUSBBytesServer)
-	minGiB := 8
-	if profile == ProfileDesktop {
-		minBytes = uint64(minUSBBytesDesktop)
-		minGiB = 16
-	}
+	minBytes, retailGB := requiredUSBBytes(profile)
 	sz := plistUint64(info, "TotalSize")
 	if sz < minBytes {
-		return nil, fmt.Errorf("USB drive %s (%s) is smaller than %d GiB required for profile %s", clean, FormatBytesHuman(sz), minGiB, profile)
+		return nil, fmt.Errorf("USB drive %s (%s) is smaller than the %d GB (%s minimum) required for profile %s", clean, FormatBytesHuman(sz), retailGB, FormatBytesHuman(minBytes), profile)
 	}
 	label := plistString(info, "MediaName")
 	if label == "" {

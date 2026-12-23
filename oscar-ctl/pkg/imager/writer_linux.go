@@ -29,6 +29,7 @@ func openUSBSession(ctx context.Context, spec USBSpec, sink ProgressSink) (*usbS
 	}
 
 	var loopDev string
+	var physicalDev string
 	isoMounted := false
 	liveMounted := false
 	cidataMounted := false
@@ -57,6 +58,14 @@ func openUSBSession(ctx context.Context, spec USBSpec, sink ProgressSink) (*usbS
 			loopDev = ""
 		}
 		_ = exec.Command("sync").Run()
+		if eject && loopDev == "" && physicalDev != "" {
+			// Best-effort safe power-off/eject for physical USB sticks only.
+			if udisksctl, err := exec.LookPath("udisksctl"); err == nil {
+				_ = exec.Command(udisksctl, "power-off", "-b", physicalDev).Run()
+			} else if ejectBin, err := exec.LookPath("eject"); err == nil {
+				_ = exec.Command(ejectBin, physicalDev).Run()
+			}
+		}
 		_ = os.RemoveAll(workDir)
 		return nil
 	}
@@ -135,6 +144,7 @@ func openUSBSession(ctx context.Context, spec USBSpec, sink ProgressSink) (*usbS
 		if err != nil {
 			return fail(err)
 		}
+		physicalDev = drive.ID
 		targetDesc = fmt.Sprintf("%s (%s %s)", drive.ID, drive.SizeHuman, drive.Label)
 
 		// Unmount any mounted child partitions on target drive

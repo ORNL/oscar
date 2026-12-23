@@ -161,11 +161,11 @@ func ValidateJobFileSecurity(jobFilePath string) (*JobSpec, string, error) {
 		return nil, "", errors.New("job file is not a regular file")
 	}
 	if runtime.GOOS != "windows" {
-		if fiDir.Mode().Perm()&0o022 != 0 {
-			return nil, "", fmt.Errorf("refusing group/world-writable job directory %s (%04o)", jobDir, fiDir.Mode().Perm())
+		if fiDir.Mode().Perm()&0o077 != 0 {
+			return nil, "", fmt.Errorf("refusing group/world-accessible job directory %s (%04o; require 0700)", jobDir, fiDir.Mode().Perm())
 		}
-		if fiFile.Mode().Perm()&0o022 != 0 {
-			return nil, "", fmt.Errorf("refusing group/world-writable job file %s (%04o)", absJob, fiFile.Mode().Perm())
+		if fiFile.Mode().Perm()&0o077 != 0 {
+			return nil, "", fmt.Errorf("refusing group/world-accessible job file %s (%04o; require 0600)", absJob, fiFile.Mode().Perm())
 		}
 	}
 
@@ -192,8 +192,8 @@ func ValidateJobFileSecurity(jobFilePath string) (*JobSpec, string, error) {
 		if err != nil || !sfi.Mode().IsRegular() {
 			return nil, "", fmt.Errorf("secret file %q is not a regular file", key)
 		}
-		if runtime.GOOS != "windows" && sfi.Mode().Perm()&0o022 != 0 {
-			return nil, "", fmt.Errorf("refusing group/world-writable secret file %q", key)
+		if runtime.GOOS != "windows" && sfi.Mode().Perm()&0o077 != 0 {
+			return nil, "", fmt.Errorf("refusing group/world-accessible secret file %q (%04o; require 0600)", key, sfi.Mode().Perm())
 		}
 	}
 	return &spec, jobDir, nil

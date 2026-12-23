@@ -229,11 +229,11 @@ func BuildAutoinstallUSB(ctx context.Context, spec USBSpec, sink ProgressSink) (
 		Message: "Copying signed Ubuntu ISO files to UBUNTU_LIVE (FAT32)...",
 		LogLine: "Copying signed Ubuntu ISO files to UBUNTU_LIVE...",
 	})
-	if err := copyISOTreeToFAT32(sess.ISOMount, sess.LiveMount); err != nil {
+	if err := copyISOTreeToFAT32(ctx, sess.ISOMount, sess.LiveMount, sink); err != nil {
 		return nil, fmt.Errorf("copy ISO tree to UBUNTU_LIVE: %w", err)
 	}
 	grubCfg := filepath.Join(sess.LiveMount, "boot", "grub", "grub.cfg")
-	if err := PatchGrubCfg(grubCfg); err != nil {
+	if err := PatchGrubCfg(grubCfg, spec.UnattendedBoot); err != nil {
 		return nil, fmt.Errorf("patch grub.cfg: %w", err)
 	}
 	if sess.UnmountISO != nil {
@@ -256,7 +256,7 @@ func BuildAutoinstallUSB(ctx context.Context, spec USBSpec, sink ProgressSink) (
 		Message: "Staging OSCAR offline payload and verifying SHA-256 on USB...",
 		LogLine: "Staging offline payload and verifying SHA-256 on USB...",
 	})
-	verifiedSHA, manuals, err := stageOSCARMediaPartition(sess.MediaMount, spec, extraSeeds, staticNetSummary, sink)
+	verifiedSHA, manuals, err := stageOSCARMediaPartition(ctx, sess.MediaMount, spec, extraSeeds, staticNetSummary, sink)
 	if err != nil {
 		return nil, fmt.Errorf("stage OSCAR_MEDIA: %w", err)
 	}
@@ -418,11 +418,63 @@ func validateMountedUbuntuISO(isoMount, profile string) error {
 	return nil
 }
 
-func copyISOTreeToFAT32(srcDir, dstDir string) error {
+func copyISOTreeToFAT32(ctx context.Context, srcDir, dstDir string, sink ProgressSink) error {
+	var totalBytes int64
+	_ = filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == srcDir {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if fi, ierr := d.Info(); ierr == nil && fi.Mode().IsRegular() {
+			totalBytes += fi.Size()
+		}
+		return nil
+	})
+
+	startTime := time.Now()
+	var copiedBytes int64
+	lastEmit := time.Time{}
+	onBytes := func(delta int64) {
+		copiedBytes += delta
+		if sink == nil || totalBytes <= 0 {
+			return
+		}
+		now := time.Now()
+		if !lastEmit.IsZero() && now.Sub(lastEmit) < 500*time.Millisecond && copiedBytes < totalBytes {
+			return
+		}
+		lastEmit = now
+		pct := 35 + int((copiedBytes*25)/totalBytes)
+		if pct > 60 {
+			pct = 60
+		}
+		metrics := fmt.Sprintf("%s / %s", FormatBytesHuman(uint64(max(0, copiedBytes))), FormatBytesHuman(uint64(totalBytes)))
+		if elapsed := now.Sub(startTime).Seconds(); elapsed >= 1.0 && copiedBytes > 0 {
+			metrics += fmt.Sprintf(" · %.1f MB/s", (float64(copiedBytes)/(1024*1024))/elapsed)
+		}
+		// Keep LogLine empty on periodic ticks so CLI stderr and GUI 400-line log ring stay clean.
+		emit(sink, ProgressEvent{
+			PhaseIndex: 1, Phase: "copy-iso", Percent: pct,
+			Message: "Copying signed Ubuntu ISO files to UBUNTU_LIVE (FAT32)...",
+			Metrics: metrics,
+		})
+	}
+
 	copyBuf := make([]byte, 1024*1024)
 	return filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
 		}
 		if path == srcDir {
 			return nil
@@ -452,7 +504,7 @@ func copyISOTreeToFAT32(srcDir, dstDir string) error {
 		if fi.Size() > fat32MaxFileBytes {
 			return fmt.Errorf("ISO file exceeds FAT32 4 GiB limit: %s (%d bytes)", rel, fi.Size())
 		}
-		return copyFileBuffered(path, target, copyBuf)
+		return copyFileWithProgress(ctx, path, target, copyBuf, onBytes)
 	})
 }
 
@@ -517,7 +569,7 @@ func stageCIDATAPartition(cidataDir, renderedUserData string, spec USBSpec) erro
 	return os.WriteFile(filepath.Join(cidataDir, "site-keyboard"), []byte(spec.KeyboardLayout+"\n"), 0o644)
 }
 
-func stageOSCARMediaPartition(mediaDir string, spec USBSpec, extraSeeds []string, staticNetSummary string, sink ProgressSink) (verifiedSHA string, manuals []string, err error) {
+func stageOSCARMediaPartition(ctx context.Context, mediaDir string, spec USBSpec, extraSeeds []string, staticNetSummary string, sink ProgressSink) (verifiedSHA string, manuals []string, err error) {
 	seedOut := filepath.Join(mediaDir, "seed")
 	if err := os.MkdirAll(seedOut, 0o755); err != nil {
 		return "", nil, err
@@ -527,10 +579,43 @@ func stageOSCARMediaPartition(mediaDir string, spec USBSpec, extraSeeds []string
 	if spec.OfflineBundlePath != "" {
 		base := filepath.Base(spec.OfflineBundlePath)
 		dstBundle := filepath.Join(mediaDir, base)
-		if err := copyFileBuffered(spec.OfflineBundlePath, dstBundle, copyBuf); err != nil {
+		var bundleTotal int64
+		if bfi, serr := os.Stat(spec.OfflineBundlePath); serr == nil {
+			bundleTotal = bfi.Size()
+		}
+		bundleStart := time.Now()
+		var bundleCopied int64
+		lastEmit := time.Time{}
+		onBundleBytes := func(delta int64) {
+			bundleCopied += delta
+			if sink == nil || bundleTotal <= 0 {
+				return
+			}
+			now := time.Now()
+			if !lastEmit.IsZero() && now.Sub(lastEmit) < 500*time.Millisecond && bundleCopied < bundleTotal {
+				return
+			}
+			lastEmit = now
+			pct := 75 + int((bundleCopied*9)/bundleTotal)
+			if pct > 84 {
+				pct = 84
+			}
+			metrics := fmt.Sprintf("%s / %s", FormatBytesHuman(uint64(max(0, bundleCopied))), FormatBytesHuman(uint64(bundleTotal)))
+			if elapsed := now.Sub(bundleStart).Seconds(); elapsed >= 1.0 && bundleCopied > 0 {
+				metrics += fmt.Sprintf(" · %.1f MB/s", (float64(bundleCopied)/(1024*1024))/elapsed)
+			}
+			emit(sink, ProgressEvent{
+				PhaseIndex: 2, Phase: "stage-media", Percent: pct,
+				Message: "Copying OSCAR offline bundle to USB...",
+				Metrics: metrics,
+			})
+		}
+		if err := copyFileWithProgress(ctx, spec.OfflineBundlePath, dstBundle, copyBuf, onBundleBytes); err != nil {
 			return "", nil, fmt.Errorf("copy offline bundle to USB: %w", err)
 		}
-		// Compute source SHA-256 and read back USB copy to guarantee zero silent flash corruption!
+		// Evict Linux page cache for dstBundle (already synced by copyFileWithProgress)
+		// so read-back SHA-256 genuinely verifies physical USB flash media!
+		dropFilePageCache(dstBundle)
 		emit(sink, ProgressEvent{
 			PhaseIndex: 2, Phase: "verify-usb", Percent: 85,
 			Message: "Verifying SHA-256 of offline bundle on USB...",
@@ -602,17 +687,22 @@ func stageOSCARMediaPartition(mediaDir string, spec USBSpec, extraSeeds []string
 	}
 
 	// Emit zero-password README and zero-password 11-language Interactive Handover Guide HTML on USB
+	bootModeDesc := "Safe Default (2-step GRUB confirmation: select 'INSTALL OSCAR' -> 'CONFIRM: ERASE Internal NVMe/SSD')"
+	if spec.UnattendedBoot {
+		bootModeDesc = "Unattended (auto-starts 5s after USB boot; unplug immediately after install)"
+	}
 	readme := fmt.Sprintf(`OSCAR Bare-Metal Ubuntu Offline Autoinstall USB
 ===============================================
 Generated UTC:   %s
 Install Profile: %s
+Boot Mode:       %s
 Target Hostname: %s
 Admin Username:  %s
 Target Language: %s (keyboard: %s, timezone: %s)
 
 Interactive 11-Language Handover Guide (Offline, Zero Passwords):
   Open OSCAR-Handover-Guide.html on this USB drive in any browser.
-`, time.Now().UTC().Format(time.RFC3339), spec.Profile, spec.Hostname, spec.Username, spec.TargetLanguage, spec.KeyboardLayout, spec.Timezone)
+`, time.Now().UTC().Format(time.RFC3339), spec.Profile, bootModeDesc, spec.Hostname, spec.Username, spec.TargetLanguage, spec.KeyboardLayout, spec.Timezone)
 	if err := os.WriteFile(filepath.Join(mediaDir, "README-BARE-METAL-INSTALL.txt"), []byte(readme), 0o644); err != nil {
 		return "", nil, err
 	}
@@ -653,7 +743,13 @@ func isRegularFile(p string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
+const periodicFlushIntervalBytes int64 = 32 * 1024 * 1024
+
 func copyFileBuffered(src, dst string, buf []byte) error {
+	return copyFileWithProgress(context.Background(), src, dst, buf, nil)
+}
+
+func copyFileWithProgress(ctx context.Context, src, dst string, buf []byte, onBytes func(int64)) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
@@ -666,9 +762,57 @@ func copyFileBuffered(src, dst string, buf []byte) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.CopyBuffer(out, in, buf); err != nil {
-		_ = out.Close()
-		return err
+	if len(buf) == 0 {
+		buf = make([]byte, 1024*1024)
+	}
+	var totalWritten int64
+	var sinceFlush int64
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			_ = out.Close()
+			return ctx.Err()
+		}
+		nr, rerr := in.Read(buf)
+		if nr > 0 {
+			nw, werr := out.Write(buf[:nr])
+			if nw > 0 {
+				totalWritten += int64(nw)
+				sinceFlush += int64(nw)
+				if onBytes != nil {
+					onBytes(int64(nw))
+				}
+			}
+			if werr != nil {
+				_ = out.Close()
+				return werr
+			}
+			if nw != nr {
+				_ = out.Close()
+				return io.ErrShortWrite
+			}
+			if sinceFlush >= periodicFlushIntervalBytes {
+				if serr := syncAndDropPageCache(out); serr != nil {
+					_ = out.Close()
+					return serr
+				}
+				sinceFlush = 0
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			_ = out.Close()
+			return rerr
+		}
+	}
+	// Flush large files (>= 16 MiB) before closing so physical USB flash writes settle
+	// incrementally instead of accumulating gigabytes in Linux dirty page cache.
+	if totalWritten >= 16*1024*1024 {
+		if serr := syncAndDropPageCache(out); serr != nil {
+			_ = out.Close()
+			return serr
+		}
 	}
 	return out.Close()
 }

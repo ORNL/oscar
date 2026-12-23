@@ -327,6 +327,7 @@ run_server_certification() {
             --oscar-admin-password-file "$work_root/oscar_web_pw.txt" \
             --auto-init-oscar \
             --no-one-sheet-pdf \
+            --unattended \
             --confirm ERASE-USB
         sudo chown "$(id -u):$(id -g)" "$usb_img"
     fi
@@ -489,6 +490,7 @@ run_desktop_certification() {
         --operator-password-file "$work_root/op_pw.txt" \
         --ssh-key-file "${ssh_key}.pub" \
         --no-one-sheet-pdf \
+        --unattended \
         --confirm ERASE-USB
     sudo chown "$(id -u):$(id -g)" "$usb_img"
 

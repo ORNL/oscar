@@ -174,7 +174,7 @@
     "openOscarNow": "打开 OSCAR 控制台",
     "usbStepsTitle": "目标电脑上的 4 个简单步骤",
     "usbStep1": "将此 U 盘插入目标电脑（如有网线可插好，无需连接外网）。",
-    "usbStep2": "开机并连续按一次性启动菜单键（见下表），选择此 U 盘启动。",
+    "usbStep2": "开启计算机并按一次性启动菜单键（见下表），选择 USB 驱动器，然后在启动菜单中依次选择 'INSTALL OSCAR (ERASES Internal NVMe/SSD)' -> 'CONFIRM'（如果忘记拔出 USB，默认会安全启动现有操作系统）。",
     "usbStep3": "等待 5–12 分钟让 Ubuntu 自动安装完成。屏幕提示时拔出 U 盘并按回车重启。",
     "usbStep4Server": "首次开机等待 3–5 分钟，OSCAR 将自动完成设置。屏幕将显示访问网址、二维码以及按 [L] 随时切换语言。",
     "usbStep4Desktop": "首次开机等待 3–5 分钟，随后使用操作员账号登录并双击桌面上的 'OSCAR Console'。",

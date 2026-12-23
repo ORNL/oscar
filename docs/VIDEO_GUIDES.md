@@ -1,6 +1,6 @@
-# OSCAR 4.6.0 (Empanada) How-To Video Guides
+# OSCAR 4.6.1 (Empanada) How-To Video Guides
 
-Concise, single-task `1920x1080` workflow screen recordings for **OSCAR 4.6.0**, published in [`ORNL/oscar-video-guides`](https://github.com/ORNL/oscar-video-guides) and mounted as a Git submodule at `docs/video-guides` in source checkouts (`git submodule update --init docs/video-guides`).
+Concise, single-task `1920x1080` workflow screen recordings for **OSCAR 4.6.1**, published in [`ORNL/oscar-video-guides`](https://github.com/ORNL/oscar-video-guides) and mounted as a Git submodule at `docs/video-guides` in source checkouts (`git submodule update --init docs/video-guides`).
 
 Every module starts immediately at `00:00` with the workflow action, runs under 2 minutes, includes embedded MP4 `mov_text` soft subtitles plus standalone WebVTT (`.vtt`) and SubRip (`.srt`) caption tracks in all **11 supported languages**, and pairs with a 3-to-4-step sequential reference block below.
 
@@ -16,7 +16,7 @@ Every module starts immediately at `00:00` with the workflow action, runs under 
 
 > **Interactive HTML5 Player & In-App Contextual Video Assistance:**
 > - **Source checkouts:** With submodules initialized, open `docs/video-guides/index.html` in any browser to watch all 44 modules with synchronized closed captions enabled by default.
-> - **Running OSCAR 4.6.0 deployments (offline-ready):** All 44 MP4 recordings and 11-language (`en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`) WebVTT/SRT captions (`968` subtitle tracks) are bundled directly in the OSCAR web root (`osh-node-oscar/web/video-guides/`) and served over TLS with HTTP byte-range streaming, automatic locale subtitle track selection, and zero idle network load:
+> - **Running OSCAR 4.6.1 deployments (offline-ready):** All 44 MP4 recordings and 11-language (`en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`) WebVTT/SRT captions (`968` subtitle tracks) are bundled directly in the OSCAR web root (`osh-node-oscar/web/video-guides/`) and served over TLS with HTTP byte-range streaming, automatic locale subtitle track selection, and zero idle network load:
 >   - **OSCAR Viewer (`Guided Walkthrough` & `?` Help Dialog):** Click `Guided Walkthrough` or `?` on any console page to watch route-matched workflow videos inline with closed captions, trigger per-card/per-glossary video walkthroughs, or open the full local catalog at `/video-guides/index.html`.
 >   - **Admin Console (`/admin/`):** Open any supported module's **Manual / README** drawer (`OSCAR Service`, `Lane Sensor System`, `Rapiscan RPM`, `FFmpeg Video`, or `Durable Daily File Journal`) and expand the collapsed `Video guide (#XX)` disclosures on demand.
 
@@ -74,11 +74,11 @@ Every module starts immediately at `00:00` with the workflow action, runs under 
 <a id="01-deployment-init-and-credentials"></a>
 ### 01. Initialize OSCAR Deployment, Admin Credentials & TLS
 
-Extract a clean OSCAR 4.6.0 release archive on Ubuntu Server 24.04/26.04 LTS or Windows 11, initialize administrator credentials, TLS SAN certificates, JDK 25 LTS runtime, and native PostgreSQL 19.0 versioned PGDATA with oscar init, and verify healthy container startup.
+Extract a clean OSCAR 4.6.1 release archive on Ubuntu Server 24.04/26.04 LTS or Windows 11, initialize administrator credentials, TLS SAN certificates, JDK 25 LTS runtime, and native PostgreSQL 19.0 versioned PGDATA with oscar init, and verify healthy container startup.
 
 - **Video:** [Watch `01-deployment-init-and-credentials.mp4` (27s, 600.1 KiB)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/01-deployment-init-and-credentials.mp4) · [WebVTT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/01-deployment-init-and-credentials.vtt) · [SRT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/01-deployment-init-and-credentials.srt)
 
-1. Extract `oscar-4.6.0.zip` into a clean release directory on Ubuntu Server 24.04 / 26.04 LTS or Windows 11 and change into `oscar-4.6.0/`.
+1. Extract `oscar-4.6.1.zip` into a clean release directory on Ubuntu Server 24.04 / 26.04 LTS or Windows 11 and change into `oscar-4.6.1/`.
 2. Run `sudo bash oscar.sh init` (or `.\oscar.bat init` on Windows 11) and supply the deployment hostname, IANA timezone, and administrator password (`>= 14` characters).
 3. Allow `init` to generate deployment-bound PostgreSQL 19 secrets, TLS gateway certificates, native versioned `PGDATA=/var/lib/postgresql/19/docker`, and external `oscar_oscar_state` / `oscar_postgres_data` volumes.
 4. Run `sudo bash oscar.sh status` (or `.\oscar.bat status`) to confirm `oscar-gateway`, `oscar`, and `oscar-postgis` report `running (healthy)`.
@@ -325,7 +325,7 @@ Open Help (?) to browse the localized Operator Quick Guide & Glossary, export th
 
 - **Video:** [Watch `18-operator-help-and-support-bundle.mp4` (45.5s, 3941.8 KiB)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/18-operator-help-and-support-bundle.mp4) · [WebVTT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/18-operator-help-and-support-bundle.vtt) · [SRT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/18-operator-help-and-support-bundle.srt)
 
-1. Click the **Help (`?`)** button in the OSCAR Viewer top navigation bar to open the localized **OSCAR 4.6.0 Operator Quick Guide & Glossary** (`11` languages) and expand contextual **Common Troubleshooting** tips under **Console Pages**.
+1. Click the **Help (`?`)** button in the OSCAR Viewer top navigation bar to open the localized **OSCAR 4.6.1 Operator Quick Guide & Glossary** (`11` languages) and expand contextual **Common Troubleshooting** tips under **Console Pages**.
 2. Open **Manual & Video Guides** to access `/admin/`, the 44 built-in workflow video guides, **Export Site Reference**, and **Export Support Bundle** (merging the 400-event browser Flight Recorder with rolling server logs into `oscar-support-<UTC>.zip`).
 3. When containers are stopped or unreachable over HTTPS, run `sudo bash oscar.sh support-bundle` (Ubuntu 24.04 / 26.04 LTS) or `.\oscar.bat support-bundle` (Windows 11) on the host to capture `oscar-host-support-<UTC>.zip`.
 4. Inspect `summary.json`, `client/client-diagnostics.json`, and `redaction-report.json` side-by-side to review recent events and confirm automatic `[REDACTED]` credential scrubbing.
@@ -525,11 +525,11 @@ Prepare unattended 24/7 Windows 11 hosts with native OSCAR-Linux WSL 2 (zero Doc
 <a id="26-ubuntu-hotel-staging-and-airgapped-cutover"></a>
 ### 26. Stage Ubuntu 24.04 Off-Site & Cut Over to Air-Gapped Portal Subnets
 
-Unpack the self-contained Ubuntu 24.04 offline bundle on hotel/office Wi-Fi, identify physical NICs by carrier blink, pre-stage the portal's static Netplan YAML without dropping SSH, expand Ubuntu LVM root storage and initialize OSCAR 4.6.0 offline, then cut over on-site and discover RPMs and RTSP cameras.
+Unpack the self-contained Ubuntu 24.04 offline bundle on hotel/office Wi-Fi, identify physical NICs by carrier blink, pre-stage the portal's static Netplan YAML without dropping SSH, expand Ubuntu LVM root storage and initialize OSCAR 4.6.1 offline, then cut over on-site and discover RPMs and RTSP cameras.
 
 - **Video:** [Watch `26-ubuntu-hotel-staging-and-airgapped-cutover.mp4` (33.5s, 1007.3 KiB)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/26-ubuntu-hotel-staging-and-airgapped-cutover.mp4) · [WebVTT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/26-ubuntu-hotel-staging-and-airgapped-cutover.vtt) · [SRT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/26-ubuntu-hotel-staging-and-airgapped-cutover.srt)
 
-1. Off-site (hotel or staging bench), extract `oscar-4.6.0-ubuntu-x86_64-offline-full.zip`, verify bundle checksums (`sudo bash verify-bundle.sh`), and run `sudo bash oscar.sh identify-nics --watch` while plugging a patch cord into the target NIC to confirm its Linux interface name (`enp2s0`).
+1. Off-site (hotel or staging bench), extract `oscar-4.6.1-ubuntu-x86_64-offline-full.zip`, verify bundle checksums (`sudo bash verify-bundle.sh`), and run `sudo bash oscar.sh identify-nics --watch` while plugging a patch cord into the target NIC to confirm its Linux interface name (`enp2s0`).
 2. Stage the portal's static IPv4 configuration safely without touching active Wi-Fi/SSH via `sudo bash oscar.sh stage-site-network --interface enp2s0 --ip 198.51.100.10/24 --gateway 198.51.100.1`.
 3. Run `sudo bash oscar.sh prepare-host --offline --expand-lvm` to expand Ubuntu Server's default `100 GiB` LVM logical volume across the full NVMe disk and install offline `.deb` packages, then run `sudo bash oscar.sh init --offline` to load air-gapped container images and initialize credentials.
 4. On-site inside the air-gapped portal rack, apply the pre-staged static subnet with `sudo bash oscar.sh apply-site-network` and scan the sensor LAN with `sudo bash oscar.sh discover-devices --interface enp2s0` to verify Rapiscan RPM (`10001–10050`) and RTSP camera (`554`/`8554`) endpoints.
@@ -561,12 +561,12 @@ Launch the isolated ephemeral Training Sandbox (:8444) with zero production data
 <a id="31-bare-metal-autoinstall-usb-creator"></a>
 ### 31. Deploy OSCAR Locally or Build a Bare-Metal Autoinstall USB (Native 11-Language OSCAR Installer & Imager)
 
-Use the native cross-platform Wails v3 OSCAR Installer & Imager on Windows 11, macOS, or Ubuntu in Least-Privilege Mode to verify Ed25519-signed OSCAR 4.6.0 and Ubuntu 26.04/24.04 LTS releases, customize site settings and optional bench Wi-Fi, review BIOS & Boot Keys, and install OSCAR locally or build a protected 16+ GB UEFI Secure Boot autoinstall USB via a single signed oscar-ctl elevation.
+Use the native cross-platform Wails v3 OSCAR Installer & Imager on Windows 11, macOS, or Ubuntu in Least-Privilege Mode to verify Ed25519-signed OSCAR 4.6.1 and Ubuntu 26.04/24.04 LTS releases, customize site settings and optional bench Wi-Fi, review BIOS & Boot Keys, and install OSCAR locally or build a protected 16+ GB UEFI Secure Boot autoinstall USB via a single signed oscar-ctl elevation.
 
 - **Video:** [Watch `31-bare-metal-autoinstall-usb-creator.mp4` (58.5s, 2020.6 KiB)](https://github.com/ORNL/oscar-video-guides/blob/main/videos/31-bare-metal-autoinstall-usb-creator.mp4) · [WebVTT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/31-bare-metal-autoinstall-usb-creator.vtt) · [SRT Captions](https://github.com/ORNL/oscar-video-guides/blob/main/captions/31-bare-metal-autoinstall-usb-creator.srt)
 
 1. Launch the native **OSCAR Installer & Imager** in **Least-Privilege Mode**, switch among 11 languages, and pick **Install OSCAR on This Computer**, **Dedicated Server USB**, or **Standalone Desktop Workstation USB**.
-2. Select **Ubuntu 26.04 LTS** or **24.04 LTS** with live Ed25519-signed OSCAR 4.6.0 manifest and SHA-256 verification—or expand **Use local files instead** for air-gapped offline staging.
+2. Select **Ubuntu 26.04 LTS** or **24.04 LTS** with live Ed25519-signed OSCAR 4.6.1 manifest and SHA-256 verification—or expand **Use local files instead** for air-gapped offline staging.
 3. Open **Edit Site Settings, Passwords & Network…** to configure computer hostname, hashed passwords, target language, optional LUKS2 encryption, static IPv4 (`192.0.2.20/24`), or bench staging WPA2/WPA3 Wi-Fi.
 4. Review **BIOS & Boot Keys**, select your protected 16+ GB removable USB drive (internal OS and `OSCAR_BACKUP` disks remain hidden), type `ERASE-USB`, and authorize one elevation prompt for the signed `oscar-ctl` helper.
 

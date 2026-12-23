@@ -44,6 +44,7 @@ Options:
   --timezone TZ                     IANA timezone (default: UTC)
   --one-sheet-pdf PATH              Local 0600 One-Sheet PDF path (default: ~/Desktop/OSCAR-Install-OneSheet-*.pdf)
   --no-one-sheet-pdf                Skip generating the local Technician One-Sheet PDF
+  --unattended                      Skip the 2-step GRUB Safe-Default confirmation menu (CI / blank-server rack imaging only)
   --json                            Emit machine-readable JSON output`)
 }
 
@@ -116,6 +117,7 @@ func cmdImage(args []string, stdout, stderr io.Writer) error {
 	handoverHTML := fs.String("handover-html", "", "output path for local 0600 11-language Handover Guide HTML")
 	noHandoverHTML := fs.Bool("no-handover-html", false, "skip generating 11-language Handover Guide HTML")
 	eject := fs.Bool("eject", true, "eject physical USB drive after flush")
+	unattended := fs.Bool("unattended", false, "skip the 2-step GRUB Safe-Default confirmation menu (CI / blank-server factory imaging only)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -179,6 +181,7 @@ func cmdImage(args []string, stdout, stderr io.Writer) error {
 		HandoverHTMLPath:       *handoverHTML,
 		NoHandoverHTML:         *noHandoverHTML,
 		EjectAfterWrite:        *eject,
+		UnattendedBoot:         *unattended,
 	}
 
 	if *pwFile != "" {
