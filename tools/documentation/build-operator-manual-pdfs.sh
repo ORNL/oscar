@@ -103,6 +103,7 @@ version_ge "$typst_version" "$min_typst_version" || {
 }
 
 mkdir -p "$output_dir"
+output_dir=$(cd -- "$output_dir" && pwd -P)
 temp_dir=$(mktemp -d)
 trap 'rm -rf "$temp_dir"' EXIT
 
