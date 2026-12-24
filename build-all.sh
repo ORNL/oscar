@@ -74,9 +74,10 @@ build_or_verify_oscar_ctl
 
 (
     cd web/oscar-viewer
-    npm ci --include=dev
+    npm ci --include=dev --ignore-scripts
     npm run audit:dependencies
     npm run lint
+    npx cypress install
     npm run test:component
     npm run build
 )

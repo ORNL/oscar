@@ -3,13 +3,21 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 3
 
   - package-ecosystem: "docker"
     directory: "/dist/release/docker/oscar"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     ignore:
       # Keep MediaMTX pinned to 1.12.2: newer gortsplib releases trigger TCP interleaved
@@ -23,6 +31,8 @@ updates:
     directory: "/dist/release/postgis"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     ignore:
       # Stay on PostgreSQL 19 until the next scheduled major-version upgrade drill.
@@ -33,6 +43,8 @@ updates:
     directory: "/docker/postgis-base"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     ignore:
       # Stay on PostgreSQL 19 until the next scheduled major-version upgrade drill.
@@ -43,28 +55,38 @@ updates:
     directory: "/dist/release/docker/academy-proxy"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
 
   - package-ecosystem: "docker"
     directory: "/dist/release/docker/rpm-proxy"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
 
   - package-ecosystem: "docker"
     directory: "/dist/release/docker/tunnel"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
 
   - package-ecosystem: "gomod"
     directory: "/dist/release/docker/academy-proxy"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
 
   - package-ecosystem: "gradle"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5

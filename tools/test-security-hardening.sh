@@ -211,7 +211,7 @@ if run_verify_sig "$c4_zip" true "" >/dev/null 2>&1; then
 fi
 pass "OSCAR_REQUIRE_SIGNED_UPDATES=true fails closed without pubkey"
 
-# 1d. release.yml Ed25519 signing step contract, multi-key bridge support (Go oscar-ctl) & YAML syntax
+# 1d. release.yml Ed25519 signing step contract, job isolation, multi-key bridge support (Go oscar-ctl) & YAML syntax
 python3 - "$repo_root/.github/workflows/release.yml" "$repo_root/oscar-ctl/pkg/crypto/ed25519.go" "$repo_root/oscar-ctl/pkg/update/verify.go" <<'PY' || fail "release.yml / oscar-ctl C-4 Ed25519 signing contract check failed"
 import sys, pathlib
 txt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
@@ -222,9 +222,12 @@ for needle in (
     "openssl pkeyutl -verify -pubin -inkey",
     "derived_norm not in blocks",
     "required_files+=(release-signing-pubkey.pem)",
-    "${{ steps.sign_release.outputs.sig_files }}",
+    "sign-and-publish:",
+    "gh release upload",
 ):
     assert needle in txt, f"Missing expected release.yml C-4 snippet: {needle}"
+assert "softprops/action-gh-release" not in txt, "release.yml must not use third-party softprops/action-gh-release"
+assert "actions/cache@" not in txt, "release.yml must remain cache-free"
 go_ed = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
 go_upd = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8")
 for needle in ("MaxEd25519BundleKeys", "PUBLIC KEY", "VerifyEd25519File", "VerifyEd25519Stream"):
@@ -235,6 +238,11 @@ try:
     import yaml
     doc = yaml.safe_load(txt)
     assert isinstance(doc, dict) and "jobs" in doc
+    build_job = doc["jobs"]["build"]
+    sign_job = doc["jobs"]["sign-and-publish"]
+    assert build_job.get("permissions", {}).get("contents") == "read", "build job must hold contents: read only"
+    assert "OSCAR_RELEASE_SIGNING_PRIVATE_KEY" not in str(build_job), "build job must never reference signing private key"
+    assert "trivy-action" not in str(sign_job), "sign-and-publish job must never run trivy-action"
 except ImportError:
     pass
 PY
