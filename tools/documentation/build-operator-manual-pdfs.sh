@@ -34,15 +34,56 @@ repo_root=$(cd -- "$script_dir/../.." && pwd)
 manual_dir="$repo_root/include/osh-oakridge-modules/services/sensorhub-service-oscar/src/main/resources/com/botts/impl/service/oscar/i18n"
 image_dir="$repo_root/include/osh-oakridge-modules/docs/oscar-operator-manual/images"
 output_dir=${2:-"$repo_root/build/documentation"}
-header_file="$script_dir/operator-manual-header.tex"
+template_file="$script_dir/operator-manual-template.typ"
 table_filter="$script_dir/operator-manual-tables.lua"
 
-for command_name in pandoc xelatex pdfinfo pdftotext pdftoppm python3; do
+# Minimum compatible (pandoc, typst) versions: Ubuntu 24.04's APT pandoc 3.1.3
+# emits removed Typst locate()/style() calls that fail on Typst 0.13+.
+min_pandoc_version="3.6.0"
+min_typst_version="0.13.0"
+
+version_ge() {
+    local current=$1 minimum=$2
+    python3 - "$current" "$minimum" <<'PY'
+import sys
+
+def parse(v: str):
+    parts = []
+    for seg in v.strip().split("."):
+        digits = ""
+        for ch in seg:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        if digits:
+            parts.append(int(digits))
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+sys.exit(0 if parse(sys.argv[1]) >= parse(sys.argv[2]) else 1)
+PY
+}
+
+for command_name in pandoc typst pdfinfo pdftotext pdftoppm python3; do
     command -v "$command_name" >/dev/null 2>&1 || {
         echo "Required documentation tool is unavailable: $command_name" >&2
         exit 1
     }
 done
+
+pandoc_version=$(pandoc --version | awk 'NR==1 {print $2}')
+typst_version=$(typst --version | awk 'NR==1 {print $2}')
+
+version_ge "$pandoc_version" "$min_pandoc_version" || {
+    echo "Unsupported pandoc version ($pandoc_version); >= $min_pandoc_version is required for modern Typst (pinned CI pair: pandoc 3.15 + typst 0.15.1)." >&2
+    exit 1
+}
+version_ge "$typst_version" "$min_typst_version" || {
+    echo "Unsupported typst version ($typst_version); >= $min_typst_version is required (pinned CI pair: pandoc 3.15 + typst 0.15.1)." >&2
+    exit 1
+}
 
 [[ -d "$manual_dir" ]] || {
     echo "Manual source directory is missing: $manual_dir" >&2
@@ -52,8 +93,8 @@ done
     echo "Manual image directory is missing: $image_dir" >&2
     exit 1
 }
-[[ -f "$header_file" ]] || {
-    echo "PDF style header is missing: $header_file" >&2
+[[ -f "$template_file" ]] || {
+    echo "PDF Typst template is missing: $template_file" >&2
     exit 1
 }
 [[ -f "$table_filter" ]] || {
@@ -64,6 +105,11 @@ done
 mkdir -p "$output_dir"
 temp_dir=$(mktemp -d)
 trap 'rm -rf "$temp_dir"' EXIT
+
+# Stage screenshots inside $temp_dir/images so Typst's --root sandbox can read
+# every image via clean relative paths (images/<file>.png) without file:// URIs.
+mkdir -p "$temp_dir/images"
+cp -al "$image_dir/." "$temp_dir/images/" 2>/dev/null || cp -a "$image_dir/." "$temp_dir/images/"
 
 locales=(en es fr el)
 sources=(README.md README_es.md README_fr.md README_el.md)
@@ -95,7 +141,7 @@ for index in "${!locales[@]}"; do
         exit 1
     }
 
-    python3 - "$source_file" "$prepared_file" "$raw_image_prefix" "$image_dir" <<'PY'
+    python3 - "$source_file" "$prepared_file" "$raw_image_prefix" <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -103,7 +149,6 @@ import sys
 source = Path(sys.argv[1])
 destination = Path(sys.argv[2])
 raw_prefix = sys.argv[3]
-image_dir = Path(sys.argv[4]).resolve()
 
 text = source.read_text(encoding="utf-8")
 lines = text.splitlines()
@@ -133,7 +178,7 @@ for index, line in enumerate(lines):
     elif not in_fence and line.startswith("##"):
         promoted = line[1:]
         # Markdown headings already carry operator-facing section numbers.
-        # Pandoc supplies PDF numbering, so remove the literal prefix from the
+        # Typst supplies PDF numbering, so remove the literal prefix from the
         # prepared copy to avoid headings such as "9.2 8.2 Event Details".
         lines[index] = re.sub(
             r"^(#{1,6})\s+\d+(?:\.\d+)*\.?\s+",
@@ -144,37 +189,35 @@ for index, line in enumerate(lines):
 text = "\n".join(lines).lstrip()
 # Keep the hand-authored Contents links valid after removing the numeric
 # heading prefixes in the PDF-only copy (for example #8-operate... becomes
-# #operate...). The generated Pandoc table of contents uses the same targets.
+# #operate...). The generated Typst table of contents uses the same targets.
 text = re.sub(r"\]\(#\d+-", "](#", text)
 # Interactive HTML5 <video> disclosures render in SensorHub Admin's README panel;
 # strip them from the printable PDF source so static print layout stays clean.
 text = re.sub(r"<details class=\"oscar-video-guide\">[\s\S]*?</details>\n?", "", text)
-text = text.replace(raw_prefix, image_dir.as_uri() + "/")
+text = text.replace(raw_prefix, "images/")
 destination.write_text(text, encoding="utf-8")
 PY
 
-    pandoc "$prepared_file" \
-        --from=gfm \
-        --standalone \
-        --toc \
-        --toc-depth=3 \
-        --number-sections \
-        --pdf-engine=xelatex \
-        --lua-filter="$table_filter" \
-        --include-in-header="$header_file" \
-        --metadata="title:${titles[$index]}" \
-        --metadata="subtitle:OSCAR $version - ${language_names[$index]}" \
-        --metadata="toc-title:${toc_titles[$index]}" \
-        --metadata="lang:$locale" \
-        --variable="mainfont:Noto Sans" \
-        --variable="sansfont:Noto Sans" \
-        --variable="monofont:Noto Sans Mono" \
-        --variable="fontsize:10pt" \
-        --variable="geometry:letterpaper,margin=0.72in,headheight=16pt" \
-        --variable="colorlinks:true" \
-        --variable="linkcolor:OSCARBlue" \
-        --variable="urlcolor:OSCARBlue" \
-        --output="$output_file"
+    (
+        cd "$temp_dir"
+        pandoc "$prepared_file" \
+            --from=gfm \
+            --standalone \
+            --toc \
+            --toc-depth=3 \
+            --pdf-engine=typst \
+            --pdf-engine-opt=--root="$temp_dir" \
+            --template="$template_file" \
+            --lua-filter="$table_filter" \
+            --metadata="title:${titles[$index]}" \
+            --metadata="subtitle:OSCAR $version - ${language_names[$index]}" \
+            --metadata="toc-title:${toc_titles[$index]}" \
+            --metadata="lang:$locale" \
+            --variable="mainfont:Noto Sans" \
+            --variable="monofont:Noto Sans Mono" \
+            --variable="fontsize:10pt" \
+            --output="$output_file"
+    )
 
     [[ -s "$output_file" ]] || {
         echo "PDF was not created: $output_file" >&2
@@ -197,6 +240,25 @@ PY
         echo "Release-version validation failed: $output_file" >&2
         exit 1
     }
+
+    # Verify all 4 CSV schema blocks survived and contain zero U+200B corruption.
+    python3 - "$extracted_text" "$output_file" <<'PY'
+from pathlib import Path
+import sys
+
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+pdf_path = sys.argv[2]
+
+zws_count = text.count("\u200b")
+if zws_count > 0:
+    print(f"Found {zws_count} U+200B zero-width-space character(s) in extracted text of {pdf_path}", file=sys.stderr)
+    sys.exit(1)
+
+for marker in ("UniqueID,AutoStart", "RPMConfigType,RPMHost"):
+    if marker not in text:
+        print(f"Expected CSV schema marker {marker!r} missing from {pdf_path}", file=sys.stderr)
+        sys.exit(1)
+PY
 
     # Reject any text whose rendered bounding box enters the page-edge safety
     # area. This guards against clipped tables and unbroken CSV records.

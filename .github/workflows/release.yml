@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.6.1'
+  RELEASE_VERSION: '4.6.2'
   RELEASE_CODENAME: 'Empanada'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
@@ -382,107 +382,61 @@ jobs:
           cache: npm
           cache-dependency-path: ${{ env.OSCAR_DIR }}/package-lock.json
 
-      - name: Resolve PDF documentation APT cache key
-        id: pdf-apt-key
-        run: |
-          codename="$(. /etc/os-release && echo "${VERSION_CODENAME:-unknown}")"
-          arch="$(dpkg --print-architecture)"
-          echo "codename=${codename}" >> "$GITHUB_OUTPUT"
-          echo "arch=${arch}" >> "$GITHUB_OUTPUT"
-
-      - name: Cache PDF documentation APT packages
+      - name: Cache pinned PDF documentation toolchain (Pandoc + Typst)
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/pdf-apt-debs
-          key: pdf-apt-debs-v1-${{ steps.pdf-apt-key.outputs.codename }}-${{ steps.pdf-apt-key.outputs.arch }}-${{ hashFiles('.github/workflows/release.yml', 'tools/documentation/build-operator-manual-pdfs.sh') }}
-          restore-keys: |
-            pdf-apt-debs-v1-${{ steps.pdf-apt-key.outputs.codename }}-${{ steps.pdf-apt-key.outputs.arch }}-
+          path: ${{ runner.temp }}/pdf-tools
+          key: pdf-tools-pandoc-3.15-typst-0.15.1-linux-amd64
 
-      - name: Install PDF documentation tooling
-        timeout-minutes: 15
+      - name: Install PDF documentation tooling (pinned Pandoc + Typst + Noto fonts)
+        timeout-minutes: 5
         run: |
           set -Eeuo pipefail
           export DEBIAN_FRONTEND=noninteractive
 
-          deb_cache="${RUNNER_TEMP}/pdf-apt-debs"
-          mkdir -p "$deb_cache"
-          if compgen -G "${deb_cache}/*.deb" > /dev/null; then
-            echo "Restoring $(ls -1 "${deb_cache}"/*.deb | wc -l) cached .deb packages into /var/cache/apt/archives..."
-            sudo cp -f "${deb_cache}"/*.deb /var/cache/apt/archives/
-          fi
-
           sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service 2>/dev/null || true
-          # Remove unrelated third-party APT repos (e.g. packages.microsoft.com on GitHub
-          # Ubuntu 26.04 runners) so upstream 403/outage errors never fail official Ubuntu APT updates.
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources 2>/dev/null || true
 
-          packages=(
-            fonts-noto-core
-            fonts-noto-mono
-            lmodern
-            pandoc
+          sudo apt-get -o DPkg::Lock::Timeout=120 update
+          sudo apt-get -o DPkg::Lock::Timeout=120 install --yes --no-install-recommends \
+            fonts-noto-core \
+            fonts-noto-mono \
             poppler-utils
-            texlive-fonts-recommended
-            texlive-lang-french
-            texlive-lang-greek
-            texlive-lang-spanish
-            texlive-latex-extra
-            texlive-xetex
-          )
-          apt_opts=(
-            -o DPkg::Lock::Timeout=120
-            -o Acquire::Retries=3
-            -o Acquire::http::Timeout=20
-            -o Acquire::https::Timeout=20
-            -o Acquire::http::Pipeline-Depth=0
-            -o Acquire::http::No-Cache=true
-            -o Acquire::By-Hash=yes
-          )
-
-          # GitHub's Azure Ubuntu mirror (azure.archive.ubuntu.com, configured via
-          # mirror+file:/etc/apt/apt-mirrors.txt on Ubuntu 24.04/26.04 runners) intermittently
-          # throttles large universe TeX/Pandoc packages to ~30 KB/s without closing the socket.
-          # Stage downloads first under a hard per-mirror wall-clock timeout so dpkg is never
-          # interrupted mid-unpack, failing over across official GPG-verified Ubuntu mirrors.
-          downloaded=false
-          for mirror in \
-            "http://archive.ubuntu.com/ubuntu" \
-            "http://us.archive.ubuntu.com/ubuntu" \
-            "https://mirrors.edge.kernel.org/ubuntu"
-          do
-            echo "Staging PDF documentation packages via ${mirror}..."
-            if [ -f /etc/apt/apt-mirrors.txt ]; then
-              printf '%s/\n' "${mirror}" | sudo tee /etc/apt/apt-mirrors.txt > /dev/null
-            fi
-            for src in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
-              [ -f "$src" ] || continue
-              sudo sed -i -E \
-                "s#mirror\+file:/etc/apt/apt-mirrors\.txt#${mirror}/#g; s#https?://(azure\.archive|us\.archive|archive|security)\.ubuntu\.com/ubuntu/?#${mirror}/#g; s#https://mirrors\.edge\.kernel\.org/ubuntu/?#${mirror}/#g" \
-                "$src"
-            done
-
-            sudo rm -rf /var/lib/apt/lists/*
-            if timeout --kill-after=10 180 sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" update && \
-               timeout --kill-after=10 240 sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install --yes --no-install-recommends --download-only "${packages[@]}"; then
-              downloaded=true
-              break
-            fi
-            echo "::warning::APT download timed out or failed on ${mirror}; failing over to next mirror."
-            sleep 15
-          done
-
-          if [ "$downloaded" != "true" ]; then
-            echo "::error::Failed to download PDF documentation packages across all configured Ubuntu mirrors."
-            exit 1
-          fi
-
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install --yes --no-install-recommends "${packages[@]}"
-
-          rm -f "${deb_cache}"/*.deb
-          if compgen -G "/var/cache/apt/archives/*.deb" > /dev/null; then
-            cp -f /var/cache/apt/archives/*.deb "${deb_cache}/"
-          fi
           sudo apt-get clean
+
+          tools_dir="${RUNNER_TEMP}/pdf-tools"
+          bin_dir="${tools_dir}/bin"
+          mkdir -p "$bin_dir"
+
+          pandoc_version="3.15"
+          pandoc_url="https://github.com/jgm/pandoc/releases/download/${pandoc_version}/pandoc-${pandoc_version}-linux-amd64.tar.gz"
+          pandoc_sha256="b1b952cf00581713d9141f571b1855bc40fc766061ea97e51bba6f48efa0ddac"
+
+          typst_version="0.15.1"
+          typst_url="https://github.com/typst/typst/releases/download/v${typst_version}/typst-x86_64-unknown-linux-musl.tar.xz"
+          typst_sha256="a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c"
+
+          if [ ! -x "${bin_dir}/pandoc" ]; then
+            archive="${tools_dir}/pandoc-${pandoc_version}-linux-amd64.tar.gz"
+            curl -fsSL --retry 3 --retry-delay 5 "$pandoc_url" -o "$archive"
+            printf '%s  %s\n' "$pandoc_sha256" "$archive" | sha256sum -c -
+            tar -xzf "$archive" --strip-components=2 -C "$bin_dir" "pandoc-${pandoc_version}/bin/pandoc"
+            chmod 0755 "${bin_dir}/pandoc"
+            rm -f "$archive"
+          fi
+
+          if [ ! -x "${bin_dir}/typst" ]; then
+            archive="${tools_dir}/typst-v${typst_version}-x86_64-unknown-linux-musl.tar.xz"
+            curl -fsSL --retry 3 --retry-delay 5 "$typst_url" -o "$archive"
+            printf '%s  %s\n' "$typst_sha256" "$archive" | sha256sum -c -
+            tar -xJf "$archive" --strip-components=1 -C "$bin_dir" "typst-x86_64-unknown-linux-musl/typst"
+            chmod 0755 "${bin_dir}/typst"
+            rm -f "$archive"
+          fi
+
+          echo "$bin_dir" >> "$GITHUB_PATH"
+          "${bin_dir}/pandoc" --version | head -n 2
+          "${bin_dir}/typst" --version
 
       - name: Build and validate localized operator manuals
         run: tools/documentation/build-operator-manual-pdfs.sh "${GITHUB_REF_NAME#v}" "${DOCS_DIR}"

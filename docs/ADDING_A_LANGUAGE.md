@@ -26,17 +26,17 @@ All enabled locales are declared in a single source of truth: `web/oscar-viewer/
 
 | Tier | Flags | What Ships | Current Languages |
 | :--- | :--- | :--- | :--- |
-| **`tier: "full"`** | `hasManual: true`, `hasVideoCaptions: true`, `hasPdfManual: true` | 100% in-software UI, Admin Console (`/admin/`) forms & in-UI manuals, 40 WebVTT video captions, **plus** release-built printable `xelatex` PDF manuals. | `en`, `es`, `fr`, `el` (`4`) |
-| **`tier: "ui"`** | `hasManual: true`, `hasVideoCaptions: true`, `hasPdfManual: false` | **100% in-software translation** (Viewer, Admin Console (`/admin/`), `/login`, Academy, NMT DTCs, in-UI Markdown manuals, and 40 WebVTT captions) with **zero `xelatex` CJK/RTL/Indic PDF font bloat** in CI. Missing optional manuals or captions automatically fall back to English (`en`). | `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` (`7`) |
+| **`tier: "full"`** | `hasManual: true`, `hasVideoCaptions: true`, `hasPdfManual: true` | 100% in-software UI, Admin Console (`/admin/`) forms & in-UI manuals, 40 WebVTT video captions, **plus** release-built printable `typst` PDF manuals. | `en`, `es`, `fr`, `el` (`4`) |
+| **`tier: "ui"`** | `hasManual: true`, `hasVideoCaptions: true`, `hasPdfManual: false` | **100% in-software translation** (Viewer, Admin Console (`/admin/`), `/login`, Academy, NMT DTCs, in-UI Markdown manuals, and 40 WebVTT captions) without CJK/RTL/Indic PDF font bloat in CI. Missing optional manuals or captions automatically fall back to English (`en`). | `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` (`7`) |
 
 > **Operational Review Note:** Community- and AI-assisted `"tier": "ui"` packs are verified for 100% key parity, `{placeholder}` integrity, and LTR/RTL layout safety and are ready to deploy out of the box. Partner sites should conduct a native radiation-safety and operational terminology review (gamma/neutron alarm language, adjudication categories, and safety warnings) with local radiation protection officers before formal field sign-off.
 
 ### Promoting a Language to `hasPdfManual: true` Later
 
-When a partner site wants printable `xelatex` release PDFs for a `"tier": "ui"` language:
+When a partner site wants printable `typst` release PDFs for a `"tier": "ui"` language:
 1. Update the locale entry in `web/oscar-viewer/src/locales/registry.json` to `"tier": "full"` and `"hasPdfManual": true`.
-2. Add the locale's title, language label, TOC heading, `expected_text` check, and required Noto/script `xelatex` font family in `tools/documentation/build-operator-manual-pdfs.sh` and `.github/workflows/release.yml`.
-3. Run `./tools/documentation/build-operator-manual-pdfs.sh <version>` and confirm zero page-edge bounding-box violations.
+2. Add the locale's title, language label, TOC heading, `expected_text` check, and required Noto/script font package in `tools/documentation/build-operator-manual-pdfs.sh`, `tools/documentation/operator-manual-template.typ`, and `.github/workflows/release.yml`.
+3. Run `./tools/documentation/build-operator-manual-pdfs.sh <version>` and confirm zero page-edge bounding-box violations and zero `U+200B` text-layer artifacts.
 
 ---
 
