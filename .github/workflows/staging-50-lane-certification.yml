@@ -256,7 +256,7 @@ jobs:
           validate_ref "addons_branch" "$INPUT_ADDONS_BRANCH" 1
 
       - name: Checkout ORNL/oscar at requested ref
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.oscar_ref }}
           submodules: recursive
@@ -291,20 +291,18 @@ jobs:
           checkout_ornl_submodule_branch "include/osh-addons" "osh-addons" "$INPUT_ADDONS_BRANCH"
 
       - name: Set up JDK
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           java-version: ${{ env.JAVA_VERSION }}
           distribution: zulu
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: web/oscar-viewer/package-lock.json
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
@@ -354,7 +352,7 @@ jobs:
           echo "Built ${zip_name} (SHA-256 ${zip_sha}) — ${resolved}"
 
       - name: Upload branch release ZIP for staging runner
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: oscar-branch-candidate-${{ github.run_id }}
           path: build/distributions/oscar-*.zip
@@ -373,7 +371,7 @@ jobs:
     steps:
       - name: Download SHA-256-verified branch release ZIP
         if: ${{ inputs.deploy_branch }}
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: oscar-branch-candidate-${{ github.run_id }}
           path: ${{ runner.temp }}/branch-candidate
@@ -500,7 +498,7 @@ jobs:
 
       - name: Upload redacted certification report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: oscar-50-lane-staging-report-${{ inputs.suite }}-${{ github.run_number }}
           path: ${{ runner.temp }}/staging-report

@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.6.2'
+  RELEASE_VERSION: '4.6.3'
   RELEASE_CODENAME: 'Empanada'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'
@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: recursive
 
@@ -101,10 +101,10 @@ jobs:
         run: python3 ./tools/test-rpm-proxy.py
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: oscar-ctl/go.mod
+          cache: false
 
       - name: Build oscar-ctl (linux/amd64) for release validation suites
         run: |
@@ -142,12 +142,12 @@ jobs:
           --health-retries 12
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: recursive
 
       - name: Set up JDK
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           java-version: ${{ env.JAVA_VERSION }}
           distribution: 'zulu'
@@ -199,15 +199,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: oscar-ctl/go.mod
+          cache: false
 
       - name: Build oscar-ctl (windows/amd64) for PowerShell 5.1 release script tests
         shell: pwsh
@@ -240,7 +240,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: false
 
@@ -272,15 +272,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: oscar-ctl/go.mod
+          cache: false
 
       - name: Cross-compile static CGO_ENABLED=0 oscar-ctl binaries
         working-directory: oscar-ctl
@@ -303,7 +303,7 @@ jobs:
           ls -lh "$out_dir"
 
       - name: Upload oscar-ctl binaries artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: oscar-ctl-binaries
           path: build/oscar-ctl/bin/oscar-ctl-*
@@ -317,7 +317,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      sha256sums_digest: ${{ steps.stage_release.outputs.sha256sums_digest }}
+      is_prerelease: ${{ steps.release_channel.outputs.is_prerelease }}
+      title_suffix: ${{ steps.release_channel.outputs.title_suffix }}
     steps:
       - name: Free runner disk space for offline and Docker release builds
         run: |
@@ -330,7 +334,7 @@ jobs:
           df -h
 
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           submodules: recursive
@@ -370,23 +374,15 @@ jobs:
           cat "$notes_file"
 
       - name: Set up JDK
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           java-version: ${{ env.JAVA_VERSION }}
           distribution: 'zulu'
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: ${{ env.OSCAR_DIR }}/package-lock.json
-
-      - name: Cache pinned PDF documentation toolchain (Pandoc + Typst)
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/pdf-tools
-          key: pdf-tools-pandoc-3.15-typst-0.15.1-linux-amd64
 
       - name: Install PDF documentation tooling (pinned Pandoc + Typst + Noto fonts)
         timeout-minutes: 5
@@ -472,7 +468,7 @@ jobs:
           echo "archive=$SOURCE_ZIP" >> "$GITHUB_OUTPUT"
 
       - name: Download pre-built static oscar-ctl binaries for release embedding
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: oscar-ctl-binaries
           path: build/oscar-ctl/bin
@@ -979,21 +975,21 @@ jobs:
             dist/release
 
       - name: Generate CycloneDX SBOM for oscar image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: 'oscar:${{ env.RELEASE_VERSION }}'
           format: 'cyclonedx'
           output: '${{ env.DIST_DIR }}/oscar-${{ env.RELEASE_VERSION }}-oscar-sbom.cdx.json'
 
       - name: Generate CycloneDX SBOM for oscar-postgis image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: 'oscar-postgis:${{ env.RELEASE_VERSION }}'
           format: 'cyclonedx'
           output: '${{ env.DIST_DIR }}/oscar-${{ env.RELEASE_VERSION }}-postgis-sbom.cdx.json'
 
       - name: Generate CycloneDX SBOM for oscar-tunnel image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: 'oscar-tunnel:${{ env.RELEASE_VERSION }}'
           format: 'cyclonedx'
@@ -1016,7 +1012,7 @@ jobs:
           done
 
       - name: Trivy OS CVE gate on oscar image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: 'oscar:${{ env.RELEASE_VERSION }}'
           format: 'table'
@@ -1026,7 +1022,7 @@ jobs:
           severity: 'CRITICAL,HIGH'
 
       - name: Trivy application library CVE report on oscar image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: 'oscar:${{ env.RELEASE_VERSION }}'
           format: 'table'
@@ -1036,7 +1032,7 @@ jobs:
           severity: 'CRITICAL,HIGH'
 
       - name: Trivy OS CVE gate on oscar-postgis image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: 'oscar-postgis:${{ env.RELEASE_VERSION }}'
           format: 'table'
@@ -1046,7 +1042,7 @@ jobs:
           severity: 'CRITICAL,HIGH'
 
       - name: Trivy OS CVE gate on oscar-tunnel image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: 'oscar-tunnel:${{ env.RELEASE_VERSION }}'
           format: 'table'
@@ -1056,7 +1052,7 @@ jobs:
           severity: 'CRITICAL,HIGH'
 
       - name: Trivy application library CVE report on oscar-tunnel image
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: 'oscar-tunnel:${{ env.RELEASE_VERSION }}'
           format: 'table'
@@ -1069,6 +1065,7 @@ jobs:
         run: ./tools/test-live-deployment-regression.sh "${GITHUB_REF_NAME#v}" "${DIST_DIR}/oscar-${GITHUB_REF_NAME#v}.zip"
 
       - name: Stage source archive, imager-manifest.json, and generate release checksums
+        id: stage_release
         run: |
           cp "${{ steps.source.outputs.archive }}" "${DIST_DIR}/"
           cat > "${DIST_DIR}/imager-manifest.json" <<EOF
@@ -1114,107 +1111,19 @@ jobs:
             (cd build/offline && sha256sum --binary oscar-*-offline-*.zip)
           } > "${DIST_DIR}/OSCAR-${RELEASE_VERSION}-SHA256SUMS.txt"
           cat "${DIST_DIR}/OSCAR-${RELEASE_VERSION}-SHA256SUMS.txt"
+          sums_sha="$(sha256sum "${DIST_DIR}/OSCAR-${RELEASE_VERSION}-SHA256SUMS.txt" | awk '{print $1}')"
+          echo "sha256sums_digest=${sums_sha}" >> "$GITHUB_OUTPUT"
 
-      - name: Sign release archives with Ed25519 (when OSCAR_RELEASE_SIGNING_PRIVATE_KEY is configured)
-        id: sign_release
-        env:
-          OSCAR_RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.OSCAR_RELEASE_SIGNING_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "${OSCAR_RELEASE_SIGNING_PRIVATE_KEY:-}" ]; then
-            echo "OSCAR_RELEASE_SIGNING_PRIVATE_KEY secret is not configured; skipping detached Ed25519 .sig generation."
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            {
-              echo "sig_files<<EOF"
-              echo "EOF"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          key_file="$(mktemp "${RUNNER_TEMP}/oscar-release-signing-key.XXXXXX.pem")"
-          chmod 600 "$key_file"
-          trap 'shred -u "$key_file" 2>/dev/null || rm -f "$key_file"' EXIT
-
-          # Accept either raw PKCS#8 PEM or Base64-encoded PEM from repository/environment secrets.
-          if printf '%s' "$OSCAR_RELEASE_SIGNING_PRIVATE_KEY" | grep -q "BEGIN PRIVATE KEY"; then
-            printf '%s\n' "$OSCAR_RELEASE_SIGNING_PRIVATE_KEY" > "$key_file"
-          else
-            printf '%s' "$OSCAR_RELEASE_SIGNING_PRIVATE_KEY" | tr -d '[:space:]' | base64 -d > "$key_file"
-          fi
-
-          derived_pub="$(mktemp "${RUNNER_TEMP}/oscar-derived-signing-pubkey.XXXXXX.pem")"
-          trap 'shred -u "$key_file" 2>/dev/null || rm -f "$key_file"; rm -f "$derived_pub"' EXIT
-          openssl pkey -in "$key_file" -pubout -out "$derived_pub"
-
-          pub_file="${DIST_DIR}/release-signing-pubkey.pem"
-          if [ -f "dist/release/release-signing-pubkey.pem" ]; then
-            python3 - "dist/release/release-signing-pubkey.pem" "$derived_pub" <<'PY'
-          import pathlib, re, subprocess, sys, tempfile
-
-          bundle_path, derived_path = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-          bundle_text = bundle_path.read_text(encoding="utf-8", errors="strict")
-          derived_norm = derived_path.read_text(encoding="utf-8", errors="strict").replace("\r\n", "\n").strip()
-
-          blocks = [
-              b.replace("\r\n", "\n").strip()
-              for b in re.findall(r"-----BEGIN PUBLIC KEY-----\r?\n[\s\S]*?-----END PUBLIC KEY-----", bundle_text)
-          ]
-          if not blocks:
-              raise SystemExit(f"ERROR: No valid PEM PUBLIC KEY block found in {bundle_path}")
-          if len(blocks) > 16:
-              raise SystemExit(f"ERROR: Too many PEM PUBLIC KEY blocks ({len(blocks)} > 16) in {bundle_path}")
-
-          with tempfile.TemporaryDirectory() as td:
-              for idx, block in enumerate(blocks, start=1):
-                  p = pathlib.Path(td) / f"k-{idx}.pem"
-                  p.write_text(block + "\n", encoding="ascii")
-                  res = subprocess.run(
-                      ["openssl", "pkey", "-pubin", "-in", str(p), "-noout", "-text"],
-                      capture_output=True, text=True, check=False,
-                  )
-                  if res.returncode != 0 or "ED25519" not in res.stdout:
-                      raise SystemExit(f"ERROR: Key #{idx} in {bundle_path} is not a valid Ed25519 public key")
-
-          if derived_norm not in blocks:
-              raise SystemExit(
-                  "ERROR: OSCAR_RELEASE_SIGNING_PRIVATE_KEY does not match any pinned public key in dist/release/release-signing-pubkey.pem"
-              )
-          print(f"Verified signing key matches 1 of {len(blocks)} pinned Ed25519 public key(s) in {bundle_path}.")
-          PY
-            cp -f "dist/release/release-signing-pubkey.pem" "$pub_file"
-          else
-            cp -f "$derived_pub" "$pub_file"
-          fi
-          chmod 644 "$pub_file"
-
-          sig_list=()
-          shopt -s nullglob
-          for target in \
-            "${DIST_DIR}"/oscar-*.zip \
-            "${DIST_DIR}/imager-manifest.json" \
-            build/offline/oscar-*-offline-*.zip \
-            "${DIST_DIR}/OSCAR-${RELEASE_VERSION}-SHA256SUMS.txt"; do
-            [ -f "$target" ] || continue
-            sig_path="${target}.sig"
-            openssl pkeyutl -sign -inkey "$key_file" -rawin -in "$target" -out "$sig_path"
-            openssl pkeyutl -verify -pubin -inkey "$derived_pub" -rawin -in "$target" -sigfile "$sig_path"
-            sig_list+=("$sig_path")
-          done
-          shopt -u nullglob
-
-          if [ "${#sig_list[@]}" -eq 0 ]; then
-            echo "ERROR: No release archives found to sign." >&2
-            exit 1
-          fi
-          sig_list+=("$pub_file")
-
-          echo "signed=true" >> "$GITHUB_OUTPUT"
-          {
-            echo "sig_files<<EOF"
-            printf '%s\n' "${sig_list[@]}"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
-          echo "Signed and verified $(( ${#sig_list[@]} - 1 )) release artifacts with Ed25519."
+          # Stage flat artifact buckets using zero-copy hardlinks for isolated signing job
+          stage_root="${RUNNER_TEMP}/release-stage"
+          rm -rf "$stage_root"
+          mkdir -p "$stage_root/core" "$stage_root/offline-ubuntu" "$stage_root/offline-win-full" "$stage_root/offline-win-images"
+          ln "${DIST_DIR}"/oscar-*.zip "${DIST_DIR}"/oscar-*.zip.sha256 "${DIST_DIR}"/oscar-*-sbom.cdx.json \
+            "${DIST_DIR}/imager-manifest.json" "${DIST_DIR}/OSCAR-${RELEASE_VERSION}-SHA256SUMS.txt" \
+            "${DOCS_DIR}"/OSCAR-*-Administrator-Operator-Manual-*.pdf "$stage_root/core/"
+          ln build/offline/oscar-*-ubuntu-x86_64-offline-*.zip build/offline/oscar-*-ubuntu-x86_64-offline-*.zip.sha256 "$stage_root/offline-ubuntu/"
+          ln build/offline/oscar-*-windows-x86_64-offline-full.zip build/offline/oscar-*-windows-x86_64-offline-full.zip.sha256 "$stage_root/offline-win-full/"
+          ln build/offline/oscar-*-windows-x86_64-offline-images.zip build/offline/oscar-*-windows-x86_64-offline-images.zip.sha256 "$stage_root/offline-win-images/"
 
       - name: Detect pre-release channel for GitHub Release publishing
         id: release_channel
@@ -1228,26 +1137,49 @@ jobs:
             echo "title_suffix=" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Create Draft GitHub Release
-        uses: softprops/action-gh-release@v3
+      - name: Upload release notes artifact for isolated signing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ env.RELEASE_CODENAME != '' && format('Release {0} ({1}){2}', github.ref_name, env.RELEASE_CODENAME, steps.release_channel.outputs.title_suffix) || format('Release {0}{1}', github.ref_name, steps.release_channel.outputs.title_suffix) }}
-          draft: true
-          prerelease: ${{ steps.release_channel.outputs.is_prerelease == 'true' }}
-          make_latest: false
-          body_path: ${{ runner.temp }}/release-notes.md
-          generate_release_notes: false
-          files: |
-            ${{ env.DIST_DIR }}/oscar-*.zip
-            ${{ env.DIST_DIR }}/oscar-*.zip.sha256
-            ${{ env.DIST_DIR }}/oscar-*-sbom.cdx.json
-            ${{ env.DIST_DIR }}/imager-manifest.json
-            ${{ env.DIST_DIR }}/OSCAR-*-SHA256SUMS.txt
-            ${{ env.DOCS_DIR }}/OSCAR-*-Administrator-Operator-Manual-*.pdf
-            build/offline/oscar-*-offline-*.zip
-            build/offline/oscar-*-offline-*.zip.sha256
-            ${{ steps.sign_release.outputs.sig_files }}
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes.md
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload core release assets for isolated signing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-payload-core
+          path: ${{ runner.temp }}/release-stage/core/*
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Ubuntu offline bundle for isolated signing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-payload-ubuntu
+          path: ${{ runner.temp }}/release-stage/offline-ubuntu/*
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Windows offline full bundle for isolated signing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-payload-win-full
+          path: ${{ runner.temp }}/release-stage/offline-win-full/*
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload Windows offline images bundle for isolated signing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-payload-win-images
+          path: ${{ runner.temp }}/release-stage/offline-win-images/*
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
 
   build-imager-windows:
     name: Build Native OSCAR Imager (Windows x86_64)
@@ -1258,18 +1190,18 @@ jobs:
       os_signed: ${{ steps.sign.outputs.os_signed }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: oscar-imager/go.mod
+          cache: false
 
       - name: Download oscar-ctl binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: oscar-ctl-binaries
           path: build/oscar-ctl/bin
@@ -1387,7 +1319,7 @@ jobs:
           }
 
       - name: Upload Windows Imager release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: oscar-imager-windows
           path: build/imager-dist/*
@@ -1402,18 +1334,18 @@ jobs:
       os_signed: ${{ steps.sign.outputs.os_signed }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: oscar-imager/go.mod
+          cache: false
 
       - name: Download oscar-ctl binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: oscar-ctl-binaries
           path: build/oscar-ctl/bin
@@ -1500,7 +1432,7 @@ jobs:
           echo "os_signed=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload macOS Imager release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: oscar-imager-macos
           path: build/imager-dist/*
@@ -1523,18 +1455,18 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: oscar-imager/go.mod
+          cache: false
 
       - name: Download oscar-ctl binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: oscar-ctl-binaries
           path: build/oscar-ctl/bin
@@ -1601,90 +1533,210 @@ jobs:
           exec "$HERE/usr/bin/oscar-imager" "$@"
           APPRUN
           chmod 0755 "$appdir/AppRun"
+          appimagetool_ver="1.9.1"
+          case "${{ matrix.appimage_arch }}" in
+            x86_64)  appimagetool_sha256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0" ;;
+            aarch64) appimagetool_sha256="f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158" ;;
+            *) echo "ERROR: Unsupported AppImage arch: ${{ matrix.appimage_arch }}" >&2; exit 1 ;;
+          esac
           appimagetool_bin="$RUNNER_TEMP/appimagetool"
-          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.appimage_arch }}.AppImage" -o "$appimagetool_bin"
+          curl -fsSL --retry 3 --retry-delay 5 \
+            "https://github.com/AppImage/appimagetool/releases/download/${appimagetool_ver}/appimagetool-${{ matrix.appimage_arch }}.AppImage" \
+            -o "$appimagetool_bin"
+          printf '%s  %s\n' "$appimagetool_sha256" "$appimagetool_bin" | sha256sum -c -
           chmod +x "$appimagetool_bin"
           ARCH="${{ matrix.appimage_arch }}" APPIMAGE_EXTRACT_AND_RUN=1 "$appimagetool_bin" "$appdir" \
             "build/imager-dist/OSCAR-Imager-${ver}-linux-${{ matrix.appimage_arch }}.AppImage"
 
       - name: Upload Linux Imager release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: oscar-imager-linux-${{ matrix.arch }}
           path: build/imager-dist/*
           if-no-files-found: error
 
-  publish-native-imagers:
-    name: Sign (Ed25519 + SHA-256) & Attach Native Imager Assets
+  sign-and-publish:
+    name: Sign (Ed25519 + SHA-256) & Create Draft Release
     needs:
       - build
       - build-imager-windows
       - build-imager-macos
       - build-imager-linux
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: false
 
+      - name: Download release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes-dir
+
+      - name: Download release payload buckets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: release-payload-*
+          merge-multiple: true
+          path: build/release-publish
+
       - name: Download all native Imager artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: oscar-imager-*
           merge-multiple: true
           path: build/imager-publish
 
-      - name: Generate SHA-256 checksums and mandatory Ed25519 .sig signatures
-        id: sign_imagers
+      - name: Verify downloaded release payloads against SHA256SUMS
+        env:
+          EXPECTED_SUMS_SHA256: ${{ needs.build.outputs.sha256sums_digest }}
+        run: |
+          set -Eeuo pipefail
+          cd build/release-publish
+          sums_file="OSCAR-${RELEASE_VERSION}-SHA256SUMS.txt"
+          actual_sha="$(sha256sum "$sums_file" | awk '{print $1}')"
+          if [ "$actual_sha" != "$EXPECTED_SUMS_SHA256" ]; then
+            echo "ERROR: Downloaded ${sums_file} digest (${actual_sha}) does not match build output (${EXPECTED_SUMS_SHA256})." >&2
+            exit 1
+          fi
+          sha256sum -c "$sums_file"
+
+      - name: Sign release archives & native Imagers with Ed25519 (isolated zero-third-party job)
+        id: sign_release
         env:
           OSCAR_RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.OSCAR_RELEASE_SIGNING_PRIVATE_KEY }}
         run: |
           set -Eeuo pipefail
           ver="${GITHUB_REF_NAME#v}"
-          cd build/imager-publish
-          sha256sum --binary * > "OSCAR-Imager-${ver}-SHA256SUMS.txt"
-          for f in *; do
-            [ "$f" = "OSCAR-Imager-${ver}-SHA256SUMS.txt" ] && continue
-            sha256sum --binary "$f" > "${f}.sha256"
+
+          # Generate Imager SHA-256 manifests before signing
+          (
+            cd build/imager-publish
+            sha256sum --binary * > "OSCAR-Imager-${ver}-SHA256SUMS.txt"
+            for f in *; do
+              [ "$f" = "OSCAR-Imager-${ver}-SHA256SUMS.txt" ] && continue
+              sha256sum --binary "$f" > "${f}.sha256"
+            done
+          )
+
+          if [ -z "${OSCAR_RELEASE_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "OSCAR_RELEASE_SIGNING_PRIVATE_KEY secret is not configured; skipping detached Ed25519 .sig generation."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          key_file="$(mktemp "${RUNNER_TEMP}/oscar-release-signing-key.XXXXXX.pem")"
+          derived_pub="$(mktemp "${RUNNER_TEMP}/oscar-derived-signing-pubkey.XXXXXX.pem")"
+          chmod 600 "$key_file"
+          trap 'shred -u "$key_file" 2>/dev/null || rm -f "$key_file"; rm -f "$derived_pub"' EXIT
+
+          # Accept either raw PKCS#8 PEM or Base64-encoded PEM from repository/environment secrets.
+          if printf '%s' "$OSCAR_RELEASE_SIGNING_PRIVATE_KEY" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$OSCAR_RELEASE_SIGNING_PRIVATE_KEY" > "$key_file"
+          else
+            printf '%s' "$OSCAR_RELEASE_SIGNING_PRIVATE_KEY" | tr -d '[:space:]' | base64 -d > "$key_file"
+          fi
+
+          openssl pkey -in "$key_file" -pubout -out "$derived_pub"
+
+          pub_file="build/release-publish/release-signing-pubkey.pem"
+          if [ -f "dist/release/release-signing-pubkey.pem" ]; then
+            python3 - "dist/release/release-signing-pubkey.pem" "$derived_pub" <<'PY'
+          import pathlib, re, subprocess, sys, tempfile
+
+          bundle_path, derived_path = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          bundle_text = bundle_path.read_text(encoding="utf-8", errors="strict")
+          derived_norm = derived_path.read_text(encoding="utf-8", errors="strict").replace("\r\n", "\n").strip()
+
+          blocks = [
+              b.replace("\r\n", "\n").strip()
+              for b in re.findall(r"-----BEGIN PUBLIC KEY-----\r?\n[\s\S]*?-----END PUBLIC KEY-----", bundle_text)
+          ]
+          if not blocks:
+              raise SystemExit(f"ERROR: No valid PEM PUBLIC KEY block found in {bundle_path}")
+          if len(blocks) > 16:
+              raise SystemExit(f"ERROR: Too many PEM PUBLIC KEY blocks ({len(blocks)} > 16) in {bundle_path}")
+
+          with tempfile.TemporaryDirectory() as td:
+              for idx, block in enumerate(blocks, start=1):
+                  p = pathlib.Path(td) / f"k-{idx}.pem"
+                  p.write_text(block + "\n", encoding="ascii")
+                  res = subprocess.run(
+                      ["openssl", "pkey", "-pubin", "-in", str(p), "-noout", "-text"],
+                      capture_output=True, text=True, check=False,
+                  )
+                  if res.returncode != 0 or "ED25519" not in res.stdout:
+                      raise SystemExit(f"ERROR: Key #{idx} in {bundle_path} is not a valid Ed25519 public key")
+
+          if derived_norm not in blocks:
+              raise SystemExit(
+                  "ERROR: OSCAR_RELEASE_SIGNING_PRIVATE_KEY does not match any pinned public key in dist/release/release-signing-pubkey.pem"
+              )
+          print(f"Verified signing key matches 1 of {len(blocks)} pinned Ed25519 public key(s) in {bundle_path}.")
+          PY
+            cp -f "dist/release/release-signing-pubkey.pem" "$pub_file"
+          else
+            cp -f "$derived_pub" "$pub_file"
+          fi
+          chmod 644 "$pub_file"
+
+          signed_count=0
+          shopt -s nullglob
+          for target in \
+            build/release-publish/oscar-*.zip \
+            build/release-publish/imager-manifest.json \
+            "build/release-publish/OSCAR-${RELEASE_VERSION}-SHA256SUMS.txt"; do
+            [ -f "$target" ] || continue
+            sig_path="${target}.sig"
+            openssl pkeyutl -sign -inkey "$key_file" -rawin -in "$target" -out "$sig_path"
+            openssl pkeyutl -verify -pubin -inkey "$derived_pub" -rawin -in "$target" -sigfile "$sig_path"
+            signed_count=$((signed_count + 1))
           done
 
-          if [ -n "${OSCAR_RELEASE_SIGNING_PRIVATE_KEY:-}" ]; then
-            key_file="$(mktemp "${RUNNER_TEMP}/oscar-imager-sign.XXXXXX.pem")"
-            pub_file="$(mktemp "${RUNNER_TEMP}/oscar-imager-pub.XXXXXX.pem")"
-            chmod 600 "$key_file"
-            trap 'shred -u "$key_file" 2>/dev/null || rm -f "$key_file"; rm -f "$pub_file"' EXIT
-            if printf '%s' "$OSCAR_RELEASE_SIGNING_PRIVATE_KEY" | grep -q "BEGIN PRIVATE KEY"; then
-              printf '%s\n' "$OSCAR_RELEASE_SIGNING_PRIVATE_KEY" > "$key_file"
-            else
-              printf '%s' "$OSCAR_RELEASE_SIGNING_PRIVATE_KEY" | tr -d '[:space:]' | base64 -d > "$key_file"
-            fi
-            openssl pkey -in "$key_file" -pubout -out "$pub_file"
-            for f in *; do
-              case "$f" in *.sha256|*.sig) continue ;; esac
-              openssl pkeyutl -sign -inkey "$key_file" -rawin -in "$f" -out "${f}.sig"
-              openssl pkeyutl -verify -pubin -inkey "$pub_file" -rawin -in "$f" -sigfile "${f}.sig"
-            done
-          fi
-          ls -lh .
+          for target in build/imager-publish/*; do
+            case "$target" in *.sha256|*.sig) continue ;; esac
+            [ -f "$target" ] || continue
+            sig_path="${target}.sig"
+            openssl pkeyutl -sign -inkey "$key_file" -rawin -in "$target" -out "$sig_path"
+            openssl pkeyutl -verify -pubin -inkey "$derived_pub" -rawin -in "$target" -sigfile "$sig_path"
+            signed_count=$((signed_count + 1))
+          done
+          shopt -u nullglob
 
-      - name: Attach signed Imager assets and verification notes to Draft GitHub Release
+          if [ "$signed_count" -eq 0 ]; then
+            echo "ERROR: No release archives found to sign." >&2
+            exit 1
+          fi
+
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "Signed and verified ${signed_count} release & Imager artifacts with Ed25519."
+          ls -lh build/release-publish build/imager-publish
+
+      - name: Create Draft GitHub Release and upload all signed assets via gh CLI
         env:
           GH_TOKEN: ${{ github.token }}
+          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
+          TITLE_SUFFIX: ${{ needs.build.outputs.title_suffix }}
           WIN_SIGNED: ${{ needs.build-imager-windows.outputs.os_signed }}
           MAC_SIGNED: ${{ needs.build-imager-macos.outputs.os_signed }}
         run: |
           set -Eeuo pipefail
-          gh release upload "${GITHUB_REF_NAME}" build/imager-publish/* --clobber
+          if [ -n "${RELEASE_CODENAME:-}" ]; then
+            release_title="Release ${GITHUB_REF_NAME} (${RELEASE_CODENAME})${TITLE_SUFFIX}"
+          else
+            release_title="Release ${GITHUB_REF_NAME}${TITLE_SUFFIX}"
+          fi
 
+          notes_file="${RUNNER_TEMP}/final-release-notes.md"
+          cp "${RUNNER_TEMP}/release-notes-dir/release-notes.md" "$notes_file"
           if [ "${WIN_SIGNED}" != "true" ] || [ "${MAC_SIGNED}" != "true" ]; then
-            existing_body="$(gh release view "${GITHUB_REF_NAME}" --json body -q .body)"
-            note_file="${RUNNER_TEMP}/release-body-updated.md"
             {
-              printf '%s\n\n' "$existing_body"
+              printf '\n\n'
               cat <<'EOF'
           ### Native OSCAR Installer & Imager — Cryptographic Verification & First-Launch Notes
 
@@ -1696,6 +1748,19 @@ jobs:
           - **Windows 11 (SmartScreen):** When Authenticode code signing is not enabled, Windows SmartScreen may display *"Windows protected your PC"*. After verifying the Ed25519 `.sig` / SHA-256 checksum above, click **More info -> Run anyway**.
           - **macOS Apple Silicon / Intel (Gatekeeper):** Unsigned builds are ad-hoc signed (`codesign --force --deep --sign -`) for native Apple Silicon execution. After verifying the Ed25519 `.sig` / SHA-256 checksum above, clear the download quarantine attribute with `xattr -dr com.apple.quarantine "/Applications/OSCAR Imager.app"` (or Right-Click -> **Open**).
           EOF
-            } > "$note_file"
-            gh release edit "${GITHUB_REF_NAME}" --notes-file "$note_file"
+            } >> "$notes_file"
           fi
+
+          create_args=(
+            release create "${GITHUB_REF_NAME}"
+            --draft
+            --latest=false
+            --title "$release_title"
+            --notes-file "$notes_file"
+          )
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            create_args+=(--prerelease)
+          fi
+
+          gh "${create_args[@]}"
+          gh release upload "${GITHUB_REF_NAME}" build/release-publish/* build/imager-publish/* --clobber
