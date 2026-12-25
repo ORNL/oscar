@@ -229,10 +229,17 @@ distributions{
                     include 'README.md'
                     include 'README_*.md'
                 }
-                // The release workflow generates these before build-all.sh.
-                // Local builds without PDF tooling still receive Markdown.
+                // The release workflow generates all 11 localized Typst PDFs before
+                // build-all.sh. Bundle the 4 baseline PDFs (en/es/fr/el) inside the
+                // distribution ZIPs so windows-x86_64-offline-full.zip keeps safe
+                // headroom under GitHub's 2 GiB per-asset ceiling; all 11 PDFs are
+                // published as standalone signed GitHub Release assets, and all 11
+                // Markdown manuals + screenshots ship inside every ZIP.
                 from('build/documentation') {
-                    include "OSCAR-${project.version}-Administrator-Operator-Manual-*.pdf"
+                    include "OSCAR-${project.version}-Administrator-Operator-Manual-en.pdf"
+                    include "OSCAR-${project.version}-Administrator-Operator-Manual-es.pdf"
+                    include "OSCAR-${project.version}-Administrator-Operator-Manual-fr.pdf"
+                    include "OSCAR-${project.version}-Administrator-Operator-Manual-el.pdf"
                 }
             }
             into("osh-node-oscar/web") {

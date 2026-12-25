@@ -1,6 +1,6 @@
 -- Pandoc's pipe-table default can allocate uneven or unwrapped column widths
 -- that extend past the PDF page boundary. Give every documentation table
--- explicit relative widths so Typst wraps prose cleanly in all locales while
+-- explicit relative widths so Typst wraps prose cleanly in all 11 locales while
 -- keeping labels and numeric defaults readable.
 
 local widths_by_count = {
@@ -9,12 +9,14 @@ local widths_by_count = {
   [4] = { 0.22, 0.18, 0.18, 0.42 },
 }
 
+local mono_font_stack = '("Noto Sans Mono", "Noto Sans", "Noto Sans CJK SC", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Naskh Arabic")'
+
 local function first_header(table_block)
   if not table_block.head or not table_block.head.rows[1] then
     return ""
   end
   local cell = table_block.head.rows[1].cells[1]
-  return cell and pandoc.utils.stringify(cell.contents):lower() or ""
+  return cell and pandoc.text.lower(pandoc.utils.stringify(cell.contents)) or ""
 end
 
 local function escape_typst_string(text)
@@ -53,7 +55,8 @@ end
 
 -- Inline code spans containing long paths, URLs, or snake_case/kebab-case
 -- tokens inside narrow table cells need clean break points without inserting
--- U+200B characters into the PDF text layer.
+-- U+200B characters into the PDF text layer, and must stay LTR even inside
+-- RTL (Arabic/Urdu) manuals while preserving non-ASCII fallback glyphs.
 function Code(inline)
   local text = inline.text
   if #text < 18 or not text:find("[/_=&?-]") then
@@ -73,9 +76,9 @@ function Code(inline)
     idx = next_pos + 1
   end
 
-  -- Render each segment in Noto Sans Mono joined by #h(0pt) break opportunities
-  -- so long tokens wrap inside narrow columns with zero U+200B corruption.
-  local expr = '#text(font: "Noto Sans Mono", size: 8.6pt)['
+  -- Render each segment in the monospace fallback stack joined by #h(0pt)
+  -- break opportunities so long tokens wrap cleanly with zero U+200B.
+  local expr = "#text(font: " .. mono_font_stack .. ", size: 8.6pt, dir: ltr)["
     .. table.concat(pieces, "#h(0pt)")
     .. "]"
   return pandoc.RawInline("typst", expr)
@@ -102,14 +105,27 @@ function Table(table_block)
   if count == 2 then
     local header = first_header(table_block)
     if header == "symptom" or header == "síntoma" or
-       header == "symptôme" or header == "σύμπτωμα" then
+       header == "symptôme" or header == "σύμπτωμα" or
+       header == "sintoma" or header == "симптом" or
+       header == "故障现象" or header == "लक्षण" or
+       header == "উপসর্গ" or header == "العَرَض" or
+       header:find("علامت", 1, true) then
       widths = { 0.43, 0.57 }
     elseif header == "group" or header == "grupo" or
-           header == "groupe" or header == "ομάδα" then
+           header == "groupe" or header == "ομάδα" or
+           header == "группа" or header == "分组" or
+           header == "समूह" or header == "গ্রুপ" or
+           header == "المجموعة" or header == "گروپ" then
       widths = { 0.24, 0.76 }
     elseif header:find("type", 1, true) or
            header:find("tipo", 1, true) or
-           header:find("τύπος", 1, true) then
+           header:find("τύπος", 1, true) or
+           header:find("тип", 1, true) or
+           header:find("类型", 1, true) or
+           header:find("प्रकार", 1, true) or
+           header:find("ধরন", 1, true) or
+           header:find("نوع", 1, true) or
+           header:find("قسم", 1, true) then
       widths = { 0.22, 0.78 }
     end
   end
@@ -130,8 +146,9 @@ end
 
 -- CSV schemas are long by design (up to 286 chars/line) and contain no spaces
 -- where Typst can wrap. Split each record on commas and join with #h(0pt)
--- inside a breakable styled monospace block so every record wraps cleanly
--- inside the 0.72in page margins with ZERO U+200B characters in pdftotext.
+-- inside a breakable, strictly LTR monospace block so every record wraps
+-- cleanly inside the 0.72in page margins with ZERO U+200B characters and
+-- preserved left-to-right column order in Arabic/Urdu manuals.
 function CodeBlock(block)
   local is_csv = false
   for _, class_name in ipairs(block.classes) do
@@ -168,8 +185,9 @@ function CodeBlock(block)
 
   local typst_block = table.concat({
     '#block(fill: rgb("#F6F8FA"), stroke: 0.45pt + rgb("#CFD8DC"), inset: 7pt, radius: 3pt, width: 100%, breakable: true)[',
-    '  #set text(font: "Noto Sans Mono", size: 8.0pt, fill: rgb("#263238"))',
+    '  #set text(font: ' .. mono_font_stack .. ', size: 8.0pt, fill: rgb("#263238"), dir: ltr)',
     '  #set par(justify: false, leading: 0.52em, spacing: 0.35em)',
+    '  #set align(left)',
     table.concat(lines, "\n"),
     "]",
   }, "\n")

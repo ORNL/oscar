@@ -3,9 +3,10 @@
 set -euo pipefail
 
 # Pandoc reads command-line metadata using the active process locale. A plain
-# C locale corrupts accented Latin and Greek characters passed in localized
-# titles even though the UTF-8 Markdown body remains intact. Select an
-# available UTF-8 locale so the generated title page and PDF text layer match.
+# C locale corrupts accented Latin, Greek, Cyrillic, CJK, Indic, and RTL
+# characters passed in localized titles even though the UTF-8 Markdown body
+# remains intact. Select an available UTF-8 locale so the generated title page
+# and PDF text layer match.
 current_locale=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
 if [[ ! "$current_locale" =~ [Uu][Tt][Ff]-?8 ]]; then
     for utf8_locale in C.UTF-8 C.utf8 en_US.UTF-8; do
@@ -112,27 +113,75 @@ trap 'rm -rf "$temp_dir"' EXIT
 mkdir -p "$temp_dir/images"
 cp -al "$image_dir/." "$temp_dir/images/" 2>/dev/null || cp -a "$image_dir/." "$temp_dir/images/"
 
-locales=(en es fr el)
-sources=(README.md README_es.md README_fr.md README_el.md)
+locales=(en es fr el pt ru zh hi bn ar ur)
+pandoc_langs=(en es fr el pt ru zh-Hans hi bn ar ur)
+dirs=(ltr ltr ltr ltr ltr ltr ltr ltr ltr rtl rtl)
+# Use Noto Naskh Arabic for both ar and ur: Noto Nastaliq Urdu's diagonal
+# ligature stacking fragments Poppler pdftotext extraction and searchability.
+mainfonts=(
+    "Noto Sans"
+    "Noto Sans"
+    "Noto Sans"
+    "Noto Sans"
+    "Noto Sans"
+    "Noto Sans"
+    "Noto Sans CJK SC"
+    "Noto Sans Devanagari"
+    "Noto Sans Bengali"
+    "Noto Naskh Arabic"
+    "Noto Naskh Arabic"
+)
+sources=(
+    README.md
+    README_es.md
+    README_fr.md
+    README_el.md
+    README_pt.md
+    README_ru.md
+    README_zh.md
+    README_hi.md
+    README_bn.md
+    README_ar.md
+    README_ur.md
+)
 titles=(
     "OSCAR Administrator and Operator Manual"
     "Manual de administración y operación de OSCAR"
     "Manuel d'administration et d'exploitation d'OSCAR"
     "Εγχειρίδιο διαχείρισης και λειτουργίας OSCAR"
+    "Manual de administração e operação do OSCAR"
+    "Руководство администратора и оператора OSCAR"
+    "OSCAR 管理员与操作员手册"
+    "OSCAR प्रशासक और ऑपरेटर मैनुअल"
+    "OSCAR অ্যাডমিনিস্ট্রেটর ও অপারেটর ম্যানুয়াল"
+    "دليل المسؤول والمشغّل لنظام OSCAR"
+    "OSCAR ایڈمنسٹریٹر اور آپریٹر مینوئل"
 )
-language_names=(English Español Français Ελληνικά)
-toc_titles=(Contents Índice "Table des matières" Περιεχόμενα)
+language_names=(English Español Français Ελληνικά Português Русский 中文 हिन्दी বাংলা العربية اردو)
+toc_titles=(Contents Índice "Table des matières" Περιεχόμενα Sumário Содержание 目录 विषय-सूची সূচিপত্র المحتويات "فہرستِ مضامین")
+# Note: ar uses a shadda-free substring ("دليل المسؤول") because Poppler
+# pdftotext duplicates characters carrying Arabic shadda (U+0651).
 expected_text=(
     "administrator and operator manual"
     "administración y operación"
     "administration et d'exploitation"
     "διαχείρισης και λειτουργίας"
+    "administração e operação"
+    "руководство администратора"
+    "管理员与操作员手册"
+    "प्रशासक और ऑपरेटर मैनुअल"
+    "অ্যাডমিনিস্ট্রেটর ও অপারেটর ম্যানুয়াল"
+    "دليل المسؤول"
+    "ایڈمنسٹریٹر اور آپریٹر مینوئل"
 )
 
 raw_image_prefix="https://raw.githubusercontent.com/ORNL/osh-oakridge-modules/main/docs/oscar-operator-manual/images/"
 
 for index in "${!locales[@]}"; do
     locale=${locales[$index]}
+    pandoc_lang=${pandoc_langs[$index]}
+    dir=${dirs[$index]}
+    mainfont=${mainfonts[$index]}
     source_file="$manual_dir/${sources[$index]}"
     prepared_file="$temp_dir/manual-$locale.md"
     output_file="$output_dir/OSCAR-$version-Administrator-Operator-Manual-$locale.pdf"
@@ -142,7 +191,7 @@ for index in "${!locales[@]}"; do
         exit 1
     }
 
-    python3 - "$source_file" "$prepared_file" "$raw_image_prefix" <<'PY'
+    python3 - "$source_file" "$prepared_file" "$raw_image_prefix" "$dir" <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -150,6 +199,7 @@ import sys
 source = Path(sys.argv[1])
 destination = Path(sys.argv[2])
 raw_prefix = sys.argv[3]
+text_dir = sys.argv[4]
 
 text = source.read_text(encoding="utf-8")
 lines = text.splitlines()
@@ -159,7 +209,19 @@ if lines and lines[0].startswith("# "):
 # The PDF receives a generated, page-numbered table of contents. Remove the
 # hand-authored Markdown contents block from the temporary copy so it does not
 # become a numbered section or offset every real section by one.
-contents_headings = {"## Contents", "## Contenido", "## Sommaire", "## Περιεχόμενα"}
+contents_headings = {
+    "## Contents",
+    "## Contenido",
+    "## Sommaire",
+    "## Περιεχόμενα",
+    "## Sumário",
+    "## Содержание",
+    "## 目录",
+    "## विषय-सूची",
+    "## সূচিপত্র",
+    "## المحتويات",
+    "## فہرستِ مضامین",
+}
 for start, line in enumerate(lines):
     if line.strip() not in contents_headings:
         continue
@@ -181,11 +243,20 @@ for index, line in enumerate(lines):
         # Markdown headings already carry operator-facing section numbers.
         # Typst supplies PDF numbering, so remove the literal prefix from the
         # prepared copy to avoid headings such as "9.2 8.2 Event Details".
-        lines[index] = re.sub(
+        cleaned = re.sub(
             r"^(#{1,6})\s+\d+(?:\.\d+)*\.?\s+",
             r"\1 ",
             promoted,
         )
+        # In RTL manuals (ar, ur), bookend heading text with Unicode RLM
+        # (U+200F) so headings starting or ending with LTR tokens (such as
+        # "/admin/", "RPM", or "`config.csv`") keep section numbers, dot
+        # leaders, and page numbers in exact RTL order in the TOC and header.
+        if text_dir == "rtl":
+            m = re.match(r"^(#{1,6}\s+)(.*)$", cleaned)
+            if m and m.group(2):
+                cleaned = f"{m.group(1)}\u200f{m.group(2)}\u200f"
+        lines[index] = cleaned
 
 text = "\n".join(lines).lstrip()
 # Keep the hand-authored Contents links valid after removing the numeric
@@ -213,8 +284,9 @@ PY
             --metadata="title:${titles[$index]}" \
             --metadata="subtitle:OSCAR $version - ${language_names[$index]}" \
             --metadata="toc-title:${toc_titles[$index]}" \
-            --metadata="lang:$locale" \
-            --variable="mainfont:Noto Sans" \
+            --metadata="lang:$pandoc_lang" \
+            --variable="dir:$dir" \
+            --variable="mainfont:$mainfont" \
             --variable="monofont:Noto Sans Mono" \
             --variable="fontsize:10pt" \
             --output="$output_file"
@@ -277,10 +349,14 @@ for page_number, page in enumerate(root.iter("{http://www.w3.org/1999/xhtml}page
     for word in page.iter("{http://www.w3.org/1999/xhtml}word"):
         x_min = float(word.attrib["xMin"])
         x_max = float(word.attrib["xMax"])
-        # Keep glyphs inside a 2/3-inch safe area. The PDF uses 0.72-inch
-        # margins; the small tolerance permits normal glyph overhang while
-        # still detecting prose that leaks into the non-printable edge.
-        safe_inset = 47.0
+        # Keep glyphs inside a safe margin inset. The PDF uses 0.72-inch
+        # (51.84 pt) margins; full-width CJK opening punctuation such as
+        # U+FF08 ("（") at 10pt carries a 5.0 pt invisible em-box left
+        # sidebearing that Typst aligns optically flush at x=51.84 pt
+        # (reporting em-box xMin=46.84 pt in pdftotext -bbox-layout).
+        # Using 46.0 pt (~0.64 in) accommodates optical CJK alignment while
+        # still rejecting any prose or table cell leaking past the margin.
+        safe_inset = 46.0
         if x_min < safe_inset or x_max > width - safe_inset:
             violations.append((page_number, x_min, x_max, "".join(word.itertext())))
 

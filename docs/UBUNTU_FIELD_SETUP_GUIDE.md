@@ -45,7 +45,7 @@ Download from **[GitHub Releases — `ORNL/oscar`](https://github.com/ORNL/oscar
 | **`oscar-4.6.3-ubuntu-x86_64-offline-full.zip`** *(Best all-around field choice)* | `~1.2 GB` | **Works BOTH completely offline on-site AND in a hotel room.** Includes OSCAR 4.6.3, pre-built `oscar`, `oscar-postgis`, and `nginx` Docker images (`offline-images.tar`), *plus* official Ubuntu **26.04 LTS (`resolute`)** and **24.04 LTS (`noble`)** `.deb` installers for Docker Engine, Compose v2, `chrony`, `ethtool`, `nmap`, and `arp-scan`. **Zero hotel Wi-Fi downloads needed!** |
 | **`oscar-4.6.3.zip`** *(Connected release)* | `~476 MiB` | Smaller native-pruned download when you know you will run `prepare-host` and `init` over fast internet (for example, in the office or hotel room). |
 
-Also download **`OSCAR-4.6.3-Administrator-Operator-Manual-en.pdf`** and **`OSCAR-4.6.3-SHA256SUMS.txt`** onto the USB stick so you have offline manuals and checksum verification on-site.
+Also download your site's localized operator manual PDF (**`OSCAR-4.6.3-Administrator-Operator-Manual-<lang>.pdf`**, available for all 11 languages: `en`, `es`, `fr`, `el`, `pt`, `ru`, `zh`, `hi`, `bn`, `ar`, `ur`) and **`OSCAR-4.6.3-SHA256SUMS.txt`** onto the USB stick so you have offline manuals and checksum verification on-site.
 
 > **Captioned Video Walkthrough (`#31`, `58.5s`):** Watch **[Deploy OSCAR Locally or Build a Bare-Metal Autoinstall USB (Native 11-Language OSCAR Installer & Imager)](VIDEO_GUIDES.md#31-bare-metal-autoinstall-usb-creator)** ([MP4](https://github.com/ORNL/oscar-video-guides/blob/main/videos/31-bare-metal-autoinstall-usb-creator.mp4) · [WebVTT](https://github.com/ORNL/oscar-video-guides/blob/main/captions/31-bare-metal-autoinstall-usb-creator.vtt)).
 

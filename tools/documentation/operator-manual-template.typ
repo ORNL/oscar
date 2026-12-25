@@ -1,14 +1,18 @@
 // OSCAR Administrator and Operator Manual — Typst template for Pandoc 3.6+ / Typst 0.13+
-// Preserves US Letter, 0.72in margins, 10pt Noto Sans / Noto Sans Mono, localized
-// hyphenation (en/es/fr/el), OSCAR brand palette, depth-3 numbering, running header
-// with current non-uppercase H1, repeating multi-page table headers, and non-floating
-// figures clamped to <=100% width and <=70% height without upscaling small PNGs.
+// Supports all 11 OSCAR locales (LTR: en, es, fr, el, pt, ru, zh, hi, bn; RTL: ar, ur),
+// US Letter, 0.72in margins, 10pt Noto script font fallback chain, OSCAR brand palette,
+// depth-3 numbering, running header with current non-uppercase H1, repeating multi-page
+// table headers, LTR-isolated code/CSV blocks, and non-floating figures clamped to
+// <=100% width and <=70% height without upscaling small PNGs.
 
 #let oscar-blue = rgb("#155EA8")
 #let oscar-dark = rgb("#263238")
 #let oscar-light = rgb("#EAF2F8")
 #let oscar-border = rgb("#CFD8DC")
 #let oscar-code-bg = rgb("#F6F8FA")
+
+#let is-rtl = "$if(dir)$$dir$$else$ltr$endif$" == "rtl"
+#let text-dir = if is-rtl { rtl } else { ltr }
 
 #let page-width = 8.5in
 #let page-height = 11in
@@ -55,12 +59,12 @@ $endif$
       block(width: 100%)[
         #grid(
           columns: (auto, 1fr),
-          align: (left + bottom, right + bottom),
+          align: (start + bottom, end + bottom),
           gutter: 1em,
           [*OSCAR*],
           current-section,
         )
-        #v(-6pt)
+        #v(if is-rtl { -3pt } else { -6pt })
         #line(length: 100%, stroke: 0.4pt + oscar-dark.lighten(30%))
       ]
     }
@@ -73,18 +77,26 @@ $endif$
 )
 
 #set text(
-  font: ("$if(mainfont)$$mainfont$$else$Noto Sans$endif$",),
+  font: (
+    "$if(mainfont)$$mainfont$$else$Noto Sans$endif$",
+    "Noto Sans",
+    "Noto Sans CJK SC",
+    "Noto Sans Devanagari",
+    "Noto Sans Bengali",
+    "Noto Naskh Arabic",
+  ),
   size: $if(fontsize)$$fontsize$$else$10pt$endif$,
   fill: oscar-dark,
 $if(lang)$
   lang: "$lang$",
 $endif$
-  hyphenate: true,
+  dir: text-dir,
+  hyphenate: not is-rtl,
 )
 
 #set par(
   justify: false,
-  leading: 0.62em,
+  leading: if is-rtl { 0.78em } else { 0.62em },
   spacing: 0.85em,
   first-line-indent: 0pt,
 )
@@ -105,7 +117,7 @@ $endif$
   set text(size: 14.5pt, weight: "bold", fill: oscar-blue, hyphenate: false)
   block(above: 1.4em, below: 0.65em, sticky: true)[
     #it
-    #v(-4pt)
+    #v(if is-rtl { -2pt } else { -4pt })
     #line(length: 100%, stroke: 0.6pt + oscar-blue.lighten(45%))
   ]
 }
@@ -128,17 +140,27 @@ $endif$
 #show link: set text(fill: oscar-blue)
 
 #show raw: set text(
-  font: ("$if(monofont)$$monofont$$else$Noto Sans Mono$endif$",),
+  font: (
+    "$if(monofont)$$monofont$$else$Noto Sans Mono$endif$",
+    "$if(mainfont)$$mainfont$$else$Noto Sans$endif$",
+    "Noto Sans",
+    "Noto Sans CJK SC",
+    "Noto Sans Devanagari",
+    "Noto Sans Bengali",
+    "Noto Naskh Arabic",
+  ),
+  dir: ltr,
 )
 
 #show raw.where(block: false): it => {
-  set text(size: 8.8pt)
+  set text(size: 8.8pt, dir: ltr)
   it
 }
 
 #show raw.where(block: true): it => {
-  set text(size: 8.2pt, fill: oscar-dark)
+  set text(size: 8.2pt, fill: oscar-dark, dir: ltr)
   set par(justify: false, leading: 0.52em)
+  set align(left)
   block(
     fill: oscar-code-bg,
     stroke: 0.45pt + oscar-border,
@@ -154,8 +176,12 @@ $endif$
 #show quote.where(block: true): it => {
   block(
     fill: oscar-light.lighten(30%),
-    stroke: (left: 2.5pt + oscar-blue),
-    inset: (left: 9pt, right: 8pt, top: 6pt, bottom: 6pt),
+    stroke: if is-rtl { (right: 2.5pt + oscar-blue) } else { (left: 2.5pt + oscar-blue) },
+    inset: if is-rtl {
+      (right: 9pt, left: 8pt, top: 6pt, bottom: 6pt)
+    } else {
+      (left: 9pt, right: 8pt, top: 6pt, bottom: 6pt)
+    },
     width: 100%,
     breakable: true,
     it.body,
@@ -174,9 +200,9 @@ $endif$
   fill: (x, y) => if y == 0 { oscar-light } else { none },
 )
 
-#show table: set align(left)
+#show table: set align(start)
 #show table: set text(size: 9.2pt)
-#show table: set par(justify: false, leading: 0.52em)
+#show table: set par(justify: false, leading: if is-rtl { 0.68em } else { 0.52em })
 #show table.cell.where(y: 0): set text(weight: "semibold", fill: oscar-dark)
 
 #show figure.where(kind: table): set block(breakable: true)
@@ -228,7 +254,7 @@ $if(title)$
   inset: (x: 16pt, y: 18pt),
   below: 16pt,
 )[
-  #align(left)[
+  #align(start)[
     #text(size: 19pt, weight: "bold", fill: oscar-blue, hyphenate: false)[$title$]
 $if(subtitle)$
     #v(6pt)
@@ -249,7 +275,7 @@ $if(toc)$
   depth: $if(toc-depth)$$toc-depth$$else$3$endif$,
   indent: 1.4em,
 )
-#pagebreak(weak: true)
+#pagebreak()
 $endif$
 
 $body$
