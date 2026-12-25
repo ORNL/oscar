@@ -134,7 +134,7 @@ Always merge and pin from the leaves upward so `ORNL/oscar` never references an 
      - `oscar-X.Y.Z-ubuntu-x86_64-offline-full.zip`, `.sha256`, `.sig`
      - `oscar-X.Y.Z-windows-x86_64-offline-full.zip`, `.sha256`, `.sig`
      - `oscar-X.Y.Z-windows-x86_64-offline-images.zip`, `.sha256`, `.sig`
-     - `OSCAR-X.Y.Z-Administrator-Operator-Manual-{en,es,fr,el}.pdf`
+     - `OSCAR-X.Y.Z-Administrator-Operator-Manual-{en,es,fr,el,pt,ru,zh,hi,bn,ar,ur}.pdf` (all 11 standalone PDFs covered by `SHA256SUMS.txt.sig`; `en,es,fr,el` bundled inside ZIPs to preserve 2 GiB headroom on `windows-x86_64-offline-full.zip`)
      - `OSCAR-X.Y.Z-SHA256SUMS.txt`, `OSCAR-X.Y.Z-SHA256SUMS.txt.sig`, and `release-signing-pubkey.pem`
 8. **Verify Exact Signed Draft Artifacts, Complete 1-Hour Dual-Host Soak & Promote Draft to `Latest`:**
    - Download the exact Ed25519-signed Draft release archives (`gh release download vX.Y.Z -R ORNL/oscar`), verify `OSCAR-X.Y.Z-SHA256SUMS.txt.sig` against `dist/release/release-signing-pubkey.pem` with OpenSSL, upgrade all lab hosts onto those exact signed release zips, confirm post-upgrade smoke health (`4/4` healthy, `0` restarts, `0` OOMs), and execute the mandatory `>= 60`-minute continuous dual-host read-only soak.

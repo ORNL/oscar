@@ -396,6 +396,7 @@ jobs:
           sudo apt-get -o DPkg::Lock::Timeout=120 update
           sudo apt-get -o DPkg::Lock::Timeout=120 install --yes --no-install-recommends \
             fonts-noto-core \
+            fonts-noto-cjk \
             fonts-noto-mono \
             poppler-utils
           sudo apt-get clean
@@ -435,7 +436,17 @@ jobs:
           "${bin_dir}/typst" --version
 
       - name: Build and validate localized operator manuals
-        run: tools/documentation/build-operator-manual-pdfs.sh "${GITHUB_REF_NAME#v}" "${DOCS_DIR}"
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          tools/documentation/build-operator-manual-pdfs.sh "$version" "${DOCS_DIR}"
+          for lang in en es fr el pt ru zh hi bn ar ur; do
+            pdf="${DOCS_DIR}/OSCAR-${version}-Administrator-Operator-Manual-${lang}.pdf"
+            test -s "$pdf" || {
+              echo "::error::Missing standalone localized PDF: $pdf"
+              exit 1
+            }
+          done
 
       - name: Package source with submodules
         id: source
@@ -557,6 +568,13 @@ jobs:
             documentation/operator-manual/README_es.md \
             documentation/operator-manual/README_fr.md \
             documentation/operator-manual/README_el.md \
+            documentation/operator-manual/README_pt.md \
+            documentation/operator-manual/README_ru.md \
+            documentation/operator-manual/README_zh.md \
+            documentation/operator-manual/README_hi.md \
+            documentation/operator-manual/README_bn.md \
+            documentation/operator-manual/README_ar.md \
+            documentation/operator-manual/README_ur.md \
             "documentation/operator-manual/OSCAR-${version}-Administrator-Operator-Manual-en.pdf" \
             "documentation/operator-manual/OSCAR-${version}-Administrator-Operator-Manual-es.pdf" \
             "documentation/operator-manual/OSCAR-${version}-Administrator-Operator-Manual-fr.pdf" \
@@ -729,6 +747,13 @@ jobs:
               documentation/operator-manual/README_es.md
               documentation/operator-manual/README_fr.md
               documentation/operator-manual/README_el.md
+              documentation/operator-manual/README_pt.md
+              documentation/operator-manual/README_ru.md
+              documentation/operator-manual/README_zh.md
+              documentation/operator-manual/README_hi.md
+              documentation/operator-manual/README_bn.md
+              documentation/operator-manual/README_ar.md
+              documentation/operator-manual/README_ur.md
               "documentation/operator-manual/OSCAR-${version}-Administrator-Operator-Manual-en.pdf"
               "documentation/operator-manual/OSCAR-${version}-Administrator-Operator-Manual-es.pdf"
               "documentation/operator-manual/OSCAR-${version}-Administrator-Operator-Manual-fr.pdf"

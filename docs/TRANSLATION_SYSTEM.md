@@ -392,9 +392,7 @@ Place help beside the configuration class's resource package:
 ```text
 src/main/resources/<configuration-package>/i18n/
     README.md
-    README_es.md
-    README_fr.md
-    README_el.md
+    README_{es,fr,el,pt,ru,zh,hi,bn,ar,ur}.md
 ```
 
 For example:
@@ -403,9 +401,7 @@ For example:
 include/osh-oakridge-modules/sensors/sensorhub-system-lane/
   src/main/resources/com/botts/impl/system/lane/config/i18n/
     README.md
-    README_es.md
-    README_fr.md
-    README_el.md
+    README_{es,fr,el,pt,ru,zh,hi,bn,ar,ur}.md
 ```
 
 For a new language `xx`, add `README_xx.md` in every `i18n` directory that contains the English `README.md`.
@@ -659,7 +655,7 @@ include/osh-oakridge-modules/services/sensorhub-service-oscar/
   src/main/resources/com/botts/impl/service/oscar/video/i18n/ConfigMessages.properties
 ```
 
-Each of these sensor/system package directories also currently has `README.md`, `README_es.md`, `README_fr.md`, and `README_el.md` in the same `i18n` directory.
+Each of these sensor/system package directories supplies all 11 localized manuals (`README.md` plus `README_{es,fr,el,pt,ru,zh,hi,bn,ar,ur}.md`) in the same `i18n` directory, and the main `sensorhub-service-oscar` manual compiles to all 11 standalone Typst PDFs on GitHub Releases.
 
 ### 7.4 OSCAR custom-form catalog
 

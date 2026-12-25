@@ -16,20 +16,20 @@ All enabled locales are declared in a single source of truth: `web/oscar-viewer/
   "nativeName": "العربية",
   "englishName": "Arabic",
   "dir": "rtl",
-  "tier": "ui",
+  "tier": "full",
   "dayjsLocale": "ar",
   "hasManual": true,
   "hasVideoCaptions": true,
-  "hasPdfManual": false
+  "hasPdfManual": true
 }
 ```
 
 | Tier | Flags | What Ships | Current Languages |
 | :--- | :--- | :--- | :--- |
-| **`tier: "full"`** | `hasManual: true`, `hasVideoCaptions: true`, `hasPdfManual: true` | 100% in-software UI, Admin Console (`/admin/`) forms & in-UI manuals, 40 WebVTT video captions, **plus** release-built printable `typst` PDF manuals. | `en`, `es`, `fr`, `el` (`4`) |
-| **`tier: "ui"`** | `hasManual: true`, `hasVideoCaptions: true`, `hasPdfManual: false` | **100% in-software translation** (Viewer, Admin Console (`/admin/`), `/login`, Academy, NMT DTCs, in-UI Markdown manuals, and 40 WebVTT captions) without CJK/RTL/Indic PDF font bloat in CI. Missing optional manuals or captions automatically fall back to English (`en`). | `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` (`7`) |
+| **`tier: "full"`** | `hasManual: true`, `hasVideoCaptions: true`, `hasPdfManual: true` | 100% in-software UI, Admin Console (`/admin/`) forms & in-UI manuals, 44 WebVTT video captions, **plus** release-built printable `typst` PDF manuals (all 11 published as standalone GitHub Release assets covered by Ed25519-signed `SHA256SUMS.txt(.sig)`; the 4 baseline PDFs `en/es/fr/el` plus all 11 Markdown manuals are bundled inside release ZIPs to keep `windows-x86_64-offline-full.zip` safely under GitHub's 2 GiB per-asset ceiling). | `en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` (`11`) |
+| **`tier: "ui"`** | `hasManual: true`, `hasVideoCaptions: true`, `hasPdfManual: false` | Entry tier for newly scaffolded partner languages (`>= 95%` UI coverage with graceful English fallback, zero unknown keys, exact `{placeholder}` parity) before printable `typst` PDF generation is wired up. | *(available for new languages)* |
 
-> **Operational Review Note:** Community- and AI-assisted `"tier": "ui"` packs are verified for 100% key parity, `{placeholder}` integrity, and LTR/RTL layout safety and are ready to deploy out of the box. Partner sites should conduct a native radiation-safety and operational terminology review (gamma/neutron alarm language, adjudication categories, and safety warnings) with local radiation protection officers before formal field sign-off.
+> **Operational Review Note:** All 11 built-in locales are verified for 100% key parity, `{placeholder}` integrity, LTR/RTL layout safety, and zero-overflow Typst PDF compilation out of the box. Partner sites deploying community- and AI-assisted packs (`zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`) should still conduct a native radiation-safety and operational terminology review (gamma/neutron alarm language, adjudication categories, and safety warnings) with local radiation protection officers before formal field sign-off.
 
 ### Promoting a Language to `hasPdfManual: true` Later
 
