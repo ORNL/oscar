@@ -1539,6 +1539,300 @@ func TestEndSessionPreventsGhostRespawnOnConcurrentAPIAndWebSocket(t *testing.T)
 	}
 }
 
+func TestPassivePollingExcludesTouchAndActiveTrafficTouches(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	host, portStr, _ := net.SplitHostPort(u.Host)
+	port := mustAtoi(t, portStr)
+
+	agent := &fakeAgent{
+		handler: func(req AgentRequest) (AgentResponse, error) {
+			return AgentResponse{
+				OK:           true,
+				Status:       "ready",
+				Phase:        "ready",
+				UpstreamHost: host,
+				UpstreamPort: port,
+				TunnelSecret: "secret-passive-test-1234567890",
+			}, nil
+		},
+	}
+	proxy, err := NewAcademyProxy(Config{
+		AuthMode:      "hub",
+		HubSecret:     []byte("super-secret-hub-key-2026"),
+		TouchDebounce: 1 * time.Millisecond,
+	}, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addAuth := func(req *http.Request) {
+		req.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
+		req.Header.Set("X-Authentik-Username", "alice")
+	}
+
+	// Passive polling paths must NEVER trigger touch RPCs.
+	for _, p := range []string{
+		"/sensorhub/oscar/sandbox/active",
+		"/sensorhub/oscar/sandbox/presence",
+		"/sensorhub/oscar/diagnostics/ups-status",
+		"/sensorhub/oscar/health/summary",
+		"/sensorhub/oscar/health/issues",
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "https://academy.example.org"+p, nil)
+		addAuth(req)
+		proxy.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("path %s expected 200, got %d", p, rec.Code)
+		}
+	}
+	time.Sleep(40 * time.Millisecond)
+	if got := agent.countVerb("touch"); got != 0 {
+		t.Fatalf("expected 0 touch calls for passive polling paths, got %d", got)
+	}
+
+	// Active operator action DOES trigger touch.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "https://academy.example.org/sensorhub/api/commands", strings.NewReader(`{}`))
+	addAuth(req)
+	proxy.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on active command, got %d", rec.Code)
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) && agent.countVerb("touch") == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := agent.countVerb("touch"); got == 0 {
+		t.Fatalf("expected active traffic to trigger touch RPC")
+	}
+}
+
+func TestPoolEndpointRetryFlagWaitingRoomAndZeroRawLeak(t *testing.T) {
+	var seenRetry bool
+	agent := &fakeAgent{
+		handler: func(req AgentRequest) (AgentResponse, error) {
+			if req.Verb == "status" && req.UserHash == "000000000000" {
+				return AgentResponse{
+					OK:                    true,
+					Status:                "stopped",
+					ActiveSessions:        3,
+					MaxSessions:           6,
+					ConfiguredMaxSessions: 6,
+					EffectiveMaxSessions:  4,
+					WaitingCount:          2,
+					Draining:              true,
+					DrainReason:           "Image upgrade",
+					OrgSopConfigured:      true,
+					OscarVersion:          "4.6.4",
+				}, nil
+			}
+			if req.Verb == "ensure" {
+				seenRetry = req.Retry
+				return AgentResponse{
+					OK:                    false,
+					Status:                "capacity_full",
+					Phase:                 "insufficient_memory",
+					ActiveSessions:        3,
+					MaxSessions:           6,
+					ConfiguredMaxSessions: 6,
+					EffectiveMaxSessions:  3,
+					CapacityReason:        "memory",
+					WaitingCount:          2,
+					QueuePosition:         1,
+					QueueLength:           2,
+					RetryAfterSeconds:     5,
+					Error:                 "Insufficient host RAM (1800 MiB MemAvailable + 0 MiB OpenZFS ARC)",
+				}, nil
+			}
+			return AgentResponse{OK: true, Status: "stopped"}, nil
+		},
+	}
+
+	proxy, err := NewAcademyProxy(Config{
+		AuthMode:  "hub",
+		HubSecret: []byte("super-secret-hub-key-2026"),
+	}, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. /_academy/api/pool rejects bad secret and returns bounded zero-PII pool JSON on valid secret.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/_academy/api/pool", nil)
+	proxy.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unauthenticated /_academy/api/pool, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/_academy/api/pool", nil)
+	req.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
+	proxy.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for authenticated /_academy/api/pool, got %d %s", rec.Code, rec.Body.String())
+	}
+	var poolBody map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &poolBody); err != nil {
+		t.Fatal(err)
+	}
+	if int(poolBody["effectiveMaxSessions"].(float64)) != 4 || int(poolBody["waitingCount"].(float64)) != 2 || poolBody["version"] != "4.6.4" {
+		t.Fatalf("unexpected /_academy/api/pool payload: %v", poolBody)
+	}
+
+	// 2. /_academy/starting?retry=1 forwards Retry=true, renders waiting room directly (503), and strips raw MiB.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/_academy/starting?retry=1", nil)
+	req.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
+	req.Header.Set("X-Authentik-Username", "bob")
+	req.Header.Set("Accept", "text/html")
+	proxy.ServeHTTP(rec, req)
+	if !seenRetry {
+		t.Fatalf("expected Retry=true on /_academy/starting?retry=1")
+	}
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 waiting room on capacity_full, got %d", rec.Code)
+	}
+	htmlBody := rec.Body.String()
+	if !strings.Contains(htmlBody, "Seats in use: 3 / 3") || !strings.Contains(htmlBody, "Your position in line: #1 (2 waiting)") {
+		t.Fatalf("waiting room HTML missing live seat/queue lines: %s", htmlBody)
+	}
+	if strings.Contains(htmlBody, "MemAvailable") || strings.Contains(htmlBody, "OpenZFS") {
+		t.Fatalf("waiting room HTML leaked raw host memory internals")
+	}
+
+	// 3. /_academy/api/status?ensure=1 sanitizes capacity_full error string.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/_academy/api/status?ensure=1", nil)
+	req.Header.Set("X-Oscar-Academy-Secret", "super-secret-hub-key-2026")
+	req.Header.Set("X-Authentik-Username", "bob")
+	proxy.ServeHTTP(rec, req)
+	if strings.Contains(rec.Body.String(), "MemAvailable") {
+		t.Fatalf("public status API leaked raw MemAvailable string: %s", rec.Body.String())
+	}
+}
+
+func TestFailedOnlyRateLimitHotReloadAccessCodeAndSelfSignedHSTS(t *testing.T) {
+	tmpDir := t.TempDir()
+	codeFile := filepath.Join(tmpDir, "access-code.txt")
+	if err := os.WriteFile(codeFile, []byte("InitialClassCode2026!\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	host, portStr, _ := net.SplitHostPort(u.Host)
+	port := mustAtoi(t, portStr)
+
+	agent := &fakeAgent{
+		handler: func(req AgentRequest) (AgentResponse, error) {
+			return AgentResponse{
+				OK:           true,
+				Status:       "ready",
+				Phase:        "ready",
+				UpstreamHost: host,
+				UpstreamPort: port,
+				TunnelSecret: "secret-hsts-test-1234567890",
+			}, nil
+		},
+	}
+
+	proxy, err := NewAcademyProxy(Config{
+		AuthMode:       "standalone",
+		AccessCode:     []byte("InitialClassCode2026!"),
+		AccessCodeFile: codeFile,
+		CookieKey:      testCookieKey(),
+		LoginRateLimit: 2,
+		TrustHTTPS:     true,
+		SelfSignedTLS:  true,
+	}, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 10 valid logins from the same classroom NAT IP all succeed (never 429).
+	var sessionCookie *http.Cookie
+	for i := 0; i < 10; i++ {
+		form := url.Values{
+			"trainee_id":  {strings.Join([]string{"student", string(rune('a' + i))}, "-")},
+			"access_code": {"InitialClassCode2026!"},
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/_academy/login", strings.NewReader(form.Encode()))
+		req.RemoteAddr = "10.20.30.40:55555"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		proxy.ServeHTTP(rec, req)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("valid classroom login #%d expected 303, got %d", i+1, rec.Code)
+		}
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == sessionCookieName {
+				sessionCookie = c
+			}
+		}
+	}
+
+	// 2. Self-signed standalone TLS suppresses Strict-Transport-Security on proxied responses.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "https://academy.local:8445/", nil)
+	req.Header.Set("Accept", "text/html")
+	req.AddCookie(sessionCookie)
+	proxy.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on authenticated standalone request, got %d", rec.Code)
+	}
+	if hsts := rec.Header().Get("Strict-Transport-Security"); hsts != "" {
+		t.Fatalf("expected no HSTS header on self-signed standalone cert, got %q", hsts)
+	}
+
+	// 3. Hot-reload access code file without restarting proxy.
+	future := time.Now().Add(2 * time.Second)
+	if err := os.WriteFile(codeFile, []byte("RotatedClassCode2027!\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(codeFile, future, future)
+
+	formNew := url.Values{"trainee_id": {"student-z"}, "access_code": {"RotatedClassCode2027!"}}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/_academy/login", strings.NewReader(formNew.Encode()))
+	req.RemoteAddr = "10.20.30.40:55556"
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	proxy.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected rotated access code to succeed with 303, got %d", rec.Code)
+	}
+
+	// 4. Repeated WRONG access codes from same NAT IP DO trigger 429 after LoginRateLimit failures.
+	for i := 0; i < 2; i++ {
+		badForm := url.Values{"trainee_id": {"attacker"}, "access_code": {"WrongCodeWrongCode!!"}}
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodPost, "/_academy/login", strings.NewReader(badForm.Encode()))
+		req.RemoteAddr = "10.99.99.99:4444"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		proxy.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on wrong code attempt %d, got %d", i+1, rec.Code)
+		}
+	}
+	badForm := url.Values{"trainee_id": {"attacker"}, "access_code": {"WrongCodeWrongCode!!"}}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/_academy/login", strings.NewReader(badForm.Encode()))
+	req.RemoteAddr = "10.99.99.99:4444"
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	proxy.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after exceeding failed login limit, got %d", rec.Code)
+	}
+}
+
 func mustAtoi(t *testing.T, s string) int {
 	t.Helper()
 	var n int

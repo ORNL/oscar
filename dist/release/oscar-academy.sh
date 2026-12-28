@@ -377,6 +377,31 @@ is_tunnel_running() {
     [[ -n $running ]]
 }
 
+container_health() {
+    local name=$1
+    command -v docker >/dev/null 2>&1 || { printf 'stopped'; return 0; }
+    local health
+    health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else if .State.Running}}running{{else}}stopped{{end}}' "$name" 2>/dev/null || true)
+    [[ -n $health ]] && printf '%s' "$health" || printf 'stopped'
+}
+
+probe_host_capacity_json() {
+    local per_ram=${1:-1536} res_ram=${2:-3072} max_s=${3:-4}
+    [[ -f "$script_dir/oscar-academy-agent.py" && ! -L "$script_dir/oscar-academy-agent.py" ]] || {
+        printf '{"configuredMaxSessions":%s,"effectiveMaxSessions":%s,"recommendedMaxSessions":%s,"limitingFactor":"max_sessions","capacityReason":"none","waitingCount":0,"logicalCpus":0,"diskAvailableMib":0}\n' "$max_s" "$max_s" "$max_s"
+        return 0
+    }
+    python3 "$script_dir/oscar-academy-agent.py" \
+        --probe-capacity --json \
+        --runtime-dir "$runtime_dir" \
+        --meminfo-file "$meminfo_file" \
+        --zfs-arcstats-file "$zfs_arcstats_file" \
+        --per-session-ram-mib "$per_ram" \
+        --reserve-ram-mib "$res_ram" \
+        --max-sessions "$max_s" 2>/dev/null || \
+        printf '{"configuredMaxSessions":%s,"effectiveMaxSessions":%s,"recommendedMaxSessions":%s,"limitingFactor":"max_sessions","capacityReason":"none","waitingCount":0,"logicalCpus":0,"diskAvailableMib":0}\n' "$max_s" "$max_s" "$max_s"
+}
+
 academy_compose() {
     local academy_dir cfg_file tunnel_file ver tz mode port bind_host cookie_ttl rate_limit trust_https
     local proxy_user_hdr proxy_uid_hdr proxy_groups_hdr proxy_secret_hdr
@@ -505,7 +530,8 @@ do_init() {
     local access_code_src="" hub_secret_src="" org_sop_src="" org_sop_file="" skip_build=false enable_tls=""
     local proxy_secret_hdr="X-Oscar-Academy-Secret" proxy_user_hdr="X-Forwarded-User"
     local proxy_uid_hdr="" proxy_groups_hdr="X-Forwarded-Groups"
-    local per_session_ram="2048" reserve_ram="3072"
+    local per_session_ram="1536" reserve_ram="3072" login_rate_limit="5"
+    local cache_dir="/var/lib/oscar-academy"
 
     while (($#)); do
         case "$1" in
@@ -517,6 +543,7 @@ do_init() {
             --max-ttl-minutes) max_ttl=${2:?Missing value for --max-ttl-minutes}; shift 2 ;;
             --per-session-ram-mib) per_session_ram=${2:?Missing value for --per-session-ram-mib}; shift 2 ;;
             --reserve-ram-mib) reserve_ram=${2:?Missing value for --reserve-ram-mib}; shift 2 ;;
+            --login-rate-limit) login_rate_limit=${2:?Missing value for --login-rate-limit}; shift 2 ;;
             --trainee-role) trainee_role=${2:?Missing value for --trainee-role}; shift 2 ;;
             --initial-track) initial_track=${2:?Missing value for --initial-track}; shift 2 ;;
             --hostname) hostname_val=${2:?Missing value for --hostname}; shift 2 ;;
@@ -544,16 +571,31 @@ do_init() {
     prod_port=$(env_value OSCAR_HTTPS_PORT '443')
     [[ $port != "$prod_port" ]] || fail "Academy port ($port) must not match operational OSCAR_HTTPS_PORT ($prod_port)."
 
-    [[ $max_sessions =~ ^[0-9]+$ ]] && ((max_sessions >= 1 && max_sessions <= 64)) || \
-        fail "--max-sessions must be between 1 and 64."
+    [[ $per_session_ram =~ ^[0-9]+$ && $reserve_ram =~ ^[0-9]+$ ]] || \
+        fail "--per-session-ram-mib and --reserve-ram-mib must be non-negative integers."
+    [[ $login_rate_limit =~ ^[0-9]+$ ]] && ((login_rate_limit >= 1 && login_rate_limit <= 600)) || \
+        fail "--login-rate-limit must be between 1 and 600 failed attempts/min."
+
+    local cap_probe_json recommended_max
+    cap_probe_json=$(probe_host_capacity_json "$per_session_ram" "$reserve_ram" 64)
+    recommended_max=$(python3 -c 'import json,sys; print(max(1, min(64, int(json.loads(sys.argv[1]).get("recommendedMaxSessions", 4)))))' "$cap_probe_json" 2>/dev/null || echo 4)
+    if [[ $max_sessions == "auto" ]]; then
+        max_sessions=$recommended_max
+    else
+        [[ $max_sessions =~ ^[0-9]+$ ]] && ((max_sessions >= 1 && max_sessions <= 64)) || \
+            fail "--max-sessions must be 'auto' or an integer between 1 and 64."
+        if (( max_sessions > recommended_max )); then
+            printf 'WARNING: Requested --max-sessions=%s exceeds current host capacity gauge recommendation (%s); runtime capacity gating will protect host headroom.\n' \
+                "$max_sessions" "$recommended_max" >&2
+        fi
+    fi
+
     [[ $idle_ttl =~ ^[0-9]+$ ]] && ((idle_ttl >= 5 && idle_ttl <= 480)) || \
         fail "--idle-ttl-minutes must be between 5 and 480."
     [[ $max_ttl =~ ^[0-9]+$ ]] && ((max_ttl >= 15 && max_ttl <= 720)) || \
         fail "--max-ttl-minutes must be between 15 and 720."
-    [[ $per_session_ram =~ ^[0-9]+$ && $reserve_ram =~ ^[0-9]+$ ]] || \
-        fail "--per-session-ram-mib and --reserve-ram-mib must be non-negative integers."
-    case "$trainee_role" in admin|operator|viewer) ;; *) fail "--trainee-role must be admin, operator, or viewer." ;; esac
-    case "$initial_track" in operator|supervisor|administrator) ;; *) fail "--initial-track must be operator, supervisor, or administrator." ;; esac
+    case "$trainee_role" in admin|operator|viewer|mirror-groups) ;; *) fail "--trainee-role must be admin, operator, viewer, or mirror-groups." ;; esac
+    case "$initial_track" in operator|supervisor|administrator|specialty) ;; *) fail "--initial-track must be operator, supervisor, administrator, or specialty." ;; esac
     valid_header_name "$proxy_secret_hdr" || fail "Invalid --proxy-secret-header: $proxy_secret_hdr"
     valid_header_name "$proxy_user_hdr" || fail "Invalid --proxy-user-header: $proxy_user_hdr"
     valid_header_name "$proxy_groups_hdr" || fail "Invalid --proxy-groups-header: $proxy_groups_hdr"
@@ -677,6 +719,8 @@ ACADEMY_IDLE_TTL_MINUTES=$idle_ttl
 ACADEMY_MAX_TTL_MINUTES=$max_ttl
 ACADEMY_PER_SESSION_RAM_MIB=$per_session_ram
 ACADEMY_RESERVE_RAM_MIB=$reserve_ram
+ACADEMY_LOGIN_RATE_LIMIT=$login_rate_limit
+ACADEMY_CACHE_DIR=$cache_dir
 OSCAR_ACADEMY_TRAINEE_ROLE=$trainee_role
 OSCAR_ACADEMY_INITIAL_TRACK=$initial_track
 ACADEMY_PROXY_SECRET_HEADER=$proxy_secret_hdr
@@ -737,6 +781,8 @@ EnvironmentFile=$cfg_file
 RuntimeDirectory=oscar-academy
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
+StateDirectory=oscar-academy
+StateDirectoryMode=0755
 UMask=0077
 ExecStart=/usr/bin/env python3 "$script_dir/oscar-academy-agent.py"
 Restart=on-failure
@@ -852,9 +898,12 @@ do_status() {
     local json_mode=false
     [[ ${1:-} == "--json" ]] && json_mode=true
     local academy_dir cfg_file tunnel_file initialized=false agent_active=false proxy_running=false tunnel_running=false
+    local proxy_health="stopped" tunnel_health="stopped" tunnel_healthy=false
     local mode="" port=8445 bind_host="" max_sessions=4 idle_ttl=30 max_ttl=240 active_sessions=0
+    local per_session_ram=1536 reserve_ram=3072
     local trainee_ver="" release_ver
     local mem_mib arc_mib eff_mib
+    local effective_max=4 limiting_factor="max_sessions" capacity_reason="none" waiting_count=0 logical_cpus=0 disk_avail_mib=0
 
     academy_dir=$(resolve_academy_dir)
     cfg_file="$academy_dir/academy.env"
@@ -869,10 +918,18 @@ do_status() {
         max_sessions=$(env_value ACADEMY_MAX_SESSIONS '4' "$cfg_file")
         idle_ttl=$(env_value ACADEMY_IDLE_TTL_MINUTES '30' "$cfg_file")
         max_ttl=$(env_value ACADEMY_MAX_TTL_MINUTES '240' "$cfg_file")
+        per_session_ram=$(env_value ACADEMY_PER_SESSION_RAM_MIB '1536' "$cfg_file")
+        reserve_ram=$(env_value ACADEMY_RESERVE_RAM_MIB '3072' "$cfg_file")
+        effective_max=$max_sessions
     fi
     is_agent_active && agent_active=true
     is_proxy_running && proxy_running=true
     is_tunnel_running && tunnel_running=true
+    proxy_health=$(container_health oscar-academy-proxy)
+    tunnel_health=$(container_health oscar-academy-tunnel)
+    if [[ $tunnel_health == "healthy" ]] || [[ $tunnel_running == true && $tunnel_health == "running" ]]; then
+        tunnel_healthy=true
+    fi
     mem_mib=$(meminfo_available_ram_mib)
     arc_mib=$(zfs_arc_reclaimable_mib)
     eff_mib=$((mem_mib + arc_mib))
@@ -882,12 +939,45 @@ do_status() {
         org_sop_env=$(env_value ACADEMY_ORG_SOP_FILE '' "$cfg_file")
     fi
     if [[ -f "$runtime_dir/sessions.json" && ! -L "$runtime_dir/sessions.json" ]]; then
-        active_sessions=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(int(d.get("activeSessions", 0)))' "$runtime_dir/sessions.json" 2>/dev/null || echo 0)
-        draining=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("true" if d.get("draining") else "false")' "$runtime_dir/sessions.json" 2>/dev/null || echo false)
+        read -r active_sessions effective_max limiting_factor capacity_reason waiting_count logical_cpus disk_avail_mib draining org_sop_from_snap < <(
+            python3 - "$runtime_dir/sessions.json" "$max_sessions" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+cfg_max = int(sys.argv[2])
+print(
+    int(d.get("activeSessions", 0)),
+    int(d.get("effectiveMaxSessions", d.get("maxSessions", cfg_max))),
+    str(d.get("limitingFactor", "max_sessions") or "max_sessions"),
+    str(d.get("capacityReason", "none") or "none"),
+    int(d.get("waitingCount", 0)),
+    int(d.get("logicalCpus", 0)),
+    int(d.get("diskAvailableMib", 0)),
+    "true" if d.get("draining") else "false",
+    "true" if d.get("orgSopConfigured") else "false",
+)
+PY
+        ) || true
         drain_reason=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(str(d.get("drainReason", "")))' "$runtime_dir/sessions.json" 2>/dev/null || true)
         if [[ $agent_active == true ]]; then
-            org_sop_configured=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("true" if d.get("orgSopConfigured") else "false")' "$runtime_dir/sessions.json" 2>/dev/null || echo false)
+            org_sop_configured=${org_sop_from_snap:-false}
         fi
+    else
+        local probe_json
+        probe_json=$(probe_host_capacity_json "$per_session_ram" "$reserve_ram" "$max_sessions")
+        read -r effective_max limiting_factor capacity_reason logical_cpus disk_avail_mib < <(
+            python3 - "$probe_json" "$max_sessions" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+cfg_max = int(sys.argv[2])
+print(
+    int(d.get("effectiveMaxSessions", cfg_max)),
+    str(d.get("limitingFactor", "max_sessions") or "max_sessions"),
+    str(d.get("capacityReason", "none") or "none"),
+    int(d.get("logicalCpus", 0)),
+    int(d.get("diskAvailableMib", 0)),
+)
+PY
+        ) || true
     fi
     if [[ $agent_active != true && -n $org_sop_env ]]; then
         if resolve_valid_org_sop_file "$org_sop_env" >/dev/null 2>&1; then
@@ -896,13 +986,16 @@ do_status() {
     fi
 
     if $json_mode; then
-        printf '{"initialized":%s,"agentActive":%s,"proxyRunning":%s,"tunnelRunning":%s,"authMode":"%s","bindHost":"%s","port":%s,"traineeVersion":"%s","releaseVersion":"%s","activeSessions":%s,"maxSessions":%s,"idleTtlMinutes":%s,"maxTtlMinutes":%s,"draining":%s,"drainReason":"%s","orgSopConfigured":%s,"effectiveAvailableRamMib":%s,"memAvailableMib":%s,"zfsArcReclaimableMib":%s}\n' \
-            "$initialized" "$agent_active" "$proxy_running" "$tunnel_running" \
+        printf '{"initialized":%s,"agentActive":%s,"proxyRunning":%s,"proxyHealth":"%s","tunnelRunning":%s,"tunnelHealth":"%s","tunnelHealthy":%s,"authMode":"%s","bindHost":"%s","port":%s,"traineeVersion":"%s","releaseVersion":"%s","activeSessions":%s,"maxSessions":%s,"configuredMaxSessions":%s,"effectiveMaxSessions":%s,"limitingFactor":"%s","capacityReason":"%s","waitingCount":%s,"idleTtlMinutes":%s,"maxTtlMinutes":%s,"draining":%s,"drainReason":"%s","orgSopConfigured":%s,"effectiveAvailableRamMib":%s,"memAvailableMib":%s,"zfsArcReclaimableMib":%s,"logicalCpus":%s,"diskAvailableMib":%s}\n' \
+            "$initialized" "$agent_active" "$proxy_running" "$(json_escape "$proxy_health")" \
+            "$tunnel_running" "$(json_escape "$tunnel_health")" "$tunnel_healthy" \
             "$(json_escape "$mode")" "$(json_escape "$bind_host")" "$port" \
             "$(json_escape "$trainee_ver")" "$(json_escape "$release_ver")" \
-            "$active_sessions" "$max_sessions" "$idle_ttl" "$max_ttl" \
+            "$active_sessions" "$max_sessions" "$max_sessions" "$effective_max" \
+            "$(json_escape "$limiting_factor")" "$(json_escape "$capacity_reason")" "$waiting_count" \
+            "$idle_ttl" "$max_ttl" \
             "$draining" "$(json_escape "$drain_reason")" "$org_sop_configured" \
-            "$eff_mib" "$mem_mib" "$arc_mib"
+            "$eff_mib" "$mem_mib" "$arc_mib" "$logical_cpus" "$disk_avail_mib"
         return 0
     fi
 
@@ -918,12 +1011,14 @@ do_status() {
         printf '  Trainee Image:   oscar:%s%s\n' "${trainee_ver:-unknown}" "$ver_note"
     fi
     printf '  Host Agent:      %s\n' "$([[ $agent_active == true ]] && echo RUNNING || echo STOPPED)"
-    printf '  Edge Proxy:      %s\n' "$([[ $proxy_running == true ]] && echo RUNNING || echo STOPPED)"
-    printf '  Hub Tunnel:      %s\n' "$([[ $tunnel_running == true ]] && echo RUNNING || echo STOPPED)"
+    printf '  Edge Proxy:      %s (%s)\n' "$([[ $proxy_running == true ]] && echo RUNNING || echo STOPPED)" "$proxy_health"
+    printf '  Hub Tunnel:      %s (%s)\n' "$([[ $tunnel_running == true ]] && echo RUNNING || echo STOPPED)" "$tunnel_health"
     printf '  Org SOP Pack:    %s\n' "$([[ $org_sop_configured == true ]] && echo "CONFIGURED (read-only mount)" || echo "default (shipped baseline)")"
     printf '  Maintenance:     %s%s\n' "$([[ $draining == true ]] && echo DRAINING || echo OPEN)" "$([[ -n $drain_reason ]] && printf ' (%s)' "$drain_reason" || true)"
-    printf '  Active Sessions: %s / %s (idle TTL %sm, max TTL %sm)\n' "$active_sessions" "$max_sessions" "$idle_ttl" "$max_ttl"
-    printf '  Host RAM:        %s MiB effective (%s MiB MemAvailable + %s MiB reclaimable OpenZFS ARC)\n' "$eff_mib" "$mem_mib" "$arc_mib"
+    printf '  Active Sessions: %s / %s effective (configured cap %s, waiting %s, limiting=%s, idle TTL %sm, max TTL %sm)\n' \
+        "$active_sessions" "$effective_max" "$max_sessions" "$waiting_count" "$limiting_factor" "$idle_ttl" "$max_ttl"
+    printf '  Host Resources:  %s MiB effective RAM (%s MiB MemAvailable + %s MiB ZFS ARC), %s CPUs, %s MiB disk free\n' \
+        "$eff_mib" "$mem_mib" "$arc_mib" "$logical_cpus" "$disk_avail_mib"
 }
 
 do_sessions() {
@@ -1058,7 +1153,7 @@ do_drain() {
     [[ $timeout_sec =~ ^[0-9]+$ ]] && ((timeout_sec >= 0 && timeout_sec <= 86400)) || \
         fail "--timeout must be between 0 and 86400 seconds."
     local req_json resp active
-    req_json=$(python3 -c 'import json,sys; print(json.dumps({"verb":"drain","reason":sys.argv[1],"timeoutSeconds":int(sys.argv[2])}))' "$reason" "$timeout_sec")
+    req_json=$(python3 -c 'import json,sys; print(json.dumps({"verb":"drain","reason":sys.argv[1],"timeoutSeconds":int(sys.argv[2]),"force":sys.argv[3]=="true"}))' "$reason" "$timeout_sec" "$force_at_timeout")
     resp=$(rpc_admin_call "$req_json")
     active=$(python3 -c 'import json,sys; print(int(json.loads(sys.argv[1]).get("activeSessions", 0)))' "$resp")
     printf 'OSCAR Academy entered drain/maintenance mode (activeSessions=%s, reason=%s).\n' "$active" "$reason"
@@ -1084,6 +1179,191 @@ do_drain() {
         active=$(python3 -c 'import json,sys; print(int(json.loads(sys.argv[1]).get("activeSessions", 0)))' "$resp")
     done
     printf 'OSCAR Academy drained to 0 active sessions.\n'
+}
+
+do_configure() {
+    require_root
+    local academy_dir cfg_file
+    academy_dir=$(resolve_academy_dir)
+    cfg_file="$academy_dir/academy.env"
+    [[ -f $cfg_file && ! -L $cfg_file ]] || fail "OSCAR Academy is not initialized yet. Run 'sudo bash oscar.sh academy init' first."
+
+    local updates=()
+    local agent_touched=false proxy_touched=false
+    while (($#)); do
+        case "$1" in
+            --max-sessions)
+                local ms=${2:?Missing value for --max-sessions}
+                if [[ $ms == "auto" ]]; then
+                    local cur_per cur_res cap_json
+                    cur_per=$(env_value ACADEMY_PER_SESSION_RAM_MIB '1536' "$cfg_file")
+                    cur_res=$(env_value ACADEMY_RESERVE_RAM_MIB '3072' "$cfg_file")
+                    cap_json=$(probe_host_capacity_json "$cur_per" "$cur_res" 64)
+                    ms=$(python3 -c 'import json,sys; print(max(1, min(64, int(json.loads(sys.argv[1]).get("recommendedMaxSessions", 4)))))' "$cap_json" 2>/dev/null || echo 4)
+                else
+                    [[ $ms =~ ^[0-9]+$ ]] && ((ms >= 1 && ms <= 64)) || fail "--max-sessions must be 'auto' or 1..64."
+                fi
+                updates+=("ACADEMY_MAX_SESSIONS=${ms}")
+                agent_touched=true
+                shift 2
+                ;;
+            --idle-ttl-minutes)
+                local v=${2:?Missing value for --idle-ttl-minutes}
+                [[ $v =~ ^[0-9]+$ ]] && ((v >= 5 && v <= 480)) || fail "--idle-ttl-minutes must be 5..480."
+                updates+=("ACADEMY_IDLE_TTL_MINUTES=${v}")
+                agent_touched=true
+                shift 2
+                ;;
+            --max-ttl-minutes)
+                local v=${2:?Missing value for --max-ttl-minutes}
+                [[ $v =~ ^[0-9]+$ ]] && ((v >= 15 && v <= 720)) || fail "--max-ttl-minutes must be 15..720."
+                updates+=("ACADEMY_MAX_TTL_MINUTES=${v}")
+                agent_touched=true
+                shift 2
+                ;;
+            --per-session-ram-mib)
+                local v=${2:?Missing value for --per-session-ram-mib}
+                [[ $v =~ ^[0-9]+$ ]] && ((v >= 256)) || fail "--per-session-ram-mib must be >= 256."
+                updates+=("ACADEMY_PER_SESSION_RAM_MIB=${v}")
+                agent_touched=true
+                shift 2
+                ;;
+            --reserve-ram-mib)
+                local v=${2:?Missing value for --reserve-ram-mib}
+                [[ $v =~ ^[0-9]+$ ]] || fail "--reserve-ram-mib must be a non-negative integer."
+                updates+=("ACADEMY_RESERVE_RAM_MIB=${v}")
+                agent_touched=true
+                shift 2
+                ;;
+            --trainee-role)
+                local v=${2:?Missing value for --trainee-role}
+                case "$v" in admin|operator|viewer|mirror-groups) ;; *) fail "--trainee-role must be admin, operator, viewer, or mirror-groups." ;; esac
+                updates+=("OSCAR_ACADEMY_TRAINEE_ROLE=${v}")
+                agent_touched=true
+                shift 2
+                ;;
+            --initial-track)
+                local v=${2:?Missing value for --initial-track}
+                case "$v" in operator|supervisor|administrator|specialty) ;; *) fail "--initial-track must be operator, supervisor, administrator, or specialty." ;; esac
+                updates+=("OSCAR_ACADEMY_INITIAL_TRACK=${v}")
+                agent_touched=true
+                shift 2
+                ;;
+            --org-sop-file)
+                local src=${2:?Missing value for --org-sop-file}
+                [[ -f $src && ! -L $src && -s $src ]] || fail "--org-sop-file must be a non-empty regular .json file (symlinks are not allowed)."
+                local resolved
+                resolved=$(resolve_valid_org_sop_file "$src") || fail "--org-sop-file must be a valid UTF-8 JSON object (.json, <= 256 KiB)."
+                updates+=("ACADEMY_ORG_SOP_FILE=${resolved}")
+                agent_touched=true
+                shift 2
+                ;;
+            --clear-org-sop)
+                updates+=("ACADEMY_ORG_SOP_FILE=")
+                agent_touched=true
+                shift
+                ;;
+            --login-rate-limit)
+                local v=${2:?Missing value for --login-rate-limit}
+                [[ $v =~ ^[0-9]+$ ]] && ((v >= 1 && v <= 600)) || fail "--login-rate-limit must be 1..600."
+                updates+=("ACADEMY_LOGIN_RATE_LIMIT=${v}")
+                proxy_touched=true
+                shift 2
+                ;;
+            --port)
+                local v=${2:?Missing value for --port}
+                [[ $v =~ ^[0-9]+$ ]] && ((v >= 1024 && v <= 65535 && v != 8443 && v != 8444 && v != 443)) || fail "Invalid --port."
+                updates+=("ACADEMY_PORT=${v}")
+                proxy_touched=true
+                shift 2
+                ;;
+            --bind-host)
+                local v=${2:?Missing value for --bind-host}
+                updates+=("ACADEMY_BIND_HOST=${v}")
+                proxy_touched=true
+                shift 2
+                ;;
+            *) fail "Unknown academy configure option: $1" ;;
+        esac
+    done
+    (( ${#updates[@]} > 0 )) || fail "Provide at least one setting to update in 'academy configure'."
+
+    python3 - "$cfg_file" "${updates[@]}" <<'PY' | academy_safe_helper write-stdin "$academy_dir" academy.env 0700 0600
+import sys
+
+cfg_path = sys.argv[1]
+kv = {}
+order = []
+for pair in sys.argv[2:]:
+    k, v = pair.split("=", 1)
+    kv[k] = v
+    order.append(k)
+
+with open(cfg_path, "r", encoding="utf-8") as fh:
+    lines = fh.read().splitlines()
+
+seen = set()
+out = []
+for line in lines:
+    if "=" in line and not line.lstrip().startswith("#"):
+        k = line.split("=", 1)[0]
+        if k in kv:
+            out.append(f"{k}={kv[k]}")
+            seen.add(k)
+            continue
+    out.append(line)
+for k in order:
+    if k not in seen:
+        out.append(f"{k}={kv[k]}")
+sys.stdout.write("\n".join(out) + "\n")
+PY
+    printf 'Updated %s preserving all untouched settings.\n' "$cfg_file"
+    if $proxy_touched && ! $agent_touched && is_proxy_running; then
+        stage_proxy_runtime_secrets
+        academy_compose up --detach --force-recreate --no-build --no-deps academy-proxy >/dev/null
+        printf 'Reloaded oscar-academy-proxy without restarting oscar-academy-agent.service (active trainee sessions preserved).\n'
+    elif $agent_touched; then
+        printf 'Note: Agent settings changed; run academy drain --wait followed by academy start (or systemctl restart oscar-academy-agent) when ready to apply.\n'
+    fi
+}
+
+do_rotate_code() {
+    require_root
+    local academy_dir cfg_file mode access_code_src="" new_code=""
+    while (($#)); do
+        case "$1" in
+            --access-code-file) access_code_src=${2:?Missing value for --access-code-file}; shift 2 ;;
+            *) fail "Unknown academy rotate-code option: $1" ;;
+        esac
+    done
+    academy_dir=$(resolve_academy_dir)
+    cfg_file="$academy_dir/academy.env"
+    [[ -f $cfg_file && ! -L $cfg_file ]] || fail "OSCAR Academy is not initialized yet."
+    mode=$(env_value ACADEMY_AUTH_MODE 'standalone' "$cfg_file")
+    [[ $mode == "standalone" ]] || fail "academy rotate-code is only applicable in standalone mode (current mode: $mode)."
+
+    if [[ -n $access_code_src ]]; then
+        [[ -f $access_code_src && ! -L $access_code_src && -s $access_code_src ]] || \
+            fail "--access-code-file must be a non-empty regular file (symlinks are not allowed)."
+        new_code=$(tr -d '\r\n' <"$access_code_src")
+        (( ${#new_code} >= 12 )) || fail "Class access code must be at least 12 characters."
+    else
+        new_code="OSCAR-$(openssl rand -hex 8)"
+    fi
+
+    printf '%s\n' "$new_code" | academy_safe_helper write-stdin "$academy_dir/secrets" access-code.txt 0700 0600
+    if [[ -d "$runtime_dir/proxy-secrets" ]]; then
+        chmod 0750 "$runtime_dir/proxy-secrets" 2>/dev/null || true
+        academy_safe_helper copy-regular "$academy_dir/secrets/access-code.txt" "$runtime_dir/proxy-secrets" access-code.txt 0750 0440 0 "$proxy_gid"
+        chmod 0550 "$runtime_dir/proxy-secrets" 2>/dev/null || true
+    fi
+    if is_proxy_running; then
+        docker kill --signal=HUP oscar-academy-proxy >/dev/null 2>&1 || true
+    fi
+    printf 'Rotated standalone class access code without disrupting active trainee sessions.\n'
+    if [[ -z $access_code_src ]]; then
+        printf '  New Class Code: %s (saved in %s/secrets/access-code.txt)\n' "$new_code" "$academy_dir"
+    fi
 }
 
 do_resume() {
@@ -1180,11 +1460,16 @@ usage() {
 OSCAR Academy — Multi-Tenant Remote Onboarding Sandbox Administration
 
   sudo ./oscar.sh academy init [--mode standalone|hub|proxy-headers] [--port 8445]
-      [--bind-host 0.0.0.0|127.0.0.1] [--max-sessions 4]
+      [--bind-host 0.0.0.0|127.0.0.1] [--max-sessions auto|1..64]
       [--idle-ttl-minutes 30] [--max-ttl-minutes 240]
-      [--trainee-role admin|operator|viewer] [--initial-track operator|supervisor|administrator]
-      [--org-sop-file FILE] [--tls-cert FILE --tls-key FILE]
+      [--trainee-role admin|operator|viewer|mirror-groups]
+      [--initial-track operator|supervisor|administrator|specialty]
+      [--login-rate-limit 5] [--org-sop-file FILE] [--tls-cert FILE --tls-key FILE]
       [--access-code-file FILE] [--hub-secret-file FILE]
+  sudo ./oscar.sh academy configure [--max-sessions auto|1..64] [--idle-ttl-minutes N]
+      [--max-ttl-minutes N] [--trainee-role ROLE] [--org-sop-file FILE|--clear-org-sop]
+      [--login-rate-limit N]
+  sudo ./oscar.sh academy rotate-code [--access-code-file FILE]
   sudo ./oscar.sh academy install-agent | uninstall-agent
   sudo ./oscar.sh academy start [--allow-low-memory] [--skip-build]
   sudo ./oscar.sh academy stop
@@ -1206,6 +1491,12 @@ case "$subcmd" in
     init)
         require_root
         do_init "$@"
+        ;;
+    configure)
+        do_configure "$@"
+        ;;
+    rotate-code)
+        do_rotate_code "$@"
         ;;
     start)
         do_start "$@"

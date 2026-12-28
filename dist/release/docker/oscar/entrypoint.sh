@@ -141,13 +141,15 @@ fi
 if [ "${OSCAR_SANDBOX_MODE:-false}" = "true" ]; then
     chmod 0600 "${CONFIG_FILE}" || true
     if [ -f "${STATE_DIR}/.moduledata/sandbox-auth-seed.json" ]; then
-        java -classpath '/opt/oscar/lib/*' \
+        java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xms16m -Xmx64m \
+            -classpath '/opt/oscar/lib/*' \
             com.botts.impl.service.oscar.sandbox.SandboxAuthConfigSeeder \
             apply "${STATE_DIR}/.moduledata/sandbox-auth-seed.json" "${CONFIG_FILE}"
         rm -f -- "${STATE_DIR}/.moduledata/sandbox-auth-seed.json"
     fi
     if [ "${OSCAR_ACADEMY_MODE:-false}" = "true" ] && [ -s /run/secrets/academy_tunnel_secret ]; then
-        java -classpath '/opt/oscar/lib/*' \
+        java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xms16m -Xmx64m \
+            -classpath '/opt/oscar/lib/*' \
             com.botts.impl.service.oscar.sandbox.SandboxAuthConfigSeeder \
             configure-academy "${CONFIG_FILE}" /run/secrets/academy_tunnel_secret "${OSCAR_ACADEMY_TRAINEE_ROLE:-admin}"
     fi
@@ -176,7 +178,8 @@ fi
 # config.json files before SensorHub loads module classes (idempotent, preserves
 # deploymentName on OSCARServiceConfig, writes a 0600 backup before mutating).
 if [ -f "${CONFIG_FILE}" ] && grep -q 'AdminUI' "${CONFIG_FILE}" 2>/dev/null; then
-    java -classpath '/opt/oscar/lib/*' \
+    java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xms16m -Xmx64m \
+        -classpath '/opt/oscar/lib/*' \
         com.botts.impl.service.oscar.admin.LegacyAdminConfigMigrator \
         "${CONFIG_FILE}"
 fi

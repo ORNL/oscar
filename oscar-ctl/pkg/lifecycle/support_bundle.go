@@ -571,6 +571,11 @@ func (m *Manager) ExportSupportBundle(ctx context.Context, opts SupportBundleOpt
 		}
 	}
 
+	// 10. academy/status.redacted.json (if Academy is initialized; zero secrets, zero host SOP path, zero trainee PII)
+	if acadEntry, ok := m.collectAcademySupportSummary(ctx, dockerReady, red); ok {
+		entries = append(entries, acadEntry)
+	}
+
 	if containerSummaries == nil {
 		containerSummaries = []map[string]any{}
 	}
@@ -1083,4 +1088,110 @@ func (m *Manager) collectRPMProxySupportFiles(ctx context.Context, red *Redactor
 		}
 	}
 	return out
+}
+
+// collectAcademySupportSummary exports strictly redacted, zero-secret OSCAR Academy
+// telemetry into academy/status.redacted.json when Academy is initialized on this host.
+// Never includes access codes, hub secrets, cookie keys, host SOP file paths, or trainee PII.
+func (m *Manager) collectAcademySupportSummary(ctx context.Context, dockerReady bool, red *Redactor) (supportZipEntry, bool) {
+	dir := m.Runner.ReleaseDir
+	academyDir := strings.TrimSpace(os.Getenv("OSCAR_ACADEMY_DIR"))
+	if academyDir == "" {
+		if ef, err := runtime.LoadEnvFile(filepath.Join(dir, ".env")); err == nil {
+			if arch := strings.TrimSpace(ef.Get("OSCAR_ARCHIVE_DIR", "")); arch != "" {
+				if !filepath.IsAbs(arch) {
+					arch = filepath.Join(dir, arch)
+				}
+				academyDir = filepath.Join(filepath.Dir(filepath.Clean(arch)), "academy")
+			}
+		}
+	}
+	if academyDir == "" {
+		academyDir = filepath.Join(filepath.Dir(filepath.Clean(dir)), "oscar-storage", "academy")
+	}
+	cfgPath := filepath.Join(academyDir, "academy.env")
+	fi, err := os.Lstat(cfgPath)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode()&os.ModeSymlink != 0 {
+		return supportZipEntry{}, false
+	}
+	aef, err := runtime.LoadEnvFile(cfgPath)
+	if err != nil {
+		return supportZipEntry{}, false
+	}
+	maxSess, _ := strconv.Atoi(strings.TrimSpace(aef.Get("ACADEMY_MAX_SESSIONS", "4")))
+	if maxSess <= 0 {
+		maxSess = 4
+	}
+	runtimeDir := strings.TrimSpace(aef.Get("ACADEMY_RUNTIME_DIR", ""))
+	if runtimeDir == "" {
+		runtimeDir = "/run/oscar-academy"
+	}
+	agentActive := false
+	if sfi, serr := os.Lstat(filepath.Join(runtimeDir, "control", "agent.sock")); serr == nil && (sfi.Mode()&os.ModeSocket) != 0 {
+		agentActive = true
+	}
+
+	doc := map[string]any{
+		"initialized":          true,
+		"agentActive":          agentActive,
+		"authMode":             strings.TrimSpace(aef.Get("ACADEMY_AUTH_MODE", "")),
+		"traineeVersion":       strings.TrimSpace(aef.Get("OSCAR_VERSION", "")),
+		"maxSessions":          maxSess,
+		"effectiveMaxSessions": maxSess,
+		"activeSessions":       0,
+		"waitingCount":         0,
+		"draining":             false,
+		"drainReason":          "",
+		"orgSopConfigured":     strings.TrimSpace(aef.Get("ACADEMY_ORG_SOP_FILE", "")) != "",
+	}
+	if raw, rerr := runtime.ReadRegularFileBounded(filepath.Join(runtimeDir, "sessions.json"), 131072); rerr == nil {
+		var snap struct {
+			ActiveSessions       int    `json:"activeSessions"`
+			EffectiveMaxSessions int    `json:"effectiveMaxSessions"`
+			WaitingCount         int    `json:"waitingCount"`
+			LimitingFactor       string `json:"limitingFactor"`
+			CapacityReason       string `json:"capacityReason"`
+			Draining             bool   `json:"draining"`
+			DrainReason          string `json:"drainReason"`
+			OrgSopConfigured     *bool  `json:"orgSopConfigured"`
+		}
+		if json.Unmarshal(raw, &snap) == nil {
+			doc["activeSessions"] = snap.ActiveSessions
+			if snap.EffectiveMaxSessions > 0 {
+				doc["effectiveMaxSessions"] = snap.EffectiveMaxSessions
+			}
+			doc["waitingCount"] = snap.WaitingCount
+			if snap.LimitingFactor != "" {
+				doc["limitingFactor"] = snap.LimitingFactor
+			}
+			if snap.CapacityReason != "" {
+				doc["capacityReason"] = snap.CapacityReason
+			}
+			doc["draining"] = snap.Draining
+			doc["drainReason"] = red.RedactText(snap.DrainReason)
+			if snap.OrgSopConfigured != nil && agentActive {
+				doc["orgSopConfigured"] = *snap.OrgSopConfigured
+			}
+		}
+	}
+	if dockerReady && m.Runner != nil {
+		for _, pair := range []struct{ key, cname string }{
+			{"proxyHealth", "oscar-academy-proxy"},
+			{"tunnelHealth", "oscar-academy-tunnel"},
+		} {
+			dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			out, _, ierr := m.Runner.RunDocker(dctx, nil, "inspect", "--format", "{{if .State.Health}}{{.State.Health.Status}}{{else if .State.Running}}running{{else}}stopped{{end}}", pair.cname)
+			cancel()
+			if ierr == nil && strings.TrimSpace(out) != "" {
+				doc[pair.key] = strings.TrimSpace(out)
+			} else {
+				doc[pair.key] = "stopped"
+			}
+		}
+	}
+	b, merr := marshalNoEscapePretty(doc)
+	if merr != nil {
+		return supportZipEntry{}, false
+	}
+	return supportZipEntry{name: "academy/status.redacted.json", data: b}, true
 }

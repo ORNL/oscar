@@ -43,8 +43,15 @@ type localeStrings struct {
 	EndedHeading           string
 	EndedBody              string
 	StartFreshButton       string
-	IsolationFooter        string
-	ActiveSlotsLabel       string
+	IsolationFooter           string
+	ActiveSlotsLabel          string
+	QueuePositionPrefix       string
+	QueueWaitingSuffix        string
+	QueueAutoLaunchHint       string
+	CapacityReasonMemory      string
+	CapacityReasonDisk        string
+	CapacityReasonCpu         string
+	CapacityReasonMaxSessions string
 }
 
 type localeNavOption struct {
@@ -103,8 +110,15 @@ var academyLocales = map[string]localeStrings{
 		EndedHeading:           "Session ended and practice data wiped",
 		EndedBody:              "Your private OSCAR containers, database, and simulated practice records have been permanently deleted.",
 		StartFreshButton:       "Start Fresh Session",
-		IsolationFooter:        "Practice data never touches live operational portals and is permanently wiped when your session ends.",
-		ActiveSlotsLabel:       "Active sessions",
+		IsolationFooter:           "Practice data never touches live operational portals and is permanently wiped when your session ends.",
+		ActiveSlotsLabel:          "Seats in use",
+		QueuePositionPrefix:       "Your position in line: #",
+		QueueWaitingSuffix:        "waiting",
+		QueueAutoLaunchHint:       "This page checks every 5 seconds and opens your personal sandbox automatically as soon as a seat opens.",
+		CapacityReasonMemory:      "All active host memory seats are currently occupied.",
+		CapacityReasonDisk:        "All active host storage seats are currently occupied.",
+		CapacityReasonCpu:         "All active host CPU seats are currently occupied.",
+		CapacityReasonMaxSessions: "All configured classroom seats are currently in use.",
 	},
 	"es": {
 		LangCode:               "es",
@@ -141,8 +155,15 @@ var academyLocales = map[string]localeStrings{
 		EndedHeading:           "Sesión finalizada y datos de práctica eliminados",
 		EndedBody:              "Sus contenedores privados de OSCAR, la base de datos y los registros simulados han sido eliminados permanentemente.",
 		StartFreshButton:       "Iniciar nueva sesión",
-		IsolationFooter:        "Los datos de práctica nunca afectan los portales operativos reales y se borran al finalizar la sesión.",
-		ActiveSlotsLabel:       "Sesiones activas",
+		IsolationFooter:           "Los datos de práctica nunca afectan los portales operativos reales y se borran al finalizar la sesión.",
+		ActiveSlotsLabel:          "Plazas en uso",
+		QueuePositionPrefix:       "Su posición en la fila: #",
+		QueueWaitingSuffix:        "en espera",
+		QueueAutoLaunchHint:       "Esta página comprueba cada 5 segundos y abre automáticamente su entorno personal en cuanto se libera una plaza.",
+		CapacityReasonMemory:      "Todas las plazas de memoria activas del host están ocupadas actualmente.",
+		CapacityReasonDisk:        "Todas las plazas de almacenamiento activas del host están ocupadas actualmente.",
+		CapacityReasonCpu:         "Todas las plazas de CPU activas del host están ocupadas actualmente.",
+		CapacityReasonMaxSessions: "Todas las plazas de clase configuradas están actualmente en uso.",
 	},
 	"fr": {
 		LangCode:               "fr",
@@ -179,8 +200,15 @@ var academyLocales = map[string]localeStrings{
 		EndedHeading:           "Session terminée et données de pratique effacées",
 		EndedBody:              "Vos conteneurs OSCAR privés, la base de données et les enregistrements simulés ont été supprimés définitivement.",
 		StartFreshButton:       "Démarrer une nouvelle session",
-		IsolationFooter:        "Les données de pratique ne touchent jamais les portails opérationnels et sont effacées en fin de session.",
-		ActiveSlotsLabel:       "Sessions actives",
+		IsolationFooter:           "Les données de pratique ne touchent jamais les portails opérationnels et sont effacées en fin de session.",
+		ActiveSlotsLabel:          "Places utilisées",
+		QueuePositionPrefix:       "Votre position dans la file : n°",
+		QueueWaitingSuffix:        "en attente",
+		QueueAutoLaunchHint:       "Cette page vérifie toutes les 5 secondes et ouvre automatiquement votre bac à sable dès qu'une place se libère.",
+		CapacityReasonMemory:      "Toutes les places mémoire disponibles sur l'hôte sont actuellement occupées.",
+		CapacityReasonDisk:        "Toutes les places de stockage disponibles sur l'hôte sont actuellement occupées.",
+		CapacityReasonCpu:         "Toutes les places CPU disponibles sur l'hôte sont actuellement occupées.",
+		CapacityReasonMaxSessions: "Toutes les places de formation configurées sont actuellement utilisées.",
 	},
 	"el": {
 		LangCode:               "el",
@@ -217,8 +245,15 @@ var academyLocales = map[string]localeStrings{
 		EndedHeading:           "Η συνεδρία έληξε και τα δεδομένα εξάσκησης διαγράφηκαν",
 		EndedBody:              "Τα ιδιωτικά κοντέινερ OSCAR, η βάση δεδομένων και οι προσομοιωμένες εγγραφές διαγράφηκαν οριστικά.",
 		StartFreshButton:       "Έναρξη νέας συνεδρίας",
-		IsolationFooter:        "Τα δεδομένα εξάσκησης δεν επηρεάζουν ποτέ τις επιχειρησιακές πύλες και διαγράφονται οριστικά με τη λήξη της συνεδρίας.",
-		ActiveSlotsLabel:       "Ενεργές συνεδρίες",
+		IsolationFooter:           "Τα δεδομένα εξάσκησης δεν επηρεάζουν ποτέ τις επιχειρησιακές πύλες και διαγράφονται οριστικά με τη λήξη της συνεδρίας.",
+		ActiveSlotsLabel:          "Θέσεις σε χρήση",
+		QueuePositionPrefix:       "Η θέση σας στην ουρά: #",
+		QueueWaitingSuffix:        "σε αναμονή",
+		QueueAutoLaunchHint:       "Η σελίδα ελέγχει κάθε 5 δευτερόλεπτα και ανοίγει αυτόματα το προσωπικό σας περιβάλλον μόλις αδειάσει θέση.",
+		CapacityReasonMemory:      "Όλες οι ενεργές θέσεις μνήμης του κεντρικού υπολογιστή είναι κατειλημμένες.",
+		CapacityReasonDisk:        "Όλες οι ενεργές θέσεις αποθήκευσης του κεντρικού υπολογιστή είναι κατειλημμένες.",
+		CapacityReasonCpu:         "Όλες οι ενεργές θέσεις CPU του κεντρικού υπολογιστή είναι κατειλημμένες.",
+		CapacityReasonMaxSessions: "Όλες οι διαμορφωμένες θέσεις τάξης χρησιμοποιούνται αυτή τη στιγμή.",
 	},
 	"zh": {
 		LangCode:               "zh",
@@ -255,8 +290,15 @@ var academyLocales = map[string]localeStrings{
 		EndedHeading:           "会话已结束且实训数据已清除",
 		EndedBody:              "您的私有 OSCAR 容器、数据库及模拟实训记录已被永久删除。",
 		StartFreshButton:       "启动新会话",
-		IsolationFooter:        "实训数据绝不会影响实时运行通道，并在会话结束时永久清除。",
-		ActiveSlotsLabel:       "活动会话",
+		IsolationFooter:           "实训数据绝不会影响实时运行通道，并在会话结束时永久清除。",
+		ActiveSlotsLabel:          "已占用席位",
+		QueuePositionPrefix:       "您的排队位置：第 ",
+		QueueWaitingSuffix:        "人等待中",
+		QueueAutoLaunchHint:       "本页面每 5 秒自动检测一次，有空余席位时将立即为您启动个人沙箱。",
+		CapacityReasonMemory:      "当前主机可用内存席位已全部占用。",
+		CapacityReasonDisk:        "当前主机可用存储席位已全部占用。",
+		CapacityReasonCpu:         "当前主机可用 CPU 席位已全部占用。",
+		CapacityReasonMaxSessions: "所有已配置的课堂席位当前均已占用。",
 	},
 	"hi": {
 		LangCode:               "hi",
@@ -293,8 +335,15 @@ var academyLocales = map[string]localeStrings{
 		EndedHeading:           "सत्र समाप्त हो गया और अभ्यास डेटा मिटा दिया गया",
 		EndedBody:              "आपके निजी OSCAR कंटेनर, डेटाबेस और सिम्युलेटेड अभ्यास रिकॉर्ड स्थायी रूप से हटा दिए गए हैं।",
 		StartFreshButton:       "नया सत्र शुरू करें",
-		IsolationFooter:        "अभ्यास डेटा कभी भी लाइव परिचालन पोर्टल को प्रभावित नहीं करता और सत्र समाप्त होने पर स्थायी रूप से मिटा दिया जाता है।",
-		ActiveSlotsLabel:       "सक्रिय सत्र",
+		IsolationFooter:           "अभ्यास डेटा कभी भी लाइव परिचालन पोर्टल को प्रभावित नहीं करता और सत्र समाप्त होने पर स्थायी रूप से मिटा दिया जाता है।",
+		ActiveSlotsLabel:          "उपयोग में सीटें",
+		QueuePositionPrefix:       "पंक्ति में आपका स्थान: #",
+		QueueWaitingSuffix:        "प्रतीक्षारत",
+		QueueAutoLaunchHint:       "यह पृष्ठ हर 5 सेकंड में जांचता है और सीट खाली होते ही आपका व्यक्तिगत सैंडबॉक्स स्वतः खोल देता है।",
+		CapacityReasonMemory:      "होस्ट की सभी सक्रिय मेमोरी सीटें वर्तमान में भरी हुई हैं।",
+		CapacityReasonDisk:        "होस्ट की सभी सक्रिय स्टोरेज सीटें वर्तमान में भरी हुई हैं।",
+		CapacityReasonCpu:         "होस्ट की सभी सक्रिय CPU सीटें वर्तमान में भरी हुई हैं।",
+		CapacityReasonMaxSessions: "कॉन्फ़िगर की गई सभी कक्षा सीटें वर्तमान में उपयोग में हैं।",
 	},
 	"ar": {
 		LangCode:               "ar",
@@ -331,8 +380,15 @@ var academyLocales = map[string]localeStrings{
 		EndedHeading:           "انتهت الجلسة وتم مسح بيانات التدريب",
 		EndedBody:              "تم حذف حاويات OSCAR الخاصة وقاعدة البيانات وسجلات التدريب المحاكاة نهائيًا.",
 		StartFreshButton:       "بدء جلسة جديدة",
-		IsolationFooter:        "لا تمس بيانات التدريب بوابات التشغيل الفعلية أبدًا، ويتم مسحها نهائيًا عند انتهاء جلستك.",
-		ActiveSlotsLabel:       "الجلسات النشطة",
+		IsolationFooter:           "لا تمس بيانات التدريب بوابات التشغيل الفعلية أبدًا، ويتم مسحها نهائيًا عند انتهاء جلستك.",
+		ActiveSlotsLabel:          "المقاعد المستخدمة",
+		QueuePositionPrefix:       "موقعك في قائمة الانتظار: #",
+		QueueWaitingSuffix:        "في الانتظار",
+		QueueAutoLaunchHint:       "تتحقق هذه الصفحة كل 5 ثوانٍ وتفتح بيئة التدريب الخاصة بك تلقائيًا فور توفر مقعد.",
+		CapacityReasonMemory:      "جميع مقاعد الذاكرة النشطة على المضيف مشغولة حاليًا.",
+		CapacityReasonDisk:        "جميع مقاعد التخزين النشطة على المضيف مشغولة حاليًا.",
+		CapacityReasonCpu:         "جميع مقاعد المعالج النشطة على المضيف مشغولة حاليًا.",
+		CapacityReasonMaxSessions: "جميع مقاعد الصف المهيأة قيد الاستخدام حاليًا.",
 	},
 	"bn": {
 		LangCode:               "bn",
@@ -369,8 +425,15 @@ var academyLocales = map[string]localeStrings{
 		EndedHeading:           "সেশন শেষ হয়েছে এবং অনুশীলন ডেটা মুছে ফেলা হয়েছে",
 		EndedBody:              "আপনার ব্যক্তিগত OSCAR কন্টেইনার, ডাটাবেস এবং সিমুলেটেড অনুশীলন রেকর্ড স্থায়ীভাবে মুছে ফেলা হয়েছে।",
 		StartFreshButton:       "নতুন সেশন শুরু করুন",
-		IsolationFooter:        "অনুশীলন ডেটা কখনোই প্রকৃত অপারেশনাল পোর্টালকে স্পর্শ করে না এবং সেশন শেষ হলে স্থায়ীভাবে মুছে যায়।",
-		ActiveSlotsLabel:       "সক্রিয় সেশন",
+		IsolationFooter:           "অনুশীলন ডেটা কখনোই প্রকৃত অপারেশনাল পোর্টালকে স্পর্শ করে না এবং সেশন শেষ হলে স্থায়ীভাবে মুছে যায়।",
+		ActiveSlotsLabel:          "ব্যবহৃত আসন",
+		QueuePositionPrefix:       "সারিতে আপনার অবস্থান: #",
+		QueueWaitingSuffix:        "অপেক্ষমাণ",
+		QueueAutoLaunchHint:       "এই পৃষ্ঠা প্রতি ৫ সেকেন্ডে পরীক্ষা করে এবং আসন খালি হওয়া মাত্রই স্বয়ংক্রিয়ভাবে আপনার ব্যক্তিগত স্যান্ডবক্স খুলে দেয়।",
+		CapacityReasonMemory:      "হোস্টের সব সক্রিয় মেমোরি আসন বর্তমানে পূর্ণ।",
+		CapacityReasonDisk:        "হোস্টের সব সক্রিয় স্টোরেজ আসন বর্তমানে পূর্ণ।",
+		CapacityReasonCpu:         "হোস্টের সব সক্রিয় CPU আসন বর্তমানে পূর্ণ।",
+		CapacityReasonMaxSessions: "নির্ধারিত সব শ্রেণিকক্ষ আসন বর্তমানে ব্যবহৃত হচ্ছে।",
 	},
 	"pt": {
 		LangCode:               "pt",
@@ -407,8 +470,15 @@ var academyLocales = map[string]localeStrings{
 		EndedHeading:           "Sessão encerrada e dados de prática apagados",
 		EndedBody:              "Seus contêineres privados do OSCAR, banco de dados e registros simulados foram excluídos permanentemente.",
 		StartFreshButton:       "Iniciar nova sessão",
-		IsolationFooter:        "Os dados de prática nunca afetam portais operacionais reais e são apagados permanentemente ao fim da sessão.",
-		ActiveSlotsLabel:       "Sessões ativas",
+		IsolationFooter:           "Os dados de prática nunca afetam portais operacionais reais e são apagados permanentemente ao fim da sessão.",
+		ActiveSlotsLabel:          "Lugares em uso",
+		QueuePositionPrefix:       "Sua posição na fila: #",
+		QueueWaitingSuffix:        "em espera",
+		QueueAutoLaunchHint:       "Esta página verifica a cada 5 segundos e abre seu ambiente pessoal automaticamente assim que um lugar ficar disponível.",
+		CapacityReasonMemory:      "Todos os lugares de memória ativos do host estão ocupados no momento.",
+		CapacityReasonDisk:        "Todos os lugares de armazenamento ativos do host estão ocupados no momento.",
+		CapacityReasonCpu:         "Todos os lugares de CPU ativos do host estão ocupados no momento.",
+		CapacityReasonMaxSessions: "Todos os lugares de turma configurados estão atualmente em uso.",
 	},
 	"ru": {
 		LangCode:               "ru",
@@ -445,8 +515,15 @@ var academyLocales = map[string]localeStrings{
 		EndedHeading:           "Сессия завершена, учебные данные удалены",
 		EndedBody:              "Ваши личные контейнеры OSCAR, база данных и смоделированные записи безвозвратно удалены.",
 		StartFreshButton:       "Начать новую сессию",
-		IsolationFooter:        "Учебные данные никогда не затрагивают рабочие порталы и полностью удаляются по завершении сессии.",
-		ActiveSlotsLabel:       "Активные сессии",
+		IsolationFooter:           "Учебные данные никогда не затрагивают рабочие порталы и полностью удаляются по завершении сессии.",
+		ActiveSlotsLabel:          "Занято мест",
+		QueuePositionPrefix:       "Ваша позиция в очереди: #",
+		QueueWaitingSuffix:        "в очереди",
+		QueueAutoLaunchHint:       "Страница проверяет каждые 5 секунд и автоматически откроет вашу личную песочницу, как только освободится место.",
+		CapacityReasonMemory:      "Все доступные места по памяти хоста сейчас заняты.",
+		CapacityReasonDisk:        "Все доступные места по диску хоста сейчас заняты.",
+		CapacityReasonCpu:         "Все доступные места по CPU хоста сейчас заняты.",
+		CapacityReasonMaxSessions: "Все настроенные учебные места сейчас заняты.",
 	},
 	"ur": {
 		LangCode:               "ur",
@@ -483,8 +560,15 @@ var academyLocales = map[string]localeStrings{
 		EndedHeading:           "سیشن ختم ہو گیا اور مشقی ڈیٹا مٹا دیا گیا",
 		EndedBody:              "آپ کے نجی OSCAR کنٹینرز، ڈیٹابیس اور فرضی مشقی ریکارڈز مستقل طور پر حذف کر دیے گئے ہیں۔",
 		StartFreshButton:       "نیا سیشن شروع کریں",
-		IsolationFooter:        "مشقی ڈیٹا کبھی حقیقی آپریشنل پورٹلز کو متاثر نہیں کرتا اور سیشن ختم ہونے پر مستقل طور پر مٹا دیا جاتا ہے۔",
-		ActiveSlotsLabel:       "فعال سیشنز",
+		IsolationFooter:           "مشقی ڈیٹا کبھی حقیقی آپریشنل پورٹلز کو متاثر نہیں کرتا اور سیشن ختم ہونے پر مستقل طور پر مٹا دیا جاتا ہے۔",
+		ActiveSlotsLabel:          "زیرِ استعمال نشستیں",
+		QueuePositionPrefix:       "قطار میں آپ کا نمبر: #",
+		QueueWaitingSuffix:        "انتظار میں",
+		QueueAutoLaunchHint:       "یہ صفحہ ہر 5 سیکنڈ بعد جانچتا ہے اور نشست خالی ہوتے ہی آپ کا ذاتی سینڈ باکس خودکار کھول دیتا ہے۔",
+		CapacityReasonMemory:      "ہوسٹ کی تمام فعال میموری نشستیں اس وقت پُر ہیں۔",
+		CapacityReasonDisk:        "ہوسٹ کی تمام فعال اسٹوریج نشستیں اس وقت پُر ہیں۔",
+		CapacityReasonCpu:         "ہوسٹ کی تمام فعال CPU نشستیں اس وقت پُر ہیں۔",
+		CapacityReasonMaxSessions: "تمام مقررہ کلاس نشستیں اس وقت استعمال میں ہیں۔",
 	},
 }
 
@@ -623,7 +707,7 @@ var startingTmpl = template.Must(template.New("starting").Funcs(uiTmplFuncs).Par
     <div id="phase-text" class="phase">{{.InitialPhaseLabel}}</div>
     <div id="slots-text" class="hint">{{if gt .MaxSessions 0}}{{.Loc.ActiveSlotsLabel}}: {{.ActiveSessions}} / {{.MaxSessions}}{{end}}</div>
     <div id="error-box" class="alert hidden" role="alert"></div>
-    <button id="retry-btn" type="button" class="btn hidden" onclick="window.location.reload()">{{.Loc.RetryButton}}</button>
+    <button id="retry-btn" type="button" class="btn hidden" onclick="window.location.href=window.__oscarRetryUrl||'/_academy/starting?retry=1'">{{.Loc.RetryButton}}</button>
     <div class="meta">{{.Loc.IsolationFooter}}</div>
   </main>
   <script>
@@ -631,8 +715,11 @@ var startingTmpl = template.Must(template.New("starting").Funcs(uiTmplFuncs).Par
     var labels = {{.PhaseLabelsJSON}};
     var capHeading = {{.CapHeadingJSON}};
     var capDetail = {{.CapDetailJSON}};
+    var maintHeading = {{.MaintHeadingJSON}};
+    var maintDetail = {{.MaintDetailJSON}};
     var errHeading = {{.ErrHeadingJSON}};
     var slotsLabel = {{.SlotsLabelJSON}};
+    window.__oscarRetryUrl = {{.RetryURLJSON}};
     var pctByPhase = { queued: 15, creating_network: 30, starting_postgres: 55, starting_oscar: 80, ready: 100 };
     function setProgress(pct) {
       var bar = document.getElementById('bar');
@@ -642,9 +729,10 @@ var startingTmpl = template.Must(template.New("starting").Funcs(uiTmplFuncs).Par
       fetch('/_academy/api/status?ensure=1', { credentials: 'same-origin', cache: 'no-store' })
         .then(function(r) { return r.json(); })
         .then(function(data) {
-          if (data.maxSessions > 0) {
+          var cap = data.effectiveMaxSessions || data.maxSessions || 0;
+          if (cap > 0) {
             var sl = document.getElementById('slots-text');
-            if (sl) sl.textContent = slotsLabel + ': ' + (data.activeSessions || 0) + ' / ' + data.maxSessions;
+            if (sl) sl.textContent = slotsLabel + ': ' + (data.activeSessions || 0) + ' / ' + cap;
           }
           if (data.status === 'ready') {
             setProgress(100);
@@ -657,13 +745,18 @@ var startingTmpl = template.Must(template.New("starting").Funcs(uiTmplFuncs).Par
             window.location.replace('/_academy/ended');
             return;
           }
-          if (data.status === 'capacity_full') {
-            setProgress(100);
-            document.getElementById('heading').textContent = capHeading;
-            document.getElementById('subtitle').textContent = capDetail;
+          if (data.status === 'maintenance') {
+            document.getElementById('heading').textContent = maintHeading;
+            document.getElementById('subtitle').textContent = data.drainReason || maintDetail;
             document.getElementById('phase-text').textContent = '';
+            var track = document.querySelector('.progress-track');
+            if (track) track.classList.add('hidden');
             document.getElementById('retry-btn').classList.remove('hidden');
-            setTimeout(poll, 5000);
+            setTimeout(poll, 15000);
+            return;
+          }
+          if (data.status === 'capacity_full') {
+            window.location.replace('/_academy/starting?lang={{.Loc.LangCode}}');
             return;
           }
           if (data.status === 'error') {
@@ -678,13 +771,13 @@ var startingTmpl = template.Must(template.New("starting").Funcs(uiTmplFuncs).Par
           setProgress(pctByPhase[p] || 45);
           var ph2 = document.getElementById('phase-text');
           if (ph2) ph2.textContent = labels[p] || labels.generic;
-          setTimeout(poll, 1500);
+          setTimeout(poll, 750);
         })
         .catch(function() {
-          setTimeout(poll, 2000);
+          setTimeout(poll, 1500);
         });
     }
-    setTimeout(poll, 1500);
+    setTimeout(poll, 750);
   })();
   </script>
 </body>
@@ -732,16 +825,75 @@ var capacityTmpl = template.Must(template.New("capacity").Funcs(uiTmplFuncs).Par
       <span class="badge">{{.Loc.Badge}}</span>
       <nav class="langs" aria-label="Language">
         {{- range locales}}
-        <a href="?lang={{.Code}}" title="{{.Title}}" class="{{if eq $.Loc.LangCode .Code}}active{{end}}">{{.Label}}</a>
+        <a href="/_academy/starting?lang={{.Code}}" title="{{.Title}}" class="{{if eq $.Loc.LangCode .Code}}active{{end}}">{{.Label}}</a>
         {{- end}}
       </nav>
     </div>
-    <h1>{{.Loc.CapacityHeading}}</h1>
-    <p>{{.Loc.CapacityDetail}}</p>
-    {{if gt .MaxSessions 0}}<p class="hint">{{.Loc.ActiveSlotsLabel}}: {{.ActiveSessions}} / {{.MaxSessions}}</p>{{end}}
-    <button type="button" class="btn" onclick="window.location.reload()">{{.Loc.RetryButton}}</button>
+    <h1 id="cap-heading">{{.Loc.CapacityHeading}}</h1>
+    <p id="cap-detail">{{.Loc.CapacityDetail}}</p>
+    <p id="cap-reason" class="hint">{{.ReasonText}}</p>
+    <p id="cap-slots" class="phase">{{if gt .EffectiveMaxSessions 0}}{{.Loc.ActiveSlotsLabel}}: {{.ActiveSessions}} / {{.EffectiveMaxSessions}}{{end}}</p>
+    <p id="cap-queue" class="phase">{{if gt .QueuePosition 0}}{{.Loc.QueuePositionPrefix}}{{.QueuePosition}} ({{.QueueLength}} {{.Loc.QueueWaitingSuffix}}){{end}}</p>
+    <p class="hint">{{.Loc.QueueAutoLaunchHint}}</p>
+    <button type="button" class="btn" onclick="window.location.href='/_academy/starting?lang={{.Loc.LangCode}}'">{{.Loc.RetryButton}}</button>
     <div class="meta">{{.Loc.IsolationFooter}}</div>
   </main>
+  <script>
+  (function() {
+    var slotsLabel = {{.SlotsLabelJSON}};
+    var queuePrefix = {{.QueuePrefixJSON}};
+    var queueWaiting = {{.QueueWaitingJSON}};
+    var reasonLabels = {{.ReasonLabelsJSON}};
+    var maintHeading = {{.MaintHeadingJSON}};
+    var maintDetail = {{.MaintDetailJSON}};
+    function pollQueue() {
+      fetch('/_academy/api/status?ensure=1', { credentials: 'same-origin', cache: 'no-store' })
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+          if (data.status === 'ready') {
+            window.location.replace('/');
+            return;
+          }
+          if (data.status === 'starting') {
+            window.location.replace('/_academy/starting?lang={{.Loc.LangCode}}');
+            return;
+          }
+          if (data.status === 'maintenance') {
+            var h = document.getElementById('cap-heading');
+            if (h) h.textContent = maintHeading;
+            var d = document.getElementById('cap-detail');
+            if (d) d.textContent = data.drainReason || maintDetail;
+            var q = document.getElementById('cap-queue');
+            if (q) q.textContent = '';
+            setTimeout(pollQueue, 15000);
+            return;
+          }
+          var cap = data.effectiveMaxSessions || data.maxSessions || 0;
+          if (cap > 0) {
+            var sl = document.getElementById('cap-slots');
+            if (sl) sl.textContent = slotsLabel + ': ' + (data.activeSessions || 0) + ' / ' + cap;
+          }
+          var rs = document.getElementById('cap-reason');
+          if (rs && data.capacityReason && reasonLabels[data.capacityReason]) {
+            rs.textContent = reasonLabels[data.capacityReason];
+          }
+          var qe = document.getElementById('cap-queue');
+          if (qe) {
+            if (data.queuePosition > 0) {
+              qe.textContent = queuePrefix + data.queuePosition + ' (' + (data.queueLength || data.queuePosition) + ' ' + queueWaiting + ')';
+            } else {
+              qe.textContent = '';
+            }
+          }
+          setTimeout(pollQueue, 5000);
+        })
+        .catch(function() {
+          setTimeout(pollQueue, 5000);
+        });
+    }
+    setTimeout(pollQueue, 5000);
+  })();
+  </script>
 </body>
 </html>
 `))
@@ -794,7 +946,7 @@ var sessionErrorTmpl = template.Must(template.New("session_error").Funcs(uiTmplF
     </div>
     <h1>{{.Loc.ErrorHeading}}</h1>
     <div class="alert" role="alert">{{.Detail}}</div>
-    <button type="button" class="btn" onclick="window.location.reload()">{{.Loc.RetryButton}}</button>
+    <button type="button" class="btn" onclick="window.location.href='{{if .RetryURL}}{{.RetryURL}}{{else}}/_academy/starting?retry=1{{end}}'">{{.Loc.RetryButton}}</button>
     <div class="meta">{{.Loc.IsolationFooter}}</div>
   </main>
 </body>
@@ -815,6 +967,21 @@ func renderHTML(w http.ResponseWriter, statusCode int, tmpl *template.Template, 
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 	w.WriteHeader(statusCode)
 	_, _ = w.Write(buf.Bytes())
+}
+
+func capacityReasonText(loc localeStrings, reason string) string {
+	switch reason {
+	case "memory":
+		return loc.CapacityReasonMemory
+	case "disk":
+		return loc.CapacityReasonDisk
+	case "cpu":
+		return loc.CapacityReasonCpu
+	case "max_sessions":
+		return loc.CapacityReasonMaxSessions
+	default:
+		return loc.CapacityReasonMaxSessions
+	}
 }
 
 func phaseLabelFor(loc localeStrings, phase string) string {

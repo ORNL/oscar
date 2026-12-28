@@ -1,4 +1,4 @@
-# OSCAR 4.6.3 Multi-Tenant Academy Remote Onboarding Guide (`oscar.sh academy`)
+# OSCAR 4.6.4 Multi-Tenant Academy Remote Onboarding Guide (`oscar.sh academy`)
 
 OSCAR Academy is an opt-in multi-tenant training launcher for classroom cohorts and remote Federation Hub onboarding. Each authenticated trainee receives an isolated, short-lived OSCAR sandbox backed by private containers, a private zero-egress network, and disposable storage volumes.
 
@@ -51,22 +51,24 @@ Non-negotiable isolation guarantees enforced on every deployment:
 
 ---
 
-## 3. Host RAM Sizing & OpenZFS ARC Preflight
+## 3. Multi-Resource Capacity Gauge, FIFO Waiting Room & Host Sizing
 
-Each active trainee session runs a compact JDK 25 OSCAR sandbox (`-Xmx1536m`, `-XX:+UseCompactObjectHeaders`, G1GC idle-heap uncommit) paired with a tuned PostgreSQL 19 instance (`384 MiB` cap).
+Each active trainee session runs a right-sized JDK 25 OSCAR sandbox (`-Xms128m -Xmx1024m`, `-XX:ActiveProcessorCount=2`, `-XX:+UseCompactObjectHeaders`, `OSCAR_MEDIAMTX_ENABLED=false`, `MALLOC_ARENA_MAX=2`, `1,408 MiB` container cap, lazy-loaded PARSeq OCR, and version-keyed `:ro` host clip & ONNX native caches at `/var/lib/oscar-academy/{clips,onnx-native}/<version>`) paired with a disposable tuned PostgreSQL 19 instance (`320 MiB` cap, `shared_buffers=48MB`, `fsync=off`, `synchronous_commit=off`).
 
-Before admitting a new trainee, `oscar-academy-agent.py` checks effective available RAM:
+Before admitting a new trainee, `oscar-academy-agent.py` evaluates a deterministic multi-resource `CapacityGauge` (also exposed via `--probe-capacity --json` and `oscar.sh academy init --max-sessions auto`):
 
-- **Linux Memory Calculation:** Reads `/proc/meminfo` `MemAvailable` and automatically adds reclaimable OpenZFS ARC cache (`/proc/spl/kstat/zfs/arcstats` `size - c_min`) on OpenZFS hosts.
-- **Admission Floor:** Requires at least `ACADEMY_RESERVE_RAM_MIB + ACADEMY_PER_SESSION_RAM_MIB` (`3,072 + 2,048 = 5,120 MiB` by default) of effective free RAM before spawning another session.
-- **Hard Capacity Cap:** Enforces `ACADEMY_MAX_SESSIONS` concurrently and returns HTTP `503` with `Retry-After` when either the session cap or RAM floor is reached.
+- **RAM + OpenZFS ARC:** Reads `/proc/meminfo` `MemAvailable` plus reclaimable OpenZFS ARC (`size - c_min`) and accounts for `ACADEMY_RESERVE_RAM_MIB + (starting + 1) * ACADEMY_PER_SESSION_RAM_MIB` (`3,072 + 1,536 = 4,608 MiB` default floor).
+- **CPU Core Budget:** Computes `cpu_max = max(1, (logical_cpus * 1000 - 500) // 750)` so multi-tenant hosts never thrash CPU cores during classroom bursts.
+- **Docker Volume Disk Floor:** Checks `os.statvfs` on Docker storage (`ACADEMY_RESERVE_DISK_MIB=4096`, `ACADEMY_PER_SESSION_DISK_MIB=1024`) plus a `16 MiB` minimum on `ACADEMY_RUNTIME_DIR`.
+- **Self-Expiring FIFO Waiting Room & Live Seat Visibility:** When `activeSessions >= effectiveMaxSessions`, authenticated trainees see a localized 11-language (+ RTL) HTTP `503` waiting room showing `Seats in use: X / Y`, the host-resource or seat-cap reason, and their live FIFO queue position (`Your position in line: #1 (N waiting)`), polling `GET /_academy/api/status?ensure=1` every `5 s` and launching automatically the moment a seat opens. Active trainees also see live seat usage, 5-minute pre-expiry warnings, and graceful maintenance drain countdowns inside the Training Coach dock (while `/_academy/login` and `/_academy/healthz` expose strictly zero pre-login telemetry).
+- **Air-Gapped Offline Bundling & Operational Management:** `oscar-academy-proxy:4.6.4` (`~3.5 MiB` `FROM scratch` binary) is bundled directly inside `offline-images.tar` for air-gapped classrooms. Administrators can update individual settings without clobbering defaults via `sudo bash oscar.sh academy configure ...`, rotate standalone class access codes without restarting active trainee sessions via `sudo bash oscar.sh academy rotate-code`, support all four `--trainee-role` modes (`admin | operator | viewer | mirror-groups`), inspect true Docker proxy/tunnel health via `oscar.sh academy status --json`, and optionally publish read-only zero-PII capacity & drain badges to `ORNL/oscar-federation-hub v4.1.2` via secret-authenticated `GET /_academy/api/pool`.
 
-| Dedicated Academy Host RAM | Recommended `ACADEMY_MAX_SESSIONS` | Suggested `ACADEMY_RESERVE_RAM_MIB` |
+| Dedicated Academy Host RAM | Recommended `ACADEMY_MAX_SESSIONS` (4C+ CPU) | Suggested `ACADEMY_RESERVE_RAM_MIB` |
 | :--- | :---: | :---: |
-| `16 GiB` | `4` | `3072` |
-| `32 GiB` | `10` | `4096` |
-| `64 GiB` | `20` | `6144` |
-| `128 GiB` | `40` | `8192` |
+| `16 GiB` | `7` (or `auto`) | `3072` |
+| `32 GiB` | `16` (or `auto`) | `4096` |
+| `64 GiB` | `32` (or `auto`) | `6144` |
+| `128 GiB` | `64` (or `auto`) | `8192` |
 
 ---
 
@@ -90,7 +92,7 @@ Use `standalone` mode for local training labs, workshops, and air-gapped classro
    sudo bash oscar.sh academy start
    ```
 3. Share the HTTPS URL (`https://<training-host>:8445`) and the Class Access Code printed by `academy init`.
-4. Trainees open `/_academy/login` (localized across all `11` supported languages — `en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` — with full RTL layout for `ar` and `ur`), enter their Trainee ID (`2–32` alphanumeric, `.`, `_`, or `-` characters) and Class Access Code, and receive an `HttpOnly; Secure; SameSite=Lax` HMAC-SHA256 `OSCAR_ACADEMY_SESSION` cookie. Login attempts are rate-limited to `5` requests per minute per client IP.
+4. Trainees open `/_academy/login` (localized across all `11` supported languages — `en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur` — with full RTL layout for `ar` and `ur`), enter their Trainee ID (`2–32` alphanumeric, `.`, `_`, or `-` characters) and Class Access Code, and receive an `HttpOnly; Secure; SameSite=Lax` HMAC-SHA256 `OSCAR_ACADEMY_SESSION` cookie. Only *failed* login attempts are rate-limited (`5` per minute per client IP by default, configurable via `--login-rate-limit`), so entire classrooms sharing one Wi-Fi NAT router can sign in simultaneously without HTTP `429` lockouts. Auto-generated self-signed standalone certificates suppress `Strict-Transport-Security` to avoid locking out other ports on the same host.
 
 ---
 

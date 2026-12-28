@@ -8,9 +8,11 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -43,6 +45,8 @@ const (
 	defaultRouteCacheTTL     = 10 * time.Second
 	defaultRecentlyEndedTTL  = 15 * time.Second
 	maxAgentResponseBytes    = 65536
+	defaultMaxPostBodyBytes  = 16 << 20  // 16 MiB default POST/PUT/PATCH cap
+	uploadMaxPostBodyBytes   = 256 << 20 // 256 MiB cap for /extensions and /admin uploads
 	minAccessCodeLen         = 12
 	minSharedSecretLen       = 16
 	minCookieKeyLen          = 32
@@ -67,6 +71,9 @@ type Config struct {
 	ProxyUIDHeader     string
 	ProxyGroupsHeader  string
 	AccessCode         []byte
+	AccessCodeFile     string
+	SelfSignedTLS      bool
+	OscarVersion       string
 	CookieKey          []byte
 	CookieTTL          time.Duration
 	LoginRateLimit     int
@@ -91,51 +98,68 @@ type AgentRequest struct {
 	Username string `json:"username,omitempty"`
 	Groups   string `json:"groups,omitempty"`
 	AuthMode string `json:"authMode,omitempty"`
+	Retry    bool   `json:"retry,omitempty"`
 }
 
 type AgentResponse struct {
-	OK                bool   `json:"ok"`
-	Status            string `json:"status"` // ready | starting | stopped | capacity_full | error
-	Phase             string `json:"phase"`
-	UpstreamHost      string `json:"upstreamHost"`
-	UpstreamPort      int    `json:"upstreamPort"`
-	TunnelSecret      string `json:"tunnelSecret"`
-	Username          string `json:"username"`
-	UserHash          string `json:"userHash"`
-	ActiveSessions    int    `json:"activeSessions"`
-	MaxSessions       int    `json:"maxSessions"`
-	IdleTTLSeconds    int    `json:"idleTtlSeconds"`
-	MaxTTLSeconds     int    `json:"maxTtlSeconds"`
-	StartedAtEpoch     int64  `json:"startedAtEpoch"`
-	ExpiresAtEpoch     int64  `json:"expiresAtEpoch"`
-	IdleExpiresEpoch   int64  `json:"idleExpiresAtEpoch"`
-	Draining           bool   `json:"draining"`
-	DrainReason        string `json:"drainReason"`
-	DrainDeadlineEpoch int64  `json:"drainDeadlineEpoch"`
-	RetryAfterSeconds  int    `json:"retryAfterSeconds"`
-	Error              string `json:"error"`
+	OK                    bool   `json:"ok"`
+	Status                string `json:"status"` // ready | starting | stopped | capacity_full | maintenance | error
+	Phase                 string `json:"phase"`
+	UpstreamHost          string `json:"upstreamHost"`
+	UpstreamPort          int    `json:"upstreamPort"`
+	TunnelSecret          string `json:"tunnelSecret"`
+	Username              string `json:"username"`
+	UserHash              string `json:"userHash"`
+	ActiveSessions        int    `json:"activeSessions"`
+	MaxSessions           int    `json:"maxSessions"`
+	ConfiguredMaxSessions int    `json:"configuredMaxSessions"`
+	EffectiveMaxSessions  int    `json:"effectiveMaxSessions"`
+	LimitingFactor        string `json:"limitingFactor"`
+	CapacityReason        string `json:"capacityReason"`
+	WaitingCount          int    `json:"waitingCount"`
+	QueuePosition         int    `json:"queuePosition"`
+	QueueLength           int    `json:"queueLength"`
+	IdleTTLSeconds        int    `json:"idleTtlSeconds"`
+	MaxTTLSeconds         int    `json:"maxTtlSeconds"`
+	StartedAtEpoch        int64  `json:"startedAtEpoch"`
+	ExpiresAtEpoch        int64  `json:"expiresAtEpoch"`
+	IdleExpiresEpoch      int64  `json:"idleExpiresAtEpoch"`
+	Draining              bool   `json:"draining"`
+	DrainReason           string `json:"drainReason"`
+	DrainDeadlineEpoch    int64  `json:"drainDeadlineEpoch"`
+	OrgSopConfigured      bool   `json:"orgSopConfigured"`
+	OscarVersion          string `json:"oscarVersion"`
+	RetryAfterSeconds     int    `json:"retryAfterSeconds"`
+	Error                 string `json:"error"`
 }
 
 // PublicStatusResponse intentionally omits internal routing fields such as
 // upstreamHost and per-session tunnelSecret.
 type PublicStatusResponse struct {
-	AcademyMode        bool   `json:"academyMode"`
-	AuthMode           string `json:"authMode"`
-	Status             string `json:"status"`
-	Phase              string `json:"phase"`
-	Username           string `json:"username"`
-	ActiveSessions     int    `json:"activeSessions"`
-	MaxSessions        int    `json:"maxSessions"`
-	IdleTTLSeconds     int    `json:"idleTtlSeconds"`
-	MaxTTLSeconds      int    `json:"maxTtlSeconds"`
-	StartedAtEpoch     int64  `json:"startedAtEpoch"`
-	ExpiresAtEpoch     int64  `json:"expiresAtEpoch"`
-	IdleExpiresEpoch   int64  `json:"idleExpiresAtEpoch"`
-	Draining           bool   `json:"draining,omitempty"`
-	DrainReason        string `json:"drainReason,omitempty"`
-	DrainDeadlineEpoch int64  `json:"drainDeadlineEpoch,omitempty"`
-	RetryAfterSeconds  int    `json:"retryAfterSeconds"`
-	Error              string `json:"error,omitempty"`
+	AcademyMode           bool   `json:"academyMode"`
+	AuthMode              string `json:"authMode"`
+	Status                string `json:"status"`
+	Phase                 string `json:"phase"`
+	Username              string `json:"username"`
+	ActiveSessions        int    `json:"activeSessions"`
+	MaxSessions           int    `json:"maxSessions"`
+	ConfiguredMaxSessions int    `json:"configuredMaxSessions,omitempty"`
+	EffectiveMaxSessions  int    `json:"effectiveMaxSessions,omitempty"`
+	LimitingFactor        string `json:"limitingFactor,omitempty"`
+	CapacityReason        string `json:"capacityReason,omitempty"`
+	WaitingCount          int    `json:"waitingCount,omitempty"`
+	QueuePosition         int    `json:"queuePosition,omitempty"`
+	QueueLength           int    `json:"queueLength,omitempty"`
+	IdleTTLSeconds        int    `json:"idleTtlSeconds"`
+	MaxTTLSeconds         int    `json:"maxTtlSeconds"`
+	StartedAtEpoch        int64  `json:"startedAtEpoch"`
+	ExpiresAtEpoch        int64  `json:"expiresAtEpoch"`
+	IdleExpiresEpoch      int64  `json:"idleExpiresAtEpoch"`
+	Draining              bool   `json:"draining,omitempty"`
+	DrainReason           string `json:"drainReason,omitempty"`
+	DrainDeadlineEpoch    int64  `json:"drainDeadlineEpoch,omitempty"`
+	RetryAfterSeconds     int    `json:"retryAfterSeconds"`
+	Error                 string `json:"error,omitempty"`
 }
 
 type AgentClient interface {
@@ -244,10 +268,7 @@ func NewRateLimiter(perMinute int, nowFn func() time.Time) *RateLimiter {
 	}
 }
 
-func (rl *RateLimiter) Allow(ip string) bool {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	now := rl.nowFn()
+func (rl *RateLimiter) refillLocked(ip string, now time.Time) *ipBucket {
 	if len(rl.buckets) > 1024 {
 		for k, b := range rl.buckets {
 			if now.Sub(b.lastRefill) > 10*time.Minute {
@@ -268,11 +289,36 @@ func (rl *RateLimiter) Allow(ip string) bool {
 		}
 		b.lastRefill = now
 	}
+	return b
+}
+
+func (rl *RateLimiter) Allow(ip string) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	b := rl.refillLocked(ip, rl.nowFn())
 	if b.tokens < 1.0 {
 		return false
 	}
 	b.tokens -= 1.0
 	return true
+}
+
+func (rl *RateLimiter) IsBlocked(ip string) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	b := rl.refillLocked(ip, rl.nowFn())
+	return b.tokens < 1.0
+}
+
+func (rl *RateLimiter) RecordFailure(ip string) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	b := rl.refillLocked(ip, rl.nowFn())
+	if b.tokens >= 1.0 {
+		b.tokens -= 1.0
+	} else {
+		b.tokens = 0
+	}
 }
 
 type cookiePayload struct {
@@ -349,12 +395,15 @@ type AcademyProxy struct {
 	limiter   *RateLimiter
 	transport http.RoundTripper
 
-	touchMu       sync.Mutex
-	lastTouch     map[string]time.Time
-	routeMu       sync.RWMutex
-	routeCache    map[string]cachedRoute
-	endedMu       sync.Mutex
-	recentlyEnded map[string]time.Time
+	touchMu           sync.Mutex
+	lastTouch         map[string]time.Time
+	routeMu           sync.RWMutex
+	routeCache        map[string]cachedRoute
+	endedMu           sync.Mutex
+	recentlyEnded     map[string]time.Time
+	accessCodeMu      sync.RWMutex
+	accessCode        []byte
+	accessCodeModTime time.Time
 }
 
 func NewAcademyProxy(cfg Config, agent AgentClient) (*AcademyProxy, error) {
@@ -418,15 +467,103 @@ func NewAcademyProxy(cfg Config, agent AgentClient) (*AcademyProxy, error) {
 		ForceAttemptHTTP2:     false,
 	}
 
+	var accessModTime time.Time
+	if cfg.AccessCodeFile != "" {
+		if st, err := os.Stat(cfg.AccessCodeFile); err == nil {
+			accessModTime = st.ModTime()
+		}
+	}
+	codeCopy := append([]byte(nil), cfg.AccessCode...)
+
 	return &AcademyProxy{
-		cfg:           cfg,
-		agent:         agent,
-		limiter:       NewRateLimiter(cfg.LoginRateLimit, cfg.Now),
-		transport:     transport,
-		lastTouch:     make(map[string]time.Time),
-		routeCache:    make(map[string]cachedRoute),
-		recentlyEnded: make(map[string]time.Time),
+		cfg:               cfg,
+		agent:             agent,
+		limiter:           NewRateLimiter(cfg.LoginRateLimit, cfg.Now),
+		transport:         transport,
+		lastTouch:         make(map[string]time.Time),
+		routeCache:        make(map[string]cachedRoute),
+		recentlyEnded:     make(map[string]time.Time),
+		accessCode:        codeCopy,
+		accessCodeModTime: accessModTime,
 	}, nil
+}
+
+func (p *AcademyProxy) getAccessCode() []byte {
+	if p.cfg.AccessCodeFile != "" {
+		if st, err := os.Stat(p.cfg.AccessCodeFile); err == nil {
+			p.accessCodeMu.RLock()
+			unchanged := st.ModTime().Equal(p.accessCodeModTime)
+			code := p.accessCode
+			p.accessCodeMu.RUnlock()
+			if unchanged {
+				return code
+			}
+			p.reloadAccessCode()
+		}
+	}
+	p.accessCodeMu.RLock()
+	defer p.accessCodeMu.RUnlock()
+	return p.accessCode
+}
+
+func (p *AcademyProxy) reloadAccessCode() {
+	if p.cfg.AccessCodeFile == "" {
+		return
+	}
+	st, err := os.Stat(p.cfg.AccessCodeFile)
+	if err != nil {
+		log.Printf("access-code reload stat error: %v", err)
+		return
+	}
+	raw, err := readTrimmedSecretFile(p.cfg.AccessCodeFile)
+	if err != nil {
+		log.Printf("access-code reload read error: %v", err)
+		return
+	}
+	if len(raw) < minAccessCodeLen {
+		log.Printf("access-code reload skipped: code shorter than %d characters", minAccessCodeLen)
+		return
+	}
+	p.accessCodeMu.Lock()
+	p.accessCode = append([]byte(nil), raw...)
+	p.accessCodeModTime = st.ModTime()
+	p.accessCodeMu.Unlock()
+	log.Printf("reloaded standalone academy access code from %s", p.cfg.AccessCodeFile)
+}
+
+func isPassivePollingPath(path string) bool {
+	if path == "/sensorhub/oscar/sandbox/active" ||
+		path == "/sensorhub/oscar/sandbox/presence" ||
+		path == "/sensorhub/oscar/health/summary" ||
+		path == "/sensorhub/oscar/health/issues" ||
+		strings.HasPrefix(path, "/sensorhub/oscar/diagnostics/") {
+		return true
+	}
+	return false
+}
+
+func maxBodyBytesForPath(path string) int64 {
+	if strings.HasPrefix(path, "/sensorhub/oscar/extensions") ||
+		strings.HasPrefix(path, "/admin/") ||
+		strings.HasPrefix(path, "/sensorhub/api/") {
+		return uploadMaxPostBodyBytes
+	}
+	return defaultMaxPostBodyBytes
+}
+
+func effectiveMaxOrMax(resp AgentResponse) int {
+	if resp.EffectiveMaxSessions > 0 {
+		return resp.EffectiveMaxSessions
+	}
+	return resp.MaxSessions
+}
+
+func sanitizePublicError(status, rawErr string) string {
+	if status == "capacity_full" {
+		// Never expose raw host MiB / filesystem internals to trainees; localized copy uses capacityReason.
+		return ""
+	}
+	return rawErr
 }
 
 func (p *AcademyProxy) now() time.Time {
@@ -705,6 +842,13 @@ func (p *AcademyProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Read-only, secret-authenticated pool summary for Federation Hub host status publishing.
+	// Uses the existing unprivileged "status" RPC verb with zero PII and zero SO_PEERCRED elevation.
+	if r.URL.Path == "/_academy/api/pool" {
+		p.handleAPIPool(w, r)
+		return
+	}
+
 	// Authenticate every other route.
 	ident, statusCode, authErr := p.authenticate(r)
 	if authErr != nil {
@@ -763,7 +907,7 @@ func (p *AcademyProxy) handleStandaloneLogin(w http.ResponseWriter, r *http.Requ
 	}
 
 	clientIP := clientIPFromRemoteAddr(r.RemoteAddr)
-	if !p.limiter.Allow(clientIP) {
+	if p.limiter.IsBlocked(clientIP) {
 		w.Header().Set("Retry-After", "60")
 		renderHTML(w, http.StatusTooManyRequests, loginTmpl, struct {
 			Loc          localeStrings
@@ -775,6 +919,7 @@ func (p *AcademyProxy) handleStandaloneLogin(w http.ResponseWriter, r *http.Requ
 
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := r.ParseForm(); err != nil {
+		p.limiter.RecordFailure(clientIP)
 		renderHTML(w, http.StatusBadRequest, loginTmpl, struct {
 			Loc          localeStrings
 			TraineeID    string
@@ -787,6 +932,7 @@ func (p *AcademyProxy) handleStandaloneLogin(w http.ResponseWriter, r *http.Requ
 	accessCode := strings.TrimSpace(r.FormValue("access_code"))
 
 	if !traineeIDPattern.MatchString(traineeID) {
+		p.limiter.RecordFailure(clientIP)
 		renderHTML(w, http.StatusBadRequest, loginTmpl, struct {
 			Loc          localeStrings
 			TraineeID    string
@@ -794,7 +940,8 @@ func (p *AcademyProxy) handleStandaloneLogin(w http.ResponseWriter, r *http.Requ
 		}{Loc: loc, TraineeID: traineeID, ErrorMessage: loc.InvalidTraineeID})
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(accessCode), p.cfg.AccessCode) != 1 {
+	if subtle.ConstantTimeCompare([]byte(accessCode), p.getAccessCode()) != 1 {
+		p.limiter.RecordFailure(clientIP)
 		renderHTML(w, http.StatusUnauthorized, loginTmpl, struct {
 			Loc          localeStrings
 			TraineeID    string
@@ -849,6 +996,97 @@ func clientIPFromRemoteAddr(remoteAddr string) string {
 	return remoteAddr
 }
 
+func (p *AcademyProxy) handleAPIPool(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	if p.cfg.AuthMode != "hub" && p.cfg.AuthMode != "proxy-headers" {
+		http.NotFound(w, r)
+		return
+	}
+	secretHdr := "X-Oscar-Academy-Secret"
+	if p.cfg.AuthMode == "proxy-headers" && p.cfg.ProxySecretHeader != "" {
+		secretHdr = p.cfg.ProxySecretHeader
+	}
+	provided := strings.TrimSpace(r.Header.Get(secretHdr))
+	r.Header.Del(secretHdr)
+	if subtle.ConstantTimeCompare([]byte(provided), p.cfg.HubSecret) != 1 {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "authentication_failed"})
+		return
+	}
+	resp, err := p.agent.Call(r.Context(), AgentRequest{
+		Verb:     "status",
+		UserHash: "000000000000",
+	})
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"ok":    false,
+			"error": "academy_agent_unavailable",
+		})
+		return
+	}
+	ver := resp.OscarVersion
+	if ver == "" {
+		ver = p.cfg.OscarVersion
+	}
+	configuredMax := resp.ConfiguredMaxSessions
+	if configuredMax <= 0 {
+		configuredMax = resp.MaxSessions
+	}
+	effectiveMax := effectiveMaxOrMax(resp)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"activeSessions":        resp.ActiveSessions,
+		"effectiveMaxSessions":  effectiveMax,
+		"configuredMaxSessions": configuredMax,
+		"waitingCount":          resp.WaitingCount,
+		"draining":              resp.Draining,
+		"drainReason":           resp.DrainReason,
+		"orgSopConfigured":      resp.OrgSopConfigured,
+		"version":               ver,
+	})
+}
+
+func (p *AcademyProxy) renderCapacityWaitingRoom(w http.ResponseWriter, loc localeStrings, resp AgentResponse) {
+	retryAfter := maxInt(resp.RetryAfterSeconds, 5)
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	effMax := effectiveMaxOrMax(resp)
+	reasonLabels := map[string]string{
+		"memory":       loc.CapacityReasonMemory,
+		"disk":         loc.CapacityReasonDisk,
+		"cpu":          loc.CapacityReasonCpu,
+		"max_sessions": loc.CapacityReasonMaxSessions,
+	}
+	renderHTML(w, http.StatusServiceUnavailable, capacityTmpl, struct {
+		Loc                  localeStrings
+		ActiveSessions       int
+		EffectiveMaxSessions int
+		QueuePosition        int
+		QueueLength          int
+		ReasonText           string
+		SlotsLabelJSON       template.JS
+		QueuePrefixJSON      template.JS
+		QueueWaitingJSON     template.JS
+		ReasonLabelsJSON     template.JS
+		MaintHeadingJSON     template.JS
+		MaintDetailJSON      template.JS
+	}{
+		Loc:                  loc,
+		ActiveSessions:       resp.ActiveSessions,
+		EffectiveMaxSessions: effMax,
+		QueuePosition:        resp.QueuePosition,
+		QueueLength:          resp.QueueLength,
+		ReasonText:           capacityReasonText(loc, resp.CapacityReason),
+		SlotsLabelJSON:       mustJSONJS(loc.ActiveSlotsLabel),
+		QueuePrefixJSON:      mustJSONJS(loc.QueuePositionPrefix),
+		QueueWaitingJSON:     mustJSONJS(loc.QueueWaitingSuffix),
+		ReasonLabelsJSON:     mustJSONJS(reasonLabels),
+		MaintHeadingJSON:     mustJSONJS(loc.MaintenanceHeading),
+		MaintDetailJSON:      mustJSONJS(loc.MaintenanceDetail),
+	})
+}
+
 func (p *AcademyProxy) handleStartingPage(w http.ResponseWriter, r *http.Request, ident Identity) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -863,6 +1101,7 @@ func (p *AcademyProxy) handleStartingPage(w http.ResponseWriter, r *http.Request
 		Username: ident.Username,
 		Groups:   ident.Groups,
 		AuthMode: ident.AuthMode,
+		Retry:    r.URL.Query().Get("retry") == "1",
 	})
 	if err == nil && resp.Status == "ready" {
 		if resp.UpstreamHost != "" {
@@ -884,6 +1123,19 @@ func (p *AcademyProxy) handleStartingPage(w http.ResponseWriter, r *http.Request
 		}{Loc: loc, Reason: resp.DrainReason})
 		return
 	}
+	if err == nil && resp.Status == "capacity_full" {
+		p.renderCapacityWaitingRoom(w, loc, resp)
+		return
+	}
+	if err == nil && resp.Status == "error" {
+		w.Header().Set("Retry-After", "5")
+		renderHTML(w, http.StatusServiceUnavailable, sessionErrorTmpl, struct {
+			Loc      localeStrings
+			Detail   string
+			RetryURL string
+		}{Loc: loc, Detail: loc.ProvisionErrorDetail, RetryURL: "/_academy/starting?retry=1&lang=" + loc.LangCode})
+		return
+	}
 	phase := "starting_oscar"
 	active := 0
 	maxSess := 0
@@ -892,7 +1144,7 @@ func (p *AcademyProxy) handleStartingPage(w http.ResponseWriter, r *http.Request
 			phase = resp.Phase
 		}
 		active = resp.ActiveSessions
-		maxSess = resp.MaxSessions
+		maxSess = effectiveMaxOrMax(resp)
 	}
 	phaseLabels := map[string]string{
 		"queued":            loc.PhaseQueued,
@@ -902,12 +1154,7 @@ func (p *AcademyProxy) handleStartingPage(w http.ResponseWriter, r *http.Request
 		"ready":             loc.PhaseReady,
 		"generic":           loc.PhaseGeneric,
 	}
-	statusCode := http.StatusOK
-	if err == nil && resp.Status == "capacity_full" {
-		statusCode = http.StatusServiceUnavailable
-		w.Header().Set("Retry-After", strconv.Itoa(maxInt(resp.RetryAfterSeconds, 5)))
-	}
-	renderHTML(w, statusCode, startingTmpl, struct {
+	renderHTML(w, http.StatusOK, startingTmpl, struct {
 		Loc               localeStrings
 		InitialPhaseLabel string
 		ActiveSessions    int
@@ -915,8 +1162,11 @@ func (p *AcademyProxy) handleStartingPage(w http.ResponseWriter, r *http.Request
 		PhaseLabelsJSON   template.JS
 		CapHeadingJSON    template.JS
 		CapDetailJSON     template.JS
+		MaintHeadingJSON  template.JS
+		MaintDetailJSON   template.JS
 		ErrHeadingJSON    template.JS
 		SlotsLabelJSON    template.JS
+		RetryURLJSON      template.JS
 	}{
 		Loc:               loc,
 		InitialPhaseLabel: phaseLabelFor(loc, phase),
@@ -925,8 +1175,11 @@ func (p *AcademyProxy) handleStartingPage(w http.ResponseWriter, r *http.Request
 		PhaseLabelsJSON:   mustJSONJS(phaseLabels),
 		CapHeadingJSON:    mustJSONJS(loc.CapacityHeading),
 		CapDetailJSON:     mustJSONJS(loc.CapacityDetail),
+		MaintHeadingJSON:  mustJSONJS(loc.MaintenanceHeading),
+		MaintDetailJSON:   mustJSONJS(loc.MaintenanceDetail),
 		ErrHeadingJSON:    mustJSONJS(loc.ErrorHeading),
 		SlotsLabelJSON:    mustJSONJS(loc.ActiveSlotsLabel),
+		RetryURLJSON:      mustJSONJS("/_academy/starting?retry=1&lang=" + loc.LangCode),
 	})
 }
 
@@ -946,6 +1199,7 @@ func (p *AcademyProxy) handleAPIStatus(w http.ResponseWriter, r *http.Request, i
 		Username: ident.Username,
 		Groups:   ident.Groups,
 		AuthMode: ident.AuthMode,
+		Retry:    r.URL.Query().Get("retry") == "1",
 	})
 	if err != nil {
 		w.Header().Set("Retry-After", "5")
@@ -970,23 +1224,30 @@ func (p *AcademyProxy) handleAPIStatus(w http.ResponseWriter, r *http.Request, i
 		p.evictCachedRoute(ident.UserHash)
 	}
 	pub := PublicStatusResponse{
-		AcademyMode:       true,
-		AuthMode:          p.cfg.AuthMode,
-		Status:            resp.Status,
-		Phase:             resp.Phase,
-		Username:          ident.Username,
-		ActiveSessions:    resp.ActiveSessions,
-		MaxSessions:       resp.MaxSessions,
-		IdleTTLSeconds:    resp.IdleTTLSeconds,
-		MaxTTLSeconds:     resp.MaxTTLSeconds,
-		StartedAtEpoch:     resp.StartedAtEpoch,
-		ExpiresAtEpoch:     resp.ExpiresAtEpoch,
-		IdleExpiresEpoch:   resp.IdleExpiresEpoch,
-		Draining:           resp.Draining,
-		DrainReason:        resp.DrainReason,
-		DrainDeadlineEpoch: resp.DrainDeadlineEpoch,
-		RetryAfterSeconds:  maxInt(resp.RetryAfterSeconds, 2),
-		Error:              resp.Error,
+		AcademyMode:           true,
+		AuthMode:              p.cfg.AuthMode,
+		Status:                resp.Status,
+		Phase:                 resp.Phase,
+		Username:              ident.Username,
+		ActiveSessions:        resp.ActiveSessions,
+		MaxSessions:           resp.MaxSessions,
+		ConfiguredMaxSessions: resp.ConfiguredMaxSessions,
+		EffectiveMaxSessions:  effectiveMaxOrMax(resp),
+		LimitingFactor:        resp.LimitingFactor,
+		CapacityReason:        resp.CapacityReason,
+		WaitingCount:          resp.WaitingCount,
+		QueuePosition:         resp.QueuePosition,
+		QueueLength:           resp.QueueLength,
+		IdleTTLSeconds:        resp.IdleTTLSeconds,
+		MaxTTLSeconds:         resp.MaxTTLSeconds,
+		StartedAtEpoch:        resp.StartedAtEpoch,
+		ExpiresAtEpoch:        resp.ExpiresAtEpoch,
+		IdleExpiresEpoch:      resp.IdleExpiresEpoch,
+		Draining:              resp.Draining,
+		DrainReason:           resp.DrainReason,
+		DrainDeadlineEpoch:    resp.DrainDeadlineEpoch,
+		RetryAfterSeconds:     maxInt(resp.RetryAfterSeconds, 2),
+		Error:                 sanitizePublicError(resp.Status, resp.Error),
 	}
 	writeJSON(w, http.StatusOK, pub)
 }
@@ -1102,7 +1363,9 @@ func (p *AcademyProxy) handleProxyRequest(w http.ResponseWriter, r *http.Request
 
 	if !p.isRecentlyEnded(ident.UserHash) {
 		if cached, ok := p.getCachedRoute(ident.UserHash); ok {
-			p.maybeTouchAsync(ident.UserHash)
+			if !isPassivePollingPath(r.URL.Path) {
+				p.maybeTouchAsync(ident.UserHash)
+			}
 			p.forwardToSession(w, r, ident, cached.upstreamHost, cached.upstreamPort, cached.tunnelSecret)
 			return
 		}
@@ -1135,9 +1398,10 @@ func (p *AcademyProxy) handleProxyRequest(w http.ResponseWriter, r *http.Request
 		if wantsHTML(r) {
 			loc := detectLocale(r)
 			renderHTML(w, http.StatusServiceUnavailable, sessionErrorTmpl, struct {
-				Loc    localeStrings
-				Detail string
-			}{Loc: loc, Detail: loc.AgentUnavailableDetail})
+				Loc      localeStrings
+				Detail   string
+				RetryURL string
+			}{Loc: loc, Detail: loc.AgentUnavailableDetail, RetryURL: "/_academy/starting?retry=1&lang=" + loc.LangCode})
 			return
 		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -1168,7 +1432,9 @@ func (p *AcademyProxy) handleProxyRequest(w http.ResponseWriter, r *http.Request
 			port = 8282
 		}
 		p.setCachedRoute(ident.UserHash, resp.UpstreamHost, port, resp.TunnelSecret)
-		p.maybeTouchAsync(ident.UserHash)
+		if !isPassivePollingPath(r.URL.Path) {
+			p.maybeTouchAsync(ident.UserHash)
+		}
 		p.forwardToSession(w, r, ident, resp.UpstreamHost, port, resp.TunnelSecret)
 
 	case "starting":
@@ -1217,22 +1483,23 @@ func (p *AcademyProxy) handleProxyRequest(w http.ResponseWriter, r *http.Request
 		})
 
 	case "capacity_full":
-		retryAfter := maxInt(resp.RetryAfterSeconds, 10)
-		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		if wantsHTML(r) {
 			loc := detectLocale(r)
-			renderHTML(w, http.StatusServiceUnavailable, capacityTmpl, struct {
-				Loc            localeStrings
-				ActiveSessions int
-				MaxSessions    int
-			}{Loc: loc, ActiveSessions: resp.ActiveSessions, MaxSessions: resp.MaxSessions})
+			p.renderCapacityWaitingRoom(w, loc, resp)
 			return
 		}
+		retryAfter := maxInt(resp.RetryAfterSeconds, 5)
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"status":            "capacity_full",
-			"activeSessions":    resp.ActiveSessions,
-			"maxSessions":       resp.MaxSessions,
-			"retryAfterSeconds": retryAfter,
+			"status":                "capacity_full",
+			"activeSessions":        resp.ActiveSessions,
+			"maxSessions":           resp.MaxSessions,
+			"configuredMaxSessions": resp.ConfiguredMaxSessions,
+			"effectiveMaxSessions":  effectiveMaxOrMax(resp),
+			"capacityReason":        resp.CapacityReason,
+			"queuePosition":         resp.QueuePosition,
+			"queueLength":           resp.QueueLength,
+			"retryAfterSeconds":     retryAfter,
 		})
 
 	default:
@@ -1240,9 +1507,10 @@ func (p *AcademyProxy) handleProxyRequest(w http.ResponseWriter, r *http.Request
 		if wantsHTML(r) {
 			loc := detectLocale(r)
 			renderHTML(w, http.StatusServiceUnavailable, sessionErrorTmpl, struct {
-				Loc    localeStrings
-				Detail string
-			}{Loc: loc, Detail: loc.ProvisionErrorDetail})
+				Loc      localeStrings
+				Detail   string
+				RetryURL string
+			}{Loc: loc, Detail: loc.ProvisionErrorDetail, RetryURL: "/_academy/starting?retry=1&lang=" + loc.LangCode})
 			return
 		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -1358,6 +1626,10 @@ func (p *AcademyProxy) forwardToSession(w http.ResponseWriter, r *http.Request, 
 	behindHTTPS := p.isHTTPS(r)
 	publicHost := r.Host
 
+	if r.Body != nil && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytesForPath(r.URL.Path))
+	}
+
 	rp := &httputil.ReverseProxy{
 		Transport:     p.transport,
 		FlushInterval: -1,
@@ -1386,7 +1658,7 @@ func (p *AcademyProxy) forwardToSession(w http.ResponseWriter, r *http.Request, 
 				if loc := resp.Header.Get("Location"); len(loc) >= 7 && strings.EqualFold(loc[:7], "http://") {
 					resp.Header.Set("Location", "https://"+loc[7:])
 				}
-				if resp.Header.Get("Strict-Transport-Security") == "" {
+				if !p.cfg.SelfSignedTLS && resp.Header.Get("Strict-Transport-Security") == "" {
 					resp.Header.Set("Strict-Transport-Security", "max-age=31536000")
 				}
 			}
@@ -1515,6 +1787,25 @@ func resolveListenAddr(spec, edgeIface string) (string, error) {
 	return "", fmt.Errorf("no non-loopback IPv4 address found on edge interface %q", edgeIface)
 }
 
+func isSelfSignedCertFile(path string) bool {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return false
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return false
+	}
+	if cert.Subject.String() != cert.Issuer.String() {
+		return false
+	}
+	return cert.CheckSignatureFrom(cert) == nil
+}
+
 func loadConfigFromEnv() (Config, error) {
 	mode := strings.ToLower(strings.TrimSpace(os.Getenv("ACADEMY_AUTH_MODE")))
 	if mode == "" {
@@ -1556,6 +1847,11 @@ func loadConfigFromEnv() (Config, error) {
 		}
 	}
 
+	selfSignedTLS := mode == "standalone" && tlsCert != "" && isSelfSignedCertFile(tlsCert)
+	if v := strings.TrimSpace(os.Getenv("ACADEMY_DISABLE_HSTS")); v != "" {
+		selfSignedTLS = strings.EqualFold(v, "true") || v == "1"
+	}
+
 	cfg := Config{
 		AuthMode:          mode,
 		ListenAddr:        listenSpec,
@@ -1564,6 +1860,8 @@ func loadConfigFromEnv() (Config, error) {
 		TLSCertFile:       tlsCert,
 		TLSKeyFile:        tlsKey,
 		TrustHTTPS:        trustHTTPS,
+		SelfSignedTLS:     selfSignedTLS,
+		OscarVersion:      strings.TrimSpace(os.Getenv("OSCAR_VERSION")),
 		ProxySecretHeader: strings.TrimSpace(os.Getenv("ACADEMY_PROXY_SECRET_HEADER")),
 		ProxyUserHeader:   strings.TrimSpace(os.Getenv("ACADEMY_PROXY_USER_HEADER")),
 		ProxyUIDHeader:    strings.TrimSpace(os.Getenv("ACADEMY_PROXY_UID_HEADER")),
@@ -1608,6 +1906,7 @@ func loadConfigFromEnv() (Config, error) {
 			return Config{}, fmt.Errorf("read ACADEMY_ACCESS_CODE_FILE: %w", err)
 		}
 		cfg.AccessCode = code
+		cfg.AccessCodeFile = codePath
 
 		keyPath := strings.TrimSpace(os.Getenv("ACADEMY_COOKIE_KEY_FILE"))
 		if keyPath == "" {
@@ -1705,6 +2004,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to bind %s: %v", bindAddr, err)
 	}
+
+	sighupCh := make(chan os.Signal, 1)
+	signal.Notify(sighupCh, syscall.SIGHUP)
+	go func() {
+		for range sighupCh {
+			handler.reloadAccessCode()
+		}
+	}()
 
 	stopCh := make(chan os.Signal, 1)
 	signal.Notify(stopCh, syscall.SIGTERM, syscall.SIGINT)

@@ -36,6 +36,7 @@ var (
 	}
 	protectedDirLeaves = map[string]bool{
 		"oscar-storage":     true,
+		"academy":           true,
 		"archive":           true,
 		"backups":           true,
 		"secrets":           true,
@@ -78,13 +79,20 @@ func (m *Manager) PruneAfterUpgrade(ctx context.Context, activeDir, priorDir str
 		return
 	}
 
-	// 2. Collect protected storage paths from activeDir/.env
+	// 2. Collect protected storage paths from activeDir/.env and active Academy service
 	protectedPaths := collectProtectedPaths(activeDir, priorDir)
+	academyDirs, academyVers := collectAcademyProtected(activeDir)
+	protectedPaths = append(protectedPaths, academyDirs...)
 
 	// 3. Prune prior release directories (flat & nested layouts)
 	retainedDirs, retainedVers := prunePriorReleaseDirs(activeDir, priorDir, keepPrior, protectedPaths, logf)
 	if activeVer != "" {
 		retainedVers[activeVer] = true
+	}
+	for _, av := range academyVers {
+		if av != "" {
+			retainedVers[av] = true
+		}
 	}
 
 	// 4. Docker image, BuildKit cache, and orphan staging volume pruning
@@ -169,6 +177,82 @@ func collectProtectedPaths(activeDir, priorDir string) []string {
 		}
 	}
 	return paths
+}
+
+var (
+	academyExecStartRe = regexp.MustCompile(`(?m)^\s*ExecStart=.*?"([^"]+)/oscar-academy-agent\.py"|^\s*ExecStart=.*?\s([^\s"]+)/oscar-academy-agent\.py`)
+	academyEnvFileRe   = regexp.MustCompile(`(?m)^\s*EnvironmentFile=-?([^\s#]+)`)
+)
+
+// collectAcademyProtected inspects the systemd unit oscar-academy-agent.service
+// (when present) and academy.env so post-upgrade pruning never deletes the
+// release directory or Docker image tag actively powering OSCAR Academy.
+func collectAcademyProtected(activeDir string) ([]string, []string) {
+	var dirs []string
+	var vers []string
+	addDir := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			p = real
+		}
+		dirs = append(dirs, filepath.Clean(p))
+	}
+
+	unitPath := strings.TrimSpace(os.Getenv("OSCAR_ACADEMY_SYSTEMD_UNIT"))
+	if unitPath == "" {
+		unitPath = "/etc/systemd/system/oscar-academy-agent.service"
+	}
+	var envFiles []string
+	if raw, err := os.ReadFile(unitPath); err == nil {
+		txt := string(raw)
+		if m := academyExecStartRe.FindStringSubmatch(txt); len(m) >= 3 {
+			dir := strings.TrimSpace(m[1])
+			if dir == "" {
+				dir = strings.TrimSpace(m[2])
+			}
+			addDir(dir)
+		}
+		if m := academyEnvFileRe.FindStringSubmatch(txt); len(m) >= 2 {
+			envFiles = append(envFiles, strings.TrimSpace(m[1]))
+		}
+	}
+
+	if explicit := strings.TrimSpace(os.Getenv("OSCAR_ACADEMY_DIR")); explicit != "" {
+		envFiles = append(envFiles, filepath.Join(explicit, "academy.env"))
+	}
+	if ef, err := oscarRt.LoadEnvFile(filepath.Join(activeDir, ".env")); err == nil {
+		if arch := strings.TrimSpace(ef.Get("OSCAR_ARCHIVE_DIR", "")); arch != "" {
+			if !filepath.IsAbs(arch) {
+				arch = filepath.Join(activeDir, arch)
+			}
+			envFiles = append(envFiles, filepath.Join(filepath.Dir(filepath.Clean(arch)), "academy", "academy.env"))
+		}
+	}
+	envFiles = append(envFiles, filepath.Join(filepath.Dir(filepath.Clean(activeDir)), "oscar-storage", "academy", "academy.env"))
+
+	seenEnv := map[string]bool{}
+	for _, cf := range envFiles {
+		cf = filepath.Clean(cf)
+		if cf == "" || seenEnv[cf] {
+			continue
+		}
+		seenEnv[cf] = true
+		if fi, err := os.Lstat(cf); err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if aef, err := oscarRt.LoadEnvFile(cf); err == nil {
+			if v := strings.TrimSpace(aef.Get("OSCAR_VERSION", "")); v != "" {
+				vers = append(vers, v)
+			}
+		}
+	}
+	return dirs, vers
 }
 
 func isPathProtected(cand string, protected []string) bool {
