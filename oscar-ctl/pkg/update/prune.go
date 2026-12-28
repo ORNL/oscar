@@ -180,7 +180,7 @@ func collectProtectedPaths(activeDir, priorDir string) []string {
 }
 
 var (
-	academyExecStartRe = regexp.MustCompile(`(?m)^\s*ExecStart=.*?"([^"]+)/oscar-academy-agent\.py"|^\s*ExecStart=.*?\s([^\s"]+)/oscar-academy-agent\.py`)
+	academyExecStartRe = regexp.MustCompile(`(?m)^\s*ExecStart=.*?"([^"]+)[/\\]oscar-academy-agent\.py"|^\s*ExecStart=.*?\s([^\s"]+)[/\\]oscar-academy-agent\.py`)
 	academyEnvFileRe   = regexp.MustCompile(`(?m)^\s*EnvironmentFile=-?([^\s#]+)`)
 )
 
@@ -260,6 +260,10 @@ func isPathProtected(cand string, protected []string) bool {
 	if abs, err := filepath.Abs(c); err == nil {
 		c = abs
 	}
+	cReal := ""
+	if real, err := filepath.EvalSymlinks(c); err == nil {
+		cReal = filepath.Clean(real)
+	}
 	if protectedDirLeaves[strings.ToLower(filepath.Base(c))] {
 		return true
 	}
@@ -267,7 +271,7 @@ func isPathProtected(cand string, protected []string) bool {
 		return true
 	}
 	for _, p := range protected {
-		if pathOverlap(c, p) {
+		if pathOverlap(c, p) || (cReal != "" && pathOverlap(cReal, p)) {
 			return true
 		}
 	}
