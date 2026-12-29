@@ -664,7 +664,10 @@ pass "M-7: entrypoint.sh and oscar-setup.sh enforce 0600 on config.json, config.
 
 # 7d. M-8: security-utils PBKDF2WithHmacSHA256 (310,000) & legacy SHA-1 compatibility
 if command -v javac >/dev/null 2>&1; then
-    jetty_jar=$(find "${HOME}/.gradle/caches" -name "jetty-util-[0-9]*.jar" 2>/dev/null | head -n 1 || true)
+    jetty_jar=$(find "${HOME}/.gradle/caches" -name "jetty-util-9.4.*.jar" 2>/dev/null | sort -V | tail -n 1 || true)
+    if [[ -z $jetty_jar ]]; then
+        jetty_jar=$(find "${HOME}/.gradle/caches" -name "jetty-util-[0-9]*.jar" 2>/dev/null | sort -V | tail -n 1 || true)
+    fi
     if [[ -n $jetty_jar ]]; then
         cls_dir="$work_dir/sec-utils-cls"
         mkdir -p "$cls_dir/META-INF/services"
