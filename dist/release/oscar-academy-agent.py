@@ -2253,7 +2253,16 @@ def parse_args(argv: list[str]) -> tuple[AgentConfig, bool]:
     )
     parser.add_argument("--socket-gid", type=int, default=int(os.environ.get("ACADEMY_PROXY_GID", "10004")))
     parser.add_argument("--org-sop-file", default=os.environ.get("ACADEMY_ORG_SOP_FILE", ""))
-    parser.add_argument("--cache-dir", default=os.environ.get("ACADEMY_CACHE_DIR", ""))
+    raw_cache_env = os.environ.get("ACADEMY_CACHE_DIR")
+    if raw_cache_env is not None and raw_cache_env.strip().lower() in ("none", "off", "false", "0"):
+        default_cache_dir = ""
+    else:
+        default_cache_dir = (
+            (raw_cache_env or "").strip()
+            or os.environ.get("STATE_DIRECTORY", "").strip()
+            or ("/var/lib/oscar-academy" if os.path.isdir("/var/lib/oscar-academy") else "")
+        )
+    parser.add_argument("--cache-dir", default=default_cache_dir)
     parser.add_argument("--cleanup-orphans", action="store_true", help="Remove orphaned Academy resources and exit")
     parser.add_argument("--probe-capacity", action="store_true", help="Print host multi-resource capacity gauge and exit")
     parser.add_argument("--json", dest="json_output", action="store_true", help="Emit JSON output for --probe-capacity")
