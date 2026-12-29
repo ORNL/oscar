@@ -10,11 +10,16 @@ container ever receives /var/run/docker.sock.
 from __future__ import annotations
 
 import argparse
+import base64
+import concurrent.futures
 import dataclasses
 import errno
+import hashlib
+import io
 import json
 import logging
 import os
+import platform
 import re
 import secrets
 import signal
@@ -26,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from typing import Any, Optional
 
 LOG = logging.getLogger("oscar-academy-agent")
@@ -34,18 +40,33 @@ ALLOWED_VERBS = frozenset({"ensure", "reset", "stop", "status", "touch"})
 ADMIN_VERBS = frozenset({"drain", "resume", "pool-status"})
 USER_HASH_RE = re.compile(r"^[0-9a-f]{12}$")
 SAFE_LABEL_RE = re.compile(r"[^A-Za-z0-9._@ -]+")
-SAFE_ROLE_VALUES = frozenset({"admin", "operator", "viewer"})
-SAFE_TRACK_VALUES = frozenset({"operator", "supervisor", "administrator"})
+SAFE_VERSION_RE = re.compile(r"[^A-Za-z0-9._-]+")
+SAFE_ROLE_VALUES = frozenset({"admin", "operator", "viewer", "mirror-groups"})
+SAFE_TRACK_VALUES = frozenset({"operator", "supervisor", "administrator", "specialty"})
 MAX_REQUEST_BYTES = 4096
 MAX_ORG_SOP_BYTES = 262144  # 256 KiB (matches SopPackManager.MAX_SOP_BYTES)
 CONTAINER_ORG_SOP_PATH = "/var/lib/oscar/extensions/sop/organization-sop.json"
+CONTAINER_CLIP_CACHE_PATH = "/opt/oscar/sandbox-clips-cache"
+CONTAINER_ONNX_CACHE_PATH = "/opt/oscar/onnx-native-cache"
 OSCAR_UID = 10001
 OSCAR_GID = 10001
+PBKDF2_ITERATIONS = 310000
+FAILURE_TOMBSTONE_TTL_SECONDS = 30.0
+MAX_WAITLIST_ENTRIES = 128
+WAITLIST_HEARTBEAT_TTL_SECONDS = 20.0
+DEFAULT_PER_SESSION_RAM_MIB = 1536
+DEFAULT_RESERVE_RAM_MIB = 3072
+DEFAULT_RESERVE_MILLICPUS = 500
+DEFAULT_PER_SESSION_MILLICPUS = 750
+DEFAULT_RESERVE_DISK_MIB = 4096
+DEFAULT_PER_SESSION_DISK_MIB = 1024
+MIN_RUNTIME_DIR_FREE_MIB = 16
 DEFAULT_JAVA_OPTS = (
-    "-Xms256m -Xmx1536m -Xss256k -XX:ReservedCodeCacheSize=256m "
+    "-Xms128m -Xmx1024m -Xss256k -XX:ReservedCodeCacheSize=128m "
+    "-XX:ActiveProcessorCount=2 "
     "-XX:+UseG1GC -XX:+UseCompactObjectHeaders "
-    "-XX:G1PeriodicGCInterval=300000 -XX:+G1PeriodicGCInvokesConcurrent "
-    "-XX:MinHeapFreeRatio=15 -XX:MaxHeapFreeRatio=35"
+    "-XX:G1PeriodicGCInterval=60000 -XX:+G1PeriodicGCInvokesConcurrent "
+    "-XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30"
 )
 
 
@@ -271,6 +292,56 @@ def effective_available_ram_mib(meminfo_file: str, arcstats_file: str) -> tuple[
     return mem_mib + arc_mib, mem_mib, arc_mib
 
 
+def encode_pbkdf2_preencoded(password: str, iterations: int = PBKDF2_ITERATIONS) -> bytes:
+    """Pre-encode a PBKDF2-HMAC-SHA256 credential matching PBKDF2Credential.java.
+
+    Emits a `# PBKDF2_PREENCODED:` line consumed directly by oscar-entrypoint so
+    trainee containers avoid spawning a throwaway JVM just to hash the ephemeral
+    admin password.
+    """
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations, dklen=32)
+    b64_salt = base64.b64encode(salt).decode("ascii")
+    b64_dk = base64.b64encode(dk).decode("ascii")
+    return f"# PBKDF2_PREENCODED:PBKDF2WithHmacSHA256:{iterations}:{b64_salt}:{b64_dk}\n".encode("utf-8")
+
+
+def statvfs_available_mib(path_str: str) -> int:
+    """Return unprivileged available filesystem space in MiB, walking up to an existing ancestor."""
+    cur = os.path.abspath(path_str or "/")
+    while cur and not os.path.exists(cur):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    try:
+        st = os.statvfs(cur)
+        return max(0, (st.f_bavail * st.f_frsize) // 1048576)
+    except OSError:
+        return 0
+
+
+def resolve_disk_probe_path(explicit_path: str, runtime_dir: str) -> str:
+    if explicit_path and explicit_path.strip():
+        return explicit_path.strip()
+    if os.path.isdir("/var/lib/docker"):
+        return "/var/lib/docker"
+    return runtime_dir or "/"
+
+
+def detect_logical_cpus(override_count: int) -> int:
+    if override_count > 0:
+        return override_count
+    return max(1, os.cpu_count() or 2)
+
+
+def onnx_arch_subdir() -> str:
+    mach = platform.machine().lower()
+    if mach in ("aarch64", "arm64"):
+        return "linux-aarch64"
+    return "linux-x64"
+
+
 def resolve_org_sop_mount(raw_path: Optional[str], *, log_warnings: bool = True) -> Optional[str]:
     """Validate an optional host Organization SOP JSON pack for read-only trainee mount.
 
@@ -407,8 +478,14 @@ class AgentConfig:
     max_sessions: int = 4
     idle_ttl_seconds: int = 1800
     max_ttl_seconds: int = 14400
-    per_session_ram_mib: int = 2048
-    reserve_ram_mib: int = 3072
+    per_session_ram_mib: int = DEFAULT_PER_SESSION_RAM_MIB
+    reserve_ram_mib: int = DEFAULT_RESERVE_RAM_MIB
+    reserve_millicpus: int = DEFAULT_RESERVE_MILLICPUS
+    per_session_millicpus: int = DEFAULT_PER_SESSION_MILLICPUS
+    cpu_count: int = 0  # 0 = auto-detect os.cpu_count()
+    reserve_disk_mib: int = DEFAULT_RESERVE_DISK_MIB
+    per_session_disk_mib: int = DEFAULT_PER_SESSION_DISK_MIB
+    disk_path: str = ""
     allow_low_memory: bool = False
     oscar_version: str = "local"
     postgis_platform: str = "linux/amd64"
@@ -421,11 +498,33 @@ class AgentConfig:
     meminfo_file: str = "/proc/meminfo"
     zfs_arcstats_file: str = "/proc/spl/kstat/zfs/arcstats"
     reaper_interval_seconds: float = 15.0
-    boot_poll_interval_seconds: float = 1.0
+    boot_poll_interval_seconds: float = 0.4
     boot_timeout_seconds: float = 180.0
     pg_timeout_seconds: float = 60.0
     socket_gid: int = 10004
     org_sop_file: str = ""
+    cache_dir: str = ""
+
+
+@dataclasses.dataclass
+class CapacityGauge:
+    configured_max: int
+    effective_max: int
+    recommended_max: int
+    active_total: int
+    starting_count: int
+    eff_ram_mib: int
+    mem_avail_mib: int
+    arc_reclaim_mib: int
+    required_ram_mib: int
+    ram_max: int
+    logical_cpus: int
+    cpu_max: int
+    disk_avail_mib: int
+    runtime_avail_mib: int
+    disk_max: int
+    limiting_factor: str  # memory | disk | cpu | max_sessions
+    capacity_reason: str  # none | maintenance | memory | disk | cpu | max_sessions
 
 
 @dataclasses.dataclass
@@ -451,15 +550,22 @@ class AcademyManager:
         self.lock = threading.Lock()
         self._user_locks: dict[str, threading.Lock] = {}
         self.sessions: dict[str, SessionRecord] = {}
+        self._waitlist: dict[str, float] = {}  # user_hash -> last_seen_monotonic (FIFO order)
+        self._failed_tombstones: dict[str, tuple[float, str]] = {}  # user_hash -> (expires_mono, sanitized_msg)
         self._gen_counter = 0
         self.draining: bool = False
         self.drain_reason: str = ""
         self.drain_deadline: float = 0.0
+        self.drain_force: bool = False
         self._stop_event = threading.Event()
         self._reaper_thread: Optional[threading.Thread] = None
         self._org_sop_cache_lock = threading.Lock()
         self._org_sop_cache_key: Optional[tuple[str, int, int, int]] = None
         self._org_sop_cache_valid: bool = False
+        self._shared_cache_lock = threading.Lock()
+        self._clips_cache_dir: Optional[str] = None
+        self._onnx_cache_dir: Optional[str] = None
+        self._shared_cache_attempted: bool = False
 
     def _is_org_sop_configured(self) -> bool:
         raw = (self.cfg.org_sop_file or "").strip()
@@ -527,13 +633,151 @@ class AcademyManager:
         cleaned = SAFE_LABEL_RE.sub("", value.strip())
         return cleaned[:max_len].strip()
 
+    def _prune_waitlist_unlocked(self, now_mono: Optional[float] = None) -> None:
+        ts = time.monotonic() if now_mono is None else now_mono
+        stale = [h for h, seen in self._waitlist.items() if (ts - seen) > WAITLIST_HEARTBEAT_TTL_SECONDS]
+        for h in stale:
+            self._waitlist.pop(h, None)
+
+    def _waitlist_position_unlocked(self, user_hash: str) -> tuple[int, int]:
+        """Return (1-based position or 0 if absent, total queue length)."""
+        self._prune_waitlist_unlocked()
+        total = len(self._waitlist)
+        for idx, h in enumerate(self._waitlist.keys()):
+            if h == user_hash:
+                return idx + 1, total
+        return 0, total
+
+    def _get_active_tombstone_unlocked(self, user_hash: str) -> Optional[str]:
+        entry = self._failed_tombstones.get(user_hash)
+        if entry is None:
+            return None
+        expires_mono, msg = entry
+        if time.monotonic() >= expires_mono:
+            self._failed_tombstones.pop(user_hash, None)
+            return None
+        return msg
+
+    def compute_capacity_gauge_unlocked(self) -> CapacityGauge:
+        """Compute deterministic multi-resource capacity (RAM+ARC, static CPUs, disk floor)."""
+        active_total = len(self.sessions)
+        starting_count = sum(1 for rec in self.sessions.values() if rec.status == "starting")
+        configured_max = self.cfg.max_sessions
+
+        eff_mib, mem_mib, arc_mib = effective_available_ram_mib(
+            self.cfg.meminfo_file, self.cfg.zfs_arcstats_file
+        )
+        required_ram_mib = self.cfg.reserve_ram_mib + (starting_count + 1) * self.cfg.per_session_ram_mib
+        if self.cfg.allow_low_memory:
+            ram_max = configured_max
+            ram_recommended = 64
+        else:
+            uncommitted_ram = eff_mib - self.cfg.reserve_ram_mib - starting_count * self.cfg.per_session_ram_mib
+            ram_max = active_total + max(0, uncommitted_ram // max(1, self.cfg.per_session_ram_mib))
+            ram_recommended = max(0, (eff_mib - self.cfg.reserve_ram_mib) // max(1, self.cfg.per_session_ram_mib))
+
+        logical_cpus = detect_logical_cpus(self.cfg.cpu_count)
+        cpu_max = max(
+            1,
+            (logical_cpus * 1000 - self.cfg.reserve_millicpus) // max(1, self.cfg.per_session_millicpus),
+        )
+
+        disk_probe = resolve_disk_probe_path(self.cfg.disk_path, self.cfg.runtime_dir)
+        disk_avail_mib = statvfs_available_mib(disk_probe)
+        runtime_avail_mib = statvfs_available_mib(self.cfg.runtime_dir)
+        if runtime_avail_mib < MIN_RUNTIME_DIR_FREE_MIB:
+            disk_max = active_total
+            disk_recommended = 0
+        else:
+            uncommitted_disk = disk_avail_mib - self.cfg.reserve_disk_mib - starting_count * self.cfg.per_session_disk_mib
+            disk_max = active_total + max(0, uncommitted_disk // max(1, self.cfg.per_session_disk_mib))
+            disk_recommended = max(0, (disk_avail_mib - self.cfg.reserve_disk_mib) // max(1, self.cfg.per_session_disk_mib))
+
+        effective_max = min(configured_max, ram_max, max(active_total, cpu_max), disk_max)
+        recommended_max = max(1, min(64, ram_recommended, cpu_max, disk_recommended))
+
+        # Determine tightest limiting factor overall.
+        ceilings = [
+            ("memory", ram_max),
+            ("disk", disk_max),
+            ("cpu", max(active_total, cpu_max)),
+            ("max_sessions", configured_max),
+        ]
+        limiting_factor = min(ceilings, key=lambda kv: kv[1])[0]
+
+        if self.draining:
+            capacity_reason = "maintenance"
+        elif active_total >= effective_max:
+            if not self.cfg.allow_low_memory and eff_mib < required_ram_mib:
+                capacity_reason = "memory"
+            elif disk_max <= active_total:
+                capacity_reason = "disk"
+            elif cpu_max <= active_total:
+                capacity_reason = "cpu"
+            else:
+                capacity_reason = "max_sessions"
+        else:
+            capacity_reason = "none"
+
+        return CapacityGauge(
+            configured_max=configured_max,
+            effective_max=effective_max,
+            recommended_max=recommended_max,
+            active_total=active_total,
+            starting_count=starting_count,
+            eff_ram_mib=eff_mib,
+            mem_avail_mib=mem_mib,
+            arc_reclaim_mib=arc_mib,
+            required_ram_mib=required_ram_mib,
+            ram_max=ram_max,
+            logical_cpus=logical_cpus,
+            cpu_max=cpu_max,
+            disk_avail_mib=disk_avail_mib,
+            runtime_avail_mib=runtime_avail_mib,
+            disk_max=disk_max,
+            limiting_factor=limiting_factor,
+            capacity_reason=capacity_reason,
+        )
+
+    def probe_capacity(self) -> dict[str, Any]:
+        with self.lock:
+            g = self.compute_capacity_gauge_unlocked()
+            self._prune_waitlist_unlocked()
+            waiting = len(self._waitlist)
+        return {
+            "configuredMaxSessions": g.configured_max,
+            "effectiveMaxSessions": g.effective_max,
+            "recommendedMaxSessions": g.recommended_max,
+            "activeSessions": g.active_total,
+            "waitingCount": waiting,
+            "limitingFactor": g.limiting_factor,
+            "capacityReason": g.capacity_reason,
+            "effectiveAvailableRamMib": g.eff_ram_mib,
+            "memAvailableMib": g.mem_avail_mib,
+            "zfsArcReclaimableMib": g.arc_reclaim_mib,
+            "perSessionRamMib": self.cfg.per_session_ram_mib,
+            "reserveRamMib": self.cfg.reserve_ram_mib,
+            "ramMaxSessions": g.ram_max,
+            "logicalCpus": g.logical_cpus,
+            "cpuMaxSessions": g.cpu_max,
+            "diskAvailableMib": g.disk_avail_mib,
+            "diskMaxSessions": g.disk_max,
+        }
+
     def _session_response(self, rec: SessionRecord, *, include_secret: bool = True) -> dict[str, Any]:
         org_sop_configured = self._is_org_sop_configured()
         with self.lock:
-            active_count = len(self.sessions)
-        return self._format_response_unlocked(
-            rec, active_count, include_secret=include_secret, org_sop_configured=org_sop_configured
-        )
+            gauge = self.compute_capacity_gauge_unlocked()
+            self._prune_waitlist_unlocked()
+            waiting_count = len(self._waitlist)
+            return self._format_response_unlocked(
+                rec,
+                gauge.active_total,
+                include_secret=include_secret,
+                org_sop_configured=org_sop_configured,
+                gauge=gauge,
+                waiting_count=waiting_count,
+            )
 
     def _format_response_unlocked(
         self,
@@ -542,7 +786,14 @@ class AcademyManager:
         *,
         include_secret: bool = True,
         org_sop_configured: bool = False,
+        gauge: Optional[CapacityGauge] = None,
+        waiting_count: Optional[int] = None,
     ) -> dict[str, Any]:
+        if gauge is None:
+            gauge = self.compute_capacity_gauge_unlocked()
+        if waiting_count is None:
+            self._prune_waitlist_unlocked()
+            waiting_count = len(self._waitlist)
         resp: dict[str, Any] = {
             "ok": rec.status in ("ready", "starting"),
             "status": rec.status,
@@ -554,6 +805,13 @@ class AcademyManager:
             "userHash": rec.user_hash,
             "activeSessions": active_count,
             "maxSessions": self.cfg.max_sessions,
+            "configuredMaxSessions": self.cfg.max_sessions,
+            "effectiveMaxSessions": gauge.effective_max,
+            "limitingFactor": gauge.limiting_factor,
+            "capacityReason": gauge.capacity_reason,
+            "waitingCount": waiting_count,
+            "queuePosition": 0,
+            "queueLength": waiting_count,
             "idleTtlSeconds": self.cfg.idle_ttl_seconds,
             "maxTtlSeconds": self.cfg.max_ttl_seconds,
             "startedAtEpoch": int(rec.started_at),
@@ -564,6 +822,7 @@ class AcademyManager:
             "drainReason": self.drain_reason,
             "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
             "orgSopConfigured": org_sop_configured,
+            "oscarVersion": self.cfg.oscar_version,
             "error": rec.error,
         }
         return resp
@@ -576,6 +835,9 @@ class AcademyManager:
             draining = self.draining
             drain_reason = self.drain_reason
             drain_deadline_epoch = int(self.drain_deadline) if self.drain_deadline > 0 else 0
+            gauge = self.compute_capacity_gauge_unlocked()
+            self._prune_waitlist_unlocked()
+            waiting_count = len(self._waitlist)
             items = []
             for rec in sorted(self.sessions.values(), key=lambda r: r.started_at):
                 items.append(
@@ -591,22 +853,26 @@ class AcademyManager:
                         "idleExpiresAtEpoch": int(rec.last_touch + self.cfg.idle_ttl_seconds),
                     }
                 )
-        eff_mib, mem_mib, arc_mib = effective_available_ram_mib(
-            self.cfg.meminfo_file, self.cfg.zfs_arcstats_file
-        )
         snapshot = {
             "updatedAtEpoch": int(now),
             "activeSessions": len(items),
             "maxSessions": self.cfg.max_sessions,
+            "configuredMaxSessions": self.cfg.max_sessions,
+            "effectiveMaxSessions": gauge.effective_max,
+            "limitingFactor": gauge.limiting_factor,
+            "capacityReason": gauge.capacity_reason,
+            "waitingCount": waiting_count,
             "idleTtlSeconds": self.cfg.idle_ttl_seconds,
             "maxTtlSeconds": self.cfg.max_ttl_seconds,
             "draining": draining,
             "drainReason": drain_reason,
             "drainDeadlineEpoch": drain_deadline_epoch,
             "orgSopConfigured": org_sop_configured,
-            "effectiveAvailableRamMib": eff_mib,
-            "memAvailableMib": mem_mib,
-            "zfsArcReclaimableMib": arc_mib,
+            "effectiveAvailableRamMib": gauge.eff_ram_mib,
+            "memAvailableMib": gauge.mem_avail_mib,
+            "zfsArcReclaimableMib": gauge.arc_reclaim_mib,
+            "logicalCpus": gauge.logical_cpus,
+            "diskAvailableMib": gauge.disk_avail_mib,
             "sessions": items,
         }
         try:
@@ -649,7 +915,8 @@ class AcademyManager:
                     timeout_sec = max(0, min(86400, int(raw_timeout)))
                 except (TypeError, ValueError):
                     timeout_sec = 0
-                return self.op_drain(reason, timeout_sec)
+                force = bool(req.get("force", False))
+                return self.op_drain(reason, timeout_sec, force=force)
             return {"ok": False, "status": "error", "error": "unsupported_verb"}
 
         user_hash = req.get("userHash")
@@ -661,6 +928,7 @@ class AcademyManager:
         username = self._sanitize_text(req.get("username", ""), 64) or f"trainee-{user_hash[:6]}"
         groups = self._sanitize_text(req.get("groups", ""), 256)
         auth_mode = self._sanitize_text(req.get("authMode", ""), 32) or "standalone"
+        retry = bool(req.get("retry", False))
 
         if verb == "status":
             return self.op_status(user_hash)
@@ -669,7 +937,7 @@ class AcademyManager:
         if verb == "stop":
             return self.op_stop(user_hash)
         if verb == "ensure":
-            return self.op_ensure(user_hash, username, groups, auth_mode)
+            return self.op_ensure(user_hash, username, groups, auth_mode, retry=retry)
         if verb == "reset":
             return self.op_reset(user_hash, username, groups, auth_mode)
         return {"ok": False, "status": "error", "error": "unsupported_verb"}
@@ -677,6 +945,9 @@ class AcademyManager:
     def op_pool_status(self) -> dict[str, Any]:
         org_sop_configured = self._is_org_sop_configured()
         with self.lock:
+            gauge = self.compute_capacity_gauge_unlocked()
+            self._prune_waitlist_unlocked()
+            waiting_count = len(self._waitlist)
             return {
                 "ok": True,
                 "status": "maintenance" if self.draining else "open",
@@ -684,17 +955,29 @@ class AcademyManager:
                 "draining": self.draining,
                 "drainReason": self.drain_reason,
                 "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
+                "drainForce": self.drain_force,
                 "orgSopConfigured": org_sop_configured,
-                "activeSessions": len(self.sessions),
+                "oscarVersion": self.cfg.oscar_version,
+                "activeSessions": gauge.active_total,
                 "maxSessions": self.cfg.max_sessions,
+                "configuredMaxSessions": self.cfg.max_sessions,
+                "effectiveMaxSessions": gauge.effective_max,
+                "limitingFactor": gauge.limiting_factor,
+                "capacityReason": gauge.capacity_reason,
+                "waitingCount": waiting_count,
+                "logicalCpus": gauge.logical_cpus,
+                "diskAvailableMib": gauge.disk_avail_mib,
             }
 
-    def op_drain(self, reason: str = "", timeout_seconds: int = 0) -> dict[str, Any]:
+    def op_drain(self, reason: str = "", timeout_seconds: int = 0, *, force: bool = False) -> dict[str, Any]:
         now = time.time()
         with self.lock:
             self.draining = True
             self.drain_reason = reason or "Scheduled staging maintenance"
+            self.drain_force = bool(force)
             self.drain_deadline = (now + timeout_seconds) if timeout_seconds > 0 else 0.0
+            self._waitlist.clear()
+            gauge = self.compute_capacity_gauge_unlocked()
             resp = {
                 "ok": True,
                 "status": "maintenance",
@@ -702,10 +985,20 @@ class AcademyManager:
                 "draining": True,
                 "drainReason": self.drain_reason,
                 "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
-                "activeSessions": len(self.sessions),
+                "drainForce": self.drain_force,
+                "activeSessions": gauge.active_total,
                 "maxSessions": self.cfg.max_sessions,
+                "configuredMaxSessions": self.cfg.max_sessions,
+                "effectiveMaxSessions": gauge.effective_max,
+                "waitingCount": 0,
             }
-        LOG.info("Academy pool entered drain mode (active=%d, reason=%r, timeout=%ds)", resp["activeSessions"], self.drain_reason, timeout_seconds)
+        LOG.info(
+            "Academy pool entered drain mode (active=%d, reason=%r, timeout=%ds, force=%s)",
+            resp["activeSessions"],
+            self.drain_reason,
+            timeout_seconds,
+            self.drain_force,
+        )
         self.persist_sessions_snapshot()
         return resp
 
@@ -714,6 +1007,8 @@ class AcademyManager:
             self.draining = False
             self.drain_reason = ""
             self.drain_deadline = 0.0
+            self.drain_force = False
+            gauge = self.compute_capacity_gauge_unlocked()
             resp = {
                 "ok": True,
                 "status": "open",
@@ -721,8 +1016,12 @@ class AcademyManager:
                 "draining": False,
                 "drainReason": "",
                 "drainDeadlineEpoch": 0,
-                "activeSessions": len(self.sessions),
+                "drainForce": False,
+                "activeSessions": gauge.active_total,
                 "maxSessions": self.cfg.max_sessions,
+                "configuredMaxSessions": self.cfg.max_sessions,
+                "effectiveMaxSessions": gauge.effective_max,
+                "waitingCount": len(self._waitlist),
             }
         LOG.info("Academy pool resumed accepting new sessions (active=%d)", resp["activeSessions"])
         self.persist_sessions_snapshot()
@@ -731,8 +1030,10 @@ class AcademyManager:
     def op_status(self, user_hash: str) -> dict[str, Any]:
         org_sop_configured = self._is_org_sop_configured()
         with self.lock:
+            gauge = self.compute_capacity_gauge_unlocked()
+            q_pos, q_len = self._waitlist_position_unlocked(user_hash)
             rec = self.sessions.get(user_hash)
-            active = len(self.sessions)
+            active = gauge.active_total
             if rec is None:
                 if self.draining:
                     return {
@@ -742,14 +1043,48 @@ class AcademyManager:
                         "userHash": user_hash,
                         "activeSessions": active,
                         "maxSessions": self.cfg.max_sessions,
+                        "configuredMaxSessions": self.cfg.max_sessions,
+                        "effectiveMaxSessions": gauge.effective_max,
+                        "limitingFactor": gauge.limiting_factor,
+                        "capacityReason": "maintenance",
+                        "waitingCount": q_len,
+                        "queuePosition": 0,
+                        "queueLength": q_len,
                         "idleTtlSeconds": self.cfg.idle_ttl_seconds,
                         "maxTtlSeconds": self.cfg.max_ttl_seconds,
                         "draining": True,
                         "drainReason": self.drain_reason,
                         "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
                         "orgSopConfigured": org_sop_configured,
+                        "oscarVersion": self.cfg.oscar_version,
                         "retryAfterSeconds": 30,
                         "error": self.drain_reason or "OSCAR Academy is temporarily paused for maintenance.",
+                    }
+                tombstone_msg = self._get_active_tombstone_unlocked(user_hash)
+                if tombstone_msg is not None:
+                    return {
+                        "ok": False,
+                        "status": "error",
+                        "phase": "error",
+                        "userHash": user_hash,
+                        "activeSessions": active,
+                        "maxSessions": self.cfg.max_sessions,
+                        "configuredMaxSessions": self.cfg.max_sessions,
+                        "effectiveMaxSessions": gauge.effective_max,
+                        "limitingFactor": gauge.limiting_factor,
+                        "capacityReason": gauge.capacity_reason,
+                        "waitingCount": q_len,
+                        "queuePosition": 0,
+                        "queueLength": q_len,
+                        "idleTtlSeconds": self.cfg.idle_ttl_seconds,
+                        "maxTtlSeconds": self.cfg.max_ttl_seconds,
+                        "draining": False,
+                        "drainReason": "",
+                        "drainDeadlineEpoch": 0,
+                        "orgSopConfigured": org_sop_configured,
+                        "oscarVersion": self.cfg.oscar_version,
+                        "retryAfterSeconds": 5,
+                        "error": tombstone_msg,
                     }
                 return {
                     "ok": True,
@@ -758,24 +1093,38 @@ class AcademyManager:
                     "userHash": user_hash,
                     "activeSessions": active,
                     "maxSessions": self.cfg.max_sessions,
+                    "configuredMaxSessions": self.cfg.max_sessions,
+                    "effectiveMaxSessions": gauge.effective_max,
+                    "limitingFactor": gauge.limiting_factor,
+                    "capacityReason": gauge.capacity_reason,
+                    "waitingCount": q_len,
+                    "queuePosition": q_pos,
+                    "queueLength": q_len,
                     "idleTtlSeconds": self.cfg.idle_ttl_seconds,
                     "maxTtlSeconds": self.cfg.max_ttl_seconds,
                     "draining": False,
                     "drainReason": "",
                     "drainDeadlineEpoch": 0,
                     "orgSopConfigured": org_sop_configured,
+                    "oscarVersion": self.cfg.oscar_version,
                     "retryAfterSeconds": 2,
                 }
             return self._format_response_unlocked(
-                rec, active, include_secret=True, org_sop_configured=org_sop_configured
+                rec,
+                active,
+                include_secret=True,
+                org_sop_configured=org_sop_configured,
+                gauge=gauge,
+                waiting_count=q_len,
             )
 
     def op_touch(self, user_hash: str) -> dict[str, Any]:
         now = time.time()
         org_sop_configured = self._is_org_sop_configured()
         with self.lock:
+            gauge = self.compute_capacity_gauge_unlocked()
             rec = self.sessions.get(user_hash)
-            active = len(self.sessions)
+            active = gauge.active_total
             if rec is None:
                 return {
                     "ok": False,
@@ -784,10 +1133,16 @@ class AcademyManager:
                     "userHash": user_hash,
                     "activeSessions": active,
                     "maxSessions": self.cfg.max_sessions,
+                    "configuredMaxSessions": self.cfg.max_sessions,
+                    "effectiveMaxSessions": gauge.effective_max,
                 }
             rec.last_touch = now
             resp = self._format_response_unlocked(
-                rec, active, include_secret=True, org_sop_configured=org_sop_configured
+                rec,
+                active,
+                include_secret=True,
+                org_sop_configured=org_sop_configured,
+                gauge=gauge,
             )
         self.persist_sessions_snapshot()
         return resp
@@ -797,21 +1152,89 @@ class AcademyManager:
         starting_count = sum(1 for rec in self.sessions.values() if rec.status == "starting")
         return self.cfg.reserve_ram_mib + (starting_count + 1) * self.cfg.per_session_ram_mib
 
-    def op_ensure(self, user_hash: str, username: str, groups: str, auth_mode: str) -> dict[str, Any]:
+    def _capacity_full_response_unlocked(
+        self,
+        user_hash: str,
+        gauge: CapacityGauge,
+        *,
+        enqueue: bool = True,
+    ) -> dict[str, Any]:
+        now_mono = time.monotonic()
+        self._prune_waitlist_unlocked(now_mono)
+        if enqueue:
+            if user_hash in self._waitlist:
+                self._waitlist[user_hash] = now_mono
+            elif len(self._waitlist) < MAX_WAITLIST_ENTRIES:
+                self._waitlist[user_hash] = now_mono
+        q_pos, q_len = self._waitlist_position_unlocked(user_hash)
+        reason = gauge.capacity_reason if gauge.capacity_reason != "none" else "max_sessions"
+        if reason == "memory":
+            phase = "insufficient_memory"
+            err_msg = (
+                f"Insufficient host RAM ({gauge.eff_ram_mib} MiB effective available: "
+                f"{gauge.mem_avail_mib} MiB MemAvailable + {gauge.arc_reclaim_mib} MiB reclaimable OpenZFS ARC; "
+                f">= {gauge.required_ram_mib} MiB required)"
+            )
+        elif reason == "disk":
+            phase = "capacity_full"
+            err_msg = f"Insufficient host disk space ({gauge.disk_avail_mib} MiB available)"
+        elif reason == "cpu":
+            phase = "capacity_full"
+            err_msg = f"Academy host CPU capacity reached ({gauge.active_total}/{gauge.effective_max})"
+        else:
+            phase = "capacity_full"
+            err_msg = f"Academy pool at capacity ({gauge.active_total}/{gauge.effective_max})"
+        return {
+            "ok": False,
+            "status": "capacity_full",
+            "phase": phase,
+            "userHash": user_hash,
+            "activeSessions": gauge.active_total,
+            "maxSessions": self.cfg.max_sessions,
+            "configuredMaxSessions": self.cfg.max_sessions,
+            "effectiveMaxSessions": gauge.effective_max,
+            "limitingFactor": gauge.limiting_factor,
+            "capacityReason": reason,
+            "waitingCount": q_len,
+            "queuePosition": q_pos,
+            "queueLength": q_len,
+            "retryAfterSeconds": 5,
+            "error": err_msg,
+        }
+
+    def op_ensure(
+        self,
+        user_hash: str,
+        username: str,
+        groups: str,
+        auth_mode: str,
+        *,
+        retry: bool = False,
+    ) -> dict[str, Any]:
         now = time.time()
         org_sop_configured = self._is_org_sop_configured()
         spawn_rec: Optional[SessionRecord] = None
         with self.lock:
+            if retry:
+                self._failed_tombstones.pop(user_hash, None)
+            self._prune_waitlist_unlocked()
+            gauge = self.compute_capacity_gauge_unlocked()
             existing = self.sessions.get(user_hash)
             if existing is not None and existing.status in ("ready", "starting"):
+                self._waitlist.pop(user_hash, None)
                 existing.last_touch = now
                 resp = self._format_response_unlocked(
-                    existing, len(self.sessions), include_secret=True, org_sop_configured=org_sop_configured
+                    existing,
+                    len(self.sessions),
+                    include_secret=True,
+                    org_sop_configured=org_sop_configured,
+                    gauge=gauge,
                 )
                 return resp
 
             # Block new sessions while pool is draining for maintenance or staging tasks.
             if self.draining:
+                self._waitlist.pop(user_hash, None)
                 return {
                     "ok": False,
                     "status": "maintenance",
@@ -819,6 +1242,10 @@ class AcademyManager:
                     "userHash": user_hash,
                     "activeSessions": len(self.sessions),
                     "maxSessions": self.cfg.max_sessions,
+                    "configuredMaxSessions": self.cfg.max_sessions,
+                    "effectiveMaxSessions": gauge.effective_max,
+                    "capacityReason": "maintenance",
+                    "waitingCount": len(self._waitlist),
                     "draining": True,
                     "drainReason": self.drain_reason,
                     "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
@@ -826,40 +1253,35 @@ class AcademyManager:
                     "error": self.drain_reason or "OSCAR Academy is temporarily paused for maintenance.",
                 }
 
-            # Enforce hard session pool cap.
-            if len(self.sessions) >= self.cfg.max_sessions:
+            # Honor short failure tombstone to prevent infinite container crash loops.
+            tombstone_msg = self._get_active_tombstone_unlocked(user_hash)
+            if tombstone_msg is not None:
                 return {
                     "ok": False,
-                    "status": "capacity_full",
-                    "phase": "capacity_full",
+                    "status": "error",
+                    "phase": "error",
                     "userHash": user_hash,
                     "activeSessions": len(self.sessions),
                     "maxSessions": self.cfg.max_sessions,
-                    "retryAfterSeconds": 10,
-                    "error": f"Academy pool at capacity ({len(self.sessions)}/{self.cfg.max_sessions})",
+                    "configuredMaxSessions": self.cfg.max_sessions,
+                    "effectiveMaxSessions": gauge.effective_max,
+                    "limitingFactor": gauge.limiting_factor,
+                    "capacityReason": gauge.capacity_reason,
+                    "waitingCount": len(self._waitlist),
+                    "retryAfterSeconds": 5,
+                    "error": tombstone_msg,
                 }
 
-            # Enforce OpenZFS-ARC-aware RAM preflight (including concurrently starting sessions).
-            eff_mib, mem_mib, arc_mib = effective_available_ram_mib(
-                self.cfg.meminfo_file, self.cfg.zfs_arcstats_file
-            )
-            required_mib = self._required_ram_for_new_session_unlocked()
-            if not self.cfg.allow_low_memory and eff_mib < required_mib:
-                return {
-                    "ok": False,
-                    "status": "capacity_full",
-                    "phase": "insufficient_memory",
-                    "userHash": user_hash,
-                    "activeSessions": len(self.sessions),
-                    "maxSessions": self.cfg.max_sessions,
-                    "retryAfterSeconds": 15,
-                    "error": (
-                        f"Insufficient host RAM ({eff_mib} MiB effective available: "
-                        f"{mem_mib} MiB MemAvailable + {arc_mib} MiB reclaimable OpenZFS ARC; "
-                        f">= {required_mib} MiB required)"
-                    ),
-                }
+            # Multi-resource capacity check + FIFO waiting room fairness.
+            free_slots = max(0, gauge.effective_max - gauge.active_total)
+            if user_hash in self._waitlist:
+                ahead = list(self._waitlist.keys()).index(user_hash)
+            else:
+                ahead = len(self._waitlist)
+            if free_slots <= 0 or ahead >= free_slots:
+                return self._capacity_full_response_unlocked(user_hash, gauge, enqueue=True)
 
+            self._waitlist.pop(user_hash, None)
             self._gen_counter += 1
             spawn_rec = SessionRecord(
                 user_hash=user_hash,
@@ -874,14 +1296,19 @@ class AcademyManager:
                 tunnel_secret=secrets.token_hex(32),
             )
             self.sessions[user_hash] = spawn_rec
+            updated_gauge = self.compute_capacity_gauge_unlocked()
             resp = self._format_response_unlocked(
-                spawn_rec, len(self.sessions), include_secret=True, org_sop_configured=org_sop_configured
+                spawn_rec,
+                len(self.sessions),
+                include_secret=True,
+                org_sop_configured=org_sop_configured,
+                gauge=updated_gauge,
             )
 
         self.persist_sessions_snapshot()
         worker = threading.Thread(
             target=self._provision_session,
-            args=(spawn_rec.user_hash, spawn_rec.generation),
+            args=(spawn_rec.user_hash, spawn_rec.generation, 0.0, False),
             daemon=True,
         )
         worker.start()
@@ -889,6 +1316,8 @@ class AcademyManager:
 
     def op_stop(self, user_hash: str, *, async_teardown: bool = True) -> dict[str, Any]:
         with self.lock:
+            self._waitlist.pop(user_hash, None)
+            self._failed_tombstones.pop(user_hash, None)
             rec = self.sessions.pop(user_hash, None)
             if rec is not None:
                 rec.status = "stopping"
@@ -920,7 +1349,10 @@ class AcademyManager:
         now = time.time()
         org_sop_configured = self._is_org_sop_configured()
         with self.lock:
+            self._failed_tombstones.pop(user_hash, None)
+            self._waitlist.pop(user_hash, None)
             if self.draining:
+                gauge = self.compute_capacity_gauge_unlocked()
                 return {
                     "ok": False,
                     "status": "maintenance",
@@ -928,6 +1360,9 @@ class AcademyManager:
                     "userHash": user_hash,
                     "activeSessions": len(self.sessions),
                     "maxSessions": self.cfg.max_sessions,
+                    "configuredMaxSessions": self.cfg.max_sessions,
+                    "effectiveMaxSessions": gauge.effective_max,
+                    "capacityReason": "maintenance",
                     "draining": True,
                     "drainReason": self.drain_reason,
                     "drainDeadlineEpoch": int(self.drain_deadline) if self.drain_deadline > 0 else 0,
@@ -939,36 +1374,9 @@ class AcademyManager:
                 existing.status = "stopping"
                 existing.phase = "stopping"
             else:
-                if len(self.sessions) >= self.cfg.max_sessions:
-                    return {
-                        "ok": False,
-                        "status": "capacity_full",
-                        "phase": "capacity_full",
-                        "userHash": user_hash,
-                        "activeSessions": len(self.sessions),
-                        "maxSessions": self.cfg.max_sessions,
-                        "retryAfterSeconds": 10,
-                        "error": f"Academy pool at capacity ({len(self.sessions)}/{self.cfg.max_sessions})",
-                    }
-                eff_mib, mem_mib, arc_mib = effective_available_ram_mib(
-                    self.cfg.meminfo_file, self.cfg.zfs_arcstats_file
-                )
-                required_mib = self._required_ram_for_new_session_unlocked()
-                if not self.cfg.allow_low_memory and eff_mib < required_mib:
-                    return {
-                        "ok": False,
-                        "status": "capacity_full",
-                        "phase": "insufficient_memory",
-                        "userHash": user_hash,
-                        "activeSessions": len(self.sessions),
-                        "maxSessions": self.cfg.max_sessions,
-                        "retryAfterSeconds": 15,
-                        "error": (
-                            f"Insufficient host RAM ({eff_mib} MiB effective available: "
-                            f"{mem_mib} MiB MemAvailable + {arc_mib} MiB reclaimable OpenZFS ARC; "
-                            f">= {required_mib} MiB required)"
-                        ),
-                    }
+                gauge = self.compute_capacity_gauge_unlocked()
+                if gauge.active_total >= gauge.effective_max:
+                    return self._capacity_full_response_unlocked(user_hash, gauge, enqueue=False)
 
             self._gen_counter += 1
             spawn_rec = SessionRecord(
@@ -984,14 +1392,19 @@ class AcademyManager:
                 tunnel_secret=secrets.token_hex(32),
             )
             self.sessions[user_hash] = spawn_rec
+            updated_gauge = self.compute_capacity_gauge_unlocked()
             resp = self._format_response_unlocked(
-                spawn_rec, len(self.sessions), include_secret=True, org_sop_configured=org_sop_configured
+                spawn_rec,
+                len(self.sessions),
+                include_secret=True,
+                org_sop_configured=org_sop_configured,
+                gauge=updated_gauge,
             )
 
         self.persist_sessions_snapshot()
         worker = threading.Thread(
             target=self._provision_session,
-            args=(spawn_rec.user_hash, spawn_rec.generation, 0.25),
+            args=(spawn_rec.user_hash, spawn_rec.generation, 0.25, True),
             daemon=True,
         )
         worker.start()
@@ -1037,7 +1450,8 @@ class AcademyManager:
         dfd = open_safe_dir(secrets_dir, create=True, mode=0o700)
         os.close(dfd)
 
-        admin_pw = f"Academy-{secrets.token_hex(12)}\n".encode("utf-8")
+        admin_pw_plain = f"Academy-{secrets.token_hex(12)}"
+        admin_pw = encode_pbkdf2_preencoded(admin_pw_plain)
         db_pw = f"{secrets.token_hex(24)}\n".encode("utf-8")
         pg_boot_pw = f"{secrets.token_hex(24)}\n".encode("utf-8")
         tunnel_bytes = f"{tunnel_secret}\n".encode("utf-8")
@@ -1081,13 +1495,130 @@ class AcademyManager:
         )
         return secrets_dir
 
-    def _provision_session(self, user_hash: str, generation: int, delay_seconds: float = 0.0) -> None:
+    def _ensure_shared_caches(self) -> tuple[Optional[str], Optional[str]]:
+        """Pre-warm version-keyed read-only host clip and ONNX native caches once per OSCAR version.
+
+        Uses plain host bind directories (NEVER Docker volumes named oscar_academy_*)
+        so zero-residue audits stay clean while sharing H.264 clips and libonnxruntime.so
+        across all concurrent trainee containers via the kernel page cache.
+        """
+        base = (self.cfg.cache_dir or "").strip()
+        if not base:
+            return None, None
+        with self._shared_cache_lock:
+            if self._shared_cache_attempted:
+                return self._clips_cache_dir, self._onnx_cache_dir
+            self._shared_cache_attempted = True
+
+            safe_ver = SAFE_VERSION_RE.sub("_", self.cfg.oscar_version or "local").strip("._") or "local"
+            clips_dir = os.path.join(base, "clips", safe_ver)
+            onnx_dir = os.path.join(base, "onnx-native", safe_ver)
+
+            # 1. Shared read-only 10-clip H.264 cache (OSCAR_SANDBOX_CLIP_CACHE_DIR).
+            try:
+                dfd = open_safe_dir(clips_dir, create=True, mode=0o755)
+                os.close(dfd)
+                ready_marker = os.path.join(clips_dir, ".ready")
+                if not os.path.isfile(ready_marker):
+                    LOG.info("Pre-warming shared Academy H.264 clip cache for oscar:%s at %s", self.cfg.oscar_version, clips_dir)
+                    res = self._docker(
+                        [
+                            "run",
+                            "--rm",
+                            "--network",
+                            "none",
+                            "--user",
+                            "0:0",
+                            "--tmpfs",
+                            "/tmp:rw,exec,nosuid,nodev,size=128m",
+                            "-v",
+                            f"{clips_dir}:/out",
+                            "--entrypoint",
+                            "java",
+                            f"oscar:{self.cfg.oscar_version}",
+                            "-XX:TieredStopAtLevel=1",
+                            "-XX:+UseSerialGC",
+                            "-Xms64m",
+                            "-Xmx256m",
+                            "-Djava.io.tmpdir=/tmp",
+                            "-Dorg.bytedeco.javacpp.cachedir=/tmp/javacpp",
+                            "-cp",
+                            "/opt/oscar/lib/*",
+                            "com.botts.impl.service.oscar.sandbox.SandboxRtspCameraStreamer",
+                            "--prewarm-clips",
+                            "/out",
+                        ],
+                        check=False,
+                        timeout=90.0,
+                    )
+                    mp4s = [f for f in os.listdir(clips_dir) if f.endswith("-v3.mp4")]
+                    if res.returncode == 0 and len(mp4s) >= 10:
+                        for fname in mp4s:
+                            try:
+                                os.chmod(os.path.join(clips_dir, fname), 0o444)
+                            except OSError:
+                                pass
+                        safe_write_bytes(clips_dir, ".ready", f"{self.cfg.oscar_version}\n".encode("utf-8"), dir_mode=0o755, file_mode=0o444)
+                        LOG.info("Pre-warmed %d Academy H.264 clips at %s", len(mp4s), clips_dir)
+                    else:
+                        LOG.warning("Academy clip cache pre-warm skipped (rc=%d, clips=%d)", res.returncode, len(mp4s))
+                if os.path.isfile(ready_marker):
+                    self._clips_cache_dir = clips_dir
+            except Exception as exc:
+                LOG.warning("Academy clip cache unavailable at %s (%s); trainees will synthesize clips locally", clips_dir, exc)
+
+            # 2. Shared read-only ONNX Runtime native .so cache (-Donnxruntime.native.path).
+            try:
+                dfd = open_safe_dir(onnx_dir, create=True, mode=0o755)
+                os.close(dfd)
+                so_main = os.path.join(onnx_dir, "libonnxruntime.so")
+                so_jni = os.path.join(onnx_dir, "libonnxruntime4j_jni.so")
+                if not (os.path.isfile(so_main) and os.path.isfile(so_jni)):
+                    arch_dir = onnx_arch_subdir()
+                    proc = subprocess.run(
+                        [
+                            self.cfg.docker_bin,
+                            "run",
+                            "--rm",
+                            "--network",
+                            "none",
+                            "--entrypoint",
+                            "/bin/sh",
+                            f"oscar:{self.cfg.oscar_version}",
+                            "-c",
+                            "for j in /opt/oscar/lib/onnxruntime-*.jar; do if [ -f \"$j\" ]; then cat \"$j\"; break; fi; done",
+                        ],
+                        capture_output=True,
+                        timeout=30.0,
+                        check=False,
+                    )
+                    if proc.returncode == 0 and proc.stdout:
+                        with zipfile.ZipFile(io.BytesIO(proc.stdout)) as zf:
+                            for lib_name in ("libonnxruntime.so", "libonnxruntime4j_jni.so"):
+                                member = f"ai/onnxruntime/native/{arch_dir}/{lib_name}"
+                                if member in zf.namelist():
+                                    safe_write_bytes(onnx_dir, lib_name, zf.read(member), dir_mode=0o755, file_mode=0o555)
+                if os.path.isfile(so_main) and os.path.isfile(so_jni):
+                    self._onnx_cache_dir = onnx_dir
+                    LOG.info("Shared Academy ONNX native cache ready at %s", onnx_dir)
+            except Exception as exc:
+                LOG.warning("Academy ONNX native cache unavailable at %s (%s); trainees will extract from JAR", onnx_dir, exc)
+
+            return self._clips_cache_dir, self._onnx_cache_dir
+
+    def _provision_session(
+        self,
+        user_hash: str,
+        generation: int,
+        delay_seconds: float = 0.0,
+        force_cleanup: bool = False,
+    ) -> None:
         if delay_seconds > 0:
             time.sleep(delay_seconds)
         with self._get_user_lock(user_hash):
-            self._provision_session_locked(user_hash, generation)
+            self._provision_session_locked(user_hash, generation, force_cleanup=force_cleanup)
 
-    def _provision_session_locked(self, user_hash: str, generation: int) -> None:
+    def _provision_session_locked(self, user_hash: str, generation: int, *, force_cleanup: bool = False) -> None:
         net = self.net_name(user_hash)
         s_vol = self.state_vol(user_hash)
         p_vol = self.pg_vol(user_hash)
@@ -1109,40 +1640,21 @@ class AcademyManager:
                 tunnel_secret = rec.tunnel_secret
                 started_epoch = int(rec.started_at)
 
-            # Clear any leftover resources for this hash before provisioning fresh ones.
-            self._teardown_session_resources(user_hash)
+            # Skip redundant teardown CLI calls on clean first-time cold starts.
+            session_dir_path = os.path.join(self.cfg.runtime_dir, "sessions", user_hash)
+            if force_cleanup or os.path.exists(session_dir_path):
+                self._teardown_session_resources(user_hash)
             if not self._set_phase(user_hash, generation, "creating_network"):
                 return
 
             secrets_dir = self._prepare_session_secrets(user_hash, tunnel_secret)
+            clips_cache_dir, onnx_cache_dir = self._ensure_shared_caches()
 
             # Per-session --internal bridge: zero LAN/WAN egress and zero lateral movement.
             self._docker(["network", "create", "--internal", *labels, net])
             self._docker(["volume", "create", *labels, s_vol])
             self._docker(["volume", "create", *labels, p_vol])
             org_sop_host_path = resolve_org_sop_mount(self.cfg.org_sop_file, log_warnings=True)
-            vol_init_cmd = (
-                "mkdir -p /sb/extensions/sop && chown -R 10001:10001 /sb && chmod 0700 /sb /sb/extensions /sb/extensions/sop"
-                if org_sop_host_path
-                else "chown 10001:10001 /sb && chmod 0700 /sb"
-            )
-            self._docker(
-                [
-                    "run",
-                    "--rm",
-                    "--network",
-                    "none",
-                    "--user",
-                    "root",
-                    "-v",
-                    f"{s_vol}:/sb",
-                    "--entrypoint",
-                    "/bin/sh",
-                    f"oscar:{self.cfg.oscar_version}",
-                    "-c",
-                    vol_init_cmd,
-                ]
-            )
 
             if not self._set_phase(user_hash, generation, "starting_postgres"):
                 self._teardown_session_resources(user_hash)
@@ -1164,9 +1676,11 @@ class AcademyManager:
                 "--user",
                 "postgres",
                 "--shm-size",
-                "128m",
+                "96m",
                 "--memory",
-                "384m",
+                "320m",
+                "--cpu-shares",
+                "256",
                 "--pids-limit",
                 "128",
                 "--read-only",
@@ -1193,7 +1707,7 @@ class AcademyManager:
                 "-e",
                 "OSCAR_DB_PASSWORD_FILE=/run/secrets/oscar_db_password",
                 "-e",
-                "POSTGRES_INITDB_ARGS=--data-checksums --auth-local=scram-sha-256 --auth-host=scram-sha-256 -c max_parallel_workers_per_gather=0 -c max_parallel_workers=0",
+                "POSTGRES_INITDB_ARGS=--data-checksums --no-sync --auth-local=scram-sha-256 --auth-host=scram-sha-256 -c max_parallel_workers_per_gather=0 -c max_parallel_workers=0 -c fsync=off -c synchronous_commit=off -c full_page_writes=off",
                 "--log-driver",
                 "json-file",
                 "--log-opt",
@@ -1206,21 +1720,27 @@ class AcademyManager:
                 "-c",
                 "password_encryption=scram-sha-256",
                 "-c",
-                "max_connections=40",
+                "max_connections=30",
                 "-c",
-                "shared_buffers=64MB",
+                "shared_buffers=48MB",
                 "-c",
-                "work_mem=8MB",
+                "work_mem=4MB",
                 "-c",
                 "random_page_cost=1.1",
                 "-c",
                 "effective_io_concurrency=16",
                 "-c",
-                "max_wal_size=256MB",
+                "max_wal_size=128MB",
                 "-c",
                 "checkpoint_timeout=15min",
                 "-c",
                 "wal_compression=lz4",
+                "-c",
+                "fsync=off",
+                "-c",
+                "synchronous_commit=off",
+                "-c",
+                "full_page_writes=off",
                 "-c",
                 "archive_mode=off",
             ]
@@ -1259,12 +1779,27 @@ class AcademyManager:
 
             ttl_min = max(15, self.cfg.max_ttl_seconds // 60)
             idle_ttl_min = max(5, self.cfg.idle_ttl_seconds // 60)
-            org_sop_mount_args: list[str] = []
+            extra_mount_args: list[str] = []
+            extra_env_args: list[str] = []
+            effective_java_opts = self.cfg.java_opts
             if org_sop_host_path:
-                org_sop_mount_args = [
-                    "-v",
-                    f"{org_sop_host_path}:{CONTAINER_ORG_SOP_PATH}:ro",
-                ]
+                extra_mount_args.extend(
+                    ["-v", f"{org_sop_host_path}:{CONTAINER_ORG_SOP_PATH}:ro"]
+                )
+            if clips_cache_dir:
+                extra_mount_args.extend(
+                    ["-v", f"{clips_cache_dir}:{CONTAINER_CLIP_CACHE_PATH}:ro"]
+                )
+                extra_env_args.extend(
+                    ["-e", f"OSCAR_SANDBOX_CLIP_CACHE_DIR={CONTAINER_CLIP_CACHE_PATH}"]
+                )
+            if onnx_cache_dir:
+                extra_mount_args.extend(
+                    ["-v", f"{onnx_cache_dir}:{CONTAINER_ONNX_CACHE_PATH}:ro"]
+                )
+                if "-Donnxruntime.native.path=" not in effective_java_opts:
+                    effective_java_opts = f"{effective_java_opts} -Donnxruntime.native.path={CONTAINER_ONNX_CACHE_PATH}".strip()
+
             oscar_cmd = [
                 "run",
                 "-d",
@@ -1278,7 +1813,11 @@ class AcademyManager:
                 "no",
                 "--init",
                 "--memory",
-                "2048m",
+                "1408m",
+                "--memory-swap",
+                "1664m",
+                "--cpu-shares",
+                "512",
                 "--pids-limit",
                 "512",
                 "--read-only",
@@ -1300,13 +1839,17 @@ class AcademyManager:
                 f"{os.path.join(secrets_dir, 'oscar-db-password.txt')}:/run/secrets/oscar_db_password:ro",
                 "-v",
                 f"{os.path.join(secrets_dir, 'academy-tunnel-secret.txt')}:/run/secrets/academy_tunnel_secret:ro",
-                *org_sop_mount_args,
+                *extra_mount_args,
                 "-e",
                 f"TZ={self.cfg.timezone}",
                 "-e",
                 "OSCAR_SANDBOX_MODE=true",
                 "-e",
                 "OSCAR_ACADEMY_MODE=true",
+                "-e",
+                "OSCAR_MEDIAMTX_ENABLED=false",
+                "-e",
+                "MALLOC_ARENA_MAX=2",
                 "-e",
                 f"OSCAR_ACADEMY_OWNER={owner_username}",
                 "-e",
@@ -1326,7 +1869,8 @@ class AcademyManager:
                 "-e",
                 "OSCAR_DB_PASSWORD_FILE=/run/secrets/oscar_db_password",
                 "-e",
-                f"JAVA_OPTS={self.cfg.java_opts}",
+                f"JAVA_OPTS={effective_java_opts}",
+                *extra_env_args,
                 "--log-driver",
                 "json-file",
                 "--log-opt",
@@ -1400,8 +1944,13 @@ class AcademyManager:
             with self.lock:
                 rec = self.sessions.get(user_hash)
                 if rec is not None and rec.generation == generation:
-                    # Free slot so failed startups never leak capacity.
+                    # Free slot so failed startups never leak capacity, and record a short
+                    # non-slot-consuming tombstone to prevent infinite browser respawn loops.
                     del self.sessions[user_hash]
+                    self._failed_tombstones[user_hash] = (
+                        time.monotonic() + FAILURE_TOMBSTONE_TTL_SECONDS,
+                        "Unable to start an isolated sandbox session right now. Select Try Again or contact your instructor.",
+                    )
             self.persist_sessions_snapshot()
 
     def _teardown_session_resources(self, user_hash: str) -> None:
@@ -1468,12 +2017,21 @@ class AcademyManager:
         return removed
 
     def reap_expired_once(self, now: Optional[float] = None) -> list[str]:
-        """Reap any sessions exceeding idle TTL, max TTL, or whose container exited."""
+        """Reap any sessions exceeding idle TTL, max TTL, force-drain deadline, or exited containers."""
         ts = time.time() if now is None else now
         expired: list[tuple[str, str]] = []
         ready_hashes: list[str] = []
         with self.lock:
-            drain_expired = self.draining and self.drain_deadline > 0 and ts >= self.drain_deadline
+            self._prune_waitlist_unlocked()
+            now_mono = time.monotonic()
+            for h in [k for k, (exp, _) in self._failed_tombstones.items() if now_mono >= exp]:
+                self._failed_tombstones.pop(h, None)
+            drain_expired = (
+                self.draining
+                and self.drain_force
+                and self.drain_deadline > 0
+                and ts >= self.drain_deadline
+            )
             for h, rec in list(self.sessions.items()):
                 if drain_expired:
                     expired.append((h, "drain_deadline_reached"))
@@ -1484,17 +2042,22 @@ class AcademyManager:
                 elif rec.status == "ready":
                     ready_hashes.append(h)
 
-        # Verify ready containers are still running.
+        # Verify both oscar and postgres containers are still running.
         for h in ready_hashes:
             if any(eh == h for eh, _ in expired):
                 continue
-            res = self._docker(
-                ["inspect", "--format", "{{.State.Running}}", self.oscar_container(h)],
-                check=False,
-                timeout=5.0,
-            )
-            if res.returncode != 0 or res.stdout.strip().lower() != "true":
-                expired.append((h, "container_exited"))
+            for container_name, label in (
+                (self.oscar_container(h), "oscar_container_exited"),
+                (self.pg_container(h), "postgres_container_exited"),
+            ):
+                res = self._docker(
+                    ["inspect", "--format", "{{.State.Running}}", container_name],
+                    check=False,
+                    timeout=5.0,
+                )
+                if res.returncode != 0 or res.stdout.strip().lower() != "true":
+                    expired.append((h, label))
+                    break
 
         reaped: list[str] = []
         for h, reason in expired:
@@ -1521,8 +2084,17 @@ class AcademyManager:
         with self.lock:
             hashes = list(self.sessions.keys())
             self.sessions.clear()
-        for h in hashes:
-            self._teardown_session_resources(h)
+            self._waitlist.clear()
+            self._failed_tombstones.clear()
+        if hashes:
+            max_workers = min(8, len(hashes))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futs = [pool.submit(self._teardown_session_resources, h) for h in hashes]
+                for fut in concurrent.futures.as_completed(futs):
+                    try:
+                        fut.result()
+                    except Exception as exc:
+                        LOG.warning("Parallel session teardown error: %s", exc)
         self.cleanup_orphans()
 
 
@@ -1636,8 +2208,14 @@ def parse_args(argv: list[str]) -> tuple[AgentConfig, bool]:
     parser.add_argument("--max-sessions", type=int, default=int(os.environ.get("ACADEMY_MAX_SESSIONS", "4")))
     parser.add_argument("--idle-ttl-minutes", type=int, default=int(os.environ.get("ACADEMY_IDLE_TTL_MINUTES", "30")))
     parser.add_argument("--max-ttl-minutes", type=int, default=int(os.environ.get("ACADEMY_MAX_TTL_MINUTES", "240")))
-    parser.add_argument("--per-session-ram-mib", type=int, default=int(os.environ.get("ACADEMY_PER_SESSION_RAM_MIB", "2048")))
-    parser.add_argument("--reserve-ram-mib", type=int, default=int(os.environ.get("ACADEMY_RESERVE_RAM_MIB", "3072")))
+    parser.add_argument("--per-session-ram-mib", type=int, default=int(os.environ.get("ACADEMY_PER_SESSION_RAM_MIB", str(DEFAULT_PER_SESSION_RAM_MIB))))
+    parser.add_argument("--reserve-ram-mib", type=int, default=int(os.environ.get("ACADEMY_RESERVE_RAM_MIB", str(DEFAULT_RESERVE_RAM_MIB))))
+    parser.add_argument("--reserve-millicpus", type=int, default=int(os.environ.get("ACADEMY_RESERVE_MILLICPUS", str(DEFAULT_RESERVE_MILLICPUS))))
+    parser.add_argument("--per-session-millicpus", type=int, default=int(os.environ.get("ACADEMY_PER_SESSION_MILLICPUS", str(DEFAULT_PER_SESSION_MILLICPUS))))
+    parser.add_argument("--cpu-count", type=int, default=int(os.environ.get("ACADEMY_CPU_COUNT", "0")))
+    parser.add_argument("--reserve-disk-mib", type=int, default=int(os.environ.get("ACADEMY_RESERVE_DISK_MIB", str(DEFAULT_RESERVE_DISK_MIB))))
+    parser.add_argument("--per-session-disk-mib", type=int, default=int(os.environ.get("ACADEMY_PER_SESSION_DISK_MIB", str(DEFAULT_PER_SESSION_DISK_MIB))))
+    parser.add_argument("--disk-path", default=os.environ.get("ACADEMY_DISK_PATH", ""))
     parser.add_argument(
         "--allow-low-memory",
         action="store_true",
@@ -1661,7 +2239,7 @@ def parse_args(argv: list[str]) -> tuple[AgentConfig, bool]:
     parser.add_argument(
         "--boot-poll-interval-seconds",
         type=float,
-        default=float(os.environ.get("ACADEMY_BOOT_POLL_INTERVAL_SECONDS", "1.0")),
+        default=float(os.environ.get("ACADEMY_BOOT_POLL_INTERVAL_SECONDS", "0.4")),
     )
     parser.add_argument(
         "--boot-timeout-seconds",
@@ -1675,7 +2253,19 @@ def parse_args(argv: list[str]) -> tuple[AgentConfig, bool]:
     )
     parser.add_argument("--socket-gid", type=int, default=int(os.environ.get("ACADEMY_PROXY_GID", "10004")))
     parser.add_argument("--org-sop-file", default=os.environ.get("ACADEMY_ORG_SOP_FILE", ""))
+    raw_cache_env = os.environ.get("ACADEMY_CACHE_DIR")
+    if raw_cache_env is not None and raw_cache_env.strip().lower() in ("none", "off", "false", "0"):
+        default_cache_dir = ""
+    else:
+        default_cache_dir = (
+            (raw_cache_env or "").strip()
+            or os.environ.get("STATE_DIRECTORY", "").strip()
+            or ("/var/lib/oscar-academy" if os.path.isdir("/var/lib/oscar-academy") else "")
+        )
+    parser.add_argument("--cache-dir", default=default_cache_dir)
     parser.add_argument("--cleanup-orphans", action="store_true", help="Remove orphaned Academy resources and exit")
+    parser.add_argument("--probe-capacity", action="store_true", help="Print host multi-resource capacity gauge and exit")
+    parser.add_argument("--json", dest="json_output", action="store_true", help="Emit JSON output for --probe-capacity")
 
     ns = parser.parse_args(argv)
     if ns.max_sessions < 1 or ns.max_sessions > 64:
@@ -1693,6 +2283,12 @@ def parse_args(argv: list[str]) -> tuple[AgentConfig, bool]:
         max_ttl_seconds=max(15, ns.max_ttl_minutes * 60),
         per_session_ram_mib=max(256, ns.per_session_ram_mib),
         reserve_ram_mib=max(0, ns.reserve_ram_mib),
+        reserve_millicpus=max(0, ns.reserve_millicpus),
+        per_session_millicpus=max(100, ns.per_session_millicpus),
+        cpu_count=max(0, ns.cpu_count),
+        reserve_disk_mib=max(0, ns.reserve_disk_mib),
+        per_session_disk_mib=max(128, ns.per_session_disk_mib),
+        disk_path=ns.disk_path,
         allow_low_memory=ns.allow_low_memory,
         oscar_version=ns.oscar_version,
         postgis_platform=ns.postgis_platform,
@@ -1710,7 +2306,11 @@ def parse_args(argv: list[str]) -> tuple[AgentConfig, bool]:
         pg_timeout_seconds=max(5.0, ns.pg_timeout_seconds),
         socket_gid=ns.socket_gid,
         org_sop_file=ns.org_sop_file,
+        cache_dir=ns.cache_dir,
     )
+    # Preserve 2-tuple return signature for unit tests; attach CLI flags cleanly on cfg.
+    cfg._probe_capacity = bool(ns.probe_capacity)  # type: ignore[attr-defined]
+    cfg._json_output = bool(ns.json_output)  # type: ignore[attr-defined]
     return cfg, ns.cleanup_orphans
 
 
@@ -1720,6 +2320,19 @@ def main(argv: Optional[list[str]] = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     cfg, cleanup_only = parse_args(sys.argv[1:] if argv is None else argv)
+    if getattr(cfg, "_probe_capacity", False):
+        manager = AcademyManager(cfg)
+        info = manager.probe_capacity()
+        if getattr(cfg, "_json_output", False):
+            sys.stdout.write(json.dumps(info) + "\n")
+        else:
+            sys.stdout.write(
+                f"Recommended max sessions: {info['recommendedMaxSessions']} "
+                f"(effective={info['effectiveMaxSessions']}, configured={info['configuredMaxSessions']}, "
+                f"limiting={info['limitingFactor']}, ram={info['effectiveAvailableRamMib']} MiB, "
+                f"cpus={info['logicalCpus']}, disk={info['diskAvailableMib']} MiB)\n"
+            )
+        return 0
     if cleanup_only:
         manager = AcademyManager(cfg)
         removed = manager.cleanup_orphans()

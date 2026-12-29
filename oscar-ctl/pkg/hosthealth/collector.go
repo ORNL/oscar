@@ -25,6 +25,24 @@ import (
 
 const maxStatusReadBytes = 131072 // 128 KiB contract per AGENTS.md
 
+// AcademyTelemetry holds optional redacted OSCAR Academy pool metadata
+// included in host-health snapshots only when Academy is initialized on Linux.
+// Strictly zero secrets, zero host SOP paths, and zero trainee identifiers.
+type AcademyTelemetry struct {
+	Initialized          bool   `json:"initialized"`
+	AgentActive          bool   `json:"agentActive"`
+	AuthMode             string `json:"authMode,omitempty"`
+	TraineeVersion       string `json:"traineeVersion,omitempty"`
+	ActiveSessions       int    `json:"activeSessions"`
+	MaxSessions          int    `json:"maxSessions"`
+	EffectiveMaxSessions int    `json:"effectiveMaxSessions"`
+	WaitingCount         int    `json:"waitingCount"`
+	LimitingFactor       string `json:"limitingFactor,omitempty"`
+	Draining             bool   `json:"draining"`
+	DrainReason          string `json:"drainReason,omitempty"`
+	OrgSopConfigured     bool   `json:"orgSopConfigured"`
+}
+
 // Snapshot represents OSCAR's schemaVersion 1 host-health telemetry contract
 // at ./host-health/status.json (60 Linux/macOS keys + 5 Windows-only WSL keys).
 type Snapshot struct {
@@ -91,8 +109,9 @@ type Snapshot struct {
 	HostOSLastPatchedAt               *string  `json:"hostOsLastPatchedAt"`
 	HostOSAptCacheAgeDays             *int     `json:"hostOsAptCacheAgeDays"`
 	HostOSLtsEolDate                  *string  `json:"hostOsLtsEolDate"`
-	HostOSDockerHeld                  *bool    `json:"hostOsDockerHeld"`
-	HostOSTpm2LuksActive              *bool    `json:"hostOsTpm2LuksActive"`
+	HostOSDockerHeld                  *bool             `json:"hostOsDockerHeld"`
+	HostOSTpm2LuksActive              *bool             `json:"hostOsTpm2LuksActive"`
+	Academy                           *AcademyTelemetry `json:"academy,omitempty"`
 }
 
 // windowsSnapshotWire emits the exact 50-key schema produced by oscar-host-health.ps1:330-381

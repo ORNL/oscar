@@ -247,12 +247,12 @@ class AcademyOrgSopMountTests(unittest.TestCase):
         self.assertNotIn(resolved, snap_text)
         self.assertTrue(json.loads(snap_text)["orgSopConfigured"])
 
-        # Volume init helper must pre-create /sb/extensions/sop owned by 10001:10001
-        # so Docker does not create /var/lib/oscar/extensions as root:root 0755.
+        # Dockerfile pre-creates /var/lib/oscar/extensions/sop owned by 10001:10001 (mode 0700),
+        # eliminating the throwaway root chown init container on every trainee cold start.
         vol_inits = [c for c in cmds if c[:1] == ["run"] and "--entrypoint" in c and "/bin/sh" in c]
-        self.assertEqual(len(vol_inits), 1)
-        self.assertIn("mkdir -p /sb/extensions/sop", vol_inits[0][-1])
-        self.assertIn("chown -R 10001:10001 /sb", vol_inits[0][-1])
+        self.assertEqual(len(vol_inits), 0, f"Unexpected throwaway chown init container: {vol_inits}")
+        dockerfile_text = (REPO_ROOT / "dist" / "release" / "docker" / "oscar" / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("/var/lib/oscar/extensions/sop", dockerfile_text)
 
         # Exact read-only bind mount target verified against Dockerfile WORKDIR=/var/lib/oscar
         # + RuntimeExtensionsManager ("extensions") + SopPackManager ("sop/organization-sop.json").

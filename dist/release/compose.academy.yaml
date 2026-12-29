@@ -17,6 +17,7 @@ services:
       - academy_edge_net
     environment:
       TZ: "${OSCAR_TIMEZONE:-UTC}"
+      OSCAR_VERSION: "${OSCAR_VERSION:-local}"
       ACADEMY_AUTH_MODE: "${ACADEMY_AUTH_MODE:-standalone}"
       ACADEMY_LISTEN_ADDR: "edge:8445"
       ACADEMY_EDGE_INTERFACE: "eth0"

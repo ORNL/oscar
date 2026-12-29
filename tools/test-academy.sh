@@ -294,7 +294,8 @@ python3 "$repo_root/dist/release/oscar-academy-agent.py" \
     --max-ttl-minutes 15 \
     --per-session-ram-mib 2048 \
     --reserve-ram-mib 3072 \
-    --oscar-version 4.2.0 \
+    --cpu-count 4 \
+    --oscar-version 4.6.4 \
     --docker-bin "$mock_bin/docker" \
     --meminfo-file "$meminfo_path" \
     --zfs-arcstats-file "$arcstats_path" \
@@ -406,11 +407,18 @@ for must in (
     "--cap-drop ALL",
     "--security-opt no-new-privileges:true",
     "-v oscar_academy_pg_aaaa11112222:/var/lib/postgresql",
+    "--no-sync",
+    "fsync=off",
     "archive_mode=off",
 ):
     assert must in pg_cmd, f"PG container missing {must}: {pg_cmd}"
 assert "/var/lib/postgresql/data" not in pg_cmd, "PG container must use native PG 19 versioned PGDATA, never /var/lib/postgresql/data"
 assert "docker.sock" not in pg_cmd and "oscar_postgres_data" not in pg_cmd
+
+# Verify pre-encoded PBKDF2 admin password skips throwaway JVM #1
+pw_file = pathlib.Path(runtime_dir) / "sessions" / "aaaa11112222" / "secrets" / "oscar-admin-password.txt"
+assert pw_file.read_text(encoding="utf-8").startswith("# PBKDF2_PREENCODED:PBKDF2WithHmacSHA256:310000:"), \
+    "Expected pre-encoded PBKDF2 admin password file"
 
 osc_runs = [c for c in cmds if "oscar-academy-oscar-aaaa11112222" in c and c.startswith("run ")]
 assert len(osc_runs) == 1
@@ -424,6 +432,8 @@ for must in (
     ":/run/secrets/academy_tunnel_secret:ro",
     "OSCAR_SANDBOX_MODE=true",
     "OSCAR_ACADEMY_MODE=true",
+    "OSCAR_MEDIAMTX_ENABLED=false",
+    "MALLOC_ARENA_MAX=2",
     "OSCAR_ACADEMY_OWNER=alice",
     "OSCAR_ACADEMY_IDLE_TTL_MINUTES=",
     "OSCAR_ACADEMY_CONTROL_BASE=/_academy/api/session",
@@ -431,6 +441,7 @@ for must in (
     "/run/oscar-native:rw,exec,nosuid,nodev,size=256m,mode=0700,uid=10001,gid=10001",
     "/var/lib/oscar/archive:rw,noexec,nosuid,nodev,size=64m,mode=0700,uid=10001,gid=10001",
     "-XX:+UseCompactObjectHeaders",
+    "-XX:ActiveProcessorCount=2",
 ):
     assert must in osc_cmd, f"OSCAR trainee container missing {must}: {osc_cmd}"
 for forbidden in ("docker.sock", "oscar_oscar_state", "oscar_postgres_data", "OSCAR_ARCHIVE_DIR", "organization-sop.json", "/var/lib/oscar/extensions/sop"):
@@ -479,12 +490,20 @@ agent_src = pathlib.Path(rel_dir, "oscar-academy-agent.py").read_text(encoding="
 assert 'self._docker(["network", "connect", net, self.cfg.proxy_container], check=True)' in agent_src, \
     "Expected check=True on docker network connect for proxy attachment"
 
-# 3d. ACADEMY_MAX_SESSIONS=2 cap enforcement
+# 3d. ACADEMY_MAX_SESSIONS=2 cap enforcement + FIFO waiting room ordering
 res2 = rpc({"verb": "ensure", "userHash": "bbbb33334444", "username": "bob", "authMode": "hub"})
 assert res2["ok"] is True
 res3 = rpc({"verb": "ensure", "userHash": "cccc55556666", "username": "carol", "authMode": "hub"})
 assert res3["ok"] is False and res3["status"] == "capacity_full" and res3["activeSessions"] == 2 and res3["maxSessions"] == 2, \
     f"Expected max_sessions=2 capacity_full, got {res3}"
+assert res3.get("queuePosition") == 1 and res3.get("queueLength") == 1 and res3.get("capacityReason") == "max_sessions", \
+    f"Expected FIFO waitlist position #1, got {res3}"
+res4 = rpc({"verb": "ensure", "userHash": "eeee99990000", "username": "erin", "authMode": "hub"})
+assert res4["ok"] is False and res4.get("queuePosition") == 2 and res4.get("queueLength") == 2, \
+    f"Expected FIFO waitlist position #2, got {res4}"
+# Remove waiting users cleanly so subsequent tests start with empty queue
+rpc({"verb": "stop", "userHash": "cccc55556666"})
+rpc({"verb": "stop", "userHash": "eeee99990000"})
 
 # Wait for bob ready too
 deadline = time.time() + 5.0
@@ -560,15 +579,33 @@ mgr.sessions["222222222222"] = mod.SessionRecord(
     user_hash="222222222222", username="max-user", groups="", auth_mode="hub",
     generation=2, status="ready", phase="ready", started_at=t0, last_touch=t0 + 290, tunnel_secret="b"*64,
 )
-# At t0 + 65: idle-user expires (>60s idle), max-user stays alive (Wait: ensure container exists in mock state)
+# At t0 + 65: idle-user expires (>60s idle), max-user stays alive (both oscar + pg containers running)
 (pathlib.Path(docker_state) / "containers" / "oscar-academy-oscar-222222222222").touch()
+(pathlib.Path(docker_state) / "containers" / "oscar-academy-pg-222222222222").touch()
 reaped1 = mgr.reap_expired_once(now=t0 + 65)
 assert reaped1 == ["111111111111"], f"Expected only idle-user reaped, got {reaped1}"
 # At t0 + 305: max-user expires (>300s max TTL) even though last_touch was only 15s ago
 reaped2 = mgr.reap_expired_once(now=t0 + 305)
 assert reaped2 == ["222222222222"], f"Expected max-user reaped at max TTL, got {reaped2}"
 
-# 3h. Drain / resume / admin-only SO_PEERCRED guard & drain deadline reaper
+# Crashed PostgreSQL container is also reaped cleanly even when oscar container is still running
+mgr.sessions["444444444444"] = mod.SessionRecord(
+    user_hash="444444444444", username="pg-crash-user", groups="", auth_mode="hub",
+    generation=4, status="ready", phase="ready", started_at=t0, last_touch=t0, tunnel_secret="d"*64,
+)
+(pathlib.Path(docker_state) / "containers" / "oscar-academy-oscar-444444444444").touch()
+reaped_pg = mgr.reap_expired_once(now=t0 + 10)
+assert reaped_pg == ["444444444444"], f"Expected session with exited PG container to be reaped, got {reaped_pg}"
+
+# Failure tombstone blocks crash-loop respawn until retry=True clears it
+mgr._failed_tombstones["555555555555"] = (time.monotonic() + 30.0, "Startup failed.")
+tomb_status = mgr.op_status("555555555555")
+assert tomb_status["status"] == "error", f"Expected tombstone error on status, got {tomb_status}"
+tomb_ensure = mgr.op_ensure("555555555555", "tomb-user", "", "hub")
+assert tomb_ensure["status"] == "error", f"Expected tombstone error on ensure without retry, got {tomb_ensure}"
+mgr._failed_tombstones.pop("555555555555", None)
+
+# 3h. Drain / resume / admin-only SO_PEERCRED guard & graceful vs --force drain deadline reaper
 # Non-admin UID (e.g. proxy UID 10004) must be denied admin drain/resume verbs
 forbid_res = mgr.handle_request(json.dumps({"verb": "drain", "reason": "spoof"}).encode("utf-8"), peer_uid=10004)
 assert forbid_res["ok"] is False and forbid_res["error"] == "admin_verb_forbidden", f"Proxy UID must not be allowed drain: {forbid_res}"
@@ -579,7 +616,8 @@ mgr.sessions["333333333333"] = mod.SessionRecord(
     generation=3, status="ready", phase="ready", started_at=t0, last_touch=t0, tunnel_secret="c"*64,
 )
 (pathlib.Path(docker_state) / "containers" / "oscar-academy-oscar-333333333333").touch()
-drain_res = rpc({"verb": "drain", "reason": "Scheduled staging run", "timeoutSeconds": 60})
+(pathlib.Path(docker_state) / "containers" / "oscar-academy-pg-333333333333").touch()
+drain_res = rpc({"verb": "drain", "reason": "Scheduled staging run", "timeoutSeconds": 60, "force": False})
 assert drain_res["ok"] is True and drain_res["draining"] is True
 # Existing live session on daemon (alice) remains ready while new user (dddd) gets maintenance
 alice_during_drain = rpc({"verb": "ensure", "userHash": "aaaa11112222", "username": "alice", "authMode": "hub"})
@@ -588,11 +626,16 @@ new_during_drain = rpc({"verb": "ensure", "userHash": "dddd77778888", "username"
 assert new_during_drain["ok"] is False and new_during_drain["status"] == "maintenance", f"New trainee must see maintenance during drain: {new_during_drain}"
 resume_res = rpc({"verb": "resume"})
 assert resume_res["ok"] is True and resume_res["draining"] is False
-# Drain deadline reaper cleanly tears down lingering sessions past deadline
-mgr.op_drain("Staging deadline test", timeout_seconds=10)
+# Graceful drain (force=False) NEVER silently kills active sessions past deadline
+mgr.op_drain("Graceful wait test", timeout_seconds=10, force=False)
+mgr.drain_deadline = t0 + 10
+reaped_graceful = mgr.reap_expired_once(now=t0 + 15)
+assert reaped_graceful == [], f"Graceful drain (force=False) must NOT kill lingering sessions, got {reaped_graceful}"
+# Explicit force drain (force=True) cleanly tears down lingering sessions past deadline
+mgr.op_drain("Staging deadline test", timeout_seconds=10, force=True)
 mgr.drain_deadline = t0 + 10
 reaped3 = mgr.reap_expired_once(now=t0 + 15)
-assert reaped3 == ["333333333333"], f"Expected lingering session reaped at drain deadline, got {reaped3}"
+assert reaped3 == ["333333333333"], f"Expected lingering session reaped at force-drain deadline, got {reaped3}"
 PY
 pass "oscar-academy-agent.py 5-verb validation, ZFS-ARC RAM preflight, isolation, cap, reset/stop & idle/max TTL reapers verified"
 
@@ -688,7 +731,33 @@ assert d["activeSessions"] == 1
 assert d["orgSopConfigured"] is False, f"Expected orgSopConfigured=False against default agent, got {d}"
 assert d["zfsArcReclaimableMib"] == 5120
 assert d["effectiveAvailableRamMib"] == 7168
+assert "proxyHealth" in d and "tunnelHealth" in d and "tunnelHealthy" in d
+assert "effectiveMaxSessions" in d and "configuredMaxSessions" in d and "limitingFactor" in d
 PY
+
+# 4e-cfg. academy configure preserves untouched keys, --max-sessions auto works, mirror-groups accepted, and rotate-code works in standalone
+run_academy_cli configure --trainee-role mirror-groups --idle-ttl-minutes 25 >/dev/null
+grep -Fxq 'OSCAR_ACADEMY_TRAINEE_ROLE=mirror-groups' "$acad_state/academy.env" || fail "configure did not update trainee-role"
+grep -Fxq 'ACADEMY_IDLE_TTL_MINUTES=25' "$acad_state/academy.env" || fail "configure did not update idle-ttl-minutes"
+grep -Fxq 'ACADEMY_MAX_SESSIONS=6' "$acad_state/academy.env" || fail "configure clobbered untouched ACADEMY_MAX_SESSIONS"
+auto_state="$cli_dir/academy-auto-state"
+OSCAR_ACADEMY_ALLOW_NONROOT=1 \
+OSCAR_ACADEMY_SKIP_SYSTEMD=1 \
+OSCAR_ACADEMY_DIR="$auto_state" \
+OSCAR_ACADEMY_RUNTIME_DIR="$runtime_dir" \
+OSCAR_ACADEMY_SYSTEMD_DIR="$acad_systemd" \
+ACADEMY_MEMINFO_FILE="$meminfo_path" \
+ACADEMY_ZFS_ARCSTATS_FILE="$arcstats_path" \
+    bash "$repo_root/dist/release/oscar.sh" academy init --mode standalone --max-sessions auto --trainee-role mirror-groups --skip-build >/dev/null
+old_code=$(cat "$auto_state/secrets/access-code.txt")
+OSCAR_ACADEMY_ALLOW_NONROOT=1 \
+OSCAR_ACADEMY_SKIP_SYSTEMD=1 \
+OSCAR_ACADEMY_DIR="$auto_state" \
+OSCAR_ACADEMY_RUNTIME_DIR="$runtime_dir" \
+OSCAR_ACADEMY_SYSTEMD_DIR="$acad_systemd" \
+    bash "$repo_root/dist/release/oscar.sh" academy rotate-code >/dev/null
+new_code=$(cat "$auto_state/secrets/access-code.txt")
+[[ -n $new_code && $new_code != "$old_code" ]] || fail "rotate-code did not rotate standalone access-code.txt"
 sessions_json=$(run_academy_cli sessions --json)
 grep -Fq 'aaaa11112222' <<<"$sessions_json" || fail "sessions --json missing active session aaaa11112222"
 

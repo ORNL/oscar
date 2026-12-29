@@ -699,3 +699,39 @@ func TestApplyWritesCompletedStatusToTargetHostIPCEvenWhenLegacyDockerVolumeExis
 		}
 	}
 }
+
+func TestCollectAcademyProtectedPinsReleaseDirAndVersion(t *testing.T) {
+	tmp := t.TempDir()
+	acadRelDir := filepath.Join(tmp, "oscar-4.6.2")
+	activeDir := filepath.Join(tmp, "oscar-4.6.4")
+	acadStorage := filepath.Join(tmp, "oscar-storage", "academy")
+	for _, d := range []string{acadRelDir, activeDir, acadStorage} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acadEnv := filepath.Join(acadStorage, "academy.env")
+	if err := os.WriteFile(acadEnv, []byte("OSCAR_VERSION=4.6.2\nACADEMY_MAX_SESSIONS=4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unitFile := filepath.Join(tmp, "oscar-academy-agent.service")
+	unitContent := "[Service]\nEnvironmentFile=" + acadEnv + "\nExecStart=/usr/bin/env python3 \"" + acadRelDir + "/oscar-academy-agent.py\"\n"
+	if err := os.WriteFile(unitFile, []byte(unitContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OSCAR_ACADEMY_SYSTEMD_UNIT", unitFile)
+
+	dirs, vers := collectAcademyProtected(activeDir)
+	if !isPathProtected(acadRelDir, dirs) {
+		t.Fatalf("expected Academy release dir %s to be protected; got dirs=%v", acadRelDir, dirs)
+	}
+	foundVer := false
+	for _, v := range vers {
+		if v == "4.6.2" {
+			foundVer = true
+		}
+	}
+	if !foundVer {
+		t.Fatalf("expected Academy OSCAR_VERSION=4.6.2 to be protected; got vers=%v", vers)
+	}
+}

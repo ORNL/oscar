@@ -5,6 +5,7 @@ package hosthealth
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +48,83 @@ func populatePlatformHealth(ctx context.Context, releaseDir string, now time.Tim
 	collectNTPSyncLinux(ctx, snap)
 	collectWatchdogStatusLinux(ctx, snap)
 	collectLinuxOSPatchHealth(ctx, releaseDir, snap)
+	collectAcademyHealthLinux(releaseDir, snap)
+}
+
+// collectAcademyHealthLinux reads strictly redacted, zero-secret OSCAR Academy
+// status metadata when academy.env exists (zero docker.sock access, zero host
+// SOP paths, zero trainee usernames or hashes).
+func collectAcademyHealthLinux(releaseDir string, snap *Snapshot) {
+	academyDir := strings.TrimSpace(os.Getenv("OSCAR_ACADEMY_DIR"))
+	if academyDir == "" {
+		if ef, err := oscarRt.LoadEnvFile(filepath.Join(releaseDir, ".env")); err == nil {
+			if arch := strings.TrimSpace(ef.Get("OSCAR_ARCHIVE_DIR", "")); arch != "" {
+				if !filepath.IsAbs(arch) {
+					arch = filepath.Join(releaseDir, arch)
+				}
+				academyDir = filepath.Join(filepath.Dir(filepath.Clean(arch)), "academy")
+			}
+		}
+	}
+	if academyDir == "" {
+		academyDir = filepath.Join(filepath.Dir(filepath.Clean(releaseDir)), "oscar-storage", "academy")
+	}
+	cfgPath := filepath.Join(academyDir, "academy.env")
+	fi, err := os.Lstat(cfgPath)
+	if err != nil || !fi.Mode().IsRegular() {
+		return
+	}
+	aef, err := oscarRt.LoadEnvFile(cfgPath)
+	if err != nil {
+		return
+	}
+	maxSess, _ := strconv.Atoi(strings.TrimSpace(aef.Get("ACADEMY_MAX_SESSIONS", "4")))
+	if maxSess <= 0 {
+		maxSess = 4
+	}
+	runtimeDir := strings.TrimSpace(aef.Get("ACADEMY_RUNTIME_DIR", ""))
+	if runtimeDir == "" {
+		runtimeDir = envOrDefault("OSCAR_ACADEMY_RUNTIME_DIR", "/run/oscar-academy")
+	}
+	agentActive := false
+	if sfi, serr := os.Lstat(filepath.Join(runtimeDir, "control", "agent.sock")); serr == nil && (sfi.Mode()&os.ModeSocket) != 0 {
+		agentActive = true
+	}
+	tel := &AcademyTelemetry{
+		Initialized:          true,
+		AgentActive:          agentActive,
+		AuthMode:             strings.TrimSpace(aef.Get("ACADEMY_AUTH_MODE", "")),
+		TraineeVersion:       strings.TrimSpace(aef.Get("OSCAR_VERSION", "")),
+		MaxSessions:          maxSess,
+		EffectiveMaxSessions: maxSess,
+		OrgSopConfigured:     strings.TrimSpace(aef.Get("ACADEMY_ORG_SOP_FILE", "")) != "",
+	}
+	snapPath := filepath.Join(runtimeDir, "sessions.json")
+	if raw, rerr := oscarRt.ReadRegularFileBounded(snapPath, 131072); rerr == nil {
+		var parsed struct {
+			ActiveSessions       int    `json:"activeSessions"`
+			EffectiveMaxSessions int    `json:"effectiveMaxSessions"`
+			WaitingCount         int    `json:"waitingCount"`
+			LimitingFactor       string `json:"limitingFactor"`
+			Draining             bool   `json:"draining"`
+			DrainReason          string `json:"drainReason"`
+			OrgSopConfigured     *bool  `json:"orgSopConfigured"`
+		}
+		if json.Unmarshal(raw, &parsed) == nil {
+			tel.ActiveSessions = parsed.ActiveSessions
+			if parsed.EffectiveMaxSessions > 0 {
+				tel.EffectiveMaxSessions = parsed.EffectiveMaxSessions
+			}
+			tel.WaitingCount = parsed.WaitingCount
+			tel.LimitingFactor = parsed.LimitingFactor
+			tel.Draining = parsed.Draining
+			tel.DrainReason = parsed.DrainReason
+			if parsed.OrgSopConfigured != nil && agentActive {
+				tel.OrgSopConfigured = *parsed.OrgSopConfigured
+			}
+		}
+	}
+	snap.Academy = tel
 }
 
 func envOrDefault(key, def string) string {
