@@ -2643,6 +2643,11 @@ public static class MockBatOscarCtl {
         $forbiddenSock = 'docker' + '.sock'
         Assert-True (-not $hhSourceText.Contains($forbiddenSock)) 'oscar-host-health.ps1 must never reference container daemon sockets.'
         Assert-True (-not $hhSourceText.Contains('cmd.exe /c')) 'oscar-host-health.ps1 must never invoke cmd.exe /c.'
+        Assert-True ($hhSourceText.Contains("OSCAR-HostHealth") -and
+            $hhSourceText.Contains("OSCAR-Host-Health-Monitor") -and
+            $hhSourceText.Contains('Remove-LegacyHostHealthTasks') -and
+            ([regex]::Matches($hhSourceText, '\bRemove-LegacyHostHealthTasks\b').Count -ge 3)) `
+            'oscar-host-health.ps1 must register canonical OSCAR-HostHealth and clean up legacy pre-4.6 OSCAR-Host-Health-Monitor in both Invoke-Install and Invoke-Uninstall.'
 
         $hhStage = Join-Path $temporaryRoot 'host-health-stage'
         $hhUsbRoot = Join-Path $temporaryRoot 'host-health-usb'

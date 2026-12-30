@@ -29,6 +29,16 @@ if (Test-Path -LiteralPath $RuntimeHelperPath -PathType Leaf) {
 $HostHealthDir = Join-Path $ScriptRoot 'host-health'
 $StatusFile = Join-Path $HostHealthDir 'status.json'
 $TaskName = 'OSCAR-HostHealth'
+$LegacyTaskNames = @('OSCAR-Host-Health-Monitor')
+
+function Remove-LegacyHostHealthTasks {
+    foreach ($legacyName in $LegacyTaskNames) {
+        if (Get-ScheduledTask -TaskName $legacyName -ErrorAction SilentlyContinue) {
+            Stop-ScheduledTask -TaskName $legacyName -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName $legacyName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+        }
+    }
+}
 
 function Fail([string]$Message) {
     Write-Error $Message
@@ -142,6 +152,7 @@ function Invoke-Install([string[]]$Tokens = @()) {
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -Priority 7
         $principal = if (Get-Command Get-OscarAgentTaskPrincipal -ErrorAction SilentlyContinue) { Get-OscarAgentTaskPrincipal } else { New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest }
         Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($triggerBoot, $triggerPeriodic) -Settings $settings -Principal $principal -Force | Out-Null
+        Remove-LegacyHostHealthTasks
         if (-not $quiet) {
             Write-Host "Installed Scheduled Task '$TaskName' (5-minute host health snapshot)." -ForegroundColor Green
         }
@@ -171,6 +182,7 @@ function Invoke-Uninstall([string[]]$Tokens = @()) {
             Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
             Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
         }
+        Remove-LegacyHostHealthTasks
     }
 
     if ($purgeSnapshot) {
