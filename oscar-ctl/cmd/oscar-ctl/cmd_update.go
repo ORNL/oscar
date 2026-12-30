@@ -29,7 +29,7 @@ func cmdUpdate(args []string, stdout, stderr io.Writer) error {
 		return nil
 
 	case "enable-ui-bridge", "install-agent", "disable-ui-bridge":
-		return fmt.Errorf("oscar-ctl update %s manages host OS systemd/Scheduled-Task units and stays on the native script; run 'oscar.sh update %s' (Linux) or 'oscar.bat update %s' (Windows) instead", sub, sub, sub)
+		return fmt.Errorf("use 'sudo ./oscar.sh update %s' (Linux) or '.\\oscar.bat update %s' (Windows) to run update %s", sub, sub, sub)
 
 	case "check":
 		fs := flag.NewFlagSet("update check", flag.ContinueOnError)
@@ -212,6 +212,10 @@ func cmdUpdate(args []string, stdout, stderr io.Writer) error {
 		dir := fs.String("dir", "", "release directory")
 		rtMode := fs.String("runtime", "auto", "container runtime")
 		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(stdout, "Usage: oscar-ctl update poll-bridge [--dir DIR] [--runtime auto|docker|wsl]")
+				return nil
+			}
 			return err
 		}
 		if err := assertUpdatePrivileged(); err != nil {
@@ -244,6 +248,10 @@ func cmdUpdate(args []string, stdout, stderr io.Writer) error {
 		action := fs.String("action", "", "optional bridge action label")
 		message := fs.String("message", "", "status message")
 		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(stdout, "Usage: oscar-ctl update write-idle-status [--dir DIR] [--preserve-terminal] [--action STR] [--message STR]")
+				return nil
+			}
 			return err
 		}
 		relDir := resolveReleaseDir(*dir)
@@ -261,6 +269,10 @@ func cmdUpdate(args []string, stdout, stderr io.Writer) error {
 		rtMode := fs.String("runtime", "auto", "container runtime")
 		verFlag := fs.String("version", "", "target version")
 		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(stdout, "Usage: oscar-ctl update write-completed-status [--dir DIR] [--version X.Y.Z] [VERSION [REQUEST_ID [ACTION]]]")
+				return nil
+			}
 			return err
 		}
 		ver := strings.TrimSpace(*verFlag)
@@ -291,6 +303,10 @@ func cmdUpdate(args []string, stdout, stderr io.Writer) error {
 		dir := fs.String("dir", "", "release directory")
 		rtMode := fs.String("runtime", "auto", "container runtime")
 		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(stdout, "Usage: oscar-ctl update prune-after-upgrade [--dir DIR] [PRIOR_RELEASE_DIR]")
+				return nil
+			}
 			return err
 		}
 		if err := assertUpdatePrivileged(); err != nil {

@@ -371,6 +371,11 @@ func TestAllUnportedTier2CommandsFailClosed(t *testing.T) {
 		if !strings.Contains(errBuf.String(), "oscar.sh") || !strings.Contains(errBuf.String(), "oscar.bat") {
 			t.Fatalf("expected guidance pointing to oscar.sh / oscar.bat for %v, got: %s", argv, errBuf.String())
 		}
+		for _, jargon := range []string{"not yet ported", "Wave 1", "stays on the native script"} {
+			if strings.Contains(errBuf.String(), jargon) {
+				t.Fatalf("internal developer phrasing %q leaked for %v: %s", jargon, argv, errBuf.String())
+			}
+		}
 	}
 
 	// Usage output must advertise ONLY certified active commands and point Tier 2 users to oscar.sh / oscar.bat
@@ -546,5 +551,99 @@ func TestCLIWave1HostHealthAndUPSShadowCommands(t *testing.T) {
 	wantRelDir, _ := filepath.EvalSymlinks(updDir)
 	if gotRelDir != wantRelDir {
 		t.Fatalf("expected cleaned releaseDir %q (no trailing slash), got %q", wantRelDir, gotRelDir)
+	}
+}
+
+func TestCLIHelpFlagsUnknownFlagsAndMissingSnapshotHint(t *testing.T) {
+	// 1. Every subcommand --help / -h exits 0 with clean usage and empty stderr
+	helpCases := []struct {
+		argv []string
+		want []string
+	}{
+		{[]string{"version", "--help"}, []string{"Usage: oscar-ctl version"}},
+		{[]string{"version", "-h"}, []string{"Usage: oscar-ctl version"}},
+		{[]string{"verify-signature", "--help"}, []string{"Usage: oscar-ctl verify-signature", "--file", "--sig", "--pubkey"}},
+		{[]string{"tls-ensure", "--help"}, []string{"Usage: oscar-ctl tls-ensure", "--dir"}},
+		{[]string{"tls-inspect", "--help"}, []string{"Usage: oscar-ctl tls-inspect", "--dir"}},
+		{[]string{"locales", "--help"}, []string{"Usage: oscar-ctl locales"}},
+		{[]string{"image", "--help"}, []string{"OSCAR Bare-Metal", "--list-drives"}},
+		{[]string{"image", "--hostname", "portal-01", "--help"}, []string{"OSCAR Bare-Metal", "--list-drives"}},
+		{[]string{"internal-exec", "--help"}, []string{"Usage: oscar-ctl internal-exec"}},
+		{[]string{"host-health", "--help"}, []string{"Usage: oscar-ctl host-health", "status", "snapshot", "--quiet"}},
+		{[]string{"host-health", "-h"}, []string{"Usage: oscar-ctl host-health", "status", "snapshot", "--quiet"}},
+		{[]string{"ups", "--help"}, []string{"Usage: oscar-ctl ups", "status", "simulate", "poll", "configure", "shutdown", "agent-watch"}},
+		{[]string{"ups", "-h"}, []string{"Usage: oscar-ctl ups", "status", "simulate", "poll", "configure", "shutdown", "agent-watch"}},
+		{[]string{"update", "poll-bridge", "--help"}, []string{"Usage: oscar-ctl update poll-bridge"}},
+		{[]string{"update", "run-once", "--help"}, []string{"Usage: oscar-ctl update poll-bridge"}},
+		{[]string{"update", "write-idle-status", "--help"}, []string{"Usage: oscar-ctl update write-idle-status"}},
+		{[]string{"update", "write-completed-status", "--help"}, []string{"Usage: oscar-ctl update write-completed-status"}},
+		{[]string{"update", "prune-after-upgrade", "--help"}, []string{"Usage: oscar-ctl update prune-after-upgrade"}},
+	}
+	for _, tc := range helpCases {
+		var out, errBuf bytes.Buffer
+		code := run(tc.argv, &out, &errBuf)
+		if code != 0 || errBuf.Len() != 0 {
+			t.Fatalf("%v: expected exit 0 and empty stderr, got code=%d out=%q err=%q", tc.argv, code, out.String(), errBuf.String())
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("%v: stdout missing %q:\n%s", tc.argv, want, out.String())
+			}
+		}
+	}
+
+	// 2. Unknown top-level flag reports "unknown flag" cleanly (exit 2)
+	for _, flagArg := range []string{"--bogus", "-z"} {
+		var out, errBuf bytes.Buffer
+		code := run([]string{flagArg}, &out, &errBuf)
+		if code != 2 {
+			t.Fatalf("%s: expected exit 2, got %d", flagArg, code)
+		}
+		if !strings.Contains(errBuf.String(), "unknown flag") || strings.Contains(errBuf.String(), "unknown command") || !strings.Contains(errBuf.String(), "Run 'oscar-ctl --help' for usage.") {
+			t.Fatalf("%s: unexpected stderr: %q", flagArg, errBuf.String())
+		}
+	}
+
+	// 3. Unknown top-level command reports "unknown command" cleanly (exit 2)
+	{
+		var out, errBuf bytes.Buffer
+		code := run([]string{"not-a-command"}, &out, &errBuf)
+		if code != 2 || !strings.Contains(errBuf.String(), "unknown command") || !strings.Contains(errBuf.String(), "Run 'oscar-ctl --help' for usage.") {
+			t.Fatalf("unknown command: code=%d err=%q", code, errBuf.String())
+		}
+	}
+
+	// 4. host-health status missing-snapshot hint points to oscar.sh / oscar.bat
+	{
+		var out, errBuf bytes.Buffer
+		code := run([]string{"host-health", "status", "--dir", t.TempDir()}, &out, &errBuf)
+		if code != 0 {
+			t.Fatalf("host-health status failed (%d): %s", code, errBuf.String())
+		}
+		for _, want := range []string{"sudo bash ./oscar.sh host-health snapshot", `.\oscar.bat host-health snapshot`} {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("host-health missing-snapshot output missing %q:\n%s", want, out.String())
+			}
+		}
+		if strings.Contains(out.String(), "oscar-ctl host-health snapshot") {
+			t.Fatalf("host-health missing-snapshot output still recommends bare oscar-ctl:\n%s", out.String())
+		}
+	}
+
+	// 5. Uninitialized `oscar-ctl status` exits non-zero with clear init guidance
+	{
+		uninitDir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(uninitDir, "compose.yaml"), []byte("services:\n  oscar: {}\n"), 0o644)
+		t.Setenv("OSCAR_LIFECYCLE_ALLOW_DARWIN", "1")
+		var out, errBuf bytes.Buffer
+		code := run([]string{"status", "--dir", uninitDir}, &out, &errBuf)
+		if code == 0 {
+			t.Fatalf("expected uninitialized status to return non-zero exit code, got 0 (out=%q)", out.String())
+		}
+		for _, want := range []string{"not initialized", "oscar.sh init", "oscar.bat init"} {
+			if !strings.Contains(errBuf.String(), want) {
+				t.Fatalf("uninitialized status stderr missing %q: %q", want, errBuf.String())
+			}
+		}
 	}
 }

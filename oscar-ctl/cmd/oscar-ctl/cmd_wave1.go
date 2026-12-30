@@ -22,17 +22,28 @@ import (
 func cmdHostHealth(args []string, stdout, stderr io.Writer) error {
 	sub := "status"
 	rest := args
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		sub = strings.ToLower(strings.TrimSpace(args[0]))
-		rest = args[1:]
+	if len(args) > 0 {
+		first := strings.ToLower(strings.TrimSpace(args[0]))
+		if !strings.HasPrefix(first, "-") || first == "--help" || first == "-h" {
+			sub = first
+			rest = args[1:]
+		}
 	}
 
 	switch sub {
 	case "help", "-h", "--help":
-		fmt.Fprintln(stdout, "Usage: oscar-ctl host-health <snapshot|status> [--dir DIR] [--json] [--quiet]")
+		fmt.Fprintln(stdout, `Usage: oscar-ctl host-health <subcommand> [options]
+
+Subcommands:
+  status    [--dir DIR] [--json]            Show latest host health telemetry snapshot
+  snapshot  [--dir DIR] [--json] [--quiet]  Collect and publish a host health snapshot
+
+To install or remove the host health timer/task, run:
+  sudo ./oscar.sh host-health <install|uninstall|remove>   (Linux/macOS)
+  .\oscar.bat host-health <install|uninstall|remove>       (Windows)`)
 		return nil
 	case "install", "install-agent", "uninstall", "remove", "remove-agent":
-		return fmt.Errorf("oscar-ctl host-health %s is managed by host OS timer/task scripts during Wave 1; run 'oscar.sh host-health %s' (Linux/macOS) or 'oscar.bat host-health %s' (Windows)", sub, sub, sub)
+		return fmt.Errorf("use 'sudo ./oscar.sh host-health %s' (Linux/macOS) or '.\\oscar.bat host-health %s' (Windows) to run host-health %s", sub, sub, sub)
 	case "snapshot":
 		fs := flag.NewFlagSet("host-health snapshot", flag.ContinueOnError)
 		fs.SetOutput(io.Discard)
@@ -110,7 +121,7 @@ func cmdHostHealth(args []string, stdout, stderr io.Writer) error {
 					"statusFile":    col.StatusPath(),
 				})
 			}
-			fmt.Fprintf(stdout, "Host health telemetry: no snapshot found at %s (run `oscar-ctl host-health snapshot`).\n", col.StatusPath())
+			fmt.Fprintf(stdout, "Host health telemetry: no snapshot found at %s (run 'sudo bash ./oscar.sh host-health snapshot' on Linux or '.\\oscar.bat host-health snapshot' on Windows).\n", col.StatusPath())
 			return nil
 		}
 		if *asJSON {
@@ -127,17 +138,32 @@ func cmdHostHealth(args []string, stdout, stderr io.Writer) error {
 func cmdUPS(args []string, stdout, stderr io.Writer) error {
 	sub := "status"
 	rest := args
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		sub = strings.ToLower(strings.TrimSpace(args[0]))
-		rest = args[1:]
+	if len(args) > 0 {
+		first := strings.ToLower(strings.TrimSpace(args[0]))
+		if !strings.HasPrefix(first, "-") || first == "--help" || first == "-h" {
+			sub = first
+			rest = args[1:]
+		}
 	}
 
 	switch sub {
 	case "help", "-h", "--help":
-		fmt.Fprintln(stdout, "Usage: oscar-ctl ups <status|simulate|poll|configure|shutdown|agent-watch> [--dir DIR] [--json]")
+		fmt.Fprintln(stdout, `Usage: oscar-ctl ups <subcommand> [options]
+
+Subcommands:
+  status       [--dir DIR] [--json]                        Show current UPS status and configuration
+  configure    [--dir DIR] [--driver DRV] [--disable] ...  Configure UPS driver and shutdown thresholds
+  poll         [--dir DIR] [--dry-run] [--json]            Poll UPS state and evaluate shutdown thresholds
+  simulate     --state STATE [--dir DIR] [--json] ...      Publish a simulated UPS state (no shutdown)
+  shutdown     [--dir DIR] [--dry-run] [--no-host-poweroff] Run controlled OSCAR shutdown plan
+  agent-watch  [--dir DIR] [--interval SECONDS]            Run continuous UPS polling loop
+
+To install or remove the host UPS timer/task, run:
+  sudo ./oscar.sh ups <install-agent|remove-agent>   (Linux/macOS)
+  .\oscar.bat ups <install-agent|remove-agent>       (Windows)`)
 		return nil
 	case "install-agent", "remove-agent":
-		return fmt.Errorf("oscar-ctl ups %s manages host OS timer/task units and stays on the native script; run 'oscar.sh ups %s' (Linux/macOS) or 'oscar.bat ups %s' (Windows)", sub, sub, sub)
+		return fmt.Errorf("use 'sudo ./oscar.sh ups %s' (Linux/macOS) or '.\\oscar.bat ups %s' (Windows) to run ups %s", sub, sub, sub)
 
 	case "agent-watch":
 		fs := flag.NewFlagSet("ups agent-watch", flag.ContinueOnError)

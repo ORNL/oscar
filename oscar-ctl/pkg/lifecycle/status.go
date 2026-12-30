@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -51,6 +52,9 @@ func (m *Manager) Status(ctx context.Context) (StatusReport, error) {
 	}
 	if err := m.AssertDeploymentPathsSafe(); err != nil {
 		return StatusReport{}, err
+	}
+	if !m.IsConfigured() {
+		return StatusReport{}, errors.New("OSCAR is not initialized in this directory. Run 'sudo bash oscar.sh init' (Linux/macOS) or '.\\oscar.bat init' (Windows) first.")
 	}
 	if err := m.assertDockerReady(ctx); err != nil {
 		return StatusReport{}, err

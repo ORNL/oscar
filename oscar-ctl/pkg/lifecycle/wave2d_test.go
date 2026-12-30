@@ -182,6 +182,35 @@ func TestWave2DStopOrderedShutdownAndStatus(t *testing.T) {
 	}
 }
 
+func TestWave2DStatusUninitializedReturnsActionableError(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte("services:\n  oscar: {}\n"), 0o644)
+
+	mgr, err := NewManager(dir, "docker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.AllowDarwinTest = true
+	dockerCalled := false
+	mgr.Runner.ExecOverride = func(_ context.Context, _ string, _ []string, _ io.Reader) (string, string, int, error) {
+		dockerCalled = true
+		return "", "", 0, nil
+	}
+
+	_, err = mgr.Status(context.Background())
+	if err == nil {
+		t.Fatal("expected uninitialized Status to fail closed with an actionable error")
+	}
+	if dockerCalled {
+		t.Fatal("uninitialized Status should fail before invoking Docker")
+	}
+	for _, want := range []string{"not initialized", "oscar.sh init", "oscar.bat init"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("uninitialized Status error missing %q: %v", want, err)
+		}
+	}
+}
+
 func TestWave2DSupportBundleRedactionAndZipContract(t *testing.T) {
 	mgr, dir := seedConfiguredRelease(t)
 

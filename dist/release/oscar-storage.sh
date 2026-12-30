@@ -612,6 +612,8 @@ valid_uuid() { [[ $1 =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89ab
 valid_observation_id() {
     local LC_ALL=C maximum=9223372036854775807
     [[ $1 =~ ^[1-9][0-9]{0,18}$ ]] || return 1
+    # Intentional fixed-width lexicographical compare (19-digit int64 upper bound).
+    # shellcheck disable=SC2071
     ((${#1} < 19)) || [[ $1 == "$maximum" || $1 < "$maximum" ]]
 }
 valid_before() { [[ $1 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; }
@@ -4925,6 +4927,22 @@ is_readonly_archive_command() {
     esac
     return 1
 }
+
+if ! $storage_test_mode; then
+    case "${storage_command}:${1:-}" in
+        backup:-h|backup:--help|backup:help|\
+        backup-verify:-h|backup-verify:--help|backup-verify:help|\
+        restore:-h|restore:--help|restore:help|\
+        archive:-h|archive:--help|archive:help)
+            usage
+            exit 0
+            ;;
+    esac
+    if [[ $storage_command == archive && ( ${2:-} == -h || ${2:-} == --help ) ]]; then
+        usage
+        exit 0
+    fi
+fi
 
 case $storage_command in
     help|-h|--help) ;;

@@ -122,6 +122,11 @@ const updates = [
         pattern: /(^\s*RELEASE_VERSION:\s*')[^']+('\s*$)/m,
         replacement: `$1${version}$2`,
     },
+    {
+        file: 'oscar-ctl/pkg/version/version.go',
+        pattern: /(^\s*Version\s*=\s*")[^"]+("\s*$)/m,
+        replacement: `$1${version}$2`,
+    },
 ];
 
 const preparedUpdates = updates.map((update) => {
@@ -145,7 +150,10 @@ if (includeDocs && previousVersion !== version) {
     const escapedPrev = escapeRegExp(previousVersion);
     const oscarLabelRe = new RegExp(`\\bOSCAR ${escapedPrev}(?![0-9A-Za-z]|-[0-9A-Za-z]|\\.[0-9])`, 'g');
     const deploymentProfileRe = new RegExp(`\\bThe ${escapedPrev} storage profile fails closed on macOS`, 'g');
-    const releaseAssetRe = new RegExp(`\\b(oscar|OSCAR)-${escapedPrev}(?=(?:-[A-Za-z0-9._-]+)*\\.(?:zip|pdf|txt)\\b)`, 'g');
+    const mustReportRe = new RegExp(`(\\bmust report\\s+\`?)${escapedPrev}(\`?)(?![0-9A-Za-z.-])`, 'g');
+    const releaseAssetRe = new RegExp(`\\b(oscar|OSCAR)-${escapedPrev}(?=(?:-[A-Za-z0-9._<>-]+)*\\.(?:zip|pdf|txt)\\b)`, 'g');
+    const imagerAssetRe = new RegExp(`\\b(OSCAR-Imager-)${escapedPrev}(?=-[A-Za-z0-9._*{}]+)`, 'g');
+    const imagerDebRe = new RegExp(`\\b(oscar-imager_)${escapedPrev}(?=_[A-Za-z0-9._*{}]+)`, 'g');
     const releaseDirRe = new RegExp(`((?:\\/srv\\/oscar\\/|\\bcd\\s+|\\\`)oscar-)${escapedPrev}(?=(?:\\/|-[A-Za-z0-9._-]+)*(?![0-9A-Za-z.-]))`, 'g');
     const imageTagRe = new RegExp(`\\b(oscar(?:-postgis)?:|OSCAR_VERSION=)${escapedPrev}(?![0-9A-Za-z.-])`, 'g');
 
@@ -160,11 +168,24 @@ if (includeDocs && previousVersion !== version) {
             .replace(releaseAssetRe, `$1-${version}`)
             .replace(releaseDirRe, `$1${version}`)
             .replace(imageTagRe, `$1${version}`);
-        if (docFile === 'dist/release/DEPLOYMENT.md') {
-            updated = updated.replace(
-                deploymentProfileRe,
-                `The ${version} storage profile fails closed on macOS`,
+        if (docFile === 'docs/RELEASE_NOTES_AND_UPGRADE_GUIDE.md') {
+            updated = updated.replace(/^(?!\s*>).*$/gm, (line) =>
+                line
+                    .replace(imagerAssetRe, `$1${version}`)
+                    .replace(imagerDebRe, `$1${version}`),
             );
+        } else {
+            updated = updated
+                .replace(imagerAssetRe, `$1${version}`)
+                .replace(imagerDebRe, `$1${version}`);
+        }
+        if (docFile === 'dist/release/DEPLOYMENT.md') {
+            updated = updated
+                .replace(
+                    deploymentProfileRe,
+                    `The ${version} storage profile fails closed on macOS`,
+                )
+                .replace(mustReportRe, `$1${version}$2`);
         }
         if (updated !== original) {
             preparedUpdates.push({

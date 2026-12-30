@@ -1,8 +1,50 @@
 [CmdletBinding()]
-param()
+param(
+    [Alias('h')]
+    [switch]$Help,
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$ExtraArgs
+)
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+
+function Show-Usage {
+    @'
+OSCAR Offline Bundle Integrity Verifier (verify-bundle.ps1)
+
+Usage:
+  .\verify-bundle.ps1 [-Help | -h | --help]
+
+Verifies every file in an extracted OSCAR offline bundle directory
+(*-offline-full.zip or *-offline-images.zip) against its SHA256SUMS
+manifest and writes the .bundle-verified receipt.
+
+To verify a downloaded connected release archive (oscar-X.Y.Z.zip), run:
+  .\bin\oscar-ctl-windows-amd64.exe verify-signature --file <archive> --sig <archive>.sig --pubkey release-signing-pubkey.pem
+'@ | Write-Output
+}
+
+$extraList = @()
+if ($null -ne $ExtraArgs) {
+    $extraList = @($ExtraArgs | Where-Object { $null -ne $_ })
+}
+if ($Help) {
+    if ($extraList.Count -gt 0) {
+        Write-Error ("Unexpected argument(s): $($extraList -join ' '). Run '.\verify-bundle.ps1 -Help' for usage.")
+        exit 1
+    }
+    Show-Usage
+    exit 0
+}
+if ($extraList.Count -eq 1 -and ($extraList[0] -eq '--help' -or $extraList[0] -eq '-h' -or $extraList[0] -eq '-?' -or $extraList[0] -ieq 'help')) {
+    Show-Usage
+    exit 0
+}
+if ($extraList.Count -gt 0) {
+    Write-Error ("Unexpected argument(s): $($extraList -join ' '). Run '.\verify-bundle.ps1 -Help' for usage.")
+    exit 1
+}
 $root = [IO.Path]::GetFullPath((Split-Path -Parent $MyInvocation.MyCommand.Path))
 function Assert-NoReparseComponents([string]$Path) {
     $full = [IO.Path]::GetFullPath($Path)
@@ -39,7 +81,7 @@ Assert-NoReparseComponents $root
 $checksumFile = Join-Path $root 'SHA256SUMS'
 $checksumItem = Get-Item -LiteralPath $checksumFile -Force -ErrorAction SilentlyContinue
 if (-not $checksumItem -or $checksumItem.PSIsContainer -or ($checksumItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-    Write-Error 'SHA256SUMS is missing. This is not a complete offline bundle.'
+    Write-Error ("SHA256SUMS is missing in $root. verify-bundle.ps1 checks an extracted offline bundle directory (*-offline-full.zip or *-offline-images.zip) containing SHA256SUMS. To verify a connected oscar-X.Y.Z.zip archive, run: .\bin\oscar-ctl-windows-amd64.exe verify-signature --file <archive> --sig <archive>.sig --pubkey release-signing-pubkey.pem")
     exit 1
 }
 $manifestHash = (Get-FileHash -LiteralPath $checksumFile -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -49,7 +91,7 @@ $declared = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal
 $entries = New-Object System.Collections.Generic.List[object]
 foreach ($line in [IO.File]::ReadAllLines($checksumFile)) {
     if (-not $line.Trim()) { continue }
-    if ($line -notmatch '^([0-9a-fA-F]{64}) \*(.+)$') { throw "Invalid SHA256SUMS entry: $line" }
+    if ($line -notmatch '^([0-9a-fA-F]{64}) [ *](.+)$') { throw "Invalid SHA256SUMS entry: $line" }
     $expected = $Matches[1].ToLowerInvariant()
     $manifestRelative = $Matches[2]
     if (-not $manifestRelative -or $manifestRelative.StartsWith('/') -or $manifestRelative.Contains('\') -or

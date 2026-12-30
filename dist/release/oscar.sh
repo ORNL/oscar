@@ -143,24 +143,25 @@ dispatch_menu_ported_command() {
 open_terminal_menu() {
     case "$(uname -s)" in
         Linux)
-            if command -v gnome-terminal >/dev/null 2>&1; then
-                gnome-terminal -- bash "$script_dir/oscar.sh" --menu
-                return
-            fi
-            if command -v x-terminal-emulator >/dev/null 2>&1; then
-                x-terminal-emulator -e bash "$script_dir/oscar.sh" --menu
-                return
+            if [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
+                if command -v gnome-terminal >/dev/null 2>&1; then
+                    gnome-terminal -- bash "$script_dir/oscar.sh" --menu
+                    return 0
+                fi
+                if command -v x-terminal-emulator >/dev/null 2>&1; then
+                    x-terminal-emulator -e bash "$script_dir/oscar.sh" --menu
+                    return 0
+                fi
             fi
             ;;
         Darwin)
-            if command -v open >/dev/null 2>&1; then
+            if [[ -z ${SSH_CONNECTION:-}${SSH_TTY:-} && -z ${CI:-} && -z ${TERM:-} ]] && command -v open >/dev/null 2>&1; then
                 open -a Terminal "$script_dir/oscar.sh"
-                return
+                return 0
             fi
             ;;
     esac
-    printf 'Unable to open a terminal. Run bash "%s" from a terminal.\n' "$script_dir/oscar.sh" >&2
-    exit 1
+    return 1
 }
 
 # Parse shell-style quoting without eval, command substitution, or expansion.
@@ -356,32 +357,47 @@ Enter a command and any options. Examples:
   macos install-daemon --harden-power
   help
 
-Enter exit to close this window.
+Enter exit (or q / quit) to close this window.
 EOF
         printf '\noscar> '
-        IFS= read -r input || return 0
+        IFS= read -r input || break
         input=${input%$'\r'}
         printf '\n'
         if parse_menu_command "$input"; then
             if ((${#menu_args[@]} == 0)); then
                 continue
             fi
+            case "${menu_args[0]}" in
+                q|Q|quit|QUIT|exit|EXIT) break ;;
+            esac
             set +e
             run_menu_command "${menu_args[@]}"
             result=$?
             set -e
-            ((result == 2)) && return 0
+            ((result == 2)) && break
             ((result == 0)) || printf '\nCommand failed with exit code %s.\n' "$result"
         fi
         printf '\nPress Enter to return to the menu...'
-        IFS= read -r _ || return 0
+        IFS= read -r _ || break
     done
 }
 
 if (($# == 0)); then
-    [[ -t 0 && -t 1 ]] || open_terminal_menu
-    interactive_menu
-    exit 0
+    if [[ -t 0 && -t 1 ]]; then
+        interactive_menu
+        exit 0
+    fi
+    if [[ -p /dev/stdin || -f /dev/stdin ]]; then
+        exec bash "$setup_script" help
+    fi
+    if open_terminal_menu; then
+        exit 0
+    fi
+    exec bash "$setup_script" help
+fi
+
+if [[ $1 == --help || $1 == -h ]]; then
+    exec bash "$setup_script" help
 fi
 
 if [[ $1 == --menu ]]; then

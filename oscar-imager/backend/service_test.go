@@ -3,8 +3,11 @@ package backend
 import (
 	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/ORNL/oscar/oscar-ctl/pkg/i18n"
 )
 
 func TestImagerServiceBindingFQN(t *testing.T) {
@@ -122,5 +125,77 @@ func TestResolveUSBWebAdminPasswordAutoInitDefault(t *testing.T) {
 	// 3. Explicit weak password (< 14 chars) is still rejected
 	if _, _, err := resolveUSBWebAdminPassword(true, "too-short"); err == nil {
 		t.Fatal("expected weak OSCAR web password to be rejected")
+	}
+}
+
+func TestFrontendI18nDialogAndWindowContracts(t *testing.T) {
+	htmlBytes, err := os.ReadFile("../frontend/index.html")
+	if err != nil {
+		t.Fatalf("read ../frontend/index.html: %v", err)
+	}
+	html := string(htmlBytes)
+
+	// 1. Narrow dialogs must apply .dialog-narrow to <dialog> (not shrink only child <form>)
+	for _, needle := range []string{
+		`<dialog id="confirm-usb-dialog" class="dialog-narrow"`,
+		`<dialog id="bios-dialog" class="dialog-narrow"`,
+	} {
+		if !strings.Contains(html, needle) {
+			t.Fatalf("frontend/index.html missing narrow dialog class on <dialog>: %s", needle)
+		}
+	}
+
+	cssBytes, err := os.ReadFile("../frontend/styles.css")
+	if err != nil {
+		t.Fatalf("read ../frontend/styles.css: %v", err)
+	}
+	if !strings.Contains(string(cssBytes), "dialog.dialog-narrow") {
+		t.Fatal("frontend/styles.css must style dialog.dialog-narrow directly on <dialog>")
+	}
+
+	// 2. Every data-i18n* attribute in index.html must resolve in all 11 embedded locale packs
+	cat, err := i18n.LoadEmbedded()
+	if err != nil {
+		t.Fatalf("i18n.LoadEmbedded failed: %v", err)
+	}
+	keyRe := regexp.MustCompile(`data-i18n(?:-[a-z-]+)?="([^"]+)"`)
+	matches := keyRe.FindAllStringSubmatch(html, -1)
+	if len(matches) < 50 {
+		t.Fatalf("expected >= 50 data-i18n attributes in index.html, got %d", len(matches))
+	}
+	for _, m := range matches {
+		key := m[1]
+		if got := cat.T("en", key); got == "" || got == key {
+			t.Errorf("frontend/index.html references missing i18n key %q", key)
+		}
+	}
+
+	// 3. No stale "Step 4" copy or 10-char Linux admin password hints across any of the 11 locales
+	for _, lang := range cat.Languages() {
+		cm := cat.T(lang.Code, "step2.cacheMissing")
+		for _, bad := range []string{"Step 4", "Paso 4", "étape 4", "Βήμα 4", "第 4 步", "चरण 4", "الخطوة 4", "ধাপ ৪", "Passo 4", "шаге 4", "مرحلہ 4"} {
+			if strings.Contains(cm, bad) {
+				t.Errorf("locale %s step2.cacheMissing still contains stale 4-step reference %q: %q", lang.Code, bad, cm)
+			}
+		}
+		for _, k := range []string{"step3.linuxPassHint", "step3.errLinuxPass"} {
+			v := cat.T(lang.Code, k)
+			wantDigit := "12"
+			if lang.Code == "bn" {
+				wantDigit = "১২"
+			}
+			if !strings.Contains(v, wantDigit) {
+				t.Errorf("locale %s %s must specify %s-char Linux admin password minimum, got %q", lang.Code, k, wantDigit, v)
+			}
+		}
+	}
+
+	// 4. Main window height must fit cleanly on 1366x768 displays
+	mainGo, err := os.ReadFile("../main.go")
+	if err != nil {
+		t.Fatalf("read ../main.go: %v", err)
+	}
+	if !strings.Contains(string(mainGo), "Height:    720,") || !strings.Contains(string(mainGo), "MinHeight: 600,") {
+		t.Fatal("oscar-imager/main.go must use Height: 720, MinHeight: 600 for 1366x768 display fit")
 	}
 }

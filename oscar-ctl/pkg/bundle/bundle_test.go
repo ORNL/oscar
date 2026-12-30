@@ -100,6 +100,49 @@ func TestVerifyBundleDirectoryParityAndSecurity(t *testing.T) {
 	}
 }
 
+func TestVerifyBundleDirectoryStrictTextAndBinarySHA256SUMSParity(t *testing.T) {
+	dir := t.TempDir()
+	f1 := []byte("#!/usr/bin/env bash\necho text-mode\n")
+	f2 := []byte("OSCAR_VERSION=4.6.7\n")
+	writeFile(t, filepath.Join(dir, "oscar.sh"), f1)
+	writeFile(t, filepath.Join(dir, ".env.example"), f2)
+
+	// 1. Strict GNU sha256sum text mode ("  ") succeeds
+	textSums := fmt.Sprintf("%s  oscar.sh\n%s  .env.example\n", shaHex(f1), shaHex(f2))
+	writeFile(t, filepath.Join(dir, "SHA256SUMS"), []byte(textSums))
+	res, err := VerifyBundleDirectory(dir, VerifyOptions{})
+	if err != nil || res.VerifiedFiles != 2 {
+		t.Fatalf("expected strict two-space text SHA256SUMS to succeed, got res=%+v err=%v", res, err)
+	}
+
+	// 2. Mixed GNU binary (" *") and text ("  ") succeeds
+	mixedSums := fmt.Sprintf("%s *oscar.sh\n%s  .env.example\n", shaHex(f1), shaHex(f2))
+	writeFile(t, filepath.Join(dir, "SHA256SUMS"), []byte(mixedSums))
+	res, err = VerifyBundleDirectory(dir, VerifyOptions{})
+	if err != nil || res.VerifiedFiles != 2 {
+		t.Fatalf("expected mixed binary+text SHA256SUMS to succeed, got res=%+v err=%v", res, err)
+	}
+
+	// 3. Invalid separators, non-trimmed triple space, traversal, reserved path, and case collision MUST fail closed
+	badCases := []struct {
+		name string
+		sums string
+	}{
+		{"single-space", fmt.Sprintf("%s oscar.sh\n%s  .env.example\n", shaHex(f1), shaHex(f2))},
+		{"tab-separator", fmt.Sprintf("%s\toscar.sh\n%s  .env.example\n", shaHex(f1), shaHex(f2))},
+		{"triple-space-no-trim", fmt.Sprintf("%s   oscar.sh\n%s  .env.example\n", shaHex(f1), shaHex(f2))},
+		{"traversal-text-mode", fmt.Sprintf("%s  ../oscar.sh\n%s  .env.example\n", shaHex(f1), shaHex(f2))},
+		{"reserved-text-mode", textSums + fmt.Sprintf("%s  TLS/local-ca.crt\n", shaHex([]byte("x")))},
+		{"case-collision-text-mode", fmt.Sprintf("%s  oscar.sh\n%s  OSCAR.SH\n%s  .env.example\n", shaHex(f1), shaHex(f1), shaHex(f2))},
+	}
+	for _, tc := range badCases {
+		writeFile(t, filepath.Join(dir, "SHA256SUMS"), []byte(tc.sums))
+		if _, err := VerifyBundleDirectory(dir, VerifyOptions{}); err == nil {
+			t.Fatalf("case %s: expected VerifyBundleDirectory to fail closed", tc.name)
+		}
+	}
+}
+
 func TestExtractZipSafeRejectsZipSlipAndSymlinks(t *testing.T) {
 	tmp := t.TempDir()
 

@@ -117,7 +117,7 @@ func VerifyBundleDirectory(rootDir string, opts VerifyOptions) (*VerifyResult, e
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		digest, rel, ok := crypto.ParseStrictBinarySHA256SUMSLine(line)
+		digest, rel, ok := crypto.ParseStrictSHA256SUMSLine(line)
 		if !ok {
 			_ = f.Close()
 			return nil, fmt.Errorf("invalid SHA256SUMS entry at line %d", lineNo)

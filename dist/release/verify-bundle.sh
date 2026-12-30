@@ -3,6 +3,37 @@ set -Eeuo pipefail
 script_path=${BASH_SOURCE[0]}
 case $script_path in */*) script_parent=${script_path%/*} ;; *) script_parent=. ;; esac
 script_dir=$(CDPATH= cd -- "$script_parent" && pwd -P)
+
+usage() {
+    cat <<'EOF'
+OSCAR Offline Bundle Integrity Verifier (verify-bundle.sh)
+
+Usage:
+  ./verify-bundle.sh [--help|-h]
+
+Verifies every file in an extracted OSCAR offline bundle directory
+(*-offline-full.zip or *-offline-images.zip) against its SHA256SUMS
+manifest and writes the .bundle-verified receipt.
+
+To verify a downloaded connected release archive (oscar-X.Y.Z.zip), run:
+  ./bin/oscar-ctl-<os>-<arch> verify-signature --file <archive> --sig <archive>.sig --pubkey release-signing-pubkey.pem
+EOF
+}
+
+if (($# > 0)); then
+    case "$1" in
+        -h|--help|help)
+            (($# == 1)) || { printf "ERROR: unexpected argument: %s. Run './verify-bundle.sh --help' for usage.\n" "$2" >&2; exit 1; }
+            usage
+            exit 0
+            ;;
+        *)
+            printf "ERROR: unexpected argument: %s. Run './verify-bundle.sh --help' for usage.\n" "$1" >&2
+            exit 1
+            ;;
+    esac
+fi
+
 cd "$script_dir"
 assert_no_symlink_components() {
     local value=$1 remainder=${1#/} current='' component
@@ -39,7 +70,13 @@ is_reserved_manifest_path() {
     is_reserved_runtime_path "$lowered"
 }
 assert_no_symlink_components "$script_dir"
-[[ -f SHA256SUMS ]] || { printf 'ERROR: SHA256SUMS is missing.\n' >&2; exit 1; }
+if [[ ! -f SHA256SUMS ]]; then
+    printf 'ERROR: SHA256SUMS is missing in %s.\n' "$script_dir" >&2
+    printf 'verify-bundle.sh checks an extracted offline bundle directory (*-offline-full.zip or *-offline-images.zip) containing SHA256SUMS.\n' >&2
+    printf 'To verify a connected oscar-X.Y.Z.zip archive, run:\n' >&2
+    printf '  ./bin/oscar-ctl-<os>-<arch> verify-signature --file <archive> --sig <archive>.sig --pubkey release-signing-pubkey.pem\n' >&2
+    exit 1
+fi
 [[ ! -L SHA256SUMS ]] || { printf 'ERROR: SHA256SUMS must not be a symbolic link.\n' >&2; exit 1; }
 
 # The checksum manifest is an exact bundle inventory, not merely a list of
@@ -55,8 +92,9 @@ declared="$inventory_scratch/declared"
 actual="$inventory_scratch/actual"
 : >"$declared"
 : >"$actual"
+sha256_line_re='^[0-9a-fA-F]{64} [ *](.+)$'
 while IFS= read -r line || [[ -n $line ]]; do
-    [[ $line =~ ^[0-9a-fA-F]{64}\ \*(.+)$ ]] || { printf 'ERROR: invalid SHA256SUMS entry.\n' >&2; exit 1; }
+    [[ $line =~ $sha256_line_re ]] || { printf 'ERROR: invalid SHA256SUMS entry.\n' >&2; exit 1; }
     relative=${BASH_REMATCH[1]}
     case "/$relative/" in
         //*|*/../*|*/./*|*//*|*\\*) printf 'ERROR: unsafe SHA256SUMS path: %s\n' "$relative" >&2; exit 1 ;;
@@ -92,7 +130,7 @@ if command -v sha256sum >/dev/null 2>&1; then
     sha256sum --check --strict SHA256SUMS
     manifest_hash=$(sha256sum SHA256SUMS | awk '{print $1}')
 elif command -v shasum >/dev/null 2>&1; then
-    sed 's/ \*/  /' SHA256SUMS | shasum --algorithm 256 --check
+    sed 's/^\([0-9a-fA-F]\{64\}\) \*/\1  /' SHA256SUMS | shasum --algorithm 256 --check
     manifest_hash=$(shasum --algorithm 256 SHA256SUMS | awk '{print $1}')
 else
     printf 'ERROR: sha256sum or shasum is required.\n' >&2
