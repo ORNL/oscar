@@ -1,6 +1,22 @@
 # OSCAR Change Log
 All notable changes to this project will be documented in this file. 
 
+## 4.6.7 — 2026-12-30
+
+**OSCAR 4.6.7 (Empanada)** delivers **Field Install, Day-2 Maintenance CLI, `80×24` `tty1` Console, OSCAR Imager & Documentation Parity Excellence**, closing every Mode D blind field-installer and Day-2 maintenance defect across bare-metal `tty1`, `oscar.sh`, `oscar-ctl`, `verify-bundle.sh`, `os-patch`, the 11-language native `OSCAR Imager` GUI, release version tooling, and field guides:
+
+### Added, Fixed & Improved
+
+- **`80×24` `tty1` Headless Appliance Console & Day-2 Host CLI Ergonomics (`dist/release/`, `oscar-ctl/`):**
+  - Fits the `tty1` Headless Appliance Console (`oscar-appliance-console.py`) cleanly inside standard `80×24` bare-metal VGA and serial terminals without clipping status, HTTPS URLs, scannable QR codes, or hotkey prompts.
+  - Makes `oscar.sh --help` / `-h` / `help` and `verify-bundle.sh --help` succeed root-free and without an interactive TTY, and prevents non-TTY `oscar.sh` invocations from stalling on interactive menu reads.
+  - Fixes Go `flag.ErrHelp` handling across `oscar-ctl` subcommands (clean usage + exit code `0`), enforces strict GNU `SHA256SUMS` formatting and validation in `oscar-ctl`, and returns clear actionable remediation errors when `oscar.sh os-patch` runs without `root`.
+- **11-Language / RTL OSCAR Imager & BIOS Modal Polish (`oscar-imager/`):**
+  - Hardens 11-language and RTL (`ar`, `ur`) rendering, `1366×768` laptop spacing, and the Pre-Boot BIOS / UEFI guidance modal in the native Wails v3 Installer & Imager.
+- **Documentation Parity & Automated Release-Version Tooling (`QUICKSTART.md`, `DEPLOYMENT.md`, `README.md`, `docs/UBUNTU_FIELD_SETUP_GUIDE.md`, `tools/`):**
+  - Updates `QUICKSTART.md`, `DEPLOYMENT.md`, `README.md`, `docs/UBUNTU_FIELD_SETUP_GUIDE.md`, and `docs/RELEASE_NOTES_AND_UPGRADE_GUIDE.md` with exact shipped Imager filenames (`OSCAR-Imager-4.6.7-windows-x86_64-setup.exe`, `OSCAR-Imager-4.6.7-windows-x86_64-portable.zip`, `OSCAR-Imager-4.6.7-macos-universal.dmg`, `oscar-imager_4.6.7_{amd64,arm64}.deb`, `OSCAR-Imager-4.6.7-linux-{x86_64,aarch64}.AppImage`), accurate GUI default mode (`Install OSCAR on This Computer` vs. CLI `--profile server`), `44` captioned video counts, qualified `./oscar.sh` / `.\oscar.bat` / `./bin/oscar-ctl-<os>-<arch>` commands, fixed `update apply --backup-first`, complete Administrative CLI table entries (`restore`, `remote-access`, `academy`, `rpm-proxy`, `macos`, `site-reference`), `must report 4.6.7`, and removal of retired `setup.*`/`launch-all.*`/`stop-all.*` claims.
+  - Wires `oscar-ctl/pkg/version/version.go`, Imager asset filenames (preserving historical `> ` blockquote citations in `docs/RELEASE_NOTES_AND_UPGRADE_GUIDE.md`), and `DEPLOYMENT.md` OCI `must report` checks into `tools/update-version.js`, `tools/update-version.test.js`, and `tools/validate-release-metadata.js`, and syncs all 11 localized Operator Manuals and Viewer Help / What's New packs to `4.6.7 (Empanada)`. Zero PostgreSQL DDL breaking changes (`4.0.0+` / `4.6.6` → `4.6.7` seamless in-place upgrade).
+
 ## 4.6.6 — 2026-12-30
 
 **OSCAR 4.6.6 (Empanada)** delivers **Operational UX, Report Quality, Dark Mode, Accessibility & i18n/RTL Excellence**, resolving all **5 real production P0 defects** and **27 de-duplicated high-impact P1 findings** surfaced by our 5-agent strictly blind Day-1 Real-Operator evaluation across 50 lanes, 10 years of archive data, 14 operational routes, `1920×1080` and `1366×768` laptop viewports, Dark Mode, keyboard accessibility, and all 11 supported languages (`ORNL/osh-oakridge-modules#223`, `ORNL/oscar-viewer#215`):

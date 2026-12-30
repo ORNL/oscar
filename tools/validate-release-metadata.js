@@ -51,12 +51,24 @@ function requireOnlyOscarVersion(relativePath) {
 function requireOnlyCurrentReleaseAssetFilenames(relativePath) {
     const content = read(relativePath);
     const assetMatches = [
-        ...content.matchAll(/\b(?:oscar|OSCAR)-(4\.\d+\.\d+(?:-(?:rc|dev|alpha|beta|pre)[0-9A-Za-z.-]*)?)(?:-[A-Za-z0-9._-]+)*\.(?:zip|pdf|txt)\b/g),
+        ...content.matchAll(/\b(?:oscar|OSCAR)-(4\.\d+\.\d+(?:-(?:rc|dev|alpha|beta|pre)[0-9A-Za-z.-]*)?)(?:-[A-Za-z0-9._<>-]+)*\.(?:zip|pdf|txt)\b/g),
         ...content.matchAll(/(?:\/srv\/oscar\/|\bcd\s+|`)oscar-(4\.\d+\.\d+(?:-(?:rc|dev|alpha|beta|pre)[0-9A-Za-z.-]*)?)(?:\/|(?:-[A-Za-z0-9._-]+)*\b)/g),
     ];
     const staleAssets = [...new Set(assetMatches.map((match) => match[1]).filter((value) => value !== version))];
     if (staleAssets.length > 0) {
         throw new Error(`${relativePath}: stale 4.x release asset filename version(s): ${staleAssets.join(', ')} (expected ${version}).`);
+    }
+
+    const imagerContent = relativePath === 'docs/RELEASE_NOTES_AND_UPGRADE_GUIDE.md'
+        ? content.split(/\r?\n/).filter((line) => !/^\s*>/.test(line)).join('\n')
+        : content;
+    const imagerMatches = [
+        ...imagerContent.matchAll(/\bOSCAR-Imager-(4\.\d+\.\d+(?:-(?:rc|dev|alpha|beta|pre)[0-9A-Za-z.-]*)?)(?=-[A-Za-z0-9._*{}]+)/g),
+        ...imagerContent.matchAll(/\boscar-imager_(4\.\d+\.\d+(?:-(?:rc|dev|alpha|beta|pre)[0-9A-Za-z.-]*)?)(?=_[A-Za-z0-9._*{}]+)/g),
+    ];
+    const staleImagerAssets = [...new Set(imagerMatches.map((match) => match[1]).filter((value) => value !== version))];
+    if (staleImagerAssets.length > 0) {
+        throw new Error(`${relativePath}: stale 4.x Imager asset filename version(s): ${staleImagerAssets.join(', ')} (expected ${version}).`);
     }
 }
 
@@ -112,6 +124,12 @@ requireMatch(
     /^\s*RELEASE_VERSION:\s*'([^']+)'\s*$/m,
     version,
     'release workflow version',
+);
+requireMatch(
+    'oscar-ctl/pkg/version/version.go',
+    /^\s*Version\s*=\s*"([^"]+)"\s*$/m,
+    version,
+    'oscar-ctl fallback version',
 );
 requireMatch(
     'dist/config/standard/config.json',
@@ -410,6 +428,22 @@ requireMatch(
     version,
     'deployment-test guidance version',
 );
+requireMatch(
+    'dist/release/DEPLOYMENT.md',
+    /org\.opencontainers\.image\.version[\s\S]*?\bmust report `(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`/,
+    version,
+    'OCI image-version verification guidance',
+);
+const staleMustReportVersions = [
+    ...new Set(
+        [...read('dist/release/DEPLOYMENT.md').matchAll(/\bmust report `?(4\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`?/g)]
+            .map((m) => m[1])
+            .filter((value) => value !== version),
+    ),
+];
+if (staleMustReportVersions.length > 0) {
+    throw new Error(`dist/release/DEPLOYMENT.md: stale "must report" version(s): ${staleMustReportVersions.join(', ')} (expected ${version}).`);
+}
 requireMatch(
     'docs/STATUS_OF_HEALTH.md',
     /The OSCAR (\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?) Status of Health page/,

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# OSCAR Ubuntu 24.04 LTS Host Readiness, Hotel-to-Site Network Staging & Device Discovery
+# OSCAR Ubuntu 24.04 / 26.04 LTS Host Readiness, Hotel-to-Site Network Staging & Device Discovery
 # Supports:
-#   host-check          Audit Ubuntu 24.04 power, LVM, Docker, sysctl, time, and NIC readiness
-#   prepare-host        Converge Ubuntu 24.04 host settings (online APT or offline bundled .debs)
+#   host-check          Audit Ubuntu 24.04 / 26.04 LTS power, LVM, Docker, sysctl, time, and NIC readiness
+#   prepare-host        Converge Ubuntu 24.04 / 26.04 LTS host settings (online APT or offline bundled .debs)
 #   identify-nics       List physical NICs, blink RJ45 LEDs, or watch live cable plug/unplug events
 #   stage-site-network  Pre-stage on-site static IP Netplan YAML (interactive or file) without dropping hotel DHCP/Wi-Fi
 #   apply-site-network  Back up current Netplan, activate staged static site IPs, and refresh OSCAR TLS SANs
@@ -1593,6 +1593,20 @@ EOF
 }
 
 run_rollback_network() {
+    while (($#)); do
+        case "$1" in
+            -h|--help|help)
+                cat <<'EOF'
+Usage: sudo bash oscar.sh rollback-network
+
+Revert /etc/netplan to the previous DHCP/pre-cutover Netplan backup
+saved by 'apply-site-network' and re-apply networking immediately.
+EOF
+                return 0
+                ;;
+            *) fail "Unknown option for rollback-network: $1" ;;
+        esac
+    done
     require_linux
     require_root
     local backup_dir=''
@@ -2207,11 +2221,11 @@ case "$subcommand" in
     discover-devices|scan)  run_discover_devices "$@" ;;
     help|-h|--help)
         cat <<'EOF'
-OSCAR Ubuntu 24.04 Host & Field Cutover Utility
-===============================================
+OSCAR Ubuntu 24.04 / 26.04 LTS Host & Field Cutover Utility
+===========================================================
 
 Commands (invoke via 'sudo bash oscar.sh <command>'):
-  host-check          Audit Ubuntu 24.04 LVM, Docker, sleep, reboot, sysctl, time, and NIC readiness
+  host-check          Audit Ubuntu 24.04 / 26.04 LTS LVM, Docker, sleep, reboot, sysctl, time, and NIC readiness
   prepare-host        Install/configure Docker, disable sleep & auto-reboots, tune sysctl (online or --offline)
   identify-nics       List physical Ethernet/Wi-Fi ports, blink port LEDs, or --watch cable plug/unplug live
   stage-site-network  Pre-stage on-site static IP Netplan YAML in a hotel room without dropping Wi-Fi/DHCP

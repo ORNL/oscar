@@ -120,6 +120,10 @@ func cmdImage(args []string, stdout, stderr io.Writer) error {
 	unattended := fs.Bool("unattended", false, "skip the 2-step GRUB Safe-Default confirmation menu (CI / blank-server factory imaging only)")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printImageUsage(stdout)
+			return nil
+		}
 		return err
 	}
 

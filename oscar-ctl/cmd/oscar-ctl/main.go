@@ -57,7 +57,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "image", "create-autoinstall-usb":
 		err = cmdImage(subArgs, stdout, stderr)
 	case "internal-exec":
-		err = cmdInternalExec(subArgs)
+		err = cmdInternalExec(subArgs, stdout)
 	case "refresh-tls":
 		err = cmdRefreshTLS(subArgs, stdout, stderr)
 	case "check":
@@ -89,9 +89,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		"usb-backup", "continual-backup",
 		"sandbox", "training-sandbox", "academy", "rpm-proxy",
 		"os-patch", "identify-nics", "macos":
-		err = fmt.Errorf("oscar-ctl %s is not yet ported from the host scripts; run 'oscar.sh %s' (Linux/macOS) or 'oscar.bat %s' (Windows) instead", cmd, cmd, cmd)
+		err = fmt.Errorf("use './oscar.sh %s' (Linux/macOS) or '.\\oscar.bat %s' (Windows) to run %s", cmd, cmd, cmd)
 	default:
-		fmt.Fprintf(stderr, "ERROR: unknown command %q (run `oscar-ctl help`)\n", cmd)
+		if strings.HasPrefix(args[0], "-") {
+			fmt.Fprintf(stderr, "ERROR: unknown flag %q. Run 'oscar-ctl --help' for usage.\n", args[0])
+		} else {
+			fmt.Fprintf(stderr, "ERROR: unknown command %q. Run 'oscar-ctl --help' for usage.\n", cmd)
+		}
 		return 2
 	}
 
@@ -135,6 +139,10 @@ func cmdVersion(args []string, stdout io.Writer) error {
 	fs.SetOutput(io.Discard)
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(stdout, "Usage: oscar-ctl version [--json]")
+			return nil
+		}
 		return err
 	}
 	info := map[string]string{
@@ -186,6 +194,10 @@ func cmdVerifySignature(args []string, stdout io.Writer) error {
 	pubPath := fs.String("pubkey", "", "Ed25519 PEM public key bundle path")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(stdout, "Usage: oscar-ctl verify-signature --file FILE --sig SIG --pubkey PUBKEY [--json]")
+			return nil
+		}
 		return err
 	}
 	if *filePath == "" || *sigPath == "" || *pubPath == "" {
@@ -223,6 +235,10 @@ func cmdTLSEnsure(args []string, stdout io.Writer) error {
 	var sans multiStringFlag
 	fs.Var(&sans, "san", "subject alternative name (repeatable)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(stdout, "Usage: oscar-ctl tls-ensure --dir DIR [--hostname oscar.local] [--san SAN]... [--rotate-key] [--json]")
+			return nil
+		}
 		return err
 	}
 	if *dir == "" {
@@ -252,6 +268,10 @@ func cmdTLSInspect(args []string, stdout io.Writer) error {
 	dir := fs.String("dir", "", "TLS directory path")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(stdout, "Usage: oscar-ctl tls-inspect --dir DIR [--json]")
+			return nil
+		}
 		return err
 	}
 	if *dir == "" {
@@ -274,6 +294,10 @@ func cmdLocales(args []string, stdout io.Writer) error {
 	fs.SetOutput(io.Discard)
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(stdout, "Usage: oscar-ctl locales [--json]")
+			return nil
+		}
 		return err
 	}
 	cat, err := i18n.LoadEmbedded()

@@ -86,7 +86,9 @@ log_msg() {
     printf '%s\n' "$msg" >&2
     if [[ -d $LOG_DIR || $(id -u) -eq 0 ]]; then
         mkdir -p "$LOG_DIR" 2>/dev/null || true
-        printf '%s\n' "$msg" >> "$LOG_FILE" 2>/dev/null || true
+        if [[ ! -L $LOG_FILE ]] && { [[ -w $LOG_FILE ]] || [[ ! -e $LOG_FILE && -w $(dirname "$LOG_FILE") ]]; }; then
+            { printf '%s\n' "$msg" >> "$LOG_FILE"; } 2>/dev/null || true
+        fi
     fi
 }
 
@@ -1133,7 +1135,17 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        if os.environ.get("OSCAR_OS_PATCH_JSON_ERRORS") == "1":
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        else:
+            msg = str(exc)
+            print(f"ERROR: {msg}", file=sys.stderr)
+            if "File is not a zip file" in msg:
+                print(
+                    "HINT: Pass a .zip offline OS patch bundle built by "
+                    "'bash oscar.sh os-patch build-bundle --manifest <manifest.json.gz> --output <bundle.zip>'.",
+                    file=sys.stderr,
+                )
         sys.exit(1)
 PY
 }
@@ -1151,6 +1163,7 @@ cmd_status() {
         esac
         shift
     done
+    [[ $as_json == true ]] && export OSCAR_OS_PATCH_JSON_ERRORS=1
     local payload
     payload=$(run_patch_py status "$STATE_FILE")
     if [[ $as_json == true ]]; then
@@ -1193,6 +1206,7 @@ cmd_check() {
         esac
         shift
     done
+    [[ $as_json == true ]] && export OSCAR_OS_PATCH_JSON_ERRORS=1
 
     _OS_PATCH_CHECK_TMP_DIR=''
     cleanup_check() {
@@ -1275,6 +1289,7 @@ cmd_export_manifest() {
         esac
         shift
     done
+    [[ $as_json == true ]] && export OSCAR_OS_PATCH_JSON_ERRORS=1
     if [[ -z $out_path ]]; then
         local host_slug date_slug
         host_slug=$(hostname -s 2>/dev/null | tr -cd 'A-Za-z0-9._-' || printf 'oscar-host')
@@ -1316,6 +1331,7 @@ cmd_verify_bundle() {
         esac
         shift
     done
+    [[ $as_json == true ]] && export OSCAR_OS_PATCH_JSON_ERRORS=1
     [[ -n $bundle_path ]] || die "verify-bundle requires --bundle ZIP"
     local res
     res=$(run_patch_py verify-bundle "$bundle_path")
@@ -1717,6 +1733,13 @@ EOF
 }
 
 cmd_verify_after_reboot() {
+    while (($#)); do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            *) die "Unknown option for verify-after-reboot: $1" ;;
+        esac
+        shift
+    done
     require_root
     log_msg "Running post-reboot OSCAR health verification..."
     rehold_docker_packages
@@ -1780,7 +1803,6 @@ PY
 }
 
 cmd_apply() {
-    require_root
     local bundle_path=''
     local include_docker=true
     local include_docker_major=false
@@ -1818,6 +1840,8 @@ cmd_apply() {
         esac
         shift
     done
+    [[ $as_json == true ]] && export OSCAR_OS_PATCH_JSON_ERRORS=1
+    require_root
 
     mkdir -p "$LOCK_DIR" "$STATE_DIR"
     mkdir -p "$LOG_DIR" 2>/dev/null || true

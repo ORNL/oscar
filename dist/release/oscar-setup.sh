@@ -157,7 +157,7 @@ OSCAR deployment administration
   sudo ./oscar.sh wizard [--scan-only]
   sudo ./oscar.sh create-autoinstall-usb [--list-drives] [--iso FILE] [--offline-bundle ZIP] [--device /dev/sdX]
   sudo ./oscar.sh host-check [--strict] [--json] [--allow-dhcp]
-  sudo ./oscar.sh os-patch status|check|apply|export-manifest|build-bundle|verify-bundle [OPTIONS]
+  sudo ./oscar.sh os-patch status|check|apply|export-manifest|build-bundle|verify-bundle|verify-after-reboot [OPTIONS]
   sudo ./oscar.sh prepare-host [--expand-lvm] [--configure-ufw] [--offline] [--hold-docker]
   sudo ./oscar.sh identify-nics [--watch [SECONDS]] [--blink NIC]
   sudo ./oscar.sh stage-site-network [--config FILE | --from-netplan YAML]
@@ -176,21 +176,23 @@ OSCAR deployment administration
       [--no-auto-network-sans] [--rotate-key] [--add-hosts-entry] [--skip-hosts-entry]
   sudo ./oscar.sh reset-admin-password [--user admin] [--must-change] [--password-stdin]
   sudo ./oscar.sh check|verify|start|stop|restart|status
-  sudo ./oscar.sh upgrade [--backup-mode disabled|single] [--backup-dir ABSOLUTE_PATH]
+  sudo ./oscar.sh upgrade [--backup-mode disabled|single] [--backup-dir ABSOLUTE_PATH] [--wait-for-backup-seconds N]
+  sudo ./oscar.sh update check|apply|channel|status|enable-ui-bridge|install-agent|disable-ui-bridge
+  sudo ./oscar.sh remote-access enable|status|logs|rotate-key|disable
   sudo ./oscar.sh logs [--service all|oscar|postgres|gateway] [--tail 200] [--follow]
   sudo ./oscar.sh support-bundle [--tail 2500] [--output PATH]
   sudo ./oscar.sh site-reference [--format html|json] [--lang en] [--output PATH]
   sudo ./oscar.sh backup
   sudo ./oscar.sh backup-verify BACKUP_ID
   sudo ./oscar.sh restore --backup BACKUP_ID --confirm BACKUP_ID
-  sudo ./oscar.sh usb-backup list-drives|status|attach|eject|sync
+  sudo ./oscar.sh usb-backup list-drives|status|attach|eject|sync|authorize-key-export|install-agent
   sudo ./oscar.sh usb-backup prepare-drive (--device /dev/sdX --confirm FORMAT | --path DIR) [--mode continual|occasional]
   sudo ./oscar.sh usb-backup mode continual|occasional|disabled [--interval-minutes 15]
   sudo ./oscar.sh usb-backup verify [--from PATH] [--backup-key FILE] [--deep]
   sudo ./oscar.sh usb-backup restore [--from PATH] [--backup-key FILE] --confirm RESTORE
   sudo ./oscar.sh sandbox start [--port 8444] [--ttl-minutes 120] [--track operator|supervisor|administrator]
-  sudo ./oscar.sh sandbox stop|reset|status
-  sudo ./oscar.sh academy init|start|stop|status|sessions|kick|install-agent|uninstall-agent|enable-tunnel|disable-tunnel
+  sudo ./oscar.sh sandbox stop|reset|extend|status
+  sudo ./oscar.sh academy init|configure|start|stop|status|sessions|kick|rotate-code|drain|resume|install-agent|uninstall-agent|enable-tunnel|disable-tunnel
   sudo ./oscar.sh rpm-proxy configure --from-csv LANES_CSV [--mode port-map|virtual-ip] [--start]
   sudo ./oscar.sh rpm-proxy start|stop|restart|upgrade|status|logs|validate|disable
   sudo ./oscar.sh ups configure [--driver auto|nut|apcupsd|sysfs] [--target TARGET] [--min-battery-pct 20] [--min-runtime-seconds 300]
@@ -205,6 +207,7 @@ OSCAR deployment administration
   sudo ./oscar.sh archive purge --store-key KEY --id-scope INT --plan UUID --token TOKEN
   sudo ./oscar.sh archive export --store-key KEY --id-scope INT --generation UUID --destination PATH
   sudo ./oscar.sh archive shard-legacy-buckets [--dry-run] [--buckets dailyfiles,adjudication,reports]
+  bash ./oscar.sh macos provision|check|sync-release|patch|restart-vm|compact|ups-sync|export-backup|install-daemon|uninstall-daemon|shell|destroy
 
 Open oscar.sh with no arguments for the interactive administration menu.
 For automated setup, use --non-interactive and provide
@@ -212,8 +215,98 @@ OSCAR_SETUP_ADMIN_PASSWORD in the process environment.
 EOF
 }
 
+command_usage() {
+    case "cmd:$1" in
+        cmd:init)
+            cat <<'EOF'
+Usage: sudo bash ./oscar.sh init [OPTIONS]
+
+Initialize a new OSCAR deployment (secrets, TLS certificates, storage directories,
+Docker volumes, and initial startup).
+
+Options:
+  --hostname HOST                  Primary hostname or IP address (default: oscar.local)
+  --port PORT                      HTTPS port (default: 443; port 80 is reserved)
+  --timezone IANA_TZ               Local IANA timezone (e.g. America/Chicago, UTC)
+  --tls-mode self-signed|import    TLS certificate mode (default: self-signed)
+  --certificate FILE               PEM full-chain certificate (with --tls-mode import)
+  --private-key FILE               PEM private key (with --tls-mode import)
+  --tls-san DNS_OR_IP              Additional TLS SAN (repeatable)
+  --no-auto-network-sans           Disable automatic LAN/Tailscale IP SAN discovery
+  --add-hosts-entry                Add /etc/hosts entry for hostname (default)
+  --skip-hosts-entry               Do not modify /etc/hosts
+  --skip-start                     Configure files and volumes without starting containers
+  --backup-mode disabled|single    Single-host backup mode (default: disabled)
+  --backup-dir ABSOLUTE_PATH       Backup directory (required with --backup-mode single)
+  --prerequisites auto|existing|bundled
+                                   Docker prerequisite handling (default: auto)
+  --non-interactive                Fail instead of prompting (set OSCAR_SETUP_ADMIN_PASSWORD)
+EOF
+            ;;
+        cmd:start)
+            cat <<'EOF'
+Usage: sudo bash ./oscar.sh start
+
+Start an initialized OSCAR deployment (PostgreSQL, OSCAR, gateway) and synchronize
+configured companion agents and remote-access sidecars.
+EOF
+            ;;
+        cmd:stop)
+            cat <<'EOF'
+Usage: sudo bash ./oscar.sh stop
+
+Stop the OSCAR stack in ordered sequence (tunnel -> gateway -> oscar -> postgres)
+while retaining persistent application and database volumes.
+EOF
+            ;;
+        cmd:restart)
+            cat <<'EOF'
+Usage: sudo bash ./oscar.sh restart
+
+Perform an ordered stop and clean restart of an initialized OSCAR deployment and
+re-synchronize configured companion agents and remote-access sidecars.
+EOF
+            ;;
+        cmd:upgrade)
+            cat <<'EOF'
+Usage: sudo bash ./oscar.sh upgrade [OPTIONS]
+
+Upgrade an existing OSCAR 4.x deployment in place while preserving persistent
+OSCAR state, PostgreSQL volumes, and archive data.
+
+Options:
+  --backup-mode disabled|single      Update single-host backup mode
+  --backup-dir ABSOLUTE_PATH         Backup directory (when enabling single-backup mode)
+  --wait-for-backup-seconds N        Seconds (0..3600) to wait for active backups (default: 1800)
+  --prerequisites auto|existing|bundled
+                                     Docker prerequisite handling (default: auto)
+EOF
+            ;;
+        cmd:verify)
+            cat <<'EOF'
+Usage: sudo bash ./oscar.sh verify
+
+Verify SHA256SUMS integrity for an extracted OSCAR offline bundle directory
+(*-offline-full.zip or *-offline-images.zip) and publish .bundle-verified.
+EOF
+            ;;
+        *)
+            usage
+            ;;
+    esac
+}
+
+validate_setup_command() {
+    case "$1" in
+        help|--help|-h|verify|init|start|stop|restart|upgrade) return 0 ;;
+        *) fail "Unknown command: $1. Run './oscar.sh help' for usage." ;;
+    esac
+}
+
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 heading() { printf '\n== %s ==\n' "$*"; }
+
+validate_setup_command "$command_name"
 
 while (($#)); do
     case "$1" in
@@ -246,7 +339,7 @@ while (($#)); do
         --password|--new-password)
             fail 'Never pass passwords on the command line (visible in process listings and shell history). Prompt interactively or pipe via --password-stdin.'
             ;;
-        --help|-h) usage; exit 0 ;;
+        --help|-h) command_usage "$command_name"; exit 0 ;;
         *) fail "Unknown option: $1" ;;
     esac
 done
@@ -266,7 +359,7 @@ if $rotate_key && [[ $tls_mode == import ]]; then
 fi
 
 require_admin() {
-    [[ ${EUID:-$(id -u)} -eq 0 ]] || fail 'Run this command as root (for example, with sudo).'
+    [[ ${EUID:-$(id -u)} -eq 0 ]] || fail "Run this command with sudo: sudo bash ./oscar.sh ${command_name}"
 }
 
 require_supported_storage_host() {
@@ -1868,7 +1961,7 @@ finalize_pending_fresh_init() {
 
 
 case "$command_name" in
-    help) usage ;;
+    help|--help|-h) usage ;;
     verify)
         require_admin
         assert_deployment_paths_safe
@@ -1883,7 +1976,8 @@ case "$command_name" in
         require_docker
         if [[ -z $hostname_value ]]; then
             if $non_interactive; then fail '--hostname is required in non-interactive mode.'; fi
-            read -r -p 'Hostname or IP address [oscar.local]: ' hostname_value
+            read -r -p 'Hostname or IP address [oscar.local]: ' hostname_value || [[ -n $hostname_value ]] ||
+                fail 'Aborted while reading hostname (EOF). Pass --hostname <host> --non-interactive for automated setup.'
             hostname_value=${hostname_value:-oscar.local}
         fi
         if [[ -z $timezone_value ]]; then
@@ -1893,7 +1987,8 @@ case "$command_name" in
                 timezone_default=${timezone_default:-UTC}
             fi
             if ! $non_interactive; then
-                read -r -p "Local IANA timezone (e.g. America/Chicago) [$timezone_default]: " timezone_value
+                read -r -p "Local IANA timezone (e.g. America/Chicago) [$timezone_default]: " timezone_value || [[ -n $timezone_value ]] ||
+                    fail 'Aborted while reading timezone (EOF). Pass --timezone <IANA_TZ> --non-interactive for automated setup.'
             fi
             timezone_value=${timezone_value:-$timezone_default}
         fi
@@ -2159,5 +2254,5 @@ case "$command_name" in
         fi
         printf 'Upgrade deployment completed. Persistent OSCAR and PostgreSQL volumes were retained.\n'
         ;;
-    *) fail "Unknown command: $command_name" ;;
+    *) fail "Unknown command: $command_name. Run './oscar.sh help' for usage." ;;
 esac

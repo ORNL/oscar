@@ -548,7 +548,7 @@ cmd_list_drives() {
     local protected
     protected=$(protected_base_disks | tr '\n' ' ')
     printf 'Protected system/active devices (will NEVER be formatted): %s\n\n' "${protected:-none}"
-    lsblk -o NAME,TRAN,RM,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINT,MODEL -e 7
+    lsblk -o NAME,TRAN,RM,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINT,MODEL -e 1,2,7,11,43
 }
 
 cmd_prepare_drive() {
@@ -1681,7 +1681,7 @@ collect_candidate_drives_json() {
     done
 
     local lsblk_raw
-    lsblk_raw=$(lsblk -P -b -o NAME,PKNAME,PATH,TYPE,TRAN,RM,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINT,MODEL -e 7 2>/dev/null || true)
+    lsblk_raw=$(lsblk -P -b -o NAME,PKNAME,PATH,TYPE,TRAN,RM,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINT,MODEL -e 1,2,7,11,43 2>/dev/null || true)
     [[ -n $lsblk_raw ]] || { printf '[]'; return 0; }
 
     local -a disk_names=()
@@ -2561,6 +2561,24 @@ EOF
 action=${1:-help}
 shift || true
 case $action in
+    help|--help|-h)
+        usage
+        exit 0
+        ;;
+esac
+for _arg in "$@"; do
+    case $_arg in
+        -h|--help)
+            case $action in
+                list-drives|prepare-drive|mode|sync|eject|attach|status|verify|restore|authorize-key-export|install-agent|agent-tick)
+                    usage
+                    exit 0
+                    ;;
+            esac
+            ;;
+    esac
+done
+case $action in
     list-drives) cmd_list_drives "$@" ;;
     prepare-drive) cmd_prepare_drive "$@" ;;
     mode) cmd_mode "$@" ;;
@@ -2573,6 +2591,5 @@ case $action in
     authorize-key-export) cmd_authorize_key_export "$@" ;;
     install-agent) cmd_install_agent "$@" ;;
     agent-tick) cmd_agent_tick "$@" ;;
-    help|--help|-h) usage ;;
     *) fail "Unknown usb-backup subcommand: $action (run \`oscar.sh usb-backup help\`)" ;;
 esac

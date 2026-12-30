@@ -154,6 +154,10 @@ scp "${scp_opts[@]}" \
     "$repo_root/dist/release/oscar-setup.sh" \
     "$repo_root/dist/release/ubuntu/autoinstall/oscar-appliance-console.py" \
     "oscaradmin@127.0.0.1:/tmp/"
+if [[ -x "$repo_root/build/oscar-ctl/bin/oscar-ctl-linux-amd64" ]]; then
+    scp "${scp_opts[@]}" "$repo_root/build/oscar-ctl/bin/oscar-ctl-linux-amd64" "oscaradmin@127.0.0.1:/tmp/oscar-ctl-linux-amd64"
+fi
+scp "${scp_opts[@]}" "$repo_root/dist/release/ubuntu/locales/"*.json "oscaradmin@127.0.0.1:/tmp/"
 
 ssh "${ssh_opts[@]}" oscaradmin@127.0.0.1 sudo bash -s -- "$rel_dir" <<'REMOTE'
 set -euo pipefail
@@ -161,6 +165,15 @@ REL="$1"
 for f in oscar-common.sh oscar-os-patch.sh oscar-host-health.sh oscar-host-admin.sh configure-ubuntu-host.sh oscar.sh oscar-setup.sh; do
     cp -f "/tmp/$f" "$REL/$f"
     chmod 0755 "$REL/$f"
+done
+if [[ -f /tmp/oscar-ctl-linux-amd64 ]]; then
+    mkdir -p "$REL/bin"
+    cp -f /tmp/oscar-ctl-linux-amd64 "$REL/bin/oscar-ctl-linux-amd64"
+    chmod 0755 "$REL/bin/oscar-ctl-linux-amd64"
+fi
+mkdir -p /etc/oscar/locales
+for lf in /tmp/en.json /tmp/es.json /tmp/fr.json /tmp/el.json /tmp/zh.json /tmp/hi.json /tmp/ar.json /tmp/bn.json /tmp/pt.json /tmp/ru.json /tmp/ur.json /tmp/index.json; do
+    [[ -f "$lf" ]] && cp -f "$lf" /etc/oscar/locales/ && chmod 0644 "/etc/oscar/locales/$(basename "$lf")"
 done
 cp -f /tmp/docker-archive-keyring.asc "$REL/docker-archive-keyring.asc"
 chmod 0644 "$REL/docker-archive-keyring.asc"

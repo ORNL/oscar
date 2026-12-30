@@ -12,6 +12,7 @@ import (
 
 var (
 	sha256BinaryLineRe = regexp.MustCompile(`^([0-9a-fA-F]{64}) \*(.+)$`)
+	sha256StrictLineRe = regexp.MustCompile(`^([0-9a-fA-F]{64}) [ *](.+)$`)
 	sha256AnyLineRe    = regexp.MustCompile(`^([0-9a-fA-F]{64})\s+\*?(.+)$`)
 )
 
@@ -41,10 +42,20 @@ func SHA256File(path string) (string, error) {
 	return sum, nil
 }
 
-// ParseStrictBinarySHA256SUMSLine parses a strict `<64hex> *<path>` entry matching
-// verify-bundle.sh and verify-bundle.ps1.
+// ParseStrictBinarySHA256SUMSLine parses a strict `<64hex> *<path>` entry.
 func ParseStrictBinarySHA256SUMSLine(line string) (digest string, relPath string, ok bool) {
 	m := sha256BinaryLineRe.FindStringSubmatch(line)
+	if len(m) != 3 {
+		return "", "", false
+	}
+	return strings.ToLower(m[1]), m[2], true
+}
+
+// ParseStrictSHA256SUMSLine parses a strict GNU sha256sum entry in either
+// binary (`<64hex> *<path>`) or text (`<64hex>  <path>`) format without trimming
+// the path, matching verify-bundle.sh and verify-bundle.ps1.
+func ParseStrictSHA256SUMSLine(line string) (digest string, relPath string, ok bool) {
+	m := sha256StrictLineRe.FindStringSubmatch(line)
 	if len(m) != 3 {
 		return "", "", false
 	}

@@ -28,7 +28,7 @@ func cmdHostAdmin(args []string, stdout, stderr io.Writer) error {
 		return nil
 
 	case "install-agent", "uninstall-agent":
-		return fmt.Errorf("oscar-ctl host-admin %s manages host OS systemd/Scheduled-Task units and stays on the native script; run 'oscar.sh host-admin %s' (Linux) or 'oscar.bat host-admin %s' (Windows) instead", sub, sub, sub)
+		return fmt.Errorf("use 'sudo ./oscar.sh host-admin %s' (Linux) or '.\\oscar.bat host-admin %s' (Windows) to run host-admin %s", sub, sub, sub)
 
 	case "status":
 		fs := flag.NewFlagSet("host-admin status", flag.ContinueOnError)
