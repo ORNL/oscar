@@ -1437,9 +1437,15 @@ function Invoke-Sync([string[]]$Tokens) {
         Fail "USB backup drive is not attached at $($cfg.targetPath). Plug in the drive (or run .\oscar.bat usb-backup attach)."
     }
 
-    if ($scheduled -and $ifAttached -and [string]::IsNullOrWhiteSpace((Get-RunningPostgresContainerId))) {
-        Write-Host 'PostgreSQL container is stopped; skipping scheduled USB backup until OSCAR is started.'
-        return
+    if ($scheduled -and $ifAttached) {
+        $pgProbe = Get-RunningPostgresContainerProbe
+        if (-not $pgProbe.Succeeded) {
+            Fail "Cannot query running PostgreSQL container before scheduled USB backup (exit=$($pgProbe.ExitCode), timedOut=$($pgProbe.TimedOut)): $($pgProbe.ErrorDetail)"
+        }
+        if ([string]::IsNullOrWhiteSpace($pgProbe.ContainerId)) {
+            Write-Host 'PostgreSQL container is stopped; skipping scheduled USB backup until OSCAR is started.'
+            return
+        }
     }
 
     $lockStream = Acquire-StorageLock
@@ -3068,52 +3074,66 @@ psql -h 127.0.0.1 -p 5432 -U oscar_bootstrap -d gis -q -c 'CHECKPOINT; SELECT pg
     }
 }
 
-function Get-RunningOscarContainerId {
+function Invoke-BoundedContainerIdProbe([string]$ServiceName, [int]$TimeoutMs = 30000) {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $global:LASTEXITCODE = 0
-        $psArgs = @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'label=com.docker.compose.service=oscar', '--filter', 'status=running')
+        $psArgs = @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', "label=com.docker.compose.service=$ServiceName", '--filter', 'status=running')
         $dockerCmd = if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) { Resolve-OscarDockerCommand -DockerArgs $psArgs } else { $null }
-        $lines = if ($null -ne $dockerCmd -and $dockerCmd.IsWslNative) {
-            $dockerCmdSplatArgs = @($dockerCmd.Arguments)
-            @(& $dockerCmd.FilePath @dockerCmdSplatArgs 2>$null)
+        $exePath = ''
+        $cmdArgs = @()
+        if ($null -ne $dockerCmd -and $dockerCmd.IsWslNative) {
+            $exePath = [string]$dockerCmd.FilePath
+            $cmdArgs = @($dockerCmd.Arguments)
         } else {
-            @(& docker @psArgs 2>$null)
+            $dc = Get-Command docker -ErrorAction SilentlyContinue
+            $exePath = if ($null -ne $dc -and -not [string]::IsNullOrWhiteSpace([string]$dc.Source)) { [string]$dc.Source } else { 'docker' }
+            $cmdArgs = $psArgs
         }
-        if ($LASTEXITCODE -ne 0) { return '' }
+
+        if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+            $res = Invoke-OscarProcessDirect -FileName $exePath -Arguments $cmdArgs -TimeoutMs $TimeoutMs
+            if ($res.TimedOut) {
+                return [pscustomobject]@{ Succeeded = $false; ContainerId = ''; TimedOut = $true; ExitCode = [int]$res.ExitCode; ErrorDetail = [string]$res.StdErr }
+            }
+            if ($res.ExitCode -ne 0) {
+                $errMsg = ([string]$res.StdErr).Trim()
+                if ([string]::IsNullOrWhiteSpace($errMsg)) { $errMsg = ([string]$res.StdOut).Trim() }
+                return [pscustomobject]@{ Succeeded = $false; ContainerId = ''; TimedOut = $false; ExitCode = [int]$res.ExitCode; ErrorDetail = $errMsg }
+            }
+            $first = @($res.StdOut -split "`r?`n" | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' }) | Select-Object -First 1
+            return [pscustomobject]@{ Succeeded = $true; ContainerId = $(if ($null -ne $first) { [string]$first } else { '' }); TimedOut = $false; ExitCode = 0; ErrorDetail = '' }
+        }
+
+        $global:LASTEXITCODE = 0
+        $lines = @(& $exePath @cmdArgs 2>$null)
+        $rc = [int]$LASTEXITCODE
+        if ($rc -ne 0) {
+            return [pscustomobject]@{ Succeeded = $false; ContainerId = ''; TimedOut = $false; ExitCode = $rc; ErrorDetail = "docker ps exited with code $rc" }
+        }
         $first = $lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1
-        if ($null -eq $first) { return '' }
-        return [string]$first
+        return [pscustomobject]@{ Succeeded = $true; ContainerId = $(if ($null -ne $first) { [string]$first } else { '' }); TimedOut = $false; ExitCode = 0; ErrorDetail = '' }
     } catch {
-        return ''
+        return [pscustomobject]@{ Succeeded = $false; ContainerId = ''; TimedOut = $false; ExitCode = -1; ErrorDetail = $_.Exception.Message }
     } finally {
         $ErrorActionPreference = $prev
     }
 }
 
+function Get-RunningOscarContainerId {
+    $probe = Invoke-BoundedContainerIdProbe -ServiceName 'oscar'
+    if (-not $probe.Succeeded) { return '' }
+    return [string]$probe.ContainerId
+}
+
+function Get-RunningPostgresContainerProbe {
+    return (Invoke-BoundedContainerIdProbe -ServiceName 'postgres')
+}
+
 function Get-RunningPostgresContainerId {
-    $prev = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $global:LASTEXITCODE = 0
-        $psArgs = @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar', '--filter', 'label=com.docker.compose.service=postgres', '--filter', 'status=running')
-        $dockerCmd = if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) { Resolve-OscarDockerCommand -DockerArgs $psArgs } else { $null }
-        $lines = if ($null -ne $dockerCmd -and $dockerCmd.IsWslNative) {
-            $dockerCmdSplatArgs = @($dockerCmd.Arguments)
-            @(& $dockerCmd.FilePath @dockerCmdSplatArgs 2>$null)
-        } else {
-            @(& docker @psArgs 2>$null)
-        }
-        if ($LASTEXITCODE -ne 0) { return '' }
-        $first = $lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne '' } | Select-Object -First 1
-        if ($null -eq $first) { return '' }
-        return [string]$first
-    } catch {
-        return ''
-    } finally {
-        $ErrorActionPreference = $prev
-    }
+    $probe = Get-RunningPostgresContainerProbe
+    if (-not $probe.Succeeded) { return '' }
+    return [string]$probe.ContainerId
 }
 
 function Invoke-ControlDirSh([string]$ShCmd, [string]$StdinText = '') {
@@ -3512,12 +3532,33 @@ function Invoke-InstallAgent {
         $principal = if (Get-Command Get-OscarAgentTaskPrincipal -ErrorAction SilentlyContinue) { Get-OscarAgentTaskPrincipal } else { New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest }
         Register-ScheduledTask -TaskName $agentTaskName -Action $action -Trigger @($triggerBoot, $triggerKeepAlive) -Settings $settings -Principal $principal -Force | Out-Null
         Start-ScheduledTask -TaskName $agentTaskName -ErrorAction SilentlyContinue
-        # Also repoint an existing continual-backup scheduled task to the active release directory
-        # and synchronize its principal with the active Windows container runtime.
+        # Also repoint an existing continual-backup scheduled task to the active release directory,
+        # synchronize its principal with the active Windows container runtime, and rewrite any
+        # legacy finite RepetitionDuration triggers (such as P3650D) to indefinite repetition.
         $existingContinual = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
         if ($existingContinual) {
             $continualAction = New-ScheduledTaskAction -Execute $psExe -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$selfScript`" sync -IfAttached -Scheduled" -WorkingDirectory $ScriptRoot
-            Set-ScheduledTask -TaskName $TaskName -Action $continualAction -Principal $principal | Out-Null
+            $hasFiniteDuration = $false
+            $existingTriggers = if ($null -ne $existingContinual.PSObject.Properties['Triggers']) { @($existingContinual.Triggers) } else { @() }
+            foreach ($tr in $existingTriggers) {
+                if ($null -ne $tr -and $null -ne $tr.PSObject.Properties['Repetition'] -and $null -ne $tr.Repetition -and
+                    $null -ne $tr.Repetition.PSObject.Properties['Duration'] -and -not [string]::IsNullOrWhiteSpace([string]$tr.Repetition.Duration)) {
+                    $hasFiniteDuration = $true
+                    break
+                }
+            }
+            if ($hasFiniteDuration) {
+                $cfgForTask = Read-UsbConfig
+                $intervalMin = 15
+                if ($null -ne $cfgForTask -and $cfgForTask.PSObject.Properties['intervalMinutes'] -and [int]$cfgForTask.intervalMinutes -ge 5) {
+                    $intervalMin = [int]$cfgForTask.intervalMinutes
+                }
+                $cTriggerBoot = New-ScheduledTaskTrigger -AtStartup
+                $cTriggerRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes $intervalMin)
+                Set-ScheduledTask -TaskName $TaskName -Action $continualAction -Trigger @($cTriggerBoot, $cTriggerRepeat) -Principal $principal | Out-Null
+            } else {
+                Set-ScheduledTask -TaskName $TaskName -Action $continualAction -Principal $principal | Out-Null
+            }
         }
     }
     Invoke-AgentTick -StatusOnly

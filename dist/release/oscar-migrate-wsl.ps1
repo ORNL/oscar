@@ -623,7 +623,7 @@ function Invoke-DefragmentRunningWslKernel {
         $runningDistros = @($runningRaw | ForEach-Object { ([string]$_).Replace([string][char]0, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         if ($runningDistros.Count -eq 0) { return }
         $dropLevel = if ($DropFileCache) { '3' } else { '2' }
-        $cmd = "sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true; sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true; echo $dropLevel >/proc/sys/vm/drop_caches 2>/dev/null || true; echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true`n"
+        $cmd = "sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true; sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true; sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true; echo $dropLevel >/proc/sys/vm/drop_caches 2>/dev/null || true; echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true`n"
         foreach ($probeDistro in $runningDistros) {
             $cmd | & $wslExe -d $probeDistro -u root -- sh -s *> $null
             if ($LASTEXITCODE -eq 0) { break }
@@ -915,6 +915,7 @@ vm.vfs_cache_pressure=200
 vm.swappiness=10
 vm.min_free_kbytes=131072
 vm.watermark_scale_factor=200
+vm.compaction_proactiveness=40
 EOF
 
 mkdir -p /usr/local/sbin /etc/systemd/system
@@ -925,11 +926,17 @@ sysctl -w vm.vfs_cache_pressure=200 >/dev/null 2>&1 || true
 sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true
 sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true
 sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true
+sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true
 sreclaim_kb=$(awk '/^SReclaimable:/ { print $2 + 0; exit }' /proc/meminfo 2>/dev/null || echo 0)
 hi_order=$(awk '$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
 if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then
     [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
     [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+    hi_after=$(awk '$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
+    if [ "${hi_after:-16}" -lt 16 ]; then
+        [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true
+        [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+    fi
 fi
 exit 0
 EOF
@@ -941,6 +948,7 @@ Description=OSCAR WSL 2 slab reclaim and contiguous-memory compaction
 
 [Service]
 Type=oneshot
+TimeoutStartSec=120
 ExecStart=/usr/local/sbin/oscar-wsl-mem-maintenance
 EOF
 
@@ -2178,8 +2186,43 @@ function Invoke-RestartOscarLinuxGuest {
         $wslExe = Get-WslBinaryPath
         Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'RUNNING' -Cancellable $false -Summary "Terminating and rebooting $WslDistro..."
         Write-Host "Terminating $WslDistro..." -ForegroundColor Cyan
-        [void](Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('--terminate', $WslDistro) -Quiet)
+        $termOk = $false
+        if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+            $termRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('--terminate', $WslDistro) -TimeoutMs 30000
+            $termOk = ((-not $termRes.TimedOut) -and ($termRes.ExitCode -eq 0))
+        } else {
+            $termRes = Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('--terminate', $WslDistro) -Quiet
+            $termOk = ($termRes.ExitCode -eq 0)
+        }
         Start-Sleep -Seconds 3
+
+        $needWslServiceReset = (-not $termOk)
+        if (-not $needWslServiceReset) {
+            if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+                $bootProbe = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'true') -TimeoutMs 30000
+                if ($bootProbe.TimedOut -or $bootProbe.ExitCode -ne 0) {
+                    $needWslServiceReset = $true
+                }
+            }
+        }
+        if ($needWslServiceReset) {
+            Write-Host "WSL 2 transport did not recover cleanly from --terminate; cycling wsl --shutdown and WslService..." -ForegroundColor Yellow
+            if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+                [void](Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('--shutdown') -TimeoutMs 30000)
+            } else {
+                [void](Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('--shutdown') -Quiet)
+            }
+            Start-Sleep -Seconds 2
+            $wslSvc = Get-Service -Name 'WslService' -ErrorAction SilentlyContinue
+            if ($null -ne $wslSvc) {
+                try {
+                    Restart-Service -Name 'WslService' -Force -ErrorAction Stop
+                    Start-Sleep -Seconds 3
+                } catch {
+                    Write-Warning "Restart-Service WslService failed: $($_.Exception.Message)"
+                }
+            }
+        }
 
         Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'RUNNING' -Cancellable $false -Summary "Starting $WslDistro and waiting for Docker Engine..."
         if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) {

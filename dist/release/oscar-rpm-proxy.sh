@@ -245,6 +245,7 @@ Before=docker.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=60
 RemainAfterExit=yes
 ExecStart=${unit_script}
 

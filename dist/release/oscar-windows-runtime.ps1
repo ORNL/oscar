@@ -150,8 +150,14 @@ function Invoke-OscarProcessDirect {
         }
         $exited = if ($TimeoutMs -gt 0) { $proc.WaitForExit($TimeoutMs) } else { $proc.WaitForExit(); $true }
         if (-not $exited) {
-            try { $proc.Kill() } catch {}
-            return [pscustomobject]@{ ExitCode = -1; TimedOut = $true; StdOut = ''; StdErr = 'Timed out' }
+            try {
+                $tk = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+                if (Test-Path -LiteralPath $tk -PathType Leaf) {
+                    & $tk /T /F /PID $proc.Id *> $null
+                }
+            } catch {}
+            try { if (-not $proc.HasExited) { $proc.Kill() } } catch {}
+            return [pscustomobject]@{ ExitCode = 124; TimedOut = $true; StdOut = ''; StdErr = "Timed out after ${TimeoutMs}ms" }
         }
         [void]$outTask.Wait(3000)
         [void]$errTask.Wait(3000)

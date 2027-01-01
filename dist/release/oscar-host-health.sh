@@ -132,6 +132,7 @@ After=local-fs.target network.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=120
 ExecStart=/usr/bin/env bash "$script_dir/oscar-host-health.sh" snapshot --quiet
 Nice=15
 IOSchedulingClass=idle

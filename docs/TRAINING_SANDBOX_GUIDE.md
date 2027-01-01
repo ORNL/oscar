@@ -1,6 +1,6 @@
-# OSCAR 4.6.7 Guided Walkthrough Refresher (`:443`) & Ephemeral Hands-On Training Sandbox (`oscar-sandbox` `:8444`)
+# OSCAR 4.6.8 Guided Walkthrough Refresher (`:443`) & Ephemeral Hands-On Training Sandbox (`oscar-sandbox` `:8444`)
 
-OSCAR 4.6.7 provides two complementary, built-in training and refresher experiences for gatehouse operators, shift supervisors, and system administrators:
+OSCAR 4.6.8 provides two complementary, built-in training and refresher experiences for gatehouse operators, shift supervisors, and system administrators:
 
 1. **Anytime Live Console Guided Walkthrough (`:443` — Read-Only Refresher Mode):** Click **Guided Walkthrough** (*graduation-cap icon* in the top navigation bar, or inside **Help (`?`)** — *circled question-mark icon* — `-> Manual & Video Guides`) at any time during a live shift to open the side-by-side coach (`READ-ONLY REFRESHER` badge). Designed as a complete, self-contained learning path, users can browse all **23 role-based labs** organized into **3 Core Role Tracks** (`Operator Core`, `Supervisor Core`, `Admin Core`) plus **Optional Specialty Modules** — 100% localized across all **11 full-tier languages** (`en`, `es`, `fr`, `el`, `zh`, `hi`, `ar`, `bn`, `pt`, `ru`, `ur`, including full RTL Arabic and Urdu and native Typst PDF manuals) with per-lab **Plain-Language Key Terms** glossaries, **Watch Out / Common Pitfalls** callouts, role permission summaries, and track progress bars — watch offline `1080p` 11-language captioned video guides (`#01`–`#44`, with multi-video switcher chips), view annotated `1920×1080` reference screenshots, navigate to pages, and highlight controls with **zero** simulated alarm injections, **zero** `/stage-track` server mutations, and **zero** background polling when closed.
 2. **Isolated Ephemeral Hands-On Practice Sandbox (`oscar-sandbox` on `:8444`):** Launch a completely isolated disposable practice stack (`1-click` from inside **Guided Walkthrough** or **Help (`?`)** when `enable-ui-bridge` is active on Ubuntu, or via `oscar.sh` / `oscar.bat sandbox start`) to inject simulated radiation alarms, Blind Mystery Alarm Triage drills, UPS battery-loss drills, 24-hour Supervisor Health diagnostic alerts, and detector faults, upload practice `.n42` / `.uff` / `.csv` / `.pmtiles` / `sample-organization-sop.json` files, and practice **Native Split-Pane Admin Console (`/admin/`)** edits with 100% zero impact on live PostgreSQL, Parquet archives, `config.json`, or physical RPM relays.
@@ -33,7 +33,7 @@ A core requirement of radiation portal operations is that training data, practic
 | Dimension | Operational OSCAR (`compose.yaml`, `:443`) | Ephemeral Training Sandbox (`compose.sandbox.yaml`, `:8444`) |
 | :--- | :--- | :--- |
 | **Docker Compose Project** | `oscar` | `oscar-sandbox` |
-| **Container Images** | `oscar:4.6.7`, `oscar-postgis:4.6.7`, `nginx-unprivileged:1.30.8-alpine` | Reuses the exact already-installed `4.6.6` images (`0 B` extra image download) |
+| **Container Images** | `oscar:4.6.8`, `oscar-postgis:4.6.8`, `nginx-unprivileged:1.30.8-alpine` | Reuses the exact already-installed `4.6.6` images (`0 B` extra image download) |
 | **PostgreSQL Volume** | `oscar_postgres_data:/var/lib/postgresql` (persistent PG 19 native versioned `PGDATA=/var/lib/postgresql/19/docker`, checksummed, `0` anonymous volumes) | `oscar_sandbox_pg:/var/lib/postgresql` (disposable PG 19 native versioned `PGDATA`, non-fsync ephemeral tuning, `0` anonymous volumes, wiped on `stop`/`reset`/TTL) |
 | **Application State Volume** | `oscar_oscar_state` (persistent `config.json`, Passkeys, journals) | `oscar_sandbox_state` (disposable, wiped on `stop`/`reset`/TTL) |
 | **Parquet Cold Archive** | Host bind-mount `OSCAR_ARCHIVE_DIR` (`"storageMode": "PARQUET_PRIMARY"`, `"enabled": true`) | **Zero host bind-mounts**; `tmpfs` `/var/lib/oscar/archive` + `"storageMode": "PARQUET_PRIMARY"` with `"enabled": false` (`0` `.parquet` files, `0` `osg_*` partitions, `0` legacy GIN indexes) |
@@ -48,7 +48,7 @@ A core requirement of radiation portal operations is that training data, practic
 
 ### 2.1 Ubuntu Server 24.04 & 26.04 LTS CLI
 
-From the extracted OSCAR 4.6.7 release directory:
+From the extracted OSCAR 4.6.8 release directory:
 
 ```bash
 # Launch the isolated sandbox on HTTPS port 8444 (default 120-minute auto-expiry TTL)
@@ -72,7 +72,7 @@ sudo bash oscar.sh sandbox stop
 
 ### 2.2 Windows 11 + Docker Desktop (WSL 2) CLI
 
-From an Administrator PowerShell or Command Prompt in the OSCAR 4.6.7 release directory:
+From an Administrator PowerShell or Command Prompt in the OSCAR 4.6.8 release directory:
 
 ```powershell
 # Launch the isolated sandbox on HTTPS port 8444

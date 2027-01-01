@@ -1003,6 +1003,58 @@ $ErrorActionPreference = 'Continue'
 $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
 if (-not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { exit 0 }
 
+function Invoke-WslBounded([string[]]$ArgList, [string]$StdinPayload = '', [int]$TimeoutMs = 30000) {
+    $quoted = @($ArgList | ForEach-Object {
+        $s = [string]$_
+        if ($s -match '[\s"]') { '"' + ($s -replace '"', '\"') + '"' } else { $s }
+    }) -join ' '
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $wslExe
+    $psi.Arguments = $quoted
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardInput = (-not [string]::IsNullOrEmpty($StdinPayload))
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    try {
+        [void]$proc.Start()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if ($psi.RedirectStandardInput) {
+            try {
+                $utf8 = New-Object System.Text.UTF8Encoding($false)
+                $bytes = $utf8.GetBytes($StdinPayload)
+                $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+                $proc.StandardInput.BaseStream.Flush()
+            } catch {} finally {
+                try { $proc.StandardInput.Close() } catch {}
+            }
+        }
+        if (-not $proc.WaitForExit($TimeoutMs)) {
+            try {
+                $tk = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+                if (Test-Path -LiteralPath $tk -PathType Leaf) { & $tk /T /F /PID $proc.Id *> $null }
+            } catch {}
+            try { if (-not $proc.HasExited) { $proc.Kill() } } catch {}
+            return [pscustomobject]@{ ExitCode = 124; TimedOut = $true; StdOut = ''; StdErr = "wsl.exe timed out after ${TimeoutMs}ms" }
+        }
+        [void]$outTask.Wait(3000)
+        [void]$errTask.Wait(3000)
+        return [pscustomobject]@{
+            ExitCode = [int]$proc.ExitCode
+            TimedOut = $false
+            StdOut   = if ($outTask.IsCompleted) { ([string]$outTask.Result).Replace([string][char]0, '') } else { '' }
+            StdErr   = if ($errTask.IsCompleted) { ([string]$errTask.Result).Replace([string][char]0, '') } else { '' }
+        }
+    } catch {
+        return [pscustomobject]@{ ExitCode = 1; TimedOut = $false; StdOut = ''; StdErr = $_.Exception.Message }
+    } finally {
+        $proc.Dispose()
+    }
+}
+
 $progDataOscar = Join-Path $env:ProgramData 'OSCAR'
 $manifestPath = Join-Path $progDataOscar 'runtime.json'
 $runtimeMode = 'docker-desktop'
@@ -1018,26 +1070,37 @@ if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
 }
 
 # NEVER cold-start a stopped WSL distro: only tune/reclaim when already running.
-$runningRaw = @(& $wslExe --list --running --quiet 2>$null)
-if ($LASTEXITCODE -ne 0) { exit 0 }
-$runningNames = @($runningRaw | ForEach-Object { ([string]$_).Replace([string][char]0, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+$listRes = Invoke-WslBounded -ArgList @('--list', '--running', '--quiet') -TimeoutMs 15000
+if ($listRes.TimedOut -or $listRes.ExitCode -ne 0) { exit 0 }
+$runningNames = @($listRes.StdOut -split "`r?`n" | ForEach-Object { ([string]$_).Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 if ($runningNames -notcontains $targetDistro) { exit 0 }
 
-# Tune kernel cache pressure and swappiness, reclaim ONLY Linux slab/dentry/inode
-# caches (echo 2, without sync) and compact kernel memory when SReclaimable exceeds
-# 2 GiB (2097152 kB) OR Normal-zone contiguous order>=7 (512 KiB+) blocks drop below 16 so
-# PostgreSQL/DuckDB page caches stay hot while vmbus/9p allocations never fragment.
+# Tune kernel cache pressure, proactive compaction, and swappiness; reclaim Linux
+# slab/dentry/inode caches (echo 2, without sync) and compact memory when SReclaimable
+# exceeds 2 GiB (2097152 kB) OR Normal-zone contiguous order>=7 (512 KiB+) blocks drop
+# below 16. If Normal-zone order>=7 blocks remain below 16 after slab reclaim + compaction
+# (clean page cache pinning high-order merges), fall back to clean page-cache reclaim
+# (echo 1) + compact_memory so vmbus ring allocations never starve.
 $tuneLines = @(
     'sysctl -w vm.vfs_cache_pressure=200 >/dev/null 2>&1 || true',
     'sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true',
     'sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true',
     'sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true',
+    'sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true',
     'sreclaim_kb=$(awk ''/^SReclaimable:/ { print $2 + 0; exit }'' /proc/meminfo 2>/dev/null || echo 0)',
     'hi_order=$(awk ''$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }'' /proc/buddyinfo 2>/dev/null || echo 16)',
-    'if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true; [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true; fi'
+    'if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true; [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true; hi_after=$(awk ''$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }'' /proc/buddyinfo 2>/dev/null || echo 16); if [ "${hi_after:-16}" -lt 16 ]; then [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true; [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true; fi; fi'
 )
 $tuneCmd = ($tuneLines -join "`n") + "`n"
-$tuneCmd | & $wslExe -d $targetDistro -u root -- sh -s *> $null
+$runRes = Invoke-WslBounded -ArgList @('-d', $targetDistro, '-u', 'root', '--', 'sh', '-s') -StdinPayload $tuneCmd -TimeoutMs 30000
+if ($runRes.TimedOut) {
+    [Console]::Error.WriteLine("OSCAR WSL maintenance timed out against running distro '$targetDistro': $($runRes.StdErr)")
+    exit 124
+}
+if ($runRes.ExitCode -ne 0) {
+    [Console]::Error.WriteLine("OSCAR WSL maintenance failed against running distro '$targetDistro' (exit $($runRes.ExitCode)): $($runRes.StdErr)")
+    exit $runRes.ExitCode
+}
 exit 0
 '@.Replace("`r`n", "`n") + "`n")
 }
@@ -1062,6 +1125,7 @@ vm.vfs_cache_pressure=200
 vm.swappiness=10
 vm.min_free_kbytes=131072
 vm.watermark_scale_factor=200
+vm.compaction_proactiveness=40
 OSCAR_EOF
 sysctl -p /etc/sysctl.d/99-oscar.conf >/dev/null 2>&1 || true
 
@@ -1072,11 +1136,17 @@ sysctl -w vm.vfs_cache_pressure=200 >/dev/null 2>&1 || true
 sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true
 sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true
 sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true
+sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true
 sreclaim_kb=$(awk '/^SReclaimable:/ { print $2 + 0; exit }' /proc/meminfo 2>/dev/null || echo 0)
 hi_order=$(awk '$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
 if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then
     [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
     [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+    hi_after=$(awk '$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
+    if [ "${hi_after:-16}" -lt 16 ]; then
+        [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true
+        [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+    fi
 fi
 exit 0
 OSCAR_EOF
@@ -1088,6 +1158,7 @@ Description=OSCAR WSL 2 slab reclaim and contiguous-memory compaction
 
 [Service]
 Type=oneshot
+TimeoutStartSec=120
 ExecStart=/usr/local/sbin/oscar-wsl-mem-maintenance
 OSCAR_EOF
 
@@ -1110,6 +1181,10 @@ systemctl enable --now oscar-wsl-mem-maintenance.timer >/dev/null 2>&1 || true
     $prev = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'SilentlyContinue'
+        if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+            $res = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'sh', '-s') -StdinText $guestScript -TimeoutMs 30000
+            return ((-not $res.TimedOut) -and ($res.ExitCode -eq 0))
+        }
         $guestScript | & $wslExe -d $WslDistro -u root -- sh -s *> $null
         return ($LASTEXITCODE -eq 0)
     } catch {
@@ -2247,20 +2322,40 @@ function Get-WindowsHostReadinessReport {
     $previousPreference = $ErrorActionPreference
     $wslOk = $false
     $dockerEngineOk = $false
+    $wslTimedOut = $false
+    $wslExePath = Join-Path $env:SystemRoot 'System32\wsl.exe'
+    $hasDirectProc = [bool](Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue)
     try {
         $ErrorActionPreference = 'SilentlyContinue'
-        if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
-            & wsl.exe --status *> $null
-            $wslOk = ($LASTEXITCODE -eq 0)
+        if (Test-Path -LiteralPath $wslExePath -PathType Leaf) {
+            if ($hasDirectProc) {
+                $stRes = Invoke-OscarProcessDirect -FileName $wslExePath -Arguments @('--status') -TimeoutMs 15000
+                $wslOk = ((-not $stRes.TimedOut) -and ($stRes.ExitCode -eq 0))
+            } else {
+                & $wslExePath --status *> $null
+                $wslOk = ($LASTEXITCODE -eq 0)
+            }
         }
         if ($rtInfo.Runtime -ceq 'wsl-native') {
-            if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
-                & wsl.exe -d $rtInfo.WslDistro -u root -- docker info *> $null
-                $dockerEngineOk = ($LASTEXITCODE -eq 0)
+            if (Test-Path -LiteralPath $wslExePath -PathType Leaf) {
+                if ($hasDirectProc) {
+                    $dkRes = Invoke-OscarProcessDirect -FileName $wslExePath -Arguments @('-d', $rtInfo.WslDistro, '-u', 'root', '--', 'docker', 'info') -TimeoutMs 15000
+                    $wslTimedOut = [bool]$dkRes.TimedOut
+                    $dockerEngineOk = ((-not $dkRes.TimedOut) -and ($dkRes.ExitCode -eq 0))
+                } else {
+                    & $wslExePath -d $rtInfo.WslDistro -u root -- docker info *> $null
+                    $dockerEngineOk = ($LASTEXITCODE -eq 0)
+                }
             }
         } elseif (Get-Command docker -ErrorAction SilentlyContinue) {
-            & docker info *> $null
-            $dockerEngineOk = ($LASTEXITCODE -eq 0)
+            if ($hasDirectProc) {
+                $dkCmd = (Get-Command docker -ErrorAction SilentlyContinue).Source
+                $dkRes = Invoke-OscarProcessDirect -FileName $dkCmd -Arguments @('info') -TimeoutMs 15000
+                $dockerEngineOk = ((-not $dkRes.TimedOut) -and ($dkRes.ExitCode -eq 0))
+            } else {
+                & docker info *> $null
+                $dockerEngineOk = ($LASTEXITCODE -eq 0)
+            }
         }
     } finally {
         $ErrorActionPreference = $previousPreference
@@ -2334,6 +2429,31 @@ function Get-WindowsHostReadinessReport {
         & $addCheck 'wsl-native-owner-account' $ownerAcctCheck.Status $ownerAcctCheck.Summary
         $guestPatchCheck = Test-WslNativeGuestPatchPosture -RuntimeInfo $rtInfo -DockerEngineOk ([bool]$dockerEngineOk)
         & $addCheck 'wsl-native-guest-patching' $guestPatchCheck.Status $guestPatchCheck.Summary
+        if ($dockerEngineOk -and (Test-Path -LiteralPath $wslExePath -PathType Leaf)) {
+            $timerProbeCmd = "en=`$(systemctl is-enabled oscar-wsl-mem-maintenance.timer 2>/dev/null || echo disabled); ac=`$(systemctl is-active oscar-wsl-mem-maintenance.timer 2>/dev/null || echo inactive); cp=`$(cat /proc/sys/vm/compaction_proactiveness 2>/dev/null || echo 0); echo `"`$en|`$ac|`$cp`"`n"
+            $timerOut = ''
+            $timerOk = $false
+            if ($hasDirectProc) {
+                $tp = Invoke-OscarProcessDirect -FileName $wslExePath -Arguments @('-d', $rtInfo.WslDistro, '-u', 'root', '--', 'sh', '-s') -StdinText $timerProbeCmd -TimeoutMs 15000
+                $timerOk = ((-not $tp.TimedOut) -and ($tp.ExitCode -eq 0))
+                $timerOut = [string]$tp.StdOut
+            } else {
+                $prevTp = $ErrorActionPreference
+                try {
+                    $ErrorActionPreference = 'SilentlyContinue'
+                    $timerOut = (($timerProbeCmd | & $wslExePath -d $rtInfo.WslDistro -u root -- sh -s 2>$null) -join "`n")
+                    $timerOk = ($LASTEXITCODE -eq 0)
+                } finally { $ErrorActionPreference = $prevTp }
+            }
+            $parts = @($timerOut.Trim() -split '\|')
+            if ($timerOk -and $parts.Count -ge 3 -and $parts[0] -eq 'enabled' -and $parts[1] -eq 'active' -and ([int]$parts[2] -ge 40)) {
+                & $addCheck 'wsl-guest-memory-timer' 'PASS' "oscar-wsl-mem-maintenance.timer enabled+active inside $($rtInfo.WslDistro) (vm.compaction_proactiveness=$($parts[2]))"
+            } else {
+                & $addCheck 'wsl-guest-memory-timer' 'WARN' "oscar-wsl-mem-maintenance.timer or proactive compaction not active inside $($rtInfo.WslDistro) (state=$($timerOut.Trim()); run -Mode apply or .\oscar.bat upgrade)"
+            }
+        } elseif ($wslTimedOut) {
+            & $addCheck 'wsl-guest-memory-timer' 'FAIL' "wsl.exe timed out probing $($rtInfo.WslDistro); WSL 2 vmbus channel may be wedged (run .\oscar-migrate-wsl.ps1 -Mode restart-guest)"
+        }
         $maintShortcutPath = if (Get-Command Get-OscarMaintenanceShortcutPath -ErrorAction SilentlyContinue) { Get-OscarMaintenanceShortcutPath } else { '' }
         $maintShortcutOk = (-not [string]::IsNullOrWhiteSpace($maintShortcutPath)) -and (Test-Path -LiteralPath $maintShortcutPath -PathType Leaf)
         $maintWorkerTask = if (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) { Get-ScheduledTask -TaskName 'OSCAR-Maintenance-Worker' -ErrorAction SilentlyContinue } else { $null }
