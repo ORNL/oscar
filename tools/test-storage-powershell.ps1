@@ -3248,7 +3248,7 @@ Write-Output "Stub setup $Command $StorageAction OK"
         # Verify Go hostadmin Windows subprocess timeout, taskkill tree cleanup, and action timeouts
         $goHaExec = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\hostadmin\executor.go'))
         $goHaWin = [IO.File]::ReadAllText((Join-Path $repoRoot 'oscar-ctl\pkg\hostadmin\io_windows.go'))
-        Assert-True ($goHaExec.Contains('func ActionTimeout(') -and $goHaExec.Contains('case "archive-verify":') -and $goHaExec.Contains('1800 + waitForIdleSeconds')) `
+        Assert-True ($goHaExec.Contains('func ActionTimeout(') -and $goHaExec.Contains('case "archive-verify":') -and $goHaExec.Contains('2400 + waitForIdleSeconds') -and $goHaExec.Contains('2700 + waitForIdleSeconds')) `
             'Go hostadmin executor.go missing per-action timeout bounds.'
         Assert-True ($goHaWin.Contains('killProcessTreeWindows') -and $goHaWin.Contains('taskkill.exe') -and $goHaWin.Contains('MaxCaptureBytes')) `
             'Go hostadmin io_windows.go missing bounded async pipe capture and taskkill process-tree termination.'
