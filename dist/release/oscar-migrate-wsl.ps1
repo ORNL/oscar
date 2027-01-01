@@ -1227,7 +1227,7 @@ function Reset-WslVmIfIdleAfterCutover([string]$DistroName) {
         $runningRaw = & $wslExe --list --running --quiet 2>$null
         $running = @()
         foreach ($line in @($runningRaw)) {
-            $clean = ([string]$line).Replace([string][char]0, '').Trim()
+            $clean = ([string]$line).Replace([string][char]0, '').Replace([string][char]0xFEFF, '').Trim()
             if (-not [string]::IsNullOrWhiteSpace($clean)) {
                 $running += $clean
             }

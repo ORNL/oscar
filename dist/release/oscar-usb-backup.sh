@@ -1655,7 +1655,7 @@ EOF
     fi
 
     rm -rf -- "${RESTORE_CREDS_STAGE:-}"
-    trap - EXIT
+    trap - EXIT HUP INT TERM
     printf '\nRESTORE COMPLETE: Snapshot %s is now live on https://%s:%s/\n' \
         "$snap_id" "$(env_value OSCAR_HOSTNAME oscar.local)" "$(env_value OSCAR_HTTPS_PORT 443)"
 }
@@ -1981,6 +1981,7 @@ elif op == "pop-export-key":
             os.rename("request.json", claimed, src_dir_fd=dfd, dst_dir_fd=dfd)
         except FileNotFoundError:
             sys.exit(2)
+        restore_non_export = False
         try:
             fd2 = os.open(claimed, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
             try:
@@ -1988,10 +1989,19 @@ elif op == "pop-export-key":
                 if not stat.S_ISREG(st2.st_mode) or st2.st_size > MAX_JSON_BYTES:
                     sys.exit(3)
                 raw2 = os.read(fd2, MAX_JSON_BYTES + 1)
+                data2 = json.loads(raw2.decode("utf-8"))
+                if st2.st_ino != st.st_ino or not isinstance(data2, dict) or data2.get("action") != "export-backup-key":
+                    restore_non_export = True
+                    sys.exit(2)
                 sys.stdout.buffer.write(raw2)
             finally:
                 os.close(fd2)
         finally:
+            if restore_non_export:
+                try:
+                    os.link(claimed, "request.json", src_dir_fd=dfd, dst_dir_fd=dfd)
+                except OSError:
+                    pass
             try:
                 os.unlink(claimed, dir_fd=dfd)
             except OSError:
@@ -2462,10 +2472,6 @@ cmd_agent_tick() {
             "$(json_escape "$req_id")" "$(json_escape "$act")" "$final_state" "$started_at" "$finished_at" "$(json_escape "$req_by")" "$(json_escape "$summary_line")")
         write_agent_status_json "$final_job"
     done
-
-    if [[ $status_only == true ]]; then
-        write_agent_status_json
-    fi
 }
 
 cmd_install_agent() {

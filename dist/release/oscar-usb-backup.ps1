@@ -764,7 +764,7 @@ function Invoke-UsbDockerBounded {
         [Parameter(Mandatory = $true)][string[]]$DockerArgs,
         [int]$TimeoutMs = 30000
     )
-    $cmdSpec = Resolve-OscarDockerCommand -DockerArgs $DockerArgs
+    $cmdSpec = Resolve-UsbDockerSpec -DockerArgs $DockerArgs
     if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
         return (Invoke-OscarProcessDirect -FileName $cmdSpec.FilePath -Arguments $cmdSpec.Arguments -TimeoutMs $TimeoutMs)
     }
@@ -1133,11 +1133,24 @@ function Acquire-StorageLock {
 function Invoke-Compose {
     param(
         [Parameter(Mandatory = $true, Position = 0)][string[]]$ComposeArgs,
-        [switch]$AllowFailure
+        [switch]$AllowFailure,
+        [int]$TimeoutMs = 0
     )
     $envFile = Join-Path $ScriptRoot '.env'
     $composeFile = Join-Path $ScriptRoot 'compose.yaml'
     $fullArgs = @('compose', '--project-name', 'oscar', '--project-directory', $ScriptRoot, '--env-file', $envFile, '--file', $composeFile) + $ComposeArgs
+    if ($TimeoutMs -gt 0) {
+        $res = Invoke-UsbDockerBounded -DockerArgs $fullArgs -TimeoutMs $TimeoutMs
+        if (-not $AllowFailure) {
+            if ($res.TimedOut) {
+                Fail "docker compose $($ComposeArgs -join ' ') timed out after $([math]::Round($TimeoutMs / 1000))s."
+            }
+            if ($res.ExitCode -ne 0) {
+                Fail "docker compose $($ComposeArgs -join ' ') failed with exit code $($res.ExitCode)."
+            }
+        }
+        return
+    }
     $dockerCmd = if (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue) { Resolve-OscarDockerCommand -DockerArgs $fullArgs } else { $null }
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -1542,7 +1555,7 @@ function Invoke-Sync([string[]]$Tokens) {
         New-Item -ItemType Directory -Path $workDir -Force | Out-Null
 
         if ($quiesce) {
-            Invoke-Compose @('stop', 'gateway', 'oscar')
+            Invoke-Compose @('stop', 'gateway', 'oscar') -TimeoutMs 180000
         }
 
         try {
@@ -2337,7 +2350,9 @@ tar --format=ustar -C /stage/out -cf /stage/out/meta.tar "${meta_items[@]}"
             }
         } finally {
             if ($quiesce) {
-                Invoke-Compose @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '240', 'oscar', 'gateway')
+                try {
+                    Invoke-Compose @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '240', 'oscar', 'gateway') -TimeoutMs 300000 -AllowFailure
+                } catch {}
             }
         }
         $dtLabel = if ($quiesce) { 'brief quiesce' } else { '0s - remained online' }
@@ -2627,18 +2642,9 @@ function Test-UsbSnapshotPayload {
         } finally { $ErrorActionPreference = $prevVrf }
         if ($vrfRc -ne 0) { Fail 'pg_verifybackup check failed.' }
     } finally {
-        $volRmArgs = @('volume', 'rm', '-f', $pgVerifyVol)
-        $volRmCmd = if ($hasDockerResolver) { Resolve-OscarDockerCommand -DockerArgs $volRmArgs } else { $null }
-        $prevVr = $ErrorActionPreference
         try {
-            $ErrorActionPreference = 'Continue'
-            if ($null -ne $volRmCmd -and $volRmCmd.IsWslNative) {
-                $volRmCmdSplatArgs = @($volRmCmd.Arguments)
-                & $volRmCmd.FilePath @volRmCmdSplatArgs *> $null
-            } else {
-                & docker @volRmArgs *> $null
-            }
-        } catch {} finally { $ErrorActionPreference = $prevVr }
+            [void](Invoke-UsbDockerBounded -DockerArgs @('volume', 'rm', '-f', $pgVerifyVol) -TimeoutMs 30000)
+        } catch {}
     }
 }
 
