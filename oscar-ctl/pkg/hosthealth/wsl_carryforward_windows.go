@@ -16,15 +16,18 @@ const (
 	ownerSecurityInfo       = 0x00000001
 	daclSecurityInfo        = 0x00000004
 	aclSizeInformationClass = 2
-	accessAllowedAceType    = 0
-	// Mask of write/ownership/ACL-modification rights checked on non-admin ACEs.
+	accessAllowedAceType         = 0
+	accessAllowedCallbackAceType = 9
+	// Mask of write/delete/ownership/ACL-modification rights checked on non-admin ACEs.
 	untrustedWriteMask = uint32(0x10000000 | // GENERIC_ALL
 		0x40000000 | // GENERIC_WRITE
+		0x00010000 | // DELETE
 		0x00040000 | // WRITE_DAC
 		0x00080000 | // WRITE_OWNER
 		0x00000002 | // FILE_WRITE_DATA / FILE_ADD_FILE
 		0x00000004 | // FILE_APPEND_DATA / FILE_ADD_SUBDIRECTORY
 		0x00000010 | // FILE_WRITE_EA
+		0x00000040 | // FILE_DELETE_CHILD
 		0x00000100)  // FILE_WRITE_ATTRIBUTES
 )
 
@@ -125,7 +128,7 @@ func verifyWindowsAdminDirACL(dir string) error {
 			return fmt.Errorf("GetAce(%s, %d) failed: %w", dir, i, aceErr)
 		}
 		hdr := (*winACEHeader)(unsafe.Pointer(acePtr))
-		if hdr.AceType != accessAllowedAceType || hdr.AceSize < 12 {
+		if (hdr.AceType != accessAllowedAceType && hdr.AceType != accessAllowedCallbackAceType) || hdr.AceSize < 12 {
 			continue
 		}
 		mask := *(*uint32)(unsafe.Pointer(acePtr + 4))

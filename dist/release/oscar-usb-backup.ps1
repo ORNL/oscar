@@ -759,19 +759,49 @@ function Write-UsbLastVerifyJson {
     } catch {}
 }
 
+function Invoke-UsbDockerBounded {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$DockerArgs,
+        [int]$TimeoutMs = 30000
+    )
+    $cmdSpec = Resolve-OscarDockerCommand -DockerArgs $DockerArgs
+    if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+        return (Invoke-OscarProcessDirect -FileName $cmdSpec.FilePath -Arguments $cmdSpec.Arguments -TimeoutMs $TimeoutMs)
+    }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $raw = @(& $cmdSpec.FilePath @($cmdSpec.Arguments) 2>&1 | ForEach-Object { [string]$_ })
+        return [pscustomobject]@{
+            ExitCode = [int]$LASTEXITCODE
+            TimedOut = $false
+            StdOut   = ($raw -join "`n")
+            StdErr   = ''
+        }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 function Remove-OrphanedUsbStageVolumes {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $vols = @(Invoke-UsbDocker @('volume', 'ls', '--format', '{{.Name}}') 2>$null)
-        if ($LASTEXITCODE -ne 0 -or $vols.Count -eq 0) { return }
+        $lsRes = Invoke-UsbDockerBounded -DockerArgs @('volume', 'ls', '--format', '{{.Name}}') -TimeoutMs 30000
+        if ($lsRes.TimedOut -or $lsRes.ExitCode -ne 0) { return }
+        $vols = @($lsRes.StdOut -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($vols.Count -eq 0) { return }
         $cutoffUtc = [DateTime]::UtcNow.AddHours(-24)
         foreach ($v in $vols) {
             $vName = ([string]$v).Trim()
             if ($vName -notmatch '^oscar_usb_(pgstage|statestage|pgverify|rscratch)_[0-9a-f]+$') { continue }
-            $inUse = @(Invoke-UsbDocker @('ps', '-a', '-q', '--filter', "volume=$vName") 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+            $inUseRes = Invoke-UsbDockerBounded -DockerArgs @('ps', '-a', '-q', '--filter', "volume=$vName") -TimeoutMs 15000
+            if ($inUseRes.TimedOut -or $inUseRes.ExitCode -ne 0) { continue }
+            $inUse = @($inUseRes.StdOut -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
             if ($inUse.Count -gt 0) { continue }
-            $createdRaw = ([string](Invoke-UsbDocker @('volume', 'inspect', '--format', '{{.CreatedAt}}', $vName) 2>$null)).Trim()
+            $inspRes = Invoke-UsbDockerBounded -DockerArgs @('volume', 'inspect', '--format', '{{.CreatedAt}}', $vName) -TimeoutMs 15000
+            if ($inspRes.TimedOut -or $inspRes.ExitCode -ne 0) { continue }
+            $createdRaw = ([string]$inspRes.StdOut).Trim()
             $createdUtc = [DateTime]::MinValue
             if (-not [string]::IsNullOrWhiteSpace($createdRaw)) {
                 $dto = [DateTimeOffset]::MinValue
@@ -780,7 +810,7 @@ function Remove-OrphanedUsbStageVolumes {
                 }
             }
             if ($createdUtc -ne [DateTime]::MinValue -and $createdUtc -lt $cutoffUtc) {
-                Invoke-UsbDocker @('volume', 'rm', '-f', $vName) *> $null
+                [void](Invoke-UsbDockerBounded -DockerArgs @('volume', 'rm', '-f', $vName) -TimeoutMs 30000)
             }
         }
     } catch {} finally {
@@ -1487,8 +1517,6 @@ function Invoke-Sync([string[]]$Tokens) {
         $randHex = ($randBytes | ForEach-Object { $_.ToString('x2') }) -join ''
         $snapId = "$ts-$randHex"
 
-        Remove-OrphanedUsbStageVolumes
-
         $pgProbePostLock = Get-RunningPostgresContainerProbe
         if (-not $pgProbePostLock.Succeeded) {
             Fail "Cannot query running PostgreSQL container during USB backup (exit=$($pgProbePostLock.ExitCode), timedOut=$($pgProbePostLock.TimedOut)): $($pgProbePostLock.ErrorDetail)"
@@ -1501,6 +1529,8 @@ function Invoke-Sync([string[]]$Tokens) {
             }
             Fail 'PostgreSQL container must be running to capture an online backup.'
         }
+
+        Remove-OrphanedUsbStageVolumes
 
         $targetRoot = [string]$cfg.targetPath
         $backupRoot = Join-Path $targetRoot 'OSCAR-Backup'
@@ -2313,42 +2343,44 @@ tar --format=ustar -C /stage/out -cf /stage/out/meta.tar "${meta_items[@]}"
         $dtLabel = if ($quiesce) { 'brief quiesce' } else { '0s - remained online' }
         Write-Host "Incremental backup sync COMPLETE: snapshot=$snapId (portal downtime: $dtLabel)" -ForegroundColor Green
     } finally {
-        if (-not $committed -and -not [string]::IsNullOrWhiteSpace($backupRoot) -and -not [string]::IsNullOrWhiteSpace($snapId)) {
-            $curLatestPath = Join-Path $backupRoot 'LATEST'
-            $curLatestSnap = if (Test-Path -LiteralPath $curLatestPath -PathType Leaf) { Get-EnvFileValue $curLatestPath 'snapshot_id' '' } else { '' }
-            if ($curLatestSnap -cne $snapId) {
-                if (-not [string]::IsNullOrWhiteSpace($workDir) -and (Test-Path -LiteralPath $workDir)) {
-                    Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
-                }
-                if (-not [string]::IsNullOrWhiteSpace($finalSnapDir) -and (Test-Path -LiteralPath $finalSnapDir)) {
-                    Remove-Item -LiteralPath $finalSnapDir -Recurse -Force -ErrorAction SilentlyContinue
-                }
-                if (-not [string]::IsNullOrWhiteSpace($stagedCatalogPath) -and (Test-Path -LiteralPath $stagedCatalogPath)) {
-                    Remove-Item -LiteralPath $stagedCatalogPath -Force -ErrorAction SilentlyContinue
-                }
-                $latestRefSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
-                if (-not [string]::IsNullOrWhiteSpace($curLatestSnap)) {
-                    $curLatestIdx = Join-Path $backupRoot "snapshots\$curLatestSnap\pack-index.txt"
-                    if (Test-Path -LiteralPath $curLatestIdx -PathType Leaf) {
-                        foreach ($li in [System.IO.File]::ReadAllLines($curLatestIdx)) {
-                            if ($li -match '^[0-9a-f]{64}  (.+)$') { [void]$latestRefSet.Add($Matches[1]) }
+        try {
+            if (-not $committed -and -not [string]::IsNullOrWhiteSpace($backupRoot) -and -not [string]::IsNullOrWhiteSpace($snapId)) {
+                $curLatestPath = Join-Path $backupRoot 'LATEST'
+                $curLatestSnap = if (Test-Path -LiteralPath $curLatestPath -PathType Leaf) { Get-EnvFileValue $curLatestPath 'snapshot_id' '' } else { '' }
+                if ($curLatestSnap -cne $snapId) {
+                    if (-not [string]::IsNullOrWhiteSpace($workDir) -and (Test-Path -LiteralPath $workDir)) {
+                        Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($finalSnapDir) -and (Test-Path -LiteralPath $finalSnapDir)) {
+                        Remove-Item -LiteralPath $finalSnapDir -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($stagedCatalogPath) -and (Test-Path -LiteralPath $stagedCatalogPath)) {
+                        Remove-Item -LiteralPath $stagedCatalogPath -Force -ErrorAction SilentlyContinue
+                    }
+                    $latestRefSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+                    if (-not [string]::IsNullOrWhiteSpace($curLatestSnap)) {
+                        $curLatestIdx = Join-Path $backupRoot "snapshots\$curLatestSnap\pack-index.txt"
+                        if (Test-Path -LiteralPath $curLatestIdx -PathType Leaf) {
+                            foreach ($li in [System.IO.File]::ReadAllLines($curLatestIdx)) {
+                                if ($li -match '^[0-9a-f]{64}  (.+)$') { [void]$latestRefSet.Add($Matches[1]) }
+                            }
+                        }
+                    }
+                    foreach ($relCreated in $createdUncommittedPacks) {
+                        if (-not $latestRefSet.Contains($relCreated)) {
+                            $fullCreated = Join-Path $backupRoot ($relCreated -replace '/', '\')
+                            Remove-Item -LiteralPath $fullCreated -Force -ErrorAction SilentlyContinue
+                            Remove-Item -LiteralPath "$fullCreated.sha256" -Force -ErrorAction SilentlyContinue
+                            Remove-Item -LiteralPath "$fullCreated.tree" -Force -ErrorAction SilentlyContinue
                         }
                     }
                 }
-                foreach ($relCreated in $createdUncommittedPacks) {
-                    if (-not $latestRefSet.Contains($relCreated)) {
-                        $fullCreated = Join-Path $backupRoot ($relCreated -replace '/', '\')
-                        Remove-Item -LiteralPath $fullCreated -Force -ErrorAction SilentlyContinue
-                        Remove-Item -LiteralPath "$fullCreated.sha256" -Force -ErrorAction SilentlyContinue
-                        Remove-Item -LiteralPath "$fullCreated.tree" -Force -ErrorAction SilentlyContinue
-                    }
-                }
             }
-        }
-        if ($pgStageVol) { Invoke-UsbDocker @('volume', 'rm', '-f', $pgStageVol) 2>$null | Out-Null }
-        if ($stateStageVol) { Invoke-UsbDocker @('volume', 'rm', '-f', $stateStageVol) 2>$null | Out-Null }
-        if ($winStageIn) { Remove-Item -LiteralPath $winStageIn -Recurse -Force -ErrorAction SilentlyContinue }
-        if ($winStageOut) { Remove-Item -LiteralPath $winStageOut -Recurse -Force -ErrorAction SilentlyContinue }
+        } catch {}
+        try { if ($pgStageVol) { [void](Invoke-UsbDockerBounded -DockerArgs @('volume', 'rm', '-f', $pgStageVol) -TimeoutMs 30000) } } catch {}
+        try { if ($stateStageVol) { [void](Invoke-UsbDockerBounded -DockerArgs @('volume', 'rm', '-f', $stateStageVol) -TimeoutMs 30000) } } catch {}
+        try { if ($winStageIn) { Remove-Item -LiteralPath $winStageIn -Recurse -Force -ErrorAction SilentlyContinue } } catch {}
+        try { if ($winStageOut) { Remove-Item -LiteralPath $winStageOut -Recurse -Force -ErrorAction SilentlyContinue } } catch {}
         $lockStream.Dispose()
     }
     Write-AgentStatusJson $null

@@ -2303,6 +2303,13 @@ cmd_agent_tick() {
     fi
     chmod 0600 "$agent_lock_file"
     exec 8>>"$agent_lock_file"
+    if [[ $status_only == true ]]; then
+        # Status-only ticks run under oscar-usb-backup-status.service (TimeoutStartSec=60)
+        # and MUST ONLY refresh status.json — never pop or execute queued backup requests.
+        flock -n 8 || return 0
+        write_agent_status_json
+        return 0
+    fi
     if usb_bridge_helper has-request "$ctrl_dir" 2>/dev/null; then
         flock -w 10 8 || return 0
     else

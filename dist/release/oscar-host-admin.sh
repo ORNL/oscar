@@ -85,7 +85,7 @@ After=docker.service
 
 [Service]
 Type=oneshot
-TimeoutStartSec=5400
+TimeoutStartSec=7200
 ExecStart=/bin/bash "$script_dir/oscar-host-admin.sh" process-once
 EOF
     chmod 0644 "$svc"

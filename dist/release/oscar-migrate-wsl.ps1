@@ -2353,9 +2353,19 @@ function Invoke-RestartOscarLinuxGuest {
         }
 
         Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'RUNNING' -Cancellable $false -Summary 'Starting OSCAR stack and verifying HTTPS gateway + PostgreSQL readiness...'
-        & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $setupScript start
-        if ($LASTEXITCODE -ne 0) {
-            throw "oscar-setup.ps1 start failed with exit code $LASTEXITCODE"
+        if ($hasDirectProc) {
+            $startRes = Invoke-OscarProcessDirect -FileName (Join-Path $PSHOME 'powershell.exe') -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $setupScript, 'start') -TimeoutMs 360000
+            if ($startRes.TimedOut) {
+                throw 'oscar-setup.ps1 start timed out after 360s following guest restart.'
+            }
+            if ($startRes.ExitCode -ne 0) {
+                throw "oscar-setup.ps1 start failed with exit code $($startRes.ExitCode)"
+            }
+        } else {
+            & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $setupScript start
+            if ($LASTEXITCODE -ne 0) {
+                throw "oscar-setup.ps1 start failed with exit code $LASTEXITCODE"
+            }
         }
         $stackStopped = $false
 
@@ -2374,7 +2384,13 @@ function Invoke-RestartOscarLinuxGuest {
 
         $hostHealthScript = Join-Path $ScriptRoot 'oscar-host-health.ps1'
         if (Test-Path -LiteralPath $hostHealthScript -PathType Leaf) {
-            try { & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $hostHealthScript snapshot -Quiet *> $null } catch {}
+            try {
+                if ($hasDirectProc) {
+                    [void](Invoke-OscarProcessDirect -FileName (Join-Path $PSHOME 'powershell.exe') -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $hostHealthScript, 'snapshot', '-Quiet') -TimeoutMs 60000)
+                } else {
+                    & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $hostHealthScript snapshot -Quiet *> $null
+                }
+            } catch {}
         }
 
         Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'COMPLETED' -Cancellable $false -Summary "$WslDistro restarted cleanly and OSCAR is healthy."
@@ -2393,7 +2409,14 @@ function Invoke-RestartOscarLinuxGuest {
         if ($stackStopped) {
             try {
                 if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
-                & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptRoot 'oscar-setup.ps1') start *> $null
+                if ($hasDirectProc) {
+                    $fallbackStart = Invoke-OscarProcessDirect -FileName (Join-Path $PSHOME 'powershell.exe') -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $ScriptRoot 'oscar-setup.ps1'), 'start') -TimeoutMs 300000
+                    if ($fallbackStart.TimedOut) {
+                        Write-Warning 'Fallback oscar-setup.ps1 start timed out after 300s during guest-restart cleanup; releasing deployment lock.'
+                    }
+                } else {
+                    & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptRoot 'oscar-setup.ps1') start *> $null
+                }
             } catch {}
         }
         if ($null -ne $lockStream) {
