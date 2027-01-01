@@ -456,7 +456,7 @@ After=docker.service
 
 [Service]
 Type=oneshot
-TimeoutStartSec=14400
+TimeoutStartSec=28800
 ExecStart=/usr/bin/env bash "$script_dir/oscar-usb-backup.sh" attach --quiet-if-busy
 Nice=19
 CPUSchedulingPolicy=batch
@@ -917,12 +917,17 @@ cmd_sync() {
     _usb_sync_resume_gateway=false
     _usb_sync_resume_oscar=false
     _usb_sync_pg_stage_vol=''
+    _usb_sync_scratch_dir=''
     _usb_sync_uncommitted_snap_id=''
     _usb_sync_uncommitted_backup_root=''
     _usb_sync_uncommitted_pg_rel=''
     cleanup_quiesce() {
         local rc=$?
-        # A failed base backup, verify, or tar-to-USB must not strand a database-sized staging volume.
+        set +e
+        trap '' HUP INT TERM
+        # A failed base backup, verify, or tar-to-USB must not strand a database-sized staging volume or scratch dir.
+        [[ -z ${_usb_sync_scratch_dir:-} ]] || rm -rf -- "$_usb_sync_scratch_dir" 2>/dev/null || true
+        _usb_sync_scratch_dir=''
         [[ -z ${_usb_sync_pg_stage_vol:-} ]] || docker volume rm -f "$_usb_sync_pg_stage_vol" >/dev/null 2>&1 || true
         _usb_sync_pg_stage_vol=''
         if [[ -n ${_usb_sync_uncommitted_snap_id:-} && -n ${_usb_sync_uncommitted_backup_root:-} ]]; then
@@ -968,6 +973,9 @@ cmd_sync() {
         return "$rc"
     }
     trap cleanup_quiesce EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     if [[ $quiesce == true ]]; then
         compose ps --status running --services | grep -Fxq gateway && _usb_sync_resume_gateway=true || true
@@ -1087,9 +1095,8 @@ cmd_sync() {
         extra_vols+=(--volume "$ra_dir:/remote-access-src:ro")
     fi
 
-    local sync_scratch
-    sync_scratch=$(mktemp -d "${TMPDIR:-/var/tmp}/oscar-usb-sync-scratch.XXXXXX")
-    chmod 0700 "$sync_scratch"
+    _usb_sync_scratch_dir=$(mktemp -d "${TMPDIR:-/var/tmp}/oscar-usb-sync-scratch.XXXXXX")
+    chmod 0700 "$_usb_sync_scratch_dir"
 
     docker run --rm --label com.docker.compose.project=oscar-usb-backup --label com.docker.compose.service=usb-backup-engine --network none --read-only --security-opt no-new-privileges \
         --cpus=1 --cpu-shares=128 --memory=512m --pids-limit=256 --oom-score-adj=500 \
@@ -1099,7 +1106,7 @@ cmd_sync() {
         --env "OSCAR_USB_FULL_RECONCILE=$(if [[ $full_reconcile == true ]]; then echo 1; else echo "${OSCAR_USB_FULL_RECONCILE:-0}"; fi)" \
         --user 0:0 --entrypoint bash \
         --volume "$engine_script:/engine.sh:ro" \
-        --volume "$sync_scratch:/scratch" \
+        --volume "$_usb_sync_scratch_dir:/scratch" \
         --volume "${state_volume}:/state:ro" \
         --volume "$archive_real:/archive:ro" \
         --volume "$script_dir:/deployment:ro" \
@@ -1108,10 +1115,12 @@ cmd_sync() {
         "${extra_vols[@]}" \
         "$img" /engine.sh pack-sync "$snap_id" "$dep_id" "$ver" "$mode" "$lsn" "$epoch_id" "$ts_iso" "$pg_pack_rel" "$pg_pack_sha" "$sync_mode" || {
         local sync_rc=$?
-        rm -rf -- "$sync_scratch"
+        rm -rf -- "$_usb_sync_scratch_dir"
+        _usb_sync_scratch_dir=''
         exit "$sync_rc"
     }
-    rm -rf -- "$sync_scratch"
+    rm -rf -- "$_usb_sync_scratch_dir"
+    _usb_sync_scratch_dir=''
 
     # Verify staged candidate snapshot HMAC, manifest digests, packs & decryptable secrets
     # BEFORE renaming, stamping VERIFIED, advancing LATEST, or pruning any prior snapshot/packs.
@@ -1154,7 +1163,7 @@ cmd_sync() {
         _usb_sync_resume_oscar=false
         _usb_sync_resume_gateway=false
     fi
-    trap - EXIT
+    trap - EXIT HUP INT TERM
     write_agent_status_json >/dev/null 2>&1 || true
     printf 'Incremental backup sync COMPLETE: snapshot=%s (portal downtime: %s)\n' \
         "$snap_id" "$(if $quiesce; then echo 'brief quiesce'; else echo '0s — remained online'; fi)"
@@ -1646,7 +1655,7 @@ EOF
     fi
 
     rm -rf -- "${RESTORE_CREDS_STAGE:-}"
-    trap - EXIT
+    trap - EXIT HUP INT TERM
     printf '\nRESTORE COMPLETE: Snapshot %s is now live on https://%s:%s/\n' \
         "$snap_id" "$(env_value OSCAR_HOSTNAME oscar.local)" "$(env_value OSCAR_HTTPS_PORT 443)"
 }
@@ -1972,6 +1981,7 @@ elif op == "pop-export-key":
             os.rename("request.json", claimed, src_dir_fd=dfd, dst_dir_fd=dfd)
         except FileNotFoundError:
             sys.exit(2)
+        restore_non_export = False
         try:
             fd2 = os.open(claimed, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
             try:
@@ -1979,10 +1989,19 @@ elif op == "pop-export-key":
                 if not stat.S_ISREG(st2.st_mode) or st2.st_size > MAX_JSON_BYTES:
                     sys.exit(3)
                 raw2 = os.read(fd2, MAX_JSON_BYTES + 1)
+                data2 = json.loads(raw2.decode("utf-8"))
+                if st2.st_ino != st.st_ino or not isinstance(data2, dict) or data2.get("action") != "export-backup-key":
+                    restore_non_export = True
+                    sys.exit(2)
                 sys.stdout.buffer.write(raw2)
             finally:
                 os.close(fd2)
         finally:
+            if restore_non_export:
+                try:
+                    os.link(claimed, "request.json", src_dir_fd=dfd, dst_dir_fd=dfd)
+                except OSError:
+                    pass
             try:
                 os.unlink(claimed, dir_fd=dfd)
             except OSError:
@@ -2294,6 +2313,13 @@ cmd_agent_tick() {
     fi
     chmod 0600 "$agent_lock_file"
     exec 8>>"$agent_lock_file"
+    if [[ $status_only == true ]]; then
+        # Status-only ticks run under oscar-usb-backup-status.service (TimeoutStartSec=60)
+        # and MUST ONLY refresh status.json — never pop or execute queued backup requests.
+        flock -n 8 || return 0
+        write_agent_status_json
+        return 0
+    fi
     if usb_bridge_helper has-request "$ctrl_dir" 2>/dev/null; then
         flock -w 10 8 || return 0
     else
@@ -2446,10 +2472,6 @@ cmd_agent_tick() {
             "$(json_escape "$req_id")" "$(json_escape "$act")" "$final_state" "$started_at" "$finished_at" "$(json_escape "$req_by")" "$(json_escape "$summary_line")")
         write_agent_status_json "$final_job"
     done
-
-    if [[ $status_only == true ]]; then
-        write_agent_status_json
-    fi
 }
 
 cmd_install_agent() {
@@ -2471,7 +2493,7 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
-TimeoutStartSec=14400
+TimeoutStartSec=28800
 ExecStart=/usr/bin/env bash "$script_dir/oscar-usb-backup.sh" agent-tick
 Nice=19
 IOSchedulingClass=idle

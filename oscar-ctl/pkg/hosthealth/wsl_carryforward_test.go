@@ -95,3 +95,49 @@ func TestCarryForwardRecentWSLMetricsRespectsLiveProbeAgeAndGuestFields(t *testi
 		t.Fatalf("expected nil WSL fields when stamp file is missing, got %+v", snapNoStamp)
 	}
 }
+
+func TestWSLLiveSampleStampGateOverrideAndSymlinkRejection(t *testing.T) {
+	// 1. Live stamp updates must require Ext4UsedBytes != nil && *Ext4UsedBytes > 0.
+	var zero uint64 = 0
+	var positive uint64 = 4096
+	if shouldRecordLiveWSLSampleStamp(nil) {
+		t.Fatal("nil Ext4UsedBytes must not refresh live WSL sample stamp")
+	}
+	if shouldRecordLiveWSLSampleStamp(&zero) {
+		t.Fatal("zero Ext4UsedBytes must not refresh live WSL sample stamp")
+	}
+	if !shouldRecordLiveWSLSampleStamp(&positive) {
+		t.Fatal("positive Ext4UsedBytes must allow live WSL sample stamp")
+	}
+
+	// 2. OSCAR_WSL_SAMPLE_STAMP_PATH override takes precedence and marks isDefault=false.
+	overridePath, isDefault := resolveWSLLiveSampleStampPath(" /tmp/custom-stamp.json ", `C:\ProgramData`)
+	if isDefault {
+		t.Fatal("expected override path to report isDefault=false")
+	}
+	if overridePath != filepath.Clean("/tmp/custom-stamp.json") {
+		t.Fatalf("unexpected override path %q", overridePath)
+	}
+	defPath, defFlag := resolveWSLLiveSampleStampPath("", `C:\ProgramData`)
+	if !defFlag || filepath.Base(defPath) != "host-health-wsl-sample.json" {
+		t.Fatalf("unexpected default stamp path (%q, default=%v)", defPath, defFlag)
+	}
+
+	// 3. Symlinked parent directory must be rejected BEFORE MkdirAll or writing.
+	base := t.TempDir()
+	realTarget := filepath.Join(base, "real-target")
+	if err := os.MkdirAll(realTarget, 0o700); err != nil {
+		t.Fatalf("mkdir realTarget: %v", err)
+	}
+	symlinkDir := filepath.Join(base, "symlink-dir")
+	if err := os.Symlink(realTarget, symlinkDir); err != nil {
+		t.Skipf("symlinks unavailable in test environment: %v", err)
+	}
+	err := recordLiveWSLSampleStamp(filepath.Join(symlinkDir, "nested", "host-health-wsl-sample.json"), time.Now().UTC())
+	if err == nil {
+		t.Fatal("expected symlinked parent directory to be rejected before MkdirAll")
+	}
+	if _, statErr := os.Stat(filepath.Join(realTarget, "nested")); !os.IsNotExist(statErr) {
+		t.Fatalf("MkdirAll must not create directories through symlinked parent, statErr=%v", statErr)
+	}
+}

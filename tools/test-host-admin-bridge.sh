@@ -394,6 +394,7 @@ run_ha install-agent >/dev/null
 [[ -f "$systemd_dir/oscar-host-admin-agent.timer" ]] || fail "Missing systemd timer file"
 grep -Fq "OnUnitActiveSec=5s" "$systemd_dir/oscar-host-admin-agent.timer" || fail "Timer missing OnUnitActiveSec=5s"
 grep -Fq "AccuracySec=1s" "$systemd_dir/oscar-host-admin-agent.timer" || fail "Timer missing AccuracySec=1s"
+grep -Fq "TimeoutStartSec=7200" "$systemd_dir/oscar-host-admin-agent.service" || fail "Service missing TimeoutStartSec=7200 (> 6300s max host-admin action budget)"
 grep -Fq "process-once" "$systemd_dir/oscar-host-admin-agent.service" || fail "Service missing process-once ExecStart"
 
 python3 - "$ctrl_dir" <<'PY' || fail "Heartbeat status.json schema or permissions invalid"

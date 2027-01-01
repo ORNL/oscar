@@ -547,6 +547,11 @@ public static class Program {
         # --------------------------------------------------------------------------
         Assert-True ($usbSrc.Contains('function Invoke-BoundedContainerIdProbe') -and $usbSrc.Contains('function Get-RunningPostgresContainerProbe')) `
             'v4.6.8: oscar-usb-backup.ps1 missing bounded container probe helpers.'
+        $syncStart = $usbSrc.IndexOf('function Invoke-Sync')
+        $syncEnd = $usbSrc.IndexOf('function Invoke-Eject', $syncStart)
+        $syncBody = if ($syncStart -ge 0 -and $syncEnd -gt $syncStart) { $usbSrc.Substring($syncStart, $syncEnd - $syncStart) } else { '' }
+        Assert-True ($syncBody.Length -gt 0 -and -not $syncBody.Contains('Get-RunningPostgresContainerId')) `
+            'v4.6.9: oscar-usb-backup.ps1 Invoke-Sync must use Get-RunningPostgresContainerProbe everywhere (zero Get-RunningPostgresContainerId calls).'
         Assert-True ($usbSrc.Contains('hasFiniteDuration') -and $usbSrc.Contains('$tr.Repetition.Duration')) `
             'v4.6.8: oscar-usb-backup.ps1 Invoke-InstallAgent missing legacy finite RepetitionDuration rewrite.'
         # Simulate docker/wsl transport failure (exit 1) during scheduled -IfAttached sync -> MUST exit non-zero!

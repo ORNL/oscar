@@ -63,14 +63,21 @@ func ActionTimeout(action string, waitForIdleSeconds int) time.Duration {
 	}
 	switch action {
 	case "os-patch-apply":
-		return 4200 * time.Second
-	case "wsl-vhdx-compact":
-		sec := 1800 + waitForIdleSeconds
-		if sec < 1800 {
-			sec = 1800
+		sec := 2400 + waitForIdleSeconds
+		if sec < 2400 {
+			sec = 2400
 		}
-		if sec > 5400 {
-			sec = 5400
+		if sec > 6000 {
+			sec = 6000
+		}
+		return time.Duration(sec) * time.Second
+	case "wsl-vhdx-compact":
+		sec := 2700 + waitForIdleSeconds
+		if sec < 2700 {
+			sec = 2700
+		}
+		if sec > 6300 {
+			sec = 6300
 		}
 		return time.Duration(sec) * time.Second
 	case "archive-verify":

@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  RELEASE_VERSION: '4.6.8'
+  RELEASE_VERSION: '4.6.9'
   RELEASE_CODENAME: 'Empanada'
   JAVA_VERSION: '25'
   NODE_VERSION: '22'

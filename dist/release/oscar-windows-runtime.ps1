@@ -164,8 +164,8 @@ function Invoke-OscarProcessDirect {
         return [pscustomobject]@{
             ExitCode = $proc.ExitCode
             TimedOut = $false
-            StdOut   = if ($outTask.IsCompleted) { ([string]$outTask.Result).Replace([string][char]0, '') } else { '' }
-            StdErr   = if ($errTask.IsCompleted) { ([string]$errTask.Result).Replace([string][char]0, '') } else { '' }
+            StdOut   = if ($outTask.IsCompleted) { ([string]$outTask.Result).Replace([string][char]0, '').Replace([string][char]0xFEFF, '') } else { '' }
+            StdErr   = if ($errTask.IsCompleted) { ([string]$errTask.Result).Replace([string][char]0, '').Replace([string][char]0xFEFF, '') } else { '' }
         }
     } catch {
         return [pscustomobject]@{ ExitCode = -1; TimedOut = $false; StdOut = ''; StdErr = $_.Exception.Message }

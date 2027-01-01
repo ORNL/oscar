@@ -1722,7 +1722,7 @@ Wants=docker.service
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/env bash ${script_dir}/oscar-os-patch.sh verify-after-reboot
-TimeoutStartSec=360
+TimeoutStartSec=780
 
 [Install]
 WantedBy=multi-user.target
