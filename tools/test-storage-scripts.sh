@@ -5739,6 +5739,48 @@ grep -Fq 'compose:up --detach --no-build --pull never --wait --wait-timeout 240 
     exit 1
 }
 
+# 3b) oscar-usb-backup.sh cmd_sync traps HUP/INT/TERM so systemd SIGTERM runs cleanup_quiesce & cleans scratch dir.
+grep -Fq "trap 'exit 143' TERM" "$repo_root/dist/release/oscar-usb-backup.sh" &&
+grep -Fq "trap - EXIT HUP INT TERM" "$repo_root/dist/release/oscar-usb-backup.sh" || {
+    printf 'oscar-usb-backup.sh cmd_sync missing HUP/INT/TERM traps or teardown reset.\n' >&2
+    exit 1
+}
+usb_sigterm_log="$test_root/usb-sigterm.log"
+usb_sigterm_scratch="$test_root/usb-sigterm-scratch"
+mkdir -p "$usb_sigterm_scratch"
+: >"$usb_sigterm_log"
+set +e
+bash -Eeuo pipefail -c '
+    log=$1
+    usb_script=$2
+    scratch=$3
+    docker() { printf "docker:%s\n" "$*" >>"$log"; }
+    compose() { printf "compose:%s\n" "$*" >>"$log"; }
+    f() {
+        _usb_sync_resume_gateway=true
+        _usb_sync_resume_oscar=true
+        _usb_sync_pg_stage_vol="oscar_usb_pgstage_sigterm"
+        _usb_sync_scratch_dir="$scratch"
+        eval "$(sed -n "/^    cleanup_quiesce()/,/^    }/p" "$usb_script")"
+        trap cleanup_quiesce EXIT
+        trap "exit 129" HUP
+        trap "exit 130" INT
+        trap "exit 143" TERM
+        kill -TERM $$
+    }
+    f
+' _ "$usb_sigterm_log" "$repo_root/dist/release/oscar-usb-backup.sh" "$usb_sigterm_scratch"
+sigterm_rc=$?
+set -e
+[[ $sigterm_rc -eq 143 ]] &&
+[[ ! -e "$usb_sigterm_scratch" ]] &&
+grep -Fq 'docker:volume rm -f oscar_usb_pgstage_sigterm' "$usb_sigterm_log" &&
+grep -Fq 'compose:up --detach --no-build --pull never --wait --wait-timeout 240 oscar gateway' "$usb_sigterm_log" || {
+    printf 'oscar-usb-backup.sh cleanup_quiesce did not run cleanly on SIGTERM (rc=%s):\n' "$sigterm_rc" >&2
+    cat "$usb_sigterm_log" >&2
+    exit 1
+}
+
 # 4) Interrupted PostgreSQL major-version upgrade detection (.oscar-rollback-* checked BEFORE count -eq 1)
 (
     eval "$(sed -n '/^fail()/,/^}/p' "$repo_root/dist/release/oscar-storage.sh")"

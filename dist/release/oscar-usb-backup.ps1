@@ -1489,7 +1489,11 @@ function Invoke-Sync([string[]]$Tokens) {
 
         Remove-OrphanedUsbStageVolumes
 
-        $pgCid = Get-RunningPostgresContainerId
+        $pgProbePostLock = Get-RunningPostgresContainerProbe
+        if (-not $pgProbePostLock.Succeeded) {
+            Fail "Cannot query running PostgreSQL container during USB backup (exit=$($pgProbePostLock.ExitCode), timedOut=$($pgProbePostLock.TimedOut)): $($pgProbePostLock.ErrorDetail)"
+        }
+        $pgCid = $pgProbePostLock.ContainerId
         if ([string]::IsNullOrWhiteSpace($pgCid)) {
             if ($scheduled -and $ifAttached) {
                 Write-Host 'PostgreSQL container is stopped; skipping scheduled USB backup until OSCAR is started.'
@@ -1513,7 +1517,11 @@ function Invoke-Sync([string[]]$Tokens) {
 
         try {
             Write-Heading "Syncing incremental backup snapshot $snapId (quiesce=$quiesce)"
-            $pgCid = Get-RunningPostgresContainerId
+            $pgProbeSync = Get-RunningPostgresContainerProbe
+            if (-not $pgProbeSync.Succeeded) {
+                Fail "Cannot query running PostgreSQL container before WAL LSN capture (exit=$($pgProbeSync.ExitCode), timedOut=$($pgProbeSync.TimedOut)): $($pgProbeSync.ErrorDetail)"
+            }
+            $pgCid = $pgProbeSync.ContainerId
             if ([string]::IsNullOrWhiteSpace($pgCid)) {
                 if ($scheduled -and $ifAttached) {
                     Write-Host 'PostgreSQL container is stopped; skipping scheduled USB backup until OSCAR is started.'

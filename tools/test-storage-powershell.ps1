@@ -4364,20 +4364,31 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
     $hhShimText = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-host-health.ps1'))
     Assert-True (-not $hhShimText.Contains('if (-not $quiet) { Assert-Administrator }')) 'P3 #5: oscar-host-health.ps1 Invoke-Uninstall must not bypass Assert-Administrator on -Quiet.'
 
-    # Regression checks for v4.6.8 WSL 2 vmbus/order:7 compaction, bounded maintenance, & WslService recovery
+    # Regression checks for v4.6.8 / v4.6.9 WSL 2 vmbus/order:7 compaction, bounded maintenance, & WslService recovery
     foreach ($wslScriptName in @('configure-windows-host.ps1', 'oscar-migrate-wsl.ps1', 'oscar-setup.ps1')) {
         $wslSrc = [IO.File]::ReadAllText((Join-Path $repoRoot "dist\release\$wslScriptName"))
         Assert-True ($wslSrc.Contains('vm.compaction_proactiveness=40')) "v4.6.8: $wslScriptName missing vm.compaction_proactiveness=40."
         Assert-True ($wslSrc.Contains('echo 1 >/proc/sys/vm/drop_caches')) "v4.6.8: $wslScriptName missing post-slab conditional echo 1 fallback."
         Assert-True ($wslSrc.Contains('TimeoutStartSec=120')) "v4.6.8: $wslScriptName missing TimeoutStartSec=120 on oscar-wsl-mem-maintenance.service."
+        Assert-True ($wslSrc.Contains('/run/oscar-wsl-pagecache-drop.ts')) "v4.6.9: $wslScriptName missing clean-page-cache drop cooldown."
+        Assert-True ($wslSrc.Contains('n += $12 + $13 + $14 + $15') -or $wslSrc.Contains('n += `$12 + `$13 + `$14 + `$15')) "v4.6.9: $wslScriptName missing multi-NUMA buddyinfo accumulation (n +=)."
+        Assert-True (-not $wslSrc.Contains('n = $12 + $13 + $14 + $15') -and -not $wslSrc.Contains('n = `$12 + `$13 + `$14 + `$15')) "v4.6.9: $wslScriptName still has single-NUMA buddyinfo overwrite (n =)."
         Assert-True (-not ($wslSrc -match '(?m)^\s*sparseVhd\s*=\s*true\b')) "v4.6.8: $wslScriptName must never write sparseVhd=true."
     }
     $cfgHostSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\configure-windows-host.ps1'))
     Assert-True ($cfgHostSrc.Contains('Invoke-WslBounded') -and $cfgHostSrc.Contains('exit 124') -and $cfgHostSrc.Contains('wsl-guest-memory-timer')) `
         'v4.6.8: configure-windows-host.ps1 missing bounded wsl-maintenance.ps1 timeout/exit-code or wsl-guest-memory-timer host-check.'
+    Assert-True ($cfgHostSrc.Contains('0xFEFF') -and $cfgHostSrc.Contains('OSCAR_TIMER=') -and $cfgHostSrc.Contains('[int]::TryParse')) `
+        'v4.6.9: configure-windows-host.ps1 missing UTF-8 BOM stripping or strict-mode TryParse timer parsing.'
+    Assert-True (-not $cfgHostSrc.Contains('if ($listRes.TimedOut -or $listRes.ExitCode -ne 0) { exit 0 }')) `
+        'v4.6.9: configure-windows-host.ps1 must exit 124 (not 0) when wsl --list --running times out.'
+    Assert-True (-not $cfgHostSrc.Contains('([int]$parts[2]')) `
+        'v4.6.9: configure-windows-host.ps1 must not use unsafe raw [int]$parts[2] cast under StrictMode.'
     $migWslSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-migrate-wsl.ps1'))
-    Assert-True ($migWslSrc.Contains("Restart-Service -Name 'WslService' -Force")) `
-        'v4.6.8: oscar-migrate-wsl.ps1 restart-guest missing WslService recovery fallback.'
+    Assert-True ($migWslSrc.Contains("Restart-Service -Name 'WslService' -Force") -and $migWslSrc.Contains('function Get-ActiveUsbBackupContainerProbe')) `
+        'v4.6.9: oscar-migrate-wsl.ps1 missing WslService recovery fallback or bounded Get-ActiveUsbBackupContainerProbe.'
+    $rtWinSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-windows-runtime.ps1'))
+    Assert-True ($rtWinSrc.Contains('0xFEFF')) 'v4.6.9: oscar-windows-runtime.ps1 Invoke-OscarProcessDirect missing UTF-8 BOM stripping.'
     $setupSrc468 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-setup.ps1'))
     $defragUpgradeIdx = $setupSrc468.IndexOf('Invoke-SetupDefragmentWslKernel -AllowPageCacheFallback $true', $setupSrc468.IndexOf("'upgrade' {"))
     $syncUpgradeIdx = $setupSrc468.IndexOf('Sync-SetupWslGuestMemoryMaintenance', $defragUpgradeIdx)

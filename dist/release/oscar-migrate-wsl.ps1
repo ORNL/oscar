@@ -172,24 +172,36 @@ function Get-WslBinaryPath {
 
 function Get-WslDistroInventory([string[]]$RawNames = $null) {
     $names = New-Object 'System.Collections.Generic.List[string]'
+    $timedOut = $false
     if ($null -ne $RawNames) {
         foreach ($r in $RawNames) {
-            $clean = ([string]$r).Replace([string][char]0, '').Trim()
+            $clean = ([string]$r).Replace([string][char]0, '').Replace([string][char]0xFEFF, '').Trim()
             if (-not [string]::IsNullOrWhiteSpace($clean)) { [void]$names.Add($clean) }
         }
     } else {
         $wslExe = Get-WslBinaryPath
-        $prev = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        try {
-            $raw = @(& $wslExe --list --quiet 2>$null)
-            if ($LASTEXITCODE -eq 0) {
-                foreach ($r in $raw) {
-                    $clean = ([string]$r).Replace([string][char]0, '').Trim()
+        if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+            $listRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('--list', '--quiet') -TimeoutMs 15000
+            $timedOut = [bool]$listRes.TimedOut
+            if ((-not $listRes.TimedOut) -and ($listRes.ExitCode -eq 0)) {
+                foreach ($r in ([string]$listRes.StdOut -split "`r?`n")) {
+                    $clean = ([string]$r).Replace([string][char]0, '').Replace([string][char]0xFEFF, '').Trim()
                     if (-not [string]::IsNullOrWhiteSpace($clean)) { [void]$names.Add($clean) }
                 }
             }
-        } catch {} finally { $ErrorActionPreference = $prev }
+        } else {
+            $prev = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $raw = @(& $wslExe --list --quiet 2>$null)
+                if ($LASTEXITCODE -eq 0) {
+                    foreach ($r in $raw) {
+                        $clean = ([string]$r).Replace([string][char]0, '').Replace([string][char]0xFEFF, '').Trim()
+                        if (-not [string]::IsNullOrWhiteSpace($clean)) { [void]$names.Add($clean) }
+                    }
+                }
+            } catch {} finally { $ErrorActionPreference = $prev }
+        }
     }
 
     $dockerDesktopDistros = New-Object 'System.Collections.Generic.List[string]'
@@ -209,6 +221,7 @@ function Get-WslDistroInventory([string[]]$RawNames = $null) {
         DockerDesktopDistros = @($dockerDesktopDistros.ToArray())
         OscarDistroPresent   = $oscarPresent
         UserDistros          = @($userDistros.ToArray())
+        TimedOut             = $timedOut
     }
 }
 
@@ -217,11 +230,20 @@ function Get-WslVersionInfo {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $out = @(& $wslExe --version 2>$null)
-        if ($LASTEXITCODE -ne 0) {
-            return [pscustomobject]@{ Available = $false; VersionString = ''; Major = 0; Minor = 0; MeetsMinimum = $false }
+        $joined = ''
+        if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+            $verRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('--version') -TimeoutMs 15000
+            if ($verRes.TimedOut -or $verRes.ExitCode -ne 0) {
+                return [pscustomobject]@{ Available = $false; VersionString = ''; Major = 0; Minor = 0; MeetsMinimum = $false }
+            }
+            $joined = ([string]$verRes.StdOut).Replace([string][char]0, '').Replace([string][char]0xFEFF, '')
+        } else {
+            $out = @(& $wslExe --version 2>$null)
+            if ($LASTEXITCODE -ne 0) {
+                return [pscustomobject]@{ Available = $false; VersionString = ''; Major = 0; Minor = 0; MeetsMinimum = $false }
+            }
+            $joined = ($out | ForEach-Object { ([string]$_).Replace([string][char]0, '').Replace([string][char]0xFEFF, '') }) -join "`n"
         }
-        $joined = ($out | ForEach-Object { ([string]$_).Replace([string][char]0, '') }) -join "`n"
         if ($joined -match 'WSL\s+version:\s*([0-9]+)\.([0-9]+)(?:\.([0-9]+))?') {
             $maj = [int]$Matches[1]
             $min = [int]$Matches[2]
@@ -616,17 +638,30 @@ function Invoke-DefragmentRunningWslKernel {
     # Reclaim slab caches (echo 2 when live; echo 3 only when OSCAR/PostgreSQL are stopped)
     # and compact kernel memory via any already-running distro.
     $wslExe = Get-WslBinaryPath
+    $hasDirect = [bool](Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue)
     $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        $runningRaw = @(& $wslExe --list --running --quiet 2>$null)
-        if ($LASTEXITCODE -ne 0) { return }
-        $runningDistros = @($runningRaw | ForEach-Object { ([string]$_).Replace([string][char]0, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $runningDistros = @()
+        if ($hasDirect) {
+            $listRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('--list', '--running', '--quiet') -TimeoutMs 15000
+            if ($listRes.TimedOut -or $listRes.ExitCode -ne 0) { return }
+            $runningDistros = @(([string]$listRes.StdOut -split "`r?`n") | ForEach-Object { ([string]$_).Replace([string][char]0, '').Replace([string][char]0xFEFF, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        } else {
+            $runningRaw = @(& $wslExe --list --running --quiet 2>$null)
+            if ($LASTEXITCODE -ne 0) { return }
+            $runningDistros = @($runningRaw | ForEach-Object { ([string]$_).Replace([string][char]0, '').Replace([string][char]0xFEFF, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        }
         if ($runningDistros.Count -eq 0) { return }
         $dropLevel = if ($DropFileCache) { '3' } else { '2' }
         $cmd = "sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true; sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true; sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true; echo $dropLevel >/proc/sys/vm/drop_caches 2>/dev/null || true; echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true`n"
         foreach ($probeDistro in $runningDistros) {
-            $cmd | & $wslExe -d $probeDistro -u root -- sh -s *> $null
-            if ($LASTEXITCODE -eq 0) { break }
+            if ($hasDirect) {
+                $dfRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $probeDistro, '-u', 'root', '--', 'sh', '-s') -StdinText $cmd -TimeoutMs 30000
+                if ((-not $dfRes.TimedOut) -and ($dfRes.ExitCode -eq 0)) { break }
+            } else {
+                $cmd | & $wslExe -d $probeDistro -u root -- sh -s *> $null
+                if ($LASTEXITCODE -eq 0) { break }
+            }
         }
     } catch {} finally { $ErrorActionPreference = $prev }
 }
@@ -928,14 +963,23 @@ sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true
 sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true
 sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true
 sreclaim_kb=$(awk '/^SReclaimable:/ { print $2 + 0; exit }' /proc/meminfo 2>/dev/null || echo 0)
-hi_order=$(awk '$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
+hi_order=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
 if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then
     [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
     [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
-    hi_after=$(awk '$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
+    hi_after=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
     if [ "${hi_after:-16}" -lt 16 ]; then
-        [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true
-        [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+        clean_file_kb=$(awk '/^Cached:/ { c = $2 } /^Buffers:/ { b = $2 } /^Shmem:/ { s = $2 } /^Dirty:/ { d = $2 } /^Writeback:/ { w = $2 } END { v = c + b - s - d - w; print (v > 0 ? v : 0) }' /proc/meminfo 2>/dev/null || echo 0)
+        now_s=$(date +%s 2>/dev/null || echo 0)
+        last_drop=0
+        [ -f /run/oscar-wsl-pagecache-drop.ts ] && last_drop=$(cat /run/oscar-wsl-pagecache-drop.ts 2>/dev/null || echo 0)
+        case "$last_drop" in ''|*[!0-9]*) last_drop=0 ;; esac
+        if [ "$last_drop" -gt "$now_s" ]; then last_drop=0; fi
+        if [ "${clean_file_kb:-0}" -ge 524288 ] && [ $((now_s - last_drop)) -ge 3600 ]; then
+            [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true
+            [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+            printf '%s\n' "$now_s" >/run/oscar-wsl-pagecache-drop.ts 2>/dev/null || true
+        fi
     fi
 fi
 exit 0
@@ -1622,17 +1666,39 @@ function Write-CompactProgressState {
     } catch {}
 }
 
-function Get-ActiveUsbBackupContainerIds {
+function Get-ActiveUsbBackupContainerProbe {
+    param([int]$TimeoutMs = 15000)
     $usbCheckCmd = Resolve-OscarDockerCommand -DockerArgs @('ps', '--quiet', '--filter', 'label=com.docker.compose.project=oscar-usb-backup', '--filter', 'status=running')
+    $usbArgs = @($usbCheckCmd.Arguments)
+    if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+        $res = Invoke-OscarProcessDirect -FileName ([string]$usbCheckCmd.FilePath) -Arguments $usbArgs -TimeoutMs $TimeoutMs
+        if ($res.TimedOut) {
+            return [pscustomobject]@{ Succeeded = $false; TimedOut = $true; ExitCode = 124; ContainerIds = @(); ErrorDetail = [string]$res.StdErr }
+        }
+        if ($res.ExitCode -ne 0) {
+            return [pscustomobject]@{ Succeeded = $false; TimedOut = $false; ExitCode = [int]$res.ExitCode; ContainerIds = @(); ErrorDetail = ([string]$res.StdErr).Trim() }
+        }
+        $ids = @(([string]$res.StdOut -split "`r?`n") | ForEach-Object { ([string]$_).Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        return [pscustomobject]@{ Succeeded = $true; TimedOut = $false; ExitCode = 0; ContainerIds = $ids; ErrorDetail = '' }
+    }
     $prevUsb = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        $usbArgs = @($usbCheckCmd.Arguments)
-        $activeUsb = @(& $usbCheckCmd.FilePath @usbArgs 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-        if ($LASTEXITCODE -eq 0 -and $activeUsb.Count -gt 0) {
-            return $activeUsb
+        $activeUsb = @(& $usbCheckCmd.FilePath @usbArgs 2>$null | ForEach-Object { ([string]$_).Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($LASTEXITCODE -eq 0) {
+            return [pscustomobject]@{ Succeeded = $true; TimedOut = $false; ExitCode = 0; ContainerIds = $activeUsb; ErrorDetail = '' }
         }
-        return @()
+        return [pscustomobject]@{ Succeeded = $false; TimedOut = $false; ExitCode = [int]$LASTEXITCODE; ContainerIds = @(); ErrorDetail = "docker ps exited $LASTEXITCODE" }
+    } catch {
+        return [pscustomobject]@{ Succeeded = $false; TimedOut = $false; ExitCode = -1; ContainerIds = @(); ErrorDetail = $_.Exception.Message }
     } finally { $ErrorActionPreference = $prevUsb }
+}
+
+function Get-ActiveUsbBackupContainerIds {
+    $probe = Get-ActiveUsbBackupContainerProbe
+    if ($probe.Succeeded) {
+        return @($probe.ContainerIds)
+    }
+    return @()
 }
 
 function Invoke-CompactWslVhdx {
@@ -1686,18 +1752,24 @@ function Invoke-CompactWslVhdx {
         }
 
         $busyReason = ''
-        $activeUsb = @(Get-ActiveUsbBackupContainerIds)
-        if ($activeUsb.Count -gt 0) {
-            $busyReason = "Active OSCAR USB backup container ($($activeUsb -join ', ')) is running"
+        $usbProbe = Get-ActiveUsbBackupContainerProbe
+        if (-not $usbProbe.Succeeded) {
+            $busyReason = "Cannot verify active USB backup containers before compaction (exit=$($usbProbe.ExitCode), timedOut=$($usbProbe.TimedOut)): $($usbProbe.ErrorDetail)"
+        } elseif ($usbProbe.ContainerIds.Count -gt 0) {
+            $busyReason = "Active OSCAR USB backup container ($($usbProbe.ContainerIds -join ', ')) is running"
         } else {
             try {
                 $lockStream = Enter-MigrateDeploymentLock -DeploymentId $depId -OwnerSid $ownerSid
                 # Re-check active USB backup right after acquiring lock to eliminate race window.
-                $activeUsbAfter = @(Get-ActiveUsbBackupContainerIds)
-                if ($activeUsbAfter.Count -gt 0) {
+                $usbProbeAfter = Get-ActiveUsbBackupContainerProbe
+                if (-not $usbProbeAfter.Succeeded) {
                     Exit-MigrateDeploymentLock $lockStream
                     $lockStream = $null
-                    $busyReason = "Active OSCAR USB backup container ($($activeUsbAfter -join ', ')) is running"
+                    $busyReason = "Cannot verify active USB backup containers after lock (exit=$($usbProbeAfter.ExitCode), timedOut=$($usbProbeAfter.TimedOut)): $($usbProbeAfter.ErrorDetail)"
+                } elseif ($usbProbeAfter.ContainerIds.Count -gt 0) {
+                    Exit-MigrateDeploymentLock $lockStream
+                    $lockStream = $null
+                    $busyReason = "Active OSCAR USB backup container ($($usbProbeAfter.ContainerIds -join ', ')) is running"
                 } else {
                     break
                 }
@@ -1751,9 +1823,12 @@ function Invoke-CompactWslVhdx {
         if (Get-Command Assert-OscarRuntimeNoReparse -ErrorAction SilentlyContinue) {
             Assert-OscarRuntimeNoReparse $vhdxPath
         }
-        $finalUsbCheck = @(Get-ActiveUsbBackupContainerIds)
-        if ($finalUsbCheck.Count -gt 0) {
-            throw "An OSCAR USB backup container ($($finalUsbCheck -join ', ')) started before compaction could begin; aborting without stopping OSCAR."
+        $finalUsbProbe = Get-ActiveUsbBackupContainerProbe
+        if (-not $finalUsbProbe.Succeeded) {
+            throw "Cannot verify active USB backup containers before compaction (exit=$($finalUsbProbe.ExitCode), timedOut=$($finalUsbProbe.TimedOut)): $($finalUsbProbe.ErrorDetail)"
+        }
+        if ($finalUsbProbe.ContainerIds.Count -gt 0) {
+            throw "An OSCAR USB backup container ($($finalUsbProbe.ContainerIds -join ', ')) started before compaction could begin; aborting without stopping OSCAR."
         }
 
         # Point of no return: mark RUNNING (non-cancellable) before stopping OSCAR.
@@ -2088,7 +2163,18 @@ function Invoke-RestartOscarLinuxGuest {
 
     $inv = Get-WslDistroInventory
     if (-not $inv.OscarDistroPresent) {
-        throw "WSL distro '$WslDistro' is not provisioned."
+        $fallbackProvisioned = $false
+        if ($inv.TimedOut) {
+            $rtFallback = if (Get-Command Get-OscarWindowsRuntime -ErrorAction SilentlyContinue) { Get-OscarWindowsRuntime } else { $null }
+            $expectedVhdx = Join-Path (Join-Path (Join-Path $env:ProgramData 'OSCAR') 'wsl') (Join-Path $WslDistro 'ext4.vhdx')
+            if (($null -ne $rtFallback -and $rtFallback.Runtime -ceq 'wsl-native' -and $rtFallback.WslDistro -ieq $WslDistro) -or (Test-Path -LiteralPath $expectedVhdx -PathType Leaf)) {
+                Write-Warning "wsl --list timed out (WSL transport appears wedged); proceeding with recovery for provisioned distro '$WslDistro'."
+                $fallbackProvisioned = $true
+            }
+        }
+        if (-not $fallbackProvisioned) {
+            throw "WSL distro '$WslDistro' is not provisioned."
+        }
     }
 
     $pausedContinual = $false
@@ -2121,7 +2207,11 @@ function Invoke-RestartOscarLinuxGuest {
             }
 
             $busyReason = ''
-            $activeUsb = @(Get-ActiveUsbBackupContainerIds)
+            $usbProbe = Get-ActiveUsbBackupContainerProbe -TimeoutMs 15000
+            if (-not $usbProbe.Succeeded) {
+                Write-Warning "USB backup container probe failed/timed out before restart (exit=$($usbProbe.ExitCode), timedOut=$($usbProbe.TimedOut)); relying on scheduled-task check and deployment lock so wedged WSL can recover."
+            }
+            $activeUsb = if ($usbProbe.Succeeded) { @($usbProbe.ContainerIds) } else { @() }
             $cbRunning = $false
             try {
                 $curCb = Get-ScheduledTask -TaskName 'OSCAR-ContinualBackup' -ErrorAction SilentlyContinue
@@ -2135,7 +2225,8 @@ function Invoke-RestartOscarLinuxGuest {
             } else {
                 try {
                     $lockStream = Enter-MigrateDeploymentLock -DeploymentId $depId -OwnerSid $ownerSid
-                    $activeUsbAfter = @(Get-ActiveUsbBackupContainerIds)
+                    $usbProbeAfter = Get-ActiveUsbBackupContainerProbe -TimeoutMs 15000
+                    $activeUsbAfter = if ($usbProbeAfter.Succeeded) { @($usbProbeAfter.ContainerIds) } else { @() }
                     if ($activeUsbAfter.Count -gt 0) {
                         Exit-MigrateDeploymentLock $lockStream
                         $lockStream = $null
@@ -2174,9 +2265,21 @@ function Invoke-RestartOscarLinuxGuest {
         Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'RUNNING' -Cancellable $false -Summary "Stopping OSCAR stack gracefully before restarting $WslDistro..."
         Write-Host "Stopping OSCAR stack gracefully before restarting $WslDistro..." -ForegroundColor Cyan
         $setupScript = Join-Path $ScriptRoot 'oscar-setup.ps1'
-        & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $setupScript stop
-        if ($LASTEXITCODE -ne 0) {
-            throw "oscar-setup.ps1 stop failed with exit code $LASTEXITCODE"
+        $hasDirectProc = [bool](Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue)
+        if ($hasDirectProc) {
+            $stopRes = Invoke-OscarProcessDirect -FileName 'powershell.exe' -Arguments @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $setupScript, 'stop') -TimeoutMs 240000
+            if ($stopRes.TimedOut -or $stopRes.ExitCode -ne 0) {
+                Write-Warning "Graceful oscar-setup.ps1 stop did not complete cleanly (exit=$($stopRes.ExitCode), timedOut=$($stopRes.TimedOut)); proceeding to bounded WSL termination/WslService recovery."
+            }
+        } else {
+            try {
+                & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $setupScript stop
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Warning "Graceful oscar-setup.ps1 stop exited $LASTEXITCODE; proceeding to WSL termination/WslService recovery."
+                }
+            } catch {
+                Write-Warning "Graceful oscar-setup.ps1 stop failed ($($_.Exception.Message)); proceeding to WSL termination/WslService recovery."
+            }
         }
         $stackStopped = $true
 
@@ -2187,7 +2290,7 @@ function Invoke-RestartOscarLinuxGuest {
         Write-CompactProgressState -ProgressFilePath $ProgressFile -State 'RUNNING' -Cancellable $false -Summary "Terminating and rebooting $WslDistro..."
         Write-Host "Terminating $WslDistro..." -ForegroundColor Cyan
         $termOk = $false
-        if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+        if ($hasDirectProc) {
             $termRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('--terminate', $WslDistro) -TimeoutMs 30000
             $termOk = ((-not $termRes.TimedOut) -and ($termRes.ExitCode -eq 0))
         } else {
@@ -2198,7 +2301,7 @@ function Invoke-RestartOscarLinuxGuest {
 
         $needWslServiceReset = (-not $termOk)
         if (-not $needWslServiceReset) {
-            if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+            if ($hasDirectProc) {
                 $bootProbe = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'true') -TimeoutMs 30000
                 if ($bootProbe.TimedOut -or $bootProbe.ExitCode -ne 0) {
                     $needWslServiceReset = $true
@@ -2207,7 +2310,7 @@ function Invoke-RestartOscarLinuxGuest {
         }
         if ($needWslServiceReset) {
             Write-Host "WSL 2 transport did not recover cleanly from --terminate; cycling wsl --shutdown and WslService..." -ForegroundColor Yellow
-            if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+            if ($hasDirectProc) {
                 [void](Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('--shutdown') -TimeoutMs 30000)
             } else {
                 [void](Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('--shutdown') -Quiet)
@@ -2228,12 +2331,21 @@ function Invoke-RestartOscarLinuxGuest {
         if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) {
             [void](Start-OscarWslKeepalive -ClearPause $true -ForceRestart $true)
         }
-        [void](Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'systemctl', 'start', 'docker') -Quiet)
+        if ($hasDirectProc) {
+            [void](Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'systemctl', 'start', 'docker') -TimeoutMs 30000)
+        } else {
+            [void](Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'systemctl', 'start', 'docker') -Quiet)
+        }
         $dockerReady = $false
         $dockerDeadline = [DateTime]::UtcNow.AddSeconds(90)
         while ([DateTime]::UtcNow -lt $dockerDeadline) {
-            $dkInfoRes = Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'docker', 'info') -Quiet
-            if ($dkInfoRes.ExitCode -eq 0) { $dockerReady = $true; break }
+            if ($hasDirectProc) {
+                $dkInfoRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'docker', 'info') -TimeoutMs 15000
+                if ((-not $dkInfoRes.TimedOut) -and ($dkInfoRes.ExitCode -eq 0)) { $dockerReady = $true; break }
+            } else {
+                $dkInfoRes = Invoke-OscarWslCommand -WslExe $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'docker', 'info') -Quiet
+                if ($dkInfoRes.ExitCode -eq 0) { $dockerReady = $true; break }
+            }
             Start-Sleep -Seconds 2
         }
         if (-not $dockerReady) {
@@ -2249,11 +2361,16 @@ function Invoke-RestartOscarLinuxGuest {
 
         $gwOk = Test-CompactLocalHealthz -EnvFilePath $envFile -TimeoutSeconds 120
         $rebootCleared = $true
-        $prevR = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        try {
-            & $wslExe -d $WslDistro -u root -- test -f /var/run/reboot-required *> $null
-            if ($LASTEXITCODE -eq 0) { $rebootCleared = $false }
-        } finally { $ErrorActionPreference = $prevR }
+        if ($hasDirectProc) {
+            $rbRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $WslDistro, '-u', 'root', '--', 'test', '-f', '/var/run/reboot-required') -TimeoutMs 15000
+            if ((-not $rbRes.TimedOut) -and ($rbRes.ExitCode -eq 0)) { $rebootCleared = $false }
+        } else {
+            $prevR = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+            try {
+                & $wslExe -d $WslDistro -u root -- test -f /var/run/reboot-required *> $null
+                if ($LASTEXITCODE -eq 0) { $rebootCleared = $false }
+            } finally { $ErrorActionPreference = $prevR }
+        }
 
         $hostHealthScript = Join-Path $ScriptRoot 'oscar-host-health.ps1'
         if (Test-Path -LiteralPath $hostHealthScript -PathType Leaf) {

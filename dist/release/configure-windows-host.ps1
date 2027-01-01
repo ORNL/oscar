@@ -1045,8 +1045,8 @@ function Invoke-WslBounded([string[]]$ArgList, [string]$StdinPayload = '', [int]
         return [pscustomobject]@{
             ExitCode = [int]$proc.ExitCode
             TimedOut = $false
-            StdOut   = if ($outTask.IsCompleted) { ([string]$outTask.Result).Replace([string][char]0, '') } else { '' }
-            StdErr   = if ($errTask.IsCompleted) { ([string]$errTask.Result).Replace([string][char]0, '') } else { '' }
+            StdOut   = if ($outTask.IsCompleted) { ([string]$outTask.Result).Replace([string][char]0, '').Replace([string][char]0xFEFF, '') } else { '' }
+            StdErr   = if ($errTask.IsCompleted) { ([string]$errTask.Result).Replace([string][char]0, '').Replace([string][char]0xFEFF, '') } else { '' }
         }
     } catch {
         return [pscustomobject]@{ ExitCode = 1; TimedOut = $false; StdOut = ''; StdErr = $_.Exception.Message }
@@ -1071,7 +1071,11 @@ if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
 
 # NEVER cold-start a stopped WSL distro: only tune/reclaim when already running.
 $listRes = Invoke-WslBounded -ArgList @('--list', '--running', '--quiet') -TimeoutMs 15000
-if ($listRes.TimedOut -or $listRes.ExitCode -ne 0) { exit 0 }
+if ($listRes.TimedOut) {
+    [Console]::Error.WriteLine("OSCAR WSL maintenance timed out listing running WSL distros: $($listRes.StdErr)")
+    exit 124
+}
+if ($listRes.ExitCode -ne 0) { exit 0 }
 $runningNames = @($listRes.StdOut -split "`r?`n" | ForEach-Object { ([string]$_).Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 if ($runningNames -notcontains $targetDistro) { exit 0 }
 
@@ -1079,8 +1083,9 @@ if ($runningNames -notcontains $targetDistro) { exit 0 }
 # slab/dentry/inode caches (echo 2, without sync) and compact memory when SReclaimable
 # exceeds 2 GiB (2097152 kB) OR Normal-zone contiguous order>=7 (512 KiB+) blocks drop
 # below 16. If Normal-zone order>=7 blocks remain below 16 after slab reclaim + compaction
-# (clean page cache pinning high-order merges), fall back to clean page-cache reclaim
-# (echo 1) + compact_memory so vmbus ring allocations never starve.
+# AND at least 512 MiB of clean page cache is droppable (rate-limited to once/hour via
+# /run/oscar-wsl-pagecache-drop.ts), fall back to clean page-cache reclaim (echo 1) +
+# compact_memory so vmbus ring allocations never starve without thrashing PG/DuckDB cache.
 $tuneLines = @(
     'sysctl -w vm.vfs_cache_pressure=200 >/dev/null 2>&1 || true',
     'sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true',
@@ -1088,8 +1093,8 @@ $tuneLines = @(
     'sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true',
     'sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true',
     'sreclaim_kb=$(awk ''/^SReclaimable:/ { print $2 + 0; exit }'' /proc/meminfo 2>/dev/null || echo 0)',
-    'hi_order=$(awk ''$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }'' /proc/buddyinfo 2>/dev/null || echo 16)',
-    'if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true; [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true; hi_after=$(awk ''$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }'' /proc/buddyinfo 2>/dev/null || echo 16); if [ "${hi_after:-16}" -lt 16 ]; then [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true; [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true; fi; fi'
+    'hi_order=$(awk ''$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }'' /proc/buddyinfo 2>/dev/null || echo 16)',
+    'if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true; [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true; hi_after=$(awk ''$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }'' /proc/buddyinfo 2>/dev/null || echo 16); if [ "${hi_after:-16}" -lt 16 ]; then clean_file_kb=$(awk ''/^Cached:/ { c = $2 } /^Buffers:/ { b = $2 } /^Shmem:/ { s = $2 } /^Dirty:/ { d = $2 } /^Writeback:/ { w = $2 } END { v = c + b - s - d - w; print (v > 0 ? v : 0) }'' /proc/meminfo 2>/dev/null || echo 0); now_s=$(date +%s 2>/dev/null || echo 0); last_drop=0; [ -f /run/oscar-wsl-pagecache-drop.ts ] && last_drop=$(cat /run/oscar-wsl-pagecache-drop.ts 2>/dev/null || echo 0); case "$last_drop" in ''''|*[!0-9]*) last_drop=0 ;; esac; if [ "$last_drop" -gt "$now_s" ]; then last_drop=0; fi; if [ "${clean_file_kb:-0}" -ge 524288 ] && [ $((now_s - last_drop)) -ge 3600 ]; then [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true; [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true; printf ''%s\n'' "$now_s" >/run/oscar-wsl-pagecache-drop.ts 2>/dev/null || true; fi; fi; fi'
 )
 $tuneCmd = ($tuneLines -join "`n") + "`n"
 $runRes = Invoke-WslBounded -ArgList @('-d', $targetDistro, '-u', 'root', '--', 'sh', '-s') -StdinPayload $tuneCmd -TimeoutMs 30000
@@ -1108,14 +1113,21 @@ exit 0
 function Ensure-WslGuestMemoryTimer([string]$WslDistro = 'OSCAR-Linux') {
     $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
     if (-not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { return $false }
-    $prevList = $ErrorActionPreference
-    try {
-        $ErrorActionPreference = 'Continue'
-        $runningRaw = @(& $wslExe --list --running --quiet 2>$null)
-        $listRc = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $prevList }
-    if ($listRc -ne 0) { return $false }
-    $runningNames = @($runningRaw | ForEach-Object { ([string]$_).Replace([string][char]0, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $runningNames = @()
+    if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+        $listRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('--list', '--running', '--quiet') -TimeoutMs 15000
+        if ($listRes.TimedOut -or $listRes.ExitCode -ne 0) { return $false }
+        $runningNames = @(([string]$listRes.StdOut) -split "`r?`n" | ForEach-Object { ([string]$_).Replace([string][char]0, '').Replace([string][char]0xFEFF, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    } else {
+        $prevList = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $runningRaw = @(& $wslExe --list --running --quiet 2>$null)
+            $listRc = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $prevList }
+        if ($listRc -ne 0) { return $false }
+        $runningNames = @($runningRaw | ForEach-Object { ([string]$_).Replace([string][char]0, '').Replace([string][char]0xFEFF, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    }
     if ($runningNames -notcontains $WslDistro) { return $false }
 
     $guestScript = (@'
@@ -1138,14 +1150,23 @@ sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true
 sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true
 sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true
 sreclaim_kb=$(awk '/^SReclaimable:/ { print $2 + 0; exit }' /proc/meminfo 2>/dev/null || echo 0)
-hi_order=$(awk '$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
+hi_order=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
 if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then
     [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
     [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
-    hi_after=$(awk '$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
+    hi_after=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
     if [ "${hi_after:-16}" -lt 16 ]; then
-        [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true
-        [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+        clean_file_kb=$(awk '/^Cached:/ { c = $2 } /^Buffers:/ { b = $2 } /^Shmem:/ { s = $2 } /^Dirty:/ { d = $2 } /^Writeback:/ { w = $2 } END { v = c + b - s - d - w; print (v > 0 ? v : 0) }' /proc/meminfo 2>/dev/null || echo 0)
+        now_s=$(date +%s 2>/dev/null || echo 0)
+        last_drop=0
+        [ -f /run/oscar-wsl-pagecache-drop.ts ] && last_drop=$(cat /run/oscar-wsl-pagecache-drop.ts 2>/dev/null || echo 0)
+        case "$last_drop" in ''|*[!0-9]*) last_drop=0 ;; esac
+        if [ "$last_drop" -gt "$now_s" ]; then last_drop=0; fi
+        if [ "${clean_file_kb:-0}" -ge 524288 ] && [ $((now_s - last_drop)) -ge 3600 ]; then
+            [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true
+            [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+            printf '%s\n' "$now_s" >/run/oscar-wsl-pagecache-drop.ts 2>/dev/null || true
+        fi
     fi
 fi
 exit 0
@@ -1700,21 +1721,32 @@ function Test-WslNativeGuestPatchPosture([object]$RuntimeInfo, [bool]$DockerEngi
     $wslExe = Join-Path $env:SystemRoot 'System32\wsl.exe'
     if (-not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { $wslExe = 'wsl.exe' }
     $probeSh = @'
-ua=$(systemctl is-enabled apt-daily-upgrade.timer 2>/dev/null || echo unknown)
+ua=$(systemctl is-enabled apt-daily-upgrade.timer 2>/dev/null || true)
+ua=$(printf '%s' "$ua" | tr -d '\r\n')
+[ -n "$ua" ] || ua=unknown
 rb=0
 [ -f /var/run/reboot-required ] && rb=1
-dv=$(dpkg-query -W -f='${Version}' docker-ce 2>/dev/null || echo unknown)
+dv=$(dpkg-query -W -f='${Version}' docker-ce 2>/dev/null || true)
+dv=$(printf '%s' "$dv" | tr -d '\r\n')
+[ -n "$dv" ] || dv=unknown
 printf 'ua=%s|rb=%s|dv=%s\n' "$ua" "$rb" "$dv"
 '@ -replace "`r`n", "`n"
-    $prev = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
     $raw = ''
-    try {
-        $raw = (($probeSh | & $wslExe -d $distro -u root -- sh -s 2>$null) -join "`n").Trim()
-    } catch {
-        $raw = ''
-    } finally {
-        $ErrorActionPreference = $prev
+    if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+        $probeRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('-d', $distro, '-u', 'root', '--', 'sh', '-s') -StdinText ($probeSh + "`n") -TimeoutMs 15000
+        if (-not $probeRes.TimedOut -and $probeRes.ExitCode -eq 0) {
+            $raw = ([string]$probeRes.StdOut).Trim()
+        }
+    } else {
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $raw = (($probeSh | & $wslExe -d $distro -u root -- sh -s 2>$null) -join "`n").Trim()
+        } catch {
+            $raw = ''
+        } finally {
+            $ErrorActionPreference = $prev
+        }
     }
     if ($raw -notmatch 'ua=([^|]+)\|rb=([01])\|dv=([^\r\n]+)') {
         return [pscustomobject]@{ Status = 'WARN'; Summary = "Could not query unattended-upgrades and docker-ce state inside $distro" }
@@ -2022,14 +2054,22 @@ function Invoke-WindowsHostApply([string[]]$ResolvedSshKeys) {
                 try { Start-ScheduledTask -TaskName $WslBootStartTaskName -ErrorAction SilentlyContinue } catch {}
             }
             $deadline = [DateTime]::UtcNow.AddSeconds(90)
+            $wslExeApply = Join-Path $env:SystemRoot 'System32\wsl.exe'
+            if (-not (Test-Path -LiteralPath $wslExeApply -PathType Leaf)) { $wslExeApply = 'wsl.exe' }
+            $hasDirectApply = [bool](Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue)
             while ([DateTime]::UtcNow -lt $deadline) {
-                $prevLoopPref = $ErrorActionPreference
-                try {
-                    $ErrorActionPreference = 'SilentlyContinue'
-                    & wsl.exe -d $rtInfo.WslDistro -u root -- docker info *> $null
-                    if ($LASTEXITCODE -eq 0) { break }
-                } finally {
-                    $ErrorActionPreference = $prevLoopPref
+                if ($hasDirectApply) {
+                    $dkRes = Invoke-OscarProcessDirect -FileName $wslExeApply -Arguments @('-d', $rtInfo.WslDistro, '-u', 'root', '--', 'docker', 'info') -TimeoutMs 15000
+                    if ((-not $dkRes.TimedOut) -and ($dkRes.ExitCode -eq 0)) { break }
+                } else {
+                    $prevLoopPref = $ErrorActionPreference
+                    try {
+                        $ErrorActionPreference = 'SilentlyContinue'
+                        & $wslExeApply -d $rtInfo.WslDistro -u root -- docker info *> $null
+                        if ($LASTEXITCODE -eq 0) { break }
+                    } finally {
+                        $ErrorActionPreference = $prevLoopPref
+                    }
                 }
                 Start-Sleep -Seconds 3
             }
@@ -2430,7 +2470,18 @@ function Get-WindowsHostReadinessReport {
         $guestPatchCheck = Test-WslNativeGuestPatchPosture -RuntimeInfo $rtInfo -DockerEngineOk ([bool]$dockerEngineOk)
         & $addCheck 'wsl-native-guest-patching' $guestPatchCheck.Status $guestPatchCheck.Summary
         if ($dockerEngineOk -and (Test-Path -LiteralPath $wslExePath -PathType Leaf)) {
-            $timerProbeCmd = "en=`$(systemctl is-enabled oscar-wsl-mem-maintenance.timer 2>/dev/null || echo disabled); ac=`$(systemctl is-active oscar-wsl-mem-maintenance.timer 2>/dev/null || echo inactive); cp=`$(cat /proc/sys/vm/compaction_proactiveness 2>/dev/null || echo 0); echo `"`$en|`$ac|`$cp`"`n"
+            $timerProbeCmd = (@'
+en=$(systemctl is-enabled oscar-wsl-mem-maintenance.timer 2>/dev/null || true)
+en=$(printf '%s' "$en" | tr -d '\r\n')
+[ -n "$en" ] || en=disabled
+ac=$(systemctl is-active oscar-wsl-mem-maintenance.timer 2>/dev/null || true)
+ac=$(printf '%s' "$ac" | tr -d '\r\n')
+[ -n "$ac" ] || ac=inactive
+cp=$(cat /proc/sys/vm/compaction_proactiveness 2>/dev/null || true)
+cp=$(printf '%s' "$cp" | tr -d '\r\n')
+[ -n "$cp" ] || cp=0
+printf 'OSCAR_TIMER=%s|%s|%s\n' "$en" "$ac" "$cp"
+'@).Replace("`r`n", "`n") + "`n"
             $timerOut = ''
             $timerOk = $false
             if ($hasDirectProc) {
@@ -2445,9 +2496,17 @@ function Get-WindowsHostReadinessReport {
                     $timerOk = ($LASTEXITCODE -eq 0)
                 } finally { $ErrorActionPreference = $prevTp }
             }
-            $parts = @($timerOut.Trim() -split '\|')
-            if ($timerOk -and $parts.Count -ge 3 -and $parts[0] -eq 'enabled' -and $parts[1] -eq 'active' -and ([int]$parts[2] -ge 40)) {
-                & $addCheck 'wsl-guest-memory-timer' 'PASS' "oscar-wsl-mem-maintenance.timer enabled+active inside $($rtInfo.WslDistro) (vm.compaction_proactiveness=$($parts[2]))"
+            $timerEn = ''
+            $timerAc = ''
+            $timerCpVal = 0
+            $timerCpParsed = $false
+            if ($timerOk -and ($timerOut -match '(?m)^OSCAR_TIMER=([^|\r\n]+)\|([^|\r\n]+)\|([^\r\n]+)\r?$')) {
+                $timerEn = $Matches[1].Trim()
+                $timerAc = $Matches[2].Trim()
+                $timerCpParsed = [int]::TryParse($Matches[3].Trim(), [ref]$timerCpVal)
+            }
+            if ($timerOk -and $timerEn -eq 'enabled' -and $timerAc -eq 'active' -and $timerCpParsed -and ($timerCpVal -ge 40)) {
+                & $addCheck 'wsl-guest-memory-timer' 'PASS' "oscar-wsl-mem-maintenance.timer enabled+active inside $($rtInfo.WslDistro) (vm.compaction_proactiveness=$timerCpVal)"
             } else {
                 & $addCheck 'wsl-guest-memory-timer' 'WARN' "oscar-wsl-mem-maintenance.timer or proactive compaction not active inside $($rtInfo.WslDistro) (state=$($timerOut.Trim()); run -Mode apply or .\oscar.bat upgrade)"
             }
@@ -2519,7 +2578,12 @@ function Get-WindowsHostReadinessReport {
             $pgCid = if ($rtInfo.Runtime -ceq 'wsl-native' -and (Get-Command Resolve-OscarDockerCommand -ErrorAction SilentlyContinue)) {
                 $psCmd = Resolve-OscarDockerCommand -DockerArgs @('compose', '--project-name', 'oscar', '--project-directory', $PSScriptRoot, '--env-file', (Join-Path $PSScriptRoot '.env'), '--file', (Join-Path $PSScriptRoot 'compose.yaml'), 'ps', '--status', 'running', '--quiet', 'postgres')
                 $psCmdSplatArgs = @($psCmd.Arguments)
-                ([string](& $psCmd.FilePath @psCmdSplatArgs 2>$null)).Trim()
+                if ($hasDirectProc) {
+                    $psRes = Invoke-OscarProcessDirect -FileName ([string]$psCmd.FilePath) -Arguments $psCmdSplatArgs -TimeoutMs 15000
+                    if ((-not $psRes.TimedOut) -and ($psRes.ExitCode -eq 0)) { ([string]$psRes.StdOut).Trim() } else { '' }
+                } else {
+                    ([string](& $psCmd.FilePath @psCmdSplatArgs 2>$null)).Trim()
+                }
             } else {
                 ([string](& docker compose --project-name oscar --project-directory $PSScriptRoot --env-file (Join-Path $PSScriptRoot '.env') --file (Join-Path $PSScriptRoot 'compose.yaml') ps --status running --quiet postgres 2>$null)).Trim()
             }
@@ -2527,7 +2591,12 @@ function Get-WindowsHostReadinessReport {
                 $xidSql = "SELECT age(datfrozenxid)::text, pg_size_pretty(pg_database_size('gis')) FROM pg_database WHERE datname = 'gis';"
                 $xidLine = if ($rtInfo.Runtime -ceq 'wsl-native') {
                     $xidWslScript = "IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true`nexport PGPASSWORD`npsql -U oscar_bootstrap -d gis -tA <<'EOSQL'`n$xidSql`nEOSQL`n"
-                    ([string]($xidWslScript | & wsl.exe -d $rtInfo.WslDistro -u root -- docker exec -i $pgCid sh -s 2>$null)).Trim()
+                    if ($hasDirectProc) {
+                        $xidRes = Invoke-OscarProcessDirect -FileName $wslExePath -Arguments @('-d', $rtInfo.WslDistro, '-u', 'root', '--', 'docker', 'exec', '-i', $pgCid, 'sh', '-s') -StdinText $xidWslScript -TimeoutMs 15000
+                        if ((-not $xidRes.TimedOut) -and ($xidRes.ExitCode -eq 0)) { ([string]$xidRes.StdOut).Trim() } else { '' }
+                    } else {
+                        ([string]($xidWslScript | & $wslExePath -d $rtInfo.WslDistro -u root -- docker exec -i $pgCid sh -s 2>$null)).Trim()
+                    }
                 } else {
                     ([string]($xidSql | & docker exec -i $pgCid sh -c 'IFS= read -r PGPASSWORD < /run/secrets/postgres_bootstrap_password 2>/dev/null || true; export PGPASSWORD; exec psql -U oscar_bootstrap -d gis -tA' 2>$null)).Trim()
                 }

@@ -338,7 +338,7 @@ func populatePlatformHealth(ctx context.Context, releaseDir string, now time.Tim
 	}
 
 	// 11. WSL 2 inode, ext4 utilization & guest maintenance stamps via direct wsl.exe (NEVER cold-starts WSL)
-	wslSampleStampPath := wslLiveSampleStampPathWin()
+	wslSampleStampPath, wslSampleStampIsDefault := wslLiveSampleStampPathWin()
 	if wslStats := probeRunningWSLGuestStatsWin(ctx, rtInfo); wslStats != nil {
 		snap.InodeUsedPct = wslStats.InodeUsedPct
 		snap.InodeUsedCount = wslStats.InodeUsedCount
@@ -354,12 +354,14 @@ func populatePlatformHealth(ctx context.Context, releaseDir string, now time.Tim
 			}
 			snap.WSLVhdxSlackBytes = &slack
 		}
-		_ = recordLiveWSLSampleStamp(wslSampleStampPath, now)
+		if shouldRecordLiveWSLSampleStamp(wslStats.Ext4UsedBytes) {
+			_ = recordLiveWSLSampleStampWithPolicy(wslSampleStampPath, wslSampleStampIsDefault, now)
+		}
 	}
 
 	// 12. Carry forward fresh (<=60 min since last live probe) WSL metrics if wsl.exe timed out transiently while vmmemWSL is running
 	if snap.WSLVhdxExt4UsedBytes == nil && snap.VmmemWSLBytes != nil && *snap.VmmemWSLBytes > 0 {
-		carryForwardRecentWSLMetrics(filepath.Join(releaseDir, "host-health", "status.json"), wslSampleStampPath, now, snap)
+		carryForwardRecentWSLMetricsWithPolicy(filepath.Join(releaseDir, "host-health", "status.json"), wslSampleStampPath, wslSampleStampIsDefault, now, snap)
 	}
 
 	// 13. Host crash auto-reboot watchdog (HKLM\SYSTEM\CurrentControlSet\Control\CrashControl\AutoReboot == 1)
@@ -936,10 +938,6 @@ func readRegDWord(root uintptr, subKey, valName string) (uint32, bool) {
 	return val, true
 }
 
-func wslLiveSampleStampPathWin() string {
-	progData := strings.TrimSpace(os.Getenv("ProgramData"))
-	if progData == "" {
-		progData = `C:\ProgramData`
-	}
-	return filepath.Join(progData, "OSCAR", "host-health-wsl-sample.json")
+func wslLiveSampleStampPathWin() (string, bool) {
+	return resolveWSLLiveSampleStampPath(os.Getenv("OSCAR_WSL_SAMPLE_STAMP_PATH"), os.Getenv("ProgramData"))
 }

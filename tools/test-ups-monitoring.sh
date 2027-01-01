@@ -352,6 +352,7 @@ PATH="$mock_bin:$PATH" OSCAR_UPS_CONFIG_FILE="$etc_dir/ups.env" OSCAR_UPS_SYSTEM
     bash "$rel_dir/oscar-ups.sh" install-agent >/dev/null
 [[ -f "$systemd_dir/oscar-ups-monitor.service" && -f "$systemd_dir/oscar-ups-monitor.timer" ]] || fail "install-agent did not create systemd unit/timer"
 grep -Fq 'Type=oneshot' "$systemd_dir/oscar-ups-monitor.service" || fail "Missing Type=oneshot"
+grep -Fq 'TimeoutStartSec=600' "$systemd_dir/oscar-ups-monitor.service" || fail "Missing TimeoutStartSec=600 (> 322s+ ControlledShutdown budget)"
 grep -Fq 'OnUnitActiveSec=10s' "$systemd_dir/oscar-ups-monitor.timer" || fail "Missing 10s timer interval"
 
 PATH="$mock_bin:$PATH" OSCAR_UPS_CONFIG_FILE="$etc_dir/ups.env" OSCAR_UPS_SYSTEMD_DIR="$systemd_dir" \
