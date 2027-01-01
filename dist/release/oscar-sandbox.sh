@@ -870,6 +870,7 @@ After=docker.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=600
 ExecStart=/bin/bash "$script_dir/oscar-sandbox.sh" poll-bridge
 EOF
     if [[ -n $ctrl_dir ]]; then

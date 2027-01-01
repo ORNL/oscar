@@ -354,6 +354,7 @@ try {
 
     # Behavioral test: Invoke-InstallAgent repoints existing OSCAR-ContinualBackup and spawns zero docker run when oscar is stopped
     $installHelpersSrc = @(
+        (Get-FunctionSource $usbAst 'Invoke-BoundedContainerIdProbe'),
         (Get-FunctionSource $usbAst 'Get-RunningOscarContainerId'),
         $agentTickSrc,
         $installAgentSrc
@@ -440,6 +441,10 @@ public static class Program {
         string logPath = Environment.GetEnvironmentVariable("OSCAR_MOCK_DOCKER_LOG");
         if (!string.IsNullOrEmpty(logPath)) {
             File.AppendAllText(logPath, string.Join(" ", args) + Environment.NewLine);
+        }
+        if (Environment.GetEnvironmentVariable("OSCAR_MOCK_DOCKER_FAIL") == "1") {
+            Console.Error.WriteLine("Wsl/Service/E_UNEXPECTED");
+            return 1;
         }
         if (args.Length > 0 && args[0] == "run") {
             return 99;
@@ -534,6 +539,34 @@ public static class Program {
         $ipcStatusObj = ([IO.File]::ReadAllText($ipcStatusFile, $utf8NoBom234)) | ConvertFrom-Json
         Assert-True ([bool]$ipcStatusObj.agentActive -and $ipcStatusObj.hostPlatform -ceq 'windows') 'host-ipc USB backup status.json payload invalid.'
         Remove-Item -LiteralPath (Join-Path $mock234Rel 'host-ipc') -Recurse -Force -ErrorAction SilentlyContinue
+
+        # --------------------------------------------------------------------------
+        # 8. v4.6.8: Bounded container probe fails closed (non-zero) on WSL/Docker
+        #    transport error instead of silently reporting LastResult=0, and
+        #    Invoke-InstallAgent rewrites legacy finite RepetitionDuration triggers.
+        # --------------------------------------------------------------------------
+        Assert-True ($usbSrc.Contains('function Invoke-BoundedContainerIdProbe') -and $usbSrc.Contains('function Get-RunningPostgresContainerProbe')) `
+            'v4.6.8: oscar-usb-backup.ps1 missing bounded container probe helpers.'
+        Assert-True ($usbSrc.Contains('hasFiniteDuration') -and $usbSrc.Contains('$tr.Repetition.Duration')) `
+            'v4.6.8: oscar-usb-backup.ps1 Invoke-InstallAgent missing legacy finite RepetitionDuration rewrite.'
+        # Simulate docker/wsl transport failure (exit 1) during scheduled -IfAttached sync -> MUST exit non-zero!
+        $prevFailEnv = $env:OSCAR_MOCK_DOCKER_FAIL
+        $prevRtEnv = $env:OSCAR_RUNTIME_MANIFEST_PATH
+        try {
+            $env:OSCAR_MOCK_DOCKER_FAIL = '1'
+            $env:OSCAR_RUNTIME_MANIFEST_PATH = Join-Path $mock234Root 'nonexistent-runtime.json'
+            $wslErrFile = Join-Path $mock234Root 'sched-wsl-err.err'
+            $wslFailProc = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                '-File', (Join-Path $mock234Rel 'oscar-usb-backup.ps1'), 'sync', '-IfAttached', '-Scheduled') `
+                -RedirectStandardError $wslErrFile -Wait -PassThru -WindowStyle Hidden
+            $wslErrText = if (Test-Path -LiteralPath $wslErrFile) { [IO.File]::ReadAllText($wslErrFile) } else { '' }
+            Assert-True ($wslFailProc.ExitCode -ne 0 -and $wslErrText.Contains('Cannot query running PostgreSQL container')) `
+                "v4.6.8: scheduled sync silently exited 0 on Docker/WSL transport error (rc=$($wslFailProc.ExitCode), err=$wslErrText)."
+        } finally {
+            if ($null -eq $prevFailEnv) { Remove-Item Env:OSCAR_MOCK_DOCKER_FAIL -ErrorAction SilentlyContinue } else { $env:OSCAR_MOCK_DOCKER_FAIL = $prevFailEnv }
+            if ($null -eq $prevRtEnv) { Remove-Item Env:OSCAR_RUNTIME_MANIFEST_PATH -ErrorAction SilentlyContinue } else { $env:OSCAR_RUNTIME_MANIFEST_PATH = $prevRtEnv }
+        }
     } finally {
         foreach ($ek in $saved234Env.Keys) {
             if ($null -eq $saved234Env[$ek]) { Remove-Item "Env:$ek" -ErrorAction SilentlyContinue }

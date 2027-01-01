@@ -5,7 +5,6 @@ package hosthealth
 import (
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -339,6 +338,7 @@ func populatePlatformHealth(ctx context.Context, releaseDir string, now time.Tim
 	}
 
 	// 11. WSL 2 inode, ext4 utilization & guest maintenance stamps via direct wsl.exe (NEVER cold-starts WSL)
+	wslSampleStampPath := wslLiveSampleStampPathWin()
 	if wslStats := probeRunningWSLGuestStatsWin(ctx, rtInfo); wslStats != nil {
 		snap.InodeUsedPct = wslStats.InodeUsedPct
 		snap.InodeUsedCount = wslStats.InodeUsedCount
@@ -354,11 +354,12 @@ func populatePlatformHealth(ctx context.Context, releaseDir string, now time.Tim
 			}
 			snap.WSLVhdxSlackBytes = &slack
 		}
+		_ = recordLiveWSLSampleStamp(wslSampleStampPath, now)
 	}
 
-	// 12. Carry forward fresh (<60 min) WSL ext4/inode metrics if wsl.exe timed out transiently while vmmemWSL is running
+	// 12. Carry forward fresh (<=60 min since last live probe) WSL metrics if wsl.exe timed out transiently while vmmemWSL is running
 	if snap.WSLVhdxExt4UsedBytes == nil && snap.VmmemWSLBytes != nil && *snap.VmmemWSLBytes > 0 {
-		carryForwardRecentWSLMetrics(filepath.Join(releaseDir, "host-health", "status.json"), now, snap)
+		carryForwardRecentWSLMetrics(filepath.Join(releaseDir, "host-health", "status.json"), wslSampleStampPath, now, snap)
 	}
 
 	// 13. Host crash auto-reboot watchdog (HKLM\SYSTEM\CurrentControlSet\Control\CrashControl\AutoReboot == 1)
@@ -935,44 +936,10 @@ func readRegDWord(root uintptr, subKey, valName string) (uint32, bool) {
 	return val, true
 }
 
-func carryForwardRecentWSLMetrics(statusPath string, now time.Time, snap *Snapshot) {
-	if snap.WSLVhdxExt4UsedBytes != nil {
-		return
+func wslLiveSampleStampPathWin() string {
+	progData := strings.TrimSpace(os.Getenv("ProgramData"))
+	if progData == "" {
+		progData = `C:\ProgramData`
 	}
-	raw, err := oscarRt.ReadRegularFileBounded(statusPath, maxStatusReadBytes)
-	if err != nil {
-		return
-	}
-	var prev Snapshot
-	if json.Unmarshal(raw, &prev) != nil || prev.UpdatedAt == "" {
-		return
-	}
-	prevTime, err := time.Parse(time.RFC3339, prev.UpdatedAt)
-	if err != nil {
-		return
-	}
-	ageMin := now.UTC().Sub(prevTime.UTC()).Minutes()
-	if ageMin < -5 || ageMin > 60 {
-		return
-	}
-	if prev.WSLVhdxExt4UsedBytes != nil && *prev.WSLVhdxExt4UsedBytes > 0 {
-		v := *prev.WSLVhdxExt4UsedBytes
-		snap.WSLVhdxExt4UsedBytes = &v
-		if snap.WSLVhdxBytes != nil {
-			var slack uint64
-			if *snap.WSLVhdxBytes > v {
-				slack = *snap.WSLVhdxBytes - v
-			}
-			snap.WSLVhdxSlackBytes = &slack
-		}
-	}
-	if snap.InodeUsedPct == nil {
-		snap.InodeUsedPct = prev.InodeUsedPct
-	}
-	if snap.InodeUsedCount == nil {
-		snap.InodeUsedCount = prev.InodeUsedCount
-	}
-	if snap.InodeTotalCount == nil {
-		snap.InodeTotalCount = prev.InodeTotalCount
-	}
+	return filepath.Join(progData, "OSCAR", "host-health-wsl-sample.json")
 }

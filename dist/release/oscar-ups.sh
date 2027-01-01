@@ -146,6 +146,7 @@ After=docker.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=240
 ExecStart=/usr/bin/env bash "$script_dir/oscar-ups.sh" poll
 Nice=10
 EOF

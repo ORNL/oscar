@@ -321,6 +321,7 @@ provision:
 
     [Service]
     Type=oneshot
+    TimeoutStartSec=300
     RemainAfterExit=yes
     ExecStart=/usr/local/libexec/oscar-docker-storage-mount.sh
     ExecStart=/usr/local/libexec/oscar-storage-lock-init.sh
@@ -346,20 +347,20 @@ provision:
       active_rel=\$(head -n 1 /srv/oscar/.active-release | tr -d '\r\n')
     fi
     if [ -n "\$active_rel" ] && [ -f "\$active_rel/oscar-update.sh" ]; then
-      bash "\$active_rel/oscar-update.sh" prune-after-upgrade >/dev/null 2>&1 </dev/null || true
+      bash "\$active_rel/oscar-update.sh" prune-after-upgrade </dev/null || echo "WARN: prune-after-upgrade failed" >&2
     fi
     if command -v docker >/dev/null 2>&1 && systemctl is-active --quiet docker.service; then
-      docker image prune --force --filter "dangling=true" >/dev/null 2>&1 </dev/null || true
-      docker builder prune --force --filter "until=24h" >/dev/null 2>&1 </dev/null || true
-      docker builder prune --force --reserved-space 4GB >/dev/null 2>&1 </dev/null \
-        || docker builder prune --force --keep-storage 4GB >/dev/null 2>&1 </dev/null || true
+      docker image prune --force --filter "dangling=true" </dev/null || echo "WARN: docker image prune failed" >&2
+      docker builder prune --force --filter "until=24h" </dev/null || echo "WARN: docker builder prune (24h) failed" >&2
+      docker builder prune --force --reserved-space 4GB </dev/null \
+        || docker builder prune --force --keep-storage 4GB </dev/null || echo "WARN: docker builder prune (4GB cap) failed" >&2
     fi
     if command -v journalctl >/dev/null 2>&1; then
-      journalctl --vacuum-size=256M --vacuum-time=14d >/dev/null 2>&1 || true
+      journalctl --vacuum-size=256M --vacuum-time=14d || echo "WARN: journalctl vacuum failed" >&2
     fi
     if command -v fstrim >/dev/null 2>&1; then
-      fstrim -v /srv/oscar >/dev/null 2>&1 || true
-      fstrim -v / >/dev/null 2>&1 || true
+      fstrim -v /srv/oscar || echo "WARN: fstrim /srv/oscar failed" >&2
+      fstrim -v / || echo "WARN: fstrim / failed" >&2
     fi
     EOMAINTSCRIPT
     chmod 0755 /usr/local/libexec/oscar-macos-maintenance.sh
@@ -371,6 +372,7 @@ provision:
 
     [Service]
     Type=oneshot
+    TimeoutStartSec=1800
     Nice=15
     IOSchedulingClass=idle
     ExecStart=/usr/local/libexec/oscar-macos-maintenance.sh
@@ -528,20 +530,20 @@ if [ -s /srv/oscar/.active-release ]; then
   active_rel=$(head -n 1 /srv/oscar/.active-release | tr -d "\r\n")
 fi
 if [ -n "$active_rel" ] && [ -f "$active_rel/oscar-update.sh" ]; then
-  bash "$active_rel/oscar-update.sh" prune-after-upgrade >/dev/null 2>&1 </dev/null || true
+  bash "$active_rel/oscar-update.sh" prune-after-upgrade </dev/null || echo "WARN: prune-after-upgrade failed" >&2
 fi
 if command -v docker >/dev/null 2>&1 && systemctl is-active --quiet docker.service; then
-  docker image prune --force --filter "dangling=true" >/dev/null 2>&1 </dev/null || true
-  docker builder prune --force --filter "until=24h" >/dev/null 2>&1 </dev/null || true
-  docker builder prune --force --reserved-space 4GB >/dev/null 2>&1 </dev/null \
-    || docker builder prune --force --keep-storage 4GB >/dev/null 2>&1 </dev/null || true
+  docker image prune --force --filter "dangling=true" </dev/null || echo "WARN: docker image prune failed" >&2
+  docker builder prune --force --filter "until=24h" </dev/null || echo "WARN: docker builder prune (24h) failed" >&2
+  docker builder prune --force --reserved-space 4GB </dev/null \
+    || docker builder prune --force --keep-storage 4GB </dev/null || echo "WARN: docker builder prune (4GB cap) failed" >&2
 fi
 if command -v journalctl >/dev/null 2>&1; then
-  journalctl --vacuum-size=256M --vacuum-time=14d >/dev/null 2>&1 || true
+  journalctl --vacuum-size=256M --vacuum-time=14d || echo "WARN: journalctl vacuum failed" >&2
 fi
 if command -v fstrim >/dev/null 2>&1; then
-  fstrim -v /srv/oscar >/dev/null 2>&1 || true
-  fstrim -v / >/dev/null 2>&1 || true
+  fstrim -v /srv/oscar || echo "WARN: fstrim /srv/oscar failed" >&2
+  fstrim -v / || echo "WARN: fstrim / failed" >&2
 fi
 EOMAINTSCRIPT
         chmod 0755 /usr/local/libexec/oscar-macos-maintenance.sh
@@ -552,6 +554,7 @@ After=oscar-vm-boot.service docker.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=1800
 Nice=15
 IOSchedulingClass=idle
 ExecStart=/usr/local/libexec/oscar-macos-maintenance.sh

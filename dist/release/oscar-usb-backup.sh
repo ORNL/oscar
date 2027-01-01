@@ -428,6 +428,7 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=14400
 ExecStart=/usr/bin/env bash "$script_dir/oscar-usb-backup.sh" sync --if-attached --scheduled
 Nice=19
 CPUSchedulingPolicy=batch
@@ -455,6 +456,7 @@ After=docker.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=14400
 ExecStart=/usr/bin/env bash "$script_dir/oscar-usb-backup.sh" attach --quiet-if-busy
 Nice=19
 CPUSchedulingPolicy=batch
@@ -2469,6 +2471,7 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=14400
 ExecStart=/usr/bin/env bash "$script_dir/oscar-usb-backup.sh" agent-tick
 Nice=19
 IOSchedulingClass=idle
@@ -2494,6 +2497,7 @@ After=docker.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=60
 ExecStart=/usr/bin/env bash "$script_dir/oscar-usb-backup.sh" agent-tick --status-only
 Nice=19
 IOSchedulingClass=idle

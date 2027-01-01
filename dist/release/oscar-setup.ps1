@@ -316,12 +316,13 @@ function Invoke-SetupDefragmentWslKernel([bool]$AllowPageCacheFallback = $false)
     $script = (@"
 sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true
 sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true
+sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true
 [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
 [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
 if [ "$fallbackFlag" = "1" ]; then
     hi_order=`$(awk '`$4 == "Normal" { n = `$12 + `$13 + `$14 + `$15; has_n = 1 } { t += `$12 + `$13 + `$14 + `$15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
     if [ "`${hi_order:-16}" -lt 16 ]; then
-        [ -w /proc/sys/vm/drop_caches ] && echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true
+        [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true
         [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
     fi
 fi
@@ -329,7 +330,11 @@ fi
     $previousErrorPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'SilentlyContinue'
-        $script | & $cmd.FilePath -d $distro -u root -- sh -s *> $null
+        if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+            [void](Invoke-OscarProcessDirect -FileName ([string]$cmd.FilePath) -Arguments @('-d', $distro, '-u', 'root', '--', 'sh', '-s') -StdinText $script -TimeoutMs 30000)
+        } else {
+            $script | & $cmd.FilePath -d $distro -u root -- sh -s *> $null
+        }
     } catch {} finally {
         $ErrorActionPreference = $previousErrorPreference
     }
@@ -350,6 +355,7 @@ vm.vfs_cache_pressure=200
 vm.swappiness=10
 vm.min_free_kbytes=131072
 vm.watermark_scale_factor=200
+vm.compaction_proactiveness=40
 OSCAR_EOF
 sysctl -p /etc/sysctl.d/99-oscar.conf >/dev/null 2>&1 || true
 
@@ -360,11 +366,17 @@ sysctl -w vm.vfs_cache_pressure=200 >/dev/null 2>&1 || true
 sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true
 sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true
 sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true
+sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true
 sreclaim_kb=$(awk '/^SReclaimable:/ { print $2 + 0; exit }' /proc/meminfo 2>/dev/null || echo 0)
 hi_order=$(awk '$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
 if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then
     [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
     [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+    hi_after=$(awk '$4 == "Normal" { n = $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
+    if [ "${hi_after:-16}" -lt 16 ]; then
+        [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true
+        [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
+    fi
 fi
 exit 0
 OSCAR_EOF
@@ -376,6 +388,7 @@ Description=OSCAR WSL 2 slab reclaim and contiguous-memory compaction
 
 [Service]
 Type=oneshot
+TimeoutStartSec=120
 ExecStart=/usr/local/sbin/oscar-wsl-mem-maintenance
 OSCAR_EOF
 
@@ -396,11 +409,27 @@ systemctl daemon-reload >/dev/null 2>&1 || true
 systemctl enable --now oscar-wsl-mem-maintenance.timer >/dev/null 2>&1 || true
 '@).Replace("`r`n", "`n") + "`n"
     $previousErrorPreference = $ErrorActionPreference
+    $synced = $false
     try {
         $ErrorActionPreference = 'SilentlyContinue'
-        $script | & $cmd.FilePath -d $distro -u root -- sh -s *> $null
+        for ($attempt = 1; $attempt -le 2; $attempt++) {
+            if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+                $res = Invoke-OscarProcessDirect -FileName ([string]$cmd.FilePath) -Arguments @('-d', $distro, '-u', 'root', '--', 'sh', '-s') -StdinText $script -TimeoutMs 30000
+                if ((-not $res.TimedOut) -and ($res.ExitCode -eq 0)) { $synced = $true; break }
+            } else {
+                $script | & $cmd.FilePath -d $distro -u root -- sh -s *> $null
+                if ($LASTEXITCODE -eq 0) { $synced = $true; break }
+            }
+            if ($attempt -eq 1) {
+                Invoke-SetupDefragmentWslKernel -AllowPageCacheFallback $true
+                Start-Sleep -Seconds 2
+            }
+        }
     } catch {} finally {
         $ErrorActionPreference = $previousErrorPreference
+    }
+    if (-not $synced) {
+        Write-Warning "Failed to sync oscar-wsl-mem-maintenance.timer inside WSL distro '$distro'; run '.\oscar.bat prepare-host' after verifying WSL health."
     }
 }
 
@@ -2518,7 +2547,6 @@ try {
             if (Test-Path -LiteralPath $hostAdminScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hostAdminScript install-agent | Out-Null } catch {} }
             Invoke-UpsSubcommand @('install-agent') $true
             Invoke-HostHealthSubcommand @('install', '-Quiet') $true
-            Sync-SetupWslGuestMemoryMaintenance
             if (Test-Path -LiteralPath (Join-Path $ScriptRoot 'offline-images.tar')) {
                 Invoke-RemoteAccessSubcommand @('sync')
             } else {
@@ -2526,6 +2554,7 @@ try {
             }
             Invoke-RpmProxySubcommand @('build-image-only') $true
             Invoke-SetupDefragmentWslKernel -AllowPageCacheFallback $true
+            Sync-SetupWslGuestMemoryMaintenance
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
             if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) { [void](Remove-StaleVhdxPendingMarker) }
             if (Get-Command Install-OscarMaintenanceWorkerTask -ErrorAction SilentlyContinue) { try { [void](Install-OscarMaintenanceWorkerTask -ReleaseDir $ScriptRoot) } catch {} }
