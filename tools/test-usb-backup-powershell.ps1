@@ -553,11 +553,14 @@ public static class Program {
         Assert-True ($syncBody.Length -gt 0 -and -not $syncBody.Contains('Get-RunningPostgresContainerId')) `
             'v4.6.9: oscar-usb-backup.ps1 Invoke-Sync must use Get-RunningPostgresContainerProbe everywhere (zero Get-RunningPostgresContainerId calls).'
         Assert-True ($usbSrc.Contains('function Invoke-UsbWslMemoryMaintenanceIfRunning') -and
-            $usbSrc.Contains('OSCAR_WSL_MIN_HIGH_ORDER="$1"') -and
+            $usbSrc.Contains('[int]$TimeoutMs = 135000') -and
+            $usbSrc.Contains("'--list', '--running', '--quiet'") -and
+            $usbSrc.Contains('OSCAR_WSL_MIN_HIGH_ORDER=$1') -and
             $syncBody.Contains('Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 64') -and
             $syncBody.Contains('Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 32') -and
+            $syncBody.Contains('$cleanupWslTimedOut') -and
             $syncBody.Contains('$ranHeavyWslBackup')) `
-            'v4.6.10: oscar-usb-backup.ps1 missing bounded conditional wsl-native pre/post heavy-backup memory maintenance hooks.'
+            'v4.6.10: oscar-usb-backup.ps1 missing bounded (135s) running-checked conditional wsl-native pre/post heavy-backup memory maintenance hooks.'
         $preHookIdx = $syncBody.IndexOf('Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 64')
         $pgProbeSyncIdx = $syncBody.IndexOf('$pgProbeSync = Get-RunningPostgresContainerProbe')
         Assert-True ($pgProbeSyncIdx -ge 0 -and $preHookIdx -gt $pgProbeSyncIdx) `

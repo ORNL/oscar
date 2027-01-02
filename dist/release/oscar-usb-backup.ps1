@@ -762,29 +762,57 @@ function Write-UsbLastVerifyJson {
 function Invoke-UsbWslMemoryMaintenanceIfRunning {
     param(
         [int]$MinHighOrder = 32,
-        [int]$TimeoutMs = 30000
+        [int]$TimeoutMs = 135000
     )
+    $noOp = [pscustomobject]@{ Ran = $false; TimedOut = $false; ExitCode = 0 }
     $spec = Resolve-UsbDockerSpec @('info')
-    if (-not $spec.IsWslNative) { return }
+    if (-not $spec.IsWslNative) { return $noOp }
     $distro = if ($null -ne $spec.Runtime -and $null -ne $spec.Runtime.PSObject.Properties['WslDistro'] -and -not [string]::IsNullOrWhiteSpace([string]$spec.Runtime.WslDistro)) {
         [string]$spec.Runtime.WslDistro
     } else {
         'OSCAR-Linux'
     }
     $wslExe = [string]$spec.FilePath
-    if ([string]::IsNullOrWhiteSpace($wslExe) -or -not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { return }
+    if ([string]::IsNullOrWhiteSpace($wslExe) -or -not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { return $noOp }
     if ($MinHighOrder -lt 16 -or $MinHighOrder -gt 256) { $MinHighOrder = 32 }
     $prev = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'SilentlyContinue'
-        $shellCmd = 'if [ -x /usr/local/sbin/oscar-wsl-mem-maintenance ]; then OSCAR_WSL_MIN_HIGH_ORDER="$1" /usr/local/sbin/oscar-wsl-mem-maintenance; fi'
+        # NEVER cold-start a stopped WSL distro: verify running status via bounded probe first.
+        if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+            $listRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('--list', '--running', '--quiet') -TimeoutMs 15000
+            if ($listRes.TimedOut) {
+                return [pscustomobject]@{ Ran = $false; TimedOut = $true; ExitCode = 124 }
+            }
+            if ($listRes.ExitCode -ne 0) { return $noOp }
+            $runningNames = @(([string]$listRes.StdOut) -split "`r?`n" | ForEach-Object { ([string]$_).Replace([string][char]0, '').Replace([string][char]0xFEFF, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            if ($runningNames -notcontains $distro) { return $noOp }
+        } else {
+            $runningRaw = @(& $wslExe --list --running --quiet 2>$null)
+            if ($LASTEXITCODE -ne 0) { return $noOp }
+            $runningNames = @($runningRaw | ForEach-Object { ([string]$_).Replace([string][char]0, '').Replace([string][char]0xFEFF, '').Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            if ($runningNames -notcontains $distro) { return $noOp }
+        }
+
+        $shellCmd = 'if [ -x /usr/local/sbin/oscar-wsl-mem-maintenance ]; then OSCAR_WSL_MIN_HIGH_ORDER=$1 /usr/local/sbin/oscar-wsl-mem-maintenance; fi'
         $wslArgs = @('-d', $distro, '-u', 'root', '--', 'sh', '-c', $shellCmd, '_', [string]$MinHighOrder)
         if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
-            [void](Invoke-OscarProcessDirect -FileName $wslExe -Arguments $wslArgs -TimeoutMs $TimeoutMs)
-        } else {
-            & $wslExe @wslArgs *> $null
+            $res = Invoke-OscarProcessDirect -FileName $wslExe -Arguments $wslArgs -TimeoutMs $TimeoutMs
+            return [pscustomobject]@{
+                Ran      = $true
+                TimedOut = [bool]$res.TimedOut
+                ExitCode = [int]$res.ExitCode
+            }
         }
-    } catch {} finally {
+        & $wslExe @wslArgs *> $null
+        return [pscustomobject]@{
+            Ran      = $true
+            TimedOut = $false
+            ExitCode = [int]$LASTEXITCODE
+        }
+    } catch {
+        return [pscustomobject]@{ Ran = $false; TimedOut = $false; ExitCode = 1 }
+    } finally {
         $ErrorActionPreference = $prev
     }
 }
@@ -1672,8 +1700,11 @@ function Invoke-Sync([string[]]$Tokens) {
             }
 
             if (-not $reusedPgPack) {
+                $prePgMaint = Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 64
+                if ($prePgMaint -and $prePgMaint.TimedOut) {
+                    Fail 'WSL 2 memory maintenance timed out before pg_basebackup (WSL vmbus channel may be wedged).'
+                }
                 $ranHeavyWslBackup = $true
-                Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 64
                 $pgStageVol = "oscar_usb_pgstage_$randHex"
                 Invoke-UsbDocker @('volume', 'create', '--label', 'com.oscar.ephemeral=usb-stage', $pgStageVol) | Out-Null
                 if ($LASTEXITCODE -ne 0) { Fail "Failed creating PostgreSQL staging volume $pgStageVol (exit $LASTEXITCODE)." }
@@ -1772,12 +1803,6 @@ function Invoke-Sync([string[]]$Tokens) {
                 -and (-not [string]::IsNullOrWhiteSpace($prevPackIdx)) `
                 -and ([string]::IsNullOrWhiteSpace($catalogSnapId) -or ($catalogSnapId -ceq $prevSnapId))
             $stateScanKind = if ($useFastIncrementalState) { 'incremental' } else { 'full' }
-            if ($stateScanKind -ceq 'full') {
-                if (-not $ranHeavyWslBackup) {
-                    Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 64
-                }
-                $ranHeavyWslBackup = $true
-            }
 
             # Map UTC date -> currently committed archive pack name from LATEST so unchanged
             # dates reuse their active pack and compacted/modified dates write a new generation
@@ -1923,6 +1948,13 @@ function Invoke-Sync([string[]]$Tokens) {
             }
 
             # 3. Incremental State Volume Delta + Mutable State + Encrypted Secrets via native WSL2 staging volume (ZERO large 9p mounts!)
+            if ($stateScanKind -ceq 'full') {
+                $preStateMaint = Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 64
+                if ($preStateMaint -and $preStateMaint.TimedOut) {
+                    Fail 'WSL 2 memory maintenance timed out before full state volume scan (WSL vmbus channel may be wedged).'
+                }
+                $ranHeavyWslBackup = $true
+            }
             $stateStageVol = "oscar_usb_statestage_$randHex"
             Invoke-UsbDocker @('volume', 'create', '--label', 'com.oscar.ephemeral=usb-stage', $stateStageVol) | Out-Null
             if ($LASTEXITCODE -ne 0) { Fail "Failed creating state staging volume $stateStageVol (exit $LASTEXITCODE)." }
@@ -2431,9 +2463,24 @@ tar --format=ustar -C /stage/out -cf /stage/out/meta.tar "${meta_items[@]}"
                 }
             }
         } catch {}
-        try { if ($pgStageVol) { [void](Invoke-UsbDockerBounded -DockerArgs @('volume', 'rm', '-f', $pgStageVol) -TimeoutMs 30000) } } catch {}
-        try { if ($stateStageVol) { [void](Invoke-UsbDockerBounded -DockerArgs @('volume', 'rm', '-f', $stateStageVol) -TimeoutMs 30000) } } catch {}
-        try { if ($ranHeavyWslBackup) { Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 32 } } catch {}
+        $cleanupWslTimedOut = $false
+        try {
+            if ($pgStageVol) {
+                $rmPgRes = Invoke-UsbDockerBounded -DockerArgs @('volume', 'rm', '-f', $pgStageVol) -TimeoutMs 30000
+                if ($rmPgRes -and $rmPgRes.TimedOut) { $cleanupWslTimedOut = $true }
+            }
+        } catch {}
+        try {
+            if ($stateStageVol) {
+                $rmStRes = Invoke-UsbDockerBounded -DockerArgs @('volume', 'rm', '-f', $stateStageVol) -TimeoutMs 30000
+                if ($rmStRes -and $rmStRes.TimedOut) { $cleanupWslTimedOut = $true }
+            }
+        } catch {}
+        try {
+            if ($ranHeavyWslBackup -and -not $cleanupWslTimedOut) {
+                [void](Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 32)
+            }
+        } catch {}
         try { if ($winStageIn) { Remove-Item -LiteralPath $winStageIn -Recurse -Force -ErrorAction SilentlyContinue } } catch {}
         try { if ($winStageOut) { Remove-Item -LiteralPath $winStageOut -Recurse -Force -ErrorAction SilentlyContinue } } catch {}
         $lockStream.Dispose()

@@ -4382,13 +4382,16 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
         Assert-True (-not $wslSrc.Contains('n = $12 + $13 + $14 + $15') -and -not $wslSrc.Contains('n = `$12 + `$13 + `$14 + `$15')) "v4.6.9: $wslScriptName still has single-NUMA buddyinfo overwrite (n =)."
         Assert-True ($wslSrc.Contains('OnUnitActiveSec=5min') -and $wslSrc.Contains('AccuracySec=30s')) "v4.6.10: $wslScriptName must run oscar-wsl-mem-maintenance.timer every 5min (AccuracySec=30s)."
         Assert-True ($wslSrc.Contains('OSCAR_WSL_MIN_HIGH_ORDER:-32') -and $wslSrc.Contains('-lt "$min_hi_order"')) "v4.6.10: $wslScriptName missing validated OSCAR_WSL_MIN_HIGH_ORDER (default 32) threshold."
+        Assert-True ($wslSrc.Contains('/run/oscar-wsl-mem-maintenance.lock') -and $wslSrc.Contains('flock -n 9')) "v4.6.10: $wslScriptName missing flock serialization on /run/oscar-wsl-mem-maintenance.lock."
         Assert-True (-not ($wslSrc -match '(?m)^\s*sparseVhd\s*=\s*true\b')) "v4.6.8: $wslScriptName must never write sparseVhd=true."
     }
     $cfgHostSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\configure-windows-host.ps1'))
     Assert-True ($cfgHostSrc.Contains('Invoke-WslBounded') -and $cfgHostSrc.Contains('exit 124') -and $cfgHostSrc.Contains('wsl-guest-memory-timer')) `
         'v4.6.8: configure-windows-host.ps1 missing bounded wsl-maintenance.ps1 timeout/exit-code or wsl-guest-memory-timer host-check.'
-    Assert-True ($cfgHostSrc.Contains('ScriptCurrent') -and $cfgHostSrc.Contains('Host-only WSL maintenance script is stale')) `
-        'v4.6.10: configure-windows-host.ps1 missing wsl-maintenance.ps1 staleness detection in host-check.'
+    Assert-True ($cfgHostSrc.Contains('ScriptCurrent') -and $cfgHostSrc.Contains('Host-only WSL maintenance script is stale') -and $cfgHostSrc.Contains('-TimeoutMs 135000') -and $cfgHostSrc.Contains('if ($fileAcl.Present -and $fileAcl.Compliant)')) `
+        'v4.6.10: configure-windows-host.ps1 missing wsl-maintenance.ps1 staleness detection, 135s timeout alignment, or ACL-gated staleness read.'
+    Assert-True ($cfgHostSrc.Contains('OnUnitActiveSec=') -and $cfgHostSrc.Contains('$wslTransportFailed')) `
+        'v4.6.10: configure-windows-host.ps1 host-check missing 5min guest timer cadence check or WSL transport fast-fail handling.'
     Assert-True ($cfgHostSrc.Contains('0xFEFF') -and $cfgHostSrc.Contains('OSCAR_TIMER=') -and $cfgHostSrc.Contains('[int]::TryParse')) `
         'v4.6.9: configure-windows-host.ps1 missing UTF-8 BOM stripping or strict-mode TryParse timer parsing.'
     Assert-True (-not $cfgHostSrc.Contains('if ($listRes.TimedOut -or $listRes.ExitCode -ne 0) { exit 0 }')) `
@@ -4396,8 +4399,10 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
     Assert-True (-not $cfgHostSrc.Contains('([int]$parts[2]')) `
         'v4.6.9: configure-windows-host.ps1 must not use unsafe raw [int]$parts[2] cast under StrictMode.'
     $migWslSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-migrate-wsl.ps1'))
-    Assert-True ($migWslSrc.Contains("Restart-Service -Name 'WslService' -Force") -and $migWslSrc.Contains('function Get-ActiveUsbBackupContainerProbe')) `
-        'v4.6.9: oscar-migrate-wsl.ps1 missing WslService recovery fallback or bounded Get-ActiveUsbBackupContainerProbe.'
+    Assert-True ($migWslSrc.Contains("Restart-Service -Name 'WslService' -Force") -and $migWslSrc.Contains('function Get-ActiveUsbBackupContainerProbe') -and $migWslSrc.Contains('-TimeoutMs 480000')) `
+        'v4.6.9/v4.6.10: oscar-migrate-wsl.ps1 missing WslService recovery fallback, bounded Get-ActiveUsbBackupContainerProbe, or 480s start timeout budget.'
+    $updSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-update.ps1'))
+    Assert-True ($updSrc.Contains('New-TimeSpan -Hours 3')) 'v4.6.10: oscar-update.ps1 OSCAR-UpdateAgent ExecutionTimeLimit must be >= 3h to cover WaitForBackupSeconds + download + upgrade.'
     $rtWinSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-windows-runtime.ps1'))
     Assert-True ($rtWinSrc.Contains('0xFEFF')) 'v4.6.9: oscar-windows-runtime.ps1 Invoke-OscarProcessDirect missing UTF-8 BOM stripping.'
     $setupSrc468 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-setup.ps1'))
@@ -4406,8 +4411,8 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
     $syncUpgradeIdx = $setupSrc468.IndexOf('Sync-SetupWslGuestMemoryMaintenance', $defragUpgradeIdx)
     Assert-True ($defragUpgradeIdx -gt 0 -and $hostMaintUpgradeIdx -gt $defragUpgradeIdx -and $syncUpgradeIdx -gt $defragUpgradeIdx) `
         'v4.6.10: oscar-setup.ps1 upgrade must refresh host wsl-maintenance.ps1 and sync guest memory timer AFTER post-build Invoke-SetupDefragmentWslKernel.'
-    Assert-True ($setupSrc468.Contains('function Sync-SetupWslHostMaintenanceScript') -and $setupSrc468.Contains("State -ceq 'Disabled'")) `
-        'v4.6.10: oscar-setup.ps1 Sync-SetupWslHostMaintenanceScript must exist and respect explicitly Disabled scheduled task state.'
+    Assert-True ($setupSrc468.Contains('function Sync-SetupWslHostMaintenanceScript') -and $setupSrc468.Contains("State -ceq 'Disabled'") -and $setupSrc468.Contains('ReparsePoint')) `
+        'v4.6.10: oscar-setup.ps1 Sync-SetupWslHostMaintenanceScript must exist, guard ReparsePoint before dot-sourcing, and respect explicitly Disabled scheduled task state.'
 
     Write-Host 'OSCAR Windows PowerShell 5.1 storage safety tests passed.' -ForegroundColor Green
 } finally {
