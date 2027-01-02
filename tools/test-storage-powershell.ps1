@@ -4388,9 +4388,9 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
     $cfgHostSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\configure-windows-host.ps1'))
     Assert-True ($cfgHostSrc.Contains('Invoke-WslBounded') -and $cfgHostSrc.Contains('exit 124') -and $cfgHostSrc.Contains('wsl-guest-memory-timer')) `
         'v4.6.8: configure-windows-host.ps1 missing bounded wsl-maintenance.ps1 timeout/exit-code or wsl-guest-memory-timer host-check.'
-    Assert-True ($cfgHostSrc.Contains('ScriptCurrent') -and $cfgHostSrc.Contains('Host-only WSL maintenance script is stale') -and $cfgHostSrc.Contains('-TimeoutMs 135000') -and $cfgHostSrc.Contains('if ($fileAcl.Present -and $fileAcl.Compliant)')) `
-        'v4.6.10: configure-windows-host.ps1 missing wsl-maintenance.ps1 staleness detection, 135s timeout alignment, or ACL-gated staleness read.'
-    Assert-True ($cfgHostSrc.Contains('OnUnitActiveSec=') -and $cfgHostSrc.Contains('$wslTransportFailed')) `
+    Assert-True ($cfgHostSrc.Contains('ScriptCurrent') -and $cfgHostSrc.Contains('Host-only WSL maintenance script is stale') -and $cfgHostSrc.Contains('-TimeoutMs 135000') -and $cfgHostSrc.Contains('if ($dirAcl.Present -and $dirAcl.Compliant -and $fileAcl.Present -and $fileAcl.Compliant)')) `
+        'v4.6.10: configure-windows-host.ps1 missing wsl-maintenance.ps1 staleness detection, 135s timeout alignment, or parent+file ACL-gated staleness read.'
+    Assert-True ($cfgHostSrc.Contains('OnUnitActiveSec=') -and $cfgHostSrc.Contains('$wslTransportFailed') -and $cfgHostSrc.Contains('$timerTransportFailed')) `
         'v4.6.10: configure-windows-host.ps1 host-check missing 5min guest timer cadence check or WSL transport fast-fail handling.'
     Assert-True ($cfgHostSrc.Contains('0xFEFF') -and $cfgHostSrc.Contains('OSCAR_TIMER=') -and $cfgHostSrc.Contains('[int]::TryParse')) `
         'v4.6.9: configure-windows-host.ps1 missing UTF-8 BOM stripping or strict-mode TryParse timer parsing.'
@@ -4399,12 +4399,26 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
     Assert-True (-not $cfgHostSrc.Contains('([int]$parts[2]')) `
         'v4.6.9: configure-windows-host.ps1 must not use unsafe raw [int]$parts[2] cast under StrictMode.'
     $migWslSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-migrate-wsl.ps1'))
-    Assert-True ($migWslSrc.Contains("Restart-Service -Name 'WslService' -Force") -and $migWslSrc.Contains('function Get-ActiveUsbBackupContainerProbe') -and $migWslSrc.Contains('-TimeoutMs 480000')) `
-        'v4.6.9/v4.6.10: oscar-migrate-wsl.ps1 missing WslService recovery fallback, bounded Get-ActiveUsbBackupContainerProbe, or 480s start timeout budget.'
+    Assert-True ($migWslSrc.Contains("Restart-Service -Name 'WslService' -Force") -and $migWslSrc.Contains('function Get-ActiveUsbBackupContainerProbe') -and $migWslSrc.Contains('-TimeoutMs 480000') -and $migWslSrc.Contains('if ($inv.TimedOut -or $inv.ListFailed)')) `
+        'v4.6.9/v4.6.10: oscar-migrate-wsl.ps1 missing WslService recovery fallback, ListFailed recovery gate, bounded Get-ActiveUsbBackupContainerProbe, or 480s start timeout budget.'
     $updSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-update.ps1'))
     Assert-True ($updSrc.Contains('New-TimeSpan -Hours 3')) 'v4.6.10: oscar-update.ps1 OSCAR-UpdateAgent ExecutionTimeLimit must be >= 3h to cover WaitForBackupSeconds + download + upgrade.'
     $rtWinSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-windows-runtime.ps1'))
-    Assert-True ($rtWinSrc.Contains('0xFEFF')) 'v4.6.9: oscar-windows-runtime.ps1 Invoke-OscarProcessDirect missing UTF-8 BOM stripping.'
+    Assert-True ($rtWinSrc.Contains('0xFEFF') -and $rtWinSrc.Contains('WriteAsync') -and $rtWinSrc.Contains('New-TimeSpan -Hours 3')) `
+        'v4.6.9/v4.6.10: oscar-windows-runtime.ps1 missing UTF-8 BOM stripping, async bounded stdin WriteAsync (>4 KiB pipe deadlock guard), or 3h Maintenance Worker ExecutionTimeLimit.'
+    # Live Windows 11 PowerShell 5.1 regression guard (v4.6.10): prove >4 KiB StdinText against a non-reading child
+    # aborts cleanly within TimeoutMs instead of deadlocking on Win32 CreatePipe's 4,096-byte buffer.
+    & {
+        . (Join-Path $repoRoot 'dist\release\oscar-windows-runtime.ps1')
+        $bigPayload = ('# ' + ('x' * 120) + "`n") * 80
+        $swPipe = [System.Diagnostics.Stopwatch]::StartNew()
+        $pipeRes = Invoke-OscarProcessDirect -FileName (Join-Path $PSHOME 'powershell.exe') `
+            -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 30') `
+            -StdinText $bigPayload -TimeoutMs 1500
+        $swPipe.Stop()
+        Assert-True ($pipeRes.TimedOut -and $pipeRes.ExitCode -eq 124 -and $swPipe.ElapsedMilliseconds -lt 10000) `
+            "v4.6.10: Invoke-OscarProcessDirect >4 KiB stdin deadlock guard failed (timedOut=$($pipeRes.TimedOut), rc=$($pipeRes.ExitCode), elapsedMs=$($swPipe.ElapsedMilliseconds))."
+    }
     $setupSrc468 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-setup.ps1'))
     $defragUpgradeIdx = $setupSrc468.IndexOf('Invoke-SetupDefragmentWslKernel -AllowPageCacheFallback $true', $setupSrc468.IndexOf("'upgrade' {"))
     $hostMaintUpgradeIdx = $setupSrc468.IndexOf('Sync-SetupWslHostMaintenanceScript', $defragUpgradeIdx)

@@ -380,17 +380,22 @@ else
     [ -n "$min_hi_order" ] || min_hi_order=32
 fi
 if [ "$min_hi_order" -lt 16 ] || [ "$min_hi_order" -gt 256 ]; then min_hi_order=32; fi
-sreclaim_kb=$(awk '/^SReclaimable:/ { print $2 + 0; exit }' /proc/meminfo 2>/dev/null || echo 0)
-hi_order=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo "$min_hi_order")
+sreclaim_kb=$(awk '/^SReclaimable:/ { print int($2 + 0); exit }' /proc/meminfo 2>/dev/null || echo 0)
+hi_order=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print int((has_n ? n : t) + 0) }' /proc/buddyinfo 2>/dev/null || echo "$min_hi_order")
 if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-$min_hi_order}" -lt "$min_hi_order" ]; then
     [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
     [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
-    hi_after=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo "$min_hi_order")
+    hi_after=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print int((has_n ? n : t) + 0) }' /proc/buddyinfo 2>/dev/null || echo "$min_hi_order")
     if [ "${hi_after:-$min_hi_order}" -lt "$min_hi_order" ]; then
-        clean_file_kb=$(awk '/^Cached:/ { c = $2 } /^Buffers:/ { b = $2 } /^Shmem:/ { s = $2 } /^Dirty:/ { d = $2 } /^Writeback:/ { w = $2 } END { v = c + b - s - d - w; print (v > 0 ? v : 0) }' /proc/meminfo 2>/dev/null || echo 0)
+        clean_file_kb=$(awk '/^Cached:/ { c = $2 } /^Buffers:/ { b = $2 } /^Shmem:/ { s = $2 } /^Dirty:/ { d = $2 } /^Writeback:/ { w = $2 } END { v = c + b - s - d - w; print int(v > 0 ? v : 0) }' /proc/meminfo 2>/dev/null || echo 0)
         now_s=$(date +%s 2>/dev/null || echo 0)
         case "$now_s" in ''|*[!0-9]*) now_s=0 ;; esac
-        if [ "${#now_s}" -gt 12 ]; then now_s=0; fi
+        if [ "${#now_s}" -gt 12 ]; then
+            now_s=0
+        else
+            now_s="${now_s#"${now_s%%[!0]*}"}"
+            [ -n "$now_s" ] || now_s=0
+        fi
         last_drop=0
         [ -f /run/oscar-wsl-pagecache-drop.ts ] && last_drop=$(tr -d '\r\n' </run/oscar-wsl-pagecache-drop.ts 2>/dev/null || echo 0)
         case "$last_drop" in ''|*[!0-9]*) last_drop=0 ;; esac

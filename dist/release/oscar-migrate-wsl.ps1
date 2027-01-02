@@ -173,6 +173,7 @@ function Get-WslBinaryPath {
 function Get-WslDistroInventory([string[]]$RawNames = $null) {
     $names = New-Object 'System.Collections.Generic.List[string]'
     $timedOut = $false
+    $listFailed = $false
     if ($null -ne $RawNames) {
         foreach ($r in $RawNames) {
             $clean = ([string]$r).Replace([string][char]0, '').Replace([string][char]0xFEFF, '').Trim()
@@ -183,6 +184,7 @@ function Get-WslDistroInventory([string[]]$RawNames = $null) {
         if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
             $listRes = Invoke-OscarProcessDirect -FileName $wslExe -Arguments @('--list', '--quiet') -TimeoutMs 15000
             $timedOut = [bool]$listRes.TimedOut
+            $listFailed = ($listRes.TimedOut -or $listRes.ExitCode -ne 0)
             if ((-not $listRes.TimedOut) -and ($listRes.ExitCode -eq 0)) {
                 foreach ($r in ([string]$listRes.StdOut -split "`r?`n")) {
                     $clean = ([string]$r).Replace([string][char]0, '').Replace([string][char]0xFEFF, '').Trim()
@@ -199,8 +201,10 @@ function Get-WslDistroInventory([string[]]$RawNames = $null) {
                         $clean = ([string]$r).Replace([string][char]0, '').Replace([string][char]0xFEFF, '').Trim()
                         if (-not [string]::IsNullOrWhiteSpace($clean)) { [void]$names.Add($clean) }
                     }
+                } else {
+                    $listFailed = $true
                 }
-            } catch {} finally { $ErrorActionPreference = $prev }
+            } catch { $listFailed = $true } finally { $ErrorActionPreference = $prev }
         }
     }
 
@@ -222,6 +226,7 @@ function Get-WslDistroInventory([string[]]$RawNames = $null) {
         OscarDistroPresent   = $oscarPresent
         UserDistros          = @($userDistros.ToArray())
         TimedOut             = $timedOut
+        ListFailed           = $listFailed
     }
 }
 
@@ -975,17 +980,22 @@ else
     [ -n "$min_hi_order" ] || min_hi_order=32
 fi
 if [ "$min_hi_order" -lt 16 ] || [ "$min_hi_order" -gt 256 ]; then min_hi_order=32; fi
-sreclaim_kb=$(awk '/^SReclaimable:/ { print $2 + 0; exit }' /proc/meminfo 2>/dev/null || echo 0)
-hi_order=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo "$min_hi_order")
+sreclaim_kb=$(awk '/^SReclaimable:/ { print int($2 + 0); exit }' /proc/meminfo 2>/dev/null || echo 0)
+hi_order=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print int((has_n ? n : t) + 0) }' /proc/buddyinfo 2>/dev/null || echo "$min_hi_order")
 if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-$min_hi_order}" -lt "$min_hi_order" ]; then
     [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
     [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
-    hi_after=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo "$min_hi_order")
+    hi_after=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print int((has_n ? n : t) + 0) }' /proc/buddyinfo 2>/dev/null || echo "$min_hi_order")
     if [ "${hi_after:-$min_hi_order}" -lt "$min_hi_order" ]; then
-        clean_file_kb=$(awk '/^Cached:/ { c = $2 } /^Buffers:/ { b = $2 } /^Shmem:/ { s = $2 } /^Dirty:/ { d = $2 } /^Writeback:/ { w = $2 } END { v = c + b - s - d - w; print (v > 0 ? v : 0) }' /proc/meminfo 2>/dev/null || echo 0)
+        clean_file_kb=$(awk '/^Cached:/ { c = $2 } /^Buffers:/ { b = $2 } /^Shmem:/ { s = $2 } /^Dirty:/ { d = $2 } /^Writeback:/ { w = $2 } END { v = c + b - s - d - w; print int(v > 0 ? v : 0) }' /proc/meminfo 2>/dev/null || echo 0)
         now_s=$(date +%s 2>/dev/null || echo 0)
         case "$now_s" in ''|*[!0-9]*) now_s=0 ;; esac
-        if [ "${#now_s}" -gt 12 ]; then now_s=0; fi
+        if [ "${#now_s}" -gt 12 ]; then
+            now_s=0
+        else
+            now_s="${now_s#"${now_s%%[!0]*}"}"
+            [ -n "$now_s" ] || now_s=0
+        fi
         last_drop=0
         [ -f /run/oscar-wsl-pagecache-drop.ts ] && last_drop=$(tr -d '\r\n' </run/oscar-wsl-pagecache-drop.ts 2>/dev/null || echo 0)
         case "$last_drop" in ''|*[!0-9]*) last_drop=0 ;; esac
@@ -2188,11 +2198,11 @@ function Invoke-RestartOscarLinuxGuest {
     $inv = Get-WslDistroInventory
     if (-not $inv.OscarDistroPresent) {
         $fallbackProvisioned = $false
-        if ($inv.TimedOut) {
+        if ($inv.TimedOut -or $inv.ListFailed) {
             $rtFallback = if (Get-Command Get-OscarWindowsRuntime -ErrorAction SilentlyContinue) { Get-OscarWindowsRuntime } else { $null }
             $expectedVhdx = Join-Path (Join-Path (Join-Path $env:ProgramData 'OSCAR') 'wsl') (Join-Path $WslDistro 'ext4.vhdx')
             if (($null -ne $rtFallback -and $rtFallback.Runtime -ceq 'wsl-native' -and $rtFallback.WslDistro -ieq $WslDistro) -or (Test-Path -LiteralPath $expectedVhdx -PathType Leaf)) {
-                Write-Warning "wsl --list timed out (WSL transport appears wedged); proceeding with recovery for provisioned distro '$WslDistro'."
+                Write-Warning "wsl --list failed/timed out (WSL transport appears wedged); proceeding with recovery for provisioned distro '$WslDistro'."
                 $fallbackProvisioned = $true
             }
         }

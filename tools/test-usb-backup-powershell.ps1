@@ -558,7 +558,7 @@ public static class Program {
             $usbSrc.Contains('OSCAR_WSL_MIN_HIGH_ORDER=$1') -and
             $syncBody.Contains('Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 64') -and
             $syncBody.Contains('Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 32') -and
-            $syncBody.Contains('$cleanupWslTimedOut') -and
+            $syncBody.Contains('$wslTransportUnhealthy') -and
             $syncBody.Contains('$ranHeavyWslBackup')) `
             'v4.6.10: oscar-usb-backup.ps1 missing bounded (135s) running-checked conditional wsl-native pre/post heavy-backup memory maintenance hooks.'
         $preHookIdx = $syncBody.IndexOf('Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 64')

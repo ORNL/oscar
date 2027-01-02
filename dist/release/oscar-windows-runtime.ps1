@@ -137,18 +137,41 @@ function Invoke-OscarProcessDirect {
     $proc.StartInfo = $psi
     try {
         [void]$proc.Start()
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
         if ($psi.RedirectStandardInput) {
+            $bytes = $script:OscarRuntimeUtf8NoBom.GetBytes($StdinText)
+            $inTask = $proc.StandardInput.BaseStream.WriteAsync($bytes, 0, $bytes.Length)
+            $inCompleted = $false
             try {
-                $bytes = $script:OscarRuntimeUtf8NoBom.GetBytes($StdinText)
-                $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-                $proc.StandardInput.BaseStream.Flush()
-            } catch {} finally {
-                try { $proc.StandardInput.Close() } catch {}
+                $inCompleted = if ($TimeoutMs -gt 0) { $inTask.Wait($TimeoutMs) } else { $inTask.Wait(); $true }
+            } catch {
+                # Broken pipe when child exits fast before reading stdin: let WaitForExit capture real exit code.
+                $inCompleted = $true
             }
+            if (-not $inCompleted) {
+                try {
+                    $tk = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+                    if (Test-Path -LiteralPath $tk -PathType Leaf) {
+                        & $tk /T /F /PID $proc.Id *> $null
+                    }
+                } catch {}
+                try { if (-not $proc.HasExited) { $proc.Kill() } } catch {}
+                try { $proc.StandardInput.Close() } catch {}
+                try { [void]$inTask.Wait(1000) } catch {}
+                return [pscustomobject]@{ ExitCode = 124; TimedOut = $true; StdOut = ''; StdErr = "Timed out writing stdin after ${TimeoutMs}ms" }
+            }
+            try { $proc.StandardInput.BaseStream.Flush() } catch {}
+            try { $proc.StandardInput.Close() } catch {}
         }
-        $exited = if ($TimeoutMs -gt 0) { $proc.WaitForExit($TimeoutMs) } else { $proc.WaitForExit(); $true }
+        $exited = if ($TimeoutMs -gt 0) {
+            $remainingMs = [Math]::Max(1, $TimeoutMs - [int][Math]::Min([long]$TimeoutMs, $sw.ElapsedMilliseconds))
+            $proc.WaitForExit($remainingMs)
+        } else {
+            $proc.WaitForExit()
+            $true
+        }
         if (-not $exited) {
             try {
                 $tk = Join-Path $env:SystemRoot 'System32\taskkill.exe'
@@ -1595,7 +1618,7 @@ function Install-OscarMaintenanceWorkerTask {
 
     $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $action = New-ScheduledTaskAction -Execute $psExe -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$guiScript`" -WorkerProcessQueue" -WorkingDirectory ([System.IO.Path]::GetFullPath($ReleaseDir))
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 2) -Priority 5
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 3) -Priority 5
     $principal = Get-OscarAgentTaskPrincipal
     Register-ScheduledTask -TaskName $TaskName -Action $action -Settings $settings -Principal $principal -Description 'OSCAR Multi-Admin S4U Maintenance Worker (executes admin-queued WSL maintenance under ownerSid without shared passwords).' -Force | Out-Null
     return $true

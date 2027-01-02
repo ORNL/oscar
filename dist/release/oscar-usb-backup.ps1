@@ -1553,6 +1553,7 @@ function Invoke-Sync([string[]]$Tokens) {
     $pgStageVol = $null
     $stateStageVol = $null
     $ranHeavyWslBackup = $false
+    $wslTransportUnhealthy = $false
     $winStageIn = $null
     $winStageOut = $null
     $backupRoot = ''
@@ -1701,8 +1702,9 @@ function Invoke-Sync([string[]]$Tokens) {
 
             if (-not $reusedPgPack) {
                 $prePgMaint = Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 64
-                if ($prePgMaint -and $prePgMaint.TimedOut) {
-                    Fail 'WSL 2 memory maintenance timed out before pg_basebackup (WSL vmbus channel may be wedged).'
+                if ($prePgMaint -and ($prePgMaint.TimedOut -or $prePgMaint.ExitCode -eq -1)) {
+                    $wslTransportUnhealthy = $true
+                    Fail "WSL 2 memory maintenance failed/timed out before pg_basebackup (exit=$($prePgMaint.ExitCode), timedOut=$($prePgMaint.TimedOut); WSL vmbus channel may be wedged)."
                 }
                 $ranHeavyWslBackup = $true
                 $pgStageVol = "oscar_usb_pgstage_$randHex"
@@ -1950,8 +1952,9 @@ function Invoke-Sync([string[]]$Tokens) {
             # 3. Incremental State Volume Delta + Mutable State + Encrypted Secrets via native WSL2 staging volume (ZERO large 9p mounts!)
             if ($stateScanKind -ceq 'full') {
                 $preStateMaint = Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 64
-                if ($preStateMaint -and $preStateMaint.TimedOut) {
-                    Fail 'WSL 2 memory maintenance timed out before full state volume scan (WSL vmbus channel may be wedged).'
+                if ($preStateMaint -and ($preStateMaint.TimedOut -or $preStateMaint.ExitCode -eq -1)) {
+                    $wslTransportUnhealthy = $true
+                    Fail "WSL 2 memory maintenance failed/timed out before full state volume scan (exit=$($preStateMaint.ExitCode), timedOut=$($preStateMaint.TimedOut); WSL vmbus channel may be wedged)."
                 }
                 $ranHeavyWslBackup = $true
             }
@@ -2463,21 +2466,20 @@ tar --format=ustar -C /stage/out -cf /stage/out/meta.tar "${meta_items[@]}"
                 }
             }
         } catch {}
-        $cleanupWslTimedOut = $false
         try {
             if ($pgStageVol) {
                 $rmPgRes = Invoke-UsbDockerBounded -DockerArgs @('volume', 'rm', '-f', $pgStageVol) -TimeoutMs 30000
-                if ($rmPgRes -and $rmPgRes.TimedOut) { $cleanupWslTimedOut = $true }
+                if ($rmPgRes -and ($rmPgRes.TimedOut -or $rmPgRes.ExitCode -eq -1)) { $wslTransportUnhealthy = $true }
             }
         } catch {}
         try {
             if ($stateStageVol) {
                 $rmStRes = Invoke-UsbDockerBounded -DockerArgs @('volume', 'rm', '-f', $stateStageVol) -TimeoutMs 30000
-                if ($rmStRes -and $rmStRes.TimedOut) { $cleanupWslTimedOut = $true }
+                if ($rmStRes -and ($rmStRes.TimedOut -or $rmStRes.ExitCode -eq -1)) { $wslTransportUnhealthy = $true }
             }
         } catch {}
         try {
-            if ($ranHeavyWslBackup -and -not $cleanupWslTimedOut) {
+            if ($ranHeavyWslBackup -and -not $wslTransportUnhealthy) {
                 [void](Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 32)
             }
         } catch {}
