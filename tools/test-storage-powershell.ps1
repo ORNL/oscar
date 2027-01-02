@@ -1753,12 +1753,15 @@ SELECT 'single quote '' and $dollar';
         $wslMaintContent.Contains('$4 == "Normal"') -and
         $wslMaintContent.Contains('vm.min_free_kbytes=131072') -and
         $wslMaintContent.Contains('vm.watermark_scale_factor=200') -and
+        $wslMaintContent.Contains('vm.compaction_proactiveness=40') -and
+        $wslMaintContent.Contains('Invoke-WslBounded') -and
+        $wslMaintContent.Contains('-lt 32') -and
         $wslMaintContent.Contains('echo 2 >/proc/sys/vm/drop_caches') -and
         $wslMaintContent.Contains('echo 1 >/proc/sys/vm/compact_memory') -and
         (-not $wslMaintContent.Contains('echo 3 >/proc/sys/vm/drop_caches')) -and
         (-not $wslMaintContent.Contains('sync;')) -and
         (-not $wslMaintContent.Contains('fstrim'))) `
-        'WslMaintenance script must check Normal-zone buddyinfo and reclaim slab caches via echo 2 + compact_memory without sync, echo 3, or daily fstrim.'
+        'WslMaintenance script must check Normal-zone buddyinfo (threshold 32) and reclaim slab caches via echo 2 + compact_memory without sync, echo 3, or daily fstrim.'
     Set-ProtectedSystemAdminScript $wslMaintTestPath $wslMaintContent
     Assert-ScriptParses $wslMaintTestPath
     $wslBootTestPath = Join-Path $preloginScriptDir 'start-oscar-wsl-boot.ps1'
@@ -3343,7 +3346,9 @@ Write-Output "Stub setup $Command $StorageAction OK"
         $qArch = Join-Path $qWork 'oscar-storage\archive'
         $qSbRt = Join-Path $qWork 'sandbox-runtime'
         $qLog = Join-Path $qWork 'docker-invocations.log'
+        $qRtManifest = Join-Path $qWork 'runtime-docker-desktop.json'
         New-Item -ItemType Directory -Path $qBin, $qRel, $qArch, $qSbRt -Force | Out-Null
+        [IO.File]::WriteAllText($qRtManifest, '{"schemaVersion":1,"runtime":"docker-desktop"}' + "`n", $Utf8NoBom)
 
         foreach ($scriptSrcPath in @($windowsRuntimeScript, $usbBackupScript, $sandboxScript, $updateScript, $hostAdminScript, $setupScript)) {
             Copy-Item -LiteralPath $scriptSrcPath -Destination (Join-Path $qRel (Split-Path -Leaf $scriptSrcPath)) -Force
@@ -3417,6 +3422,7 @@ public static class Program {
 
         $savedQEnv = @{
             PATH                                 = $env:PATH
+            OSCAR_RUNTIME_MANIFEST_PATH          = $env:OSCAR_RUNTIME_MANIFEST_PATH
             OSCAR_MOCK_DOCKER_LOG                = $env:OSCAR_MOCK_DOCKER_LOG
             OSCAR_MOCK_OSCAR_CID                 = $env:OSCAR_MOCK_OSCAR_CID
             OSCAR_MOCK_TUNNEL_CID                = $env:OSCAR_MOCK_TUNNEL_CID
@@ -3434,6 +3440,7 @@ public static class Program {
         }
         try {
             $env:PATH = "$qBin;$($savedQEnv.PATH)"
+            $env:OSCAR_RUNTIME_MANIFEST_PATH = $qRtManifest
             $env:OSCAR_MOCK_DOCKER_LOG = $qLog
             $env:OSCAR_MOCK_OSCAR_CID = ''
             $env:OSCAR_MOCK_TUNNEL_CID = ''
@@ -4364,7 +4371,7 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
     $hhShimText = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-host-health.ps1'))
     Assert-True (-not $hhShimText.Contains('if (-not $quiet) { Assert-Administrator }')) 'P3 #5: oscar-host-health.ps1 Invoke-Uninstall must not bypass Assert-Administrator on -Quiet.'
 
-    # Regression checks for v4.6.8 / v4.6.9 WSL 2 vmbus/order:7 compaction, bounded maintenance, & WslService recovery
+    # Regression checks for v4.6.8 / v4.6.9 / v4.6.10 WSL 2 vmbus/order:7 compaction, bounded maintenance, & WslService recovery
     foreach ($wslScriptName in @('configure-windows-host.ps1', 'oscar-migrate-wsl.ps1', 'oscar-setup.ps1')) {
         $wslSrc = [IO.File]::ReadAllText((Join-Path $repoRoot "dist\release\$wslScriptName"))
         Assert-True ($wslSrc.Contains('vm.compaction_proactiveness=40')) "v4.6.8: $wslScriptName missing vm.compaction_proactiveness=40."
@@ -4373,11 +4380,18 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
         Assert-True ($wslSrc.Contains('/run/oscar-wsl-pagecache-drop.ts')) "v4.6.9: $wslScriptName missing clean-page-cache drop cooldown."
         Assert-True ($wslSrc.Contains('n += $12 + $13 + $14 + $15') -or $wslSrc.Contains('n += `$12 + `$13 + `$14 + `$15')) "v4.6.9: $wslScriptName missing multi-NUMA buddyinfo accumulation (n +=)."
         Assert-True (-not $wslSrc.Contains('n = $12 + $13 + $14 + $15') -and -not $wslSrc.Contains('n = `$12 + `$13 + `$14 + `$15')) "v4.6.9: $wslScriptName still has single-NUMA buddyinfo overwrite (n =)."
+        Assert-True ($wslSrc.Contains('OnUnitActiveSec=5min') -and $wslSrc.Contains('AccuracySec=30s')) "v4.6.10: $wslScriptName must run oscar-wsl-mem-maintenance.timer every 5min (AccuracySec=30s)."
+        Assert-True ($wslSrc.Contains('OSCAR_WSL_MIN_HIGH_ORDER:-32') -and $wslSrc.Contains('-lt "$min_hi_order"')) "v4.6.10: $wslScriptName missing validated OSCAR_WSL_MIN_HIGH_ORDER (default 32) threshold."
+        Assert-True ($wslSrc.Contains('/run/oscar-wsl-mem-maintenance.lock') -and $wslSrc.Contains('flock -n 9')) "v4.6.10: $wslScriptName missing flock serialization on /run/oscar-wsl-mem-maintenance.lock."
         Assert-True (-not ($wslSrc -match '(?m)^\s*sparseVhd\s*=\s*true\b')) "v4.6.8: $wslScriptName must never write sparseVhd=true."
     }
     $cfgHostSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\configure-windows-host.ps1'))
     Assert-True ($cfgHostSrc.Contains('Invoke-WslBounded') -and $cfgHostSrc.Contains('exit 124') -and $cfgHostSrc.Contains('wsl-guest-memory-timer')) `
         'v4.6.8: configure-windows-host.ps1 missing bounded wsl-maintenance.ps1 timeout/exit-code or wsl-guest-memory-timer host-check.'
+    Assert-True ($cfgHostSrc.Contains('ScriptCurrent') -and $cfgHostSrc.Contains('Host-only WSL maintenance script is stale') -and $cfgHostSrc.Contains('-TimeoutMs 135000') -and $cfgHostSrc.Contains('if ($dirAcl.Present -and $dirAcl.Compliant -and $fileAcl.Present -and $fileAcl.Compliant)')) `
+        'v4.6.10: configure-windows-host.ps1 missing wsl-maintenance.ps1 staleness detection, 135s timeout alignment, or parent+file ACL-gated staleness read.'
+    Assert-True ($cfgHostSrc.Contains('OnUnitActiveSec=') -and $cfgHostSrc.Contains('$wslTransportFailed') -and $cfgHostSrc.Contains('$timerTransportFailed')) `
+        'v4.6.10: configure-windows-host.ps1 host-check missing 5min guest timer cadence check or WSL transport fast-fail handling.'
     Assert-True ($cfgHostSrc.Contains('0xFEFF') -and $cfgHostSrc.Contains('OSCAR_TIMER=') -and $cfgHostSrc.Contains('[int]::TryParse')) `
         'v4.6.9: configure-windows-host.ps1 missing UTF-8 BOM stripping or strict-mode TryParse timer parsing.'
     Assert-True (-not $cfgHostSrc.Contains('if ($listRes.TimedOut -or $listRes.ExitCode -ne 0) { exit 0 }')) `
@@ -4385,15 +4399,34 @@ aAbBcCdDeEfF00112233445566778899aAbBcCdDeEfF00112233445566778899 *ubuntu-noble-w
     Assert-True (-not $cfgHostSrc.Contains('([int]$parts[2]')) `
         'v4.6.9: configure-windows-host.ps1 must not use unsafe raw [int]$parts[2] cast under StrictMode.'
     $migWslSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-migrate-wsl.ps1'))
-    Assert-True ($migWslSrc.Contains("Restart-Service -Name 'WslService' -Force") -and $migWslSrc.Contains('function Get-ActiveUsbBackupContainerProbe')) `
-        'v4.6.9: oscar-migrate-wsl.ps1 missing WslService recovery fallback or bounded Get-ActiveUsbBackupContainerProbe.'
+    Assert-True ($migWslSrc.Contains("Restart-Service -Name 'WslService' -Force") -and $migWslSrc.Contains('function Get-ActiveUsbBackupContainerProbe') -and $migWslSrc.Contains('-TimeoutMs 480000') -and $migWslSrc.Contains('if ($inv.TimedOut -or $inv.ListFailed)')) `
+        'v4.6.9/v4.6.10: oscar-migrate-wsl.ps1 missing WslService recovery fallback, ListFailed recovery gate, bounded Get-ActiveUsbBackupContainerProbe, or 480s start timeout budget.'
+    $updSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-update.ps1'))
+    Assert-True ($updSrc.Contains('New-TimeSpan -Hours 3')) 'v4.6.10: oscar-update.ps1 OSCAR-UpdateAgent ExecutionTimeLimit must be >= 3h to cover WaitForBackupSeconds + download + upgrade.'
     $rtWinSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-windows-runtime.ps1'))
-    Assert-True ($rtWinSrc.Contains('0xFEFF')) 'v4.6.9: oscar-windows-runtime.ps1 Invoke-OscarProcessDirect missing UTF-8 BOM stripping.'
+    Assert-True ($rtWinSrc.Contains('0xFEFF') -and $rtWinSrc.Contains('WriteAsync') -and $rtWinSrc.Contains('New-TimeSpan -Hours 3')) `
+        'v4.6.9/v4.6.10: oscar-windows-runtime.ps1 missing UTF-8 BOM stripping, async bounded stdin WriteAsync (>4 KiB pipe deadlock guard), or 3h Maintenance Worker ExecutionTimeLimit.'
+    # Live Windows 11 PowerShell 5.1 regression guard (v4.6.10): prove >4 KiB StdinText against a non-reading child
+    # aborts cleanly within TimeoutMs instead of deadlocking on Win32 CreatePipe's 4,096-byte buffer.
+    & {
+        . (Join-Path $repoRoot 'dist\release\oscar-windows-runtime.ps1')
+        $bigPayload = ('# ' + ('x' * 120) + "`n") * 80
+        $swPipe = [System.Diagnostics.Stopwatch]::StartNew()
+        $pipeRes = Invoke-OscarProcessDirect -FileName (Join-Path $PSHOME 'powershell.exe') `
+            -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 30') `
+            -StdinText $bigPayload -TimeoutMs 1500
+        $swPipe.Stop()
+        Assert-True ($pipeRes.TimedOut -and $pipeRes.ExitCode -eq 124 -and $swPipe.ElapsedMilliseconds -lt 10000) `
+            "v4.6.10: Invoke-OscarProcessDirect >4 KiB stdin deadlock guard failed (timedOut=$($pipeRes.TimedOut), rc=$($pipeRes.ExitCode), elapsedMs=$($swPipe.ElapsedMilliseconds))."
+    }
     $setupSrc468 = [IO.File]::ReadAllText((Join-Path $repoRoot 'dist\release\oscar-setup.ps1'))
     $defragUpgradeIdx = $setupSrc468.IndexOf('Invoke-SetupDefragmentWslKernel -AllowPageCacheFallback $true', $setupSrc468.IndexOf("'upgrade' {"))
+    $hostMaintUpgradeIdx = $setupSrc468.IndexOf('Sync-SetupWslHostMaintenanceScript', $defragUpgradeIdx)
     $syncUpgradeIdx = $setupSrc468.IndexOf('Sync-SetupWslGuestMemoryMaintenance', $defragUpgradeIdx)
-    Assert-True ($defragUpgradeIdx -gt 0 -and $syncUpgradeIdx -gt $defragUpgradeIdx) `
-        'v4.6.8: oscar-setup.ps1 upgrade must run Sync-SetupWslGuestMemoryMaintenance AFTER post-build Invoke-SetupDefragmentWslKernel.'
+    Assert-True ($defragUpgradeIdx -gt 0 -and $hostMaintUpgradeIdx -gt $defragUpgradeIdx -and $syncUpgradeIdx -gt $defragUpgradeIdx) `
+        'v4.6.10: oscar-setup.ps1 upgrade must refresh host wsl-maintenance.ps1 and sync guest memory timer AFTER post-build Invoke-SetupDefragmentWslKernel.'
+    Assert-True ($setupSrc468.Contains('function Sync-SetupWslHostMaintenanceScript') -and $setupSrc468.Contains("State -ceq 'Disabled'") -and $setupSrc468.Contains('ReparsePoint')) `
+        'v4.6.10: oscar-setup.ps1 Sync-SetupWslHostMaintenanceScript must exist, guard ReparsePoint before dot-sourcing, and respect explicitly Disabled scheduled task state.'
 
     Write-Host 'OSCAR Windows PowerShell 5.1 storage safety tests passed.' -ForegroundColor Green
 } finally {

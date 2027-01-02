@@ -320,8 +320,8 @@ sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true
 [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
 [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
 if [ "$fallbackFlag" = "1" ]; then
-    hi_order=`$(awk '`$4 == "Normal" { n += `$12 + `$13 + `$14 + `$15; has_n = 1 } { t += `$12 + `$13 + `$14 + `$15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
-    if [ "`${hi_order:-16}" -lt 16 ]; then
+    hi_order=`$(awk '`$4 == "Normal" { n += `$12 + `$13 + `$14 + `$15; has_n = 1 } { t += `$12 + `$13 + `$14 + `$15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 32)
+    if [ "`${hi_order:-32}" -lt 32 ]; then
         [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true
         [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
     fi
@@ -367,23 +367,52 @@ sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true
 sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true
 sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true
 sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true
-sreclaim_kb=$(awk '/^SReclaimable:/ { print $2 + 0; exit }' /proc/meminfo 2>/dev/null || echo 0)
-hi_order=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
-if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then
+if command -v flock >/dev/null 2>&1 && [ -d /run ] && [ -w /run ]; then
+    exec 9>/run/oscar-wsl-mem-maintenance.lock
+    flock -n 9 || exit 0
+fi
+min_hi_order="${OSCAR_WSL_MIN_HIGH_ORDER:-32}"
+case "$min_hi_order" in ''|*[!0-9]*) min_hi_order=32 ;; esac
+if [ "${#min_hi_order}" -gt 4 ]; then
+    min_hi_order=32
+else
+    min_hi_order="${min_hi_order#"${min_hi_order%%[!0]*}"}"
+    [ -n "$min_hi_order" ] || min_hi_order=32
+fi
+if [ "$min_hi_order" -lt 16 ] || [ "$min_hi_order" -gt 256 ]; then min_hi_order=32; fi
+sreclaim_kb=$(awk '/^SReclaimable:/ { print int($2 + 0); exit }' /proc/meminfo 2>/dev/null || echo 0)
+hi_order=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print int((has_n ? n : t) + 0) }' /proc/buddyinfo 2>/dev/null || echo "$min_hi_order")
+if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-$min_hi_order}" -lt "$min_hi_order" ]; then
     [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
     [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
-    hi_after=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
-    if [ "${hi_after:-16}" -lt 16 ]; then
-        clean_file_kb=$(awk '/^Cached:/ { c = $2 } /^Buffers:/ { b = $2 } /^Shmem:/ { s = $2 } /^Dirty:/ { d = $2 } /^Writeback:/ { w = $2 } END { v = c + b - s - d - w; print (v > 0 ? v : 0) }' /proc/meminfo 2>/dev/null || echo 0)
+    hi_after=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print int((has_n ? n : t) + 0) }' /proc/buddyinfo 2>/dev/null || echo "$min_hi_order")
+    if [ "${hi_after:-$min_hi_order}" -lt "$min_hi_order" ]; then
+        clean_file_kb=$(awk '/^Cached:/ { c = $2 } /^Buffers:/ { b = $2 } /^Shmem:/ { s = $2 } /^Dirty:/ { d = $2 } /^Writeback:/ { w = $2 } END { v = c + b - s - d - w; print int(v > 0 ? v : 0) }' /proc/meminfo 2>/dev/null || echo 0)
         now_s=$(date +%s 2>/dev/null || echo 0)
+        case "$now_s" in ''|*[!0-9]*) now_s=0 ;; esac
+        if [ "${#now_s}" -gt 12 ]; then
+            now_s=0
+        else
+            now_s="${now_s#"${now_s%%[!0]*}"}"
+            [ -n "$now_s" ] || now_s=0
+        fi
         last_drop=0
-        [ -f /run/oscar-wsl-pagecache-drop.ts ] && last_drop=$(cat /run/oscar-wsl-pagecache-drop.ts 2>/dev/null || echo 0)
+        [ -f /run/oscar-wsl-pagecache-drop.ts ] && last_drop=$(tr -d '\r\n' </run/oscar-wsl-pagecache-drop.ts 2>/dev/null || echo 0)
         case "$last_drop" in ''|*[!0-9]*) last_drop=0 ;; esac
+        if [ "${#last_drop}" -gt 12 ]; then
+            last_drop=0
+        else
+            last_drop="${last_drop#"${last_drop%%[!0]*}"}"
+            [ -n "$last_drop" ] || last_drop=0
+        fi
         if [ "$last_drop" -gt "$now_s" ]; then last_drop=0; fi
         if [ "${clean_file_kb:-0}" -ge 524288 ] && [ $((now_s - last_drop)) -ge 3600 ]; then
             [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true
             [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
-            printf '%s\n' "$now_s" >/run/oscar-wsl-pagecache-drop.ts 2>/dev/null || true
+            ts_tmp="/run/oscar-wsl-pagecache-drop.ts.$$"
+            if printf '%s\n' "$now_s" >"$ts_tmp" 2>/dev/null; then
+                mv -f "$ts_tmp" /run/oscar-wsl-pagecache-drop.ts 2>/dev/null || rm -f "$ts_tmp" 2>/dev/null || true
+            fi
         fi
     fi
 fi
@@ -403,12 +432,12 @@ OSCAR_EOF
 
 cat >/etc/systemd/system/oscar-wsl-mem-maintenance.timer <<'OSCAR_EOF'
 [Unit]
-Description=Run OSCAR WSL 2 slab reclaim and compaction every 15 minutes
+Description=Run OSCAR WSL 2 slab reclaim and compaction every 5 minutes
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec=15min
-AccuracySec=1min
+OnUnitActiveSec=5min
+AccuracySec=30s
 
 [Install]
 WantedBy=timers.target
@@ -439,6 +468,42 @@ systemctl enable --now oscar-wsl-mem-maintenance.timer >/dev/null 2>&1 || true
     }
     if (-not $synced) {
         Write-Warning "Failed to sync oscar-wsl-mem-maintenance.timer inside WSL distro '$distro'; run '.\oscar.bat prepare-host' after verifying WSL health."
+    }
+}
+
+function Sync-SetupWslHostMaintenanceScript {
+    if ($env:OSCAR_STORAGE_TEST_MODE -eq '1') { return }
+    $hostPrepScript = Join-Path $ScriptRoot 'configure-windows-host.ps1'
+    if (-not (Test-Path -LiteralPath $hostPrepScript -PathType Leaf)) { return }
+    $hostPrepItem = Get-Item -LiteralPath $hostPrepScript -Force -ErrorAction SilentlyContinue
+    if ($null -eq $hostPrepItem -or (($hostPrepItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        Write-Warning "Skipping host WSL maintenance refresh: $hostPrepScript is missing or a reparse point."
+        return
+    }
+    $previousErrorPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Stop'
+        & {
+            . $hostPrepScript
+            if (-not (Test-HostAdministrator)) { return }
+            $scriptPath = Get-WslMaintenanceScriptPath
+            Set-ProtectedSystemAdminScript $scriptPath (Get-WslMaintenanceScriptContent)
+            if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return }
+            $existing = Get-ScheduledTask -TaskName $WslMaintenanceTaskName -ErrorAction SilentlyContinue
+            if ($null -eq $existing) {
+                [void](Ensure-WslMaintenanceTask $true)
+                return
+            }
+            if ([string]$existing.State -ceq 'Disabled') { return }
+            $uid = if ($null -ne $existing.Principal) { [string]$existing.Principal.UserId } else { '' }
+            if ($uid -match '^(NT AUTHORITY\\)?SYSTEM$' -or $uid -eq 'S-1-5-18') {
+                [void](Ensure-WslMaintenanceTask $true)
+            }
+        }
+    } catch {
+        Write-Warning "Failed to refresh host WSL maintenance script: $($_.Exception.Message)"
+    } finally {
+        $ErrorActionPreference = $previousErrorPreference
     }
 }
 
@@ -2368,6 +2433,8 @@ try {
                 if (Test-Path -LiteralPath $hostAdminScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hostAdminScript install-agent | Out-Null } catch {} }
                 Invoke-UpsSubcommand @('install-agent') $true
                 Invoke-HostHealthSubcommand @('install', '-Quiet') $true
+                Sync-SetupWslHostMaintenanceScript
+                Sync-SetupWslGuestMemoryMaintenance
                 if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
             if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) { [void](Remove-StaleVhdxPendingMarker) }
                 if (Get-Command Install-OscarMaintenanceWorkerTask -ErrorAction SilentlyContinue) { try { [void](Install-OscarMaintenanceWorkerTask -ReleaseDir $ScriptRoot) } catch {} }
@@ -2397,6 +2464,7 @@ try {
             if (Test-Path -LiteralPath $hostAdminScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hostAdminScript install-agent | Out-Null } catch {} }
             Invoke-UpsSubcommand @('install-agent') $true
             Invoke-HostHealthSubcommand @('install', '-Quiet') $true
+            Sync-SetupWslHostMaintenanceScript
             Sync-SetupWslGuestMemoryMaintenance
             Invoke-RemoteAccessSubcommand @('sync')
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
@@ -2431,6 +2499,7 @@ try {
             if (Test-Path -LiteralPath $hostAdminScript) { try { & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $hostAdminScript install-agent | Out-Null } catch {} }
             Invoke-UpsSubcommand @('install-agent') $true
             Invoke-HostHealthSubcommand @('install', '-Quiet') $true
+            Sync-SetupWslHostMaintenanceScript
             Sync-SetupWslGuestMemoryMaintenance
             Invoke-RemoteAccessSubcommand @('sync')
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
@@ -2563,6 +2632,7 @@ try {
             }
             Invoke-RpmProxySubcommand @('build-image-only') $true
             Invoke-SetupDefragmentWslKernel -AllowPageCacheFallback $true
+            Sync-SetupWslHostMaintenanceScript
             Sync-SetupWslGuestMemoryMaintenance
             if (Get-Command Start-OscarWslKeepalive -ErrorAction SilentlyContinue) { [void](Start-OscarWslKeepalive -ClearPause $true) }
             if (Get-Command Remove-StaleVhdxPendingMarker -ErrorAction SilentlyContinue) { [void](Remove-StaleVhdxPendingMarker) }
