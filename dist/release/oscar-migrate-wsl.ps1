@@ -962,13 +962,16 @@ sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true
 sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true
 sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true
 sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true
+min_hi_order="${OSCAR_WSL_MIN_HIGH_ORDER:-32}"
+case "$min_hi_order" in ''|*[!0-9]*) min_hi_order=32 ;; esac
+if [ "${#min_hi_order}" -gt 4 ] || [ "$min_hi_order" -lt 16 ] || [ "$min_hi_order" -gt 256 ]; then min_hi_order=32; fi
 sreclaim_kb=$(awk '/^SReclaimable:/ { print $2 + 0; exit }' /proc/meminfo 2>/dev/null || echo 0)
-hi_order=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
-if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then
+hi_order=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo "$min_hi_order")
+if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-$min_hi_order}" -lt "$min_hi_order" ]; then
     [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
     [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
-    hi_after=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
-    if [ "${hi_after:-16}" -lt 16 ]; then
+    hi_after=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo "$min_hi_order")
+    if [ "${hi_after:-$min_hi_order}" -lt "$min_hi_order" ]; then
         clean_file_kb=$(awk '/^Cached:/ { c = $2 } /^Buffers:/ { b = $2 } /^Shmem:/ { s = $2 } /^Dirty:/ { d = $2 } /^Writeback:/ { w = $2 } END { v = c + b - s - d - w; print (v > 0 ? v : 0) }' /proc/meminfo 2>/dev/null || echo 0)
         now_s=$(date +%s 2>/dev/null || echo 0)
         last_drop=0
@@ -998,12 +1001,12 @@ EOF
 
 cat >/etc/systemd/system/oscar-wsl-mem-maintenance.timer <<'EOF'
 [Unit]
-Description=Run OSCAR WSL 2 slab reclaim and compaction every 15 minutes
+Description=Run OSCAR WSL 2 slab reclaim and compaction every 5 minutes
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec=15min
-AccuracySec=1min
+OnUnitActiveSec=5min
+AccuracySec=30s
 
 [Install]
 WantedBy=timers.target

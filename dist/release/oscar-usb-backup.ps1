@@ -759,6 +759,36 @@ function Write-UsbLastVerifyJson {
     } catch {}
 }
 
+function Invoke-UsbWslMemoryMaintenanceIfRunning {
+    param(
+        [int]$MinHighOrder = 32,
+        [int]$TimeoutMs = 30000
+    )
+    $spec = Resolve-UsbDockerSpec @('info')
+    if (-not $spec.IsWslNative) { return }
+    $distro = if ($null -ne $spec.Runtime -and $null -ne $spec.Runtime.PSObject.Properties['WslDistro'] -and -not [string]::IsNullOrWhiteSpace([string]$spec.Runtime.WslDistro)) {
+        [string]$spec.Runtime.WslDistro
+    } else {
+        'OSCAR-Linux'
+    }
+    $wslExe = [string]$spec.FilePath
+    if ([string]::IsNullOrWhiteSpace($wslExe) -or -not (Test-Path -LiteralPath $wslExe -PathType Leaf)) { return }
+    if ($MinHighOrder -lt 16 -or $MinHighOrder -gt 256) { $MinHighOrder = 32 }
+    $prev = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'SilentlyContinue'
+        $shellCmd = 'if [ -x /usr/local/sbin/oscar-wsl-mem-maintenance ]; then OSCAR_WSL_MIN_HIGH_ORDER="$1" /usr/local/sbin/oscar-wsl-mem-maintenance; fi'
+        $wslArgs = @('-d', $distro, '-u', 'root', '--', 'sh', '-c', $shellCmd, '_', [string]$MinHighOrder)
+        if (Get-Command Invoke-OscarProcessDirect -ErrorAction SilentlyContinue) {
+            [void](Invoke-OscarProcessDirect -FileName $wslExe -Arguments $wslArgs -TimeoutMs $TimeoutMs)
+        } else {
+            & $wslExe @wslArgs *> $null
+        }
+    } catch {} finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 function Invoke-UsbDockerBounded {
     param(
         [Parameter(Mandatory = $true)][string[]]$DockerArgs,
@@ -1494,6 +1524,7 @@ function Invoke-Sync([string[]]$Tokens) {
     $lockStream = Acquire-StorageLock
     $pgStageVol = $null
     $stateStageVol = $null
+    $ranHeavyWslBackup = $false
     $winStageIn = $null
     $winStageOut = $null
     $backupRoot = ''
@@ -1641,6 +1672,8 @@ function Invoke-Sync([string[]]$Tokens) {
             }
 
             if (-not $reusedPgPack) {
+                $ranHeavyWslBackup = $true
+                Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 64
                 $pgStageVol = "oscar_usb_pgstage_$randHex"
                 Invoke-UsbDocker @('volume', 'create', '--label', 'com.oscar.ephemeral=usb-stage', $pgStageVol) | Out-Null
                 if ($LASTEXITCODE -ne 0) { Fail "Failed creating PostgreSQL staging volume $pgStageVol (exit $LASTEXITCODE)." }
@@ -1739,6 +1772,12 @@ function Invoke-Sync([string[]]$Tokens) {
                 -and (-not [string]::IsNullOrWhiteSpace($prevPackIdx)) `
                 -and ([string]::IsNullOrWhiteSpace($catalogSnapId) -or ($catalogSnapId -ceq $prevSnapId))
             $stateScanKind = if ($useFastIncrementalState) { 'incremental' } else { 'full' }
+            if ($stateScanKind -ceq 'full') {
+                if (-not $ranHeavyWslBackup) {
+                    Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 64
+                }
+                $ranHeavyWslBackup = $true
+            }
 
             # Map UTC date -> currently committed archive pack name from LATEST so unchanged
             # dates reuse their active pack and compacted/modified dates write a new generation
@@ -2394,6 +2433,7 @@ tar --format=ustar -C /stage/out -cf /stage/out/meta.tar "${meta_items[@]}"
         } catch {}
         try { if ($pgStageVol) { [void](Invoke-UsbDockerBounded -DockerArgs @('volume', 'rm', '-f', $pgStageVol) -TimeoutMs 30000) } } catch {}
         try { if ($stateStageVol) { [void](Invoke-UsbDockerBounded -DockerArgs @('volume', 'rm', '-f', $stateStageVol) -TimeoutMs 30000) } } catch {}
+        try { if ($ranHeavyWslBackup) { Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 32 } } catch {}
         try { if ($winStageIn) { Remove-Item -LiteralPath $winStageIn -Recurse -Force -ErrorAction SilentlyContinue } } catch {}
         try { if ($winStageOut) { Remove-Item -LiteralPath $winStageOut -Recurse -Force -ErrorAction SilentlyContinue } } catch {}
         $lockStream.Dispose()

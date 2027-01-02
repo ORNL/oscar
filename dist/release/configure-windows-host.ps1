@@ -1082,7 +1082,7 @@ if ($runningNames -notcontains $targetDistro) { exit 0 }
 # Tune kernel cache pressure, proactive compaction, and swappiness; reclaim Linux
 # slab/dentry/inode caches (echo 2, without sync) and compact memory when SReclaimable
 # exceeds 2 GiB (2097152 kB) OR Normal-zone contiguous order>=7 (512 KiB+) blocks drop
-# below 16. If Normal-zone order>=7 blocks remain below 16 after slab reclaim + compaction
+# below 32. If Normal-zone order>=7 blocks remain below 32 after slab reclaim + compaction
 # AND at least 512 MiB of clean page cache is droppable (rate-limited to once/hour via
 # /run/oscar-wsl-pagecache-drop.ts), fall back to clean page-cache reclaim (echo 1) +
 # compact_memory so vmbus ring allocations never starve without thrashing PG/DuckDB cache.
@@ -1093,8 +1093,8 @@ $tuneLines = @(
     'sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true',
     'sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true',
     'sreclaim_kb=$(awk ''/^SReclaimable:/ { print $2 + 0; exit }'' /proc/meminfo 2>/dev/null || echo 0)',
-    'hi_order=$(awk ''$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }'' /proc/buddyinfo 2>/dev/null || echo 16)',
-    'if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true; [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true; hi_after=$(awk ''$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }'' /proc/buddyinfo 2>/dev/null || echo 16); if [ "${hi_after:-16}" -lt 16 ]; then clean_file_kb=$(awk ''/^Cached:/ { c = $2 } /^Buffers:/ { b = $2 } /^Shmem:/ { s = $2 } /^Dirty:/ { d = $2 } /^Writeback:/ { w = $2 } END { v = c + b - s - d - w; print (v > 0 ? v : 0) }'' /proc/meminfo 2>/dev/null || echo 0); now_s=$(date +%s 2>/dev/null || echo 0); last_drop=0; [ -f /run/oscar-wsl-pagecache-drop.ts ] && last_drop=$(cat /run/oscar-wsl-pagecache-drop.ts 2>/dev/null || echo 0); case "$last_drop" in ''''|*[!0-9]*) last_drop=0 ;; esac; if [ "$last_drop" -gt "$now_s" ]; then last_drop=0; fi; if [ "${clean_file_kb:-0}" -ge 524288 ] && [ $((now_s - last_drop)) -ge 3600 ]; then [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true; [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true; printf ''%s\n'' "$now_s" >/run/oscar-wsl-pagecache-drop.ts 2>/dev/null || true; fi; fi; fi'
+    'hi_order=$(awk ''$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }'' /proc/buddyinfo 2>/dev/null || echo 32)',
+    'if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-32}" -lt 32 ]; then [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true; [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true; hi_after=$(awk ''$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }'' /proc/buddyinfo 2>/dev/null || echo 32); if [ "${hi_after:-32}" -lt 32 ]; then clean_file_kb=$(awk ''/^Cached:/ { c = $2 } /^Buffers:/ { b = $2 } /^Shmem:/ { s = $2 } /^Dirty:/ { d = $2 } /^Writeback:/ { w = $2 } END { v = c + b - s - d - w; print (v > 0 ? v : 0) }'' /proc/meminfo 2>/dev/null || echo 0); now_s=$(date +%s 2>/dev/null || echo 0); last_drop=0; [ -f /run/oscar-wsl-pagecache-drop.ts ] && last_drop=$(cat /run/oscar-wsl-pagecache-drop.ts 2>/dev/null || echo 0); case "$last_drop" in ''''|*[!0-9]*) last_drop=0 ;; esac; if [ "$last_drop" -gt "$now_s" ]; then last_drop=0; fi; if [ "${clean_file_kb:-0}" -ge 524288 ] && [ $((now_s - last_drop)) -ge 3600 ]; then [ -w /proc/sys/vm/drop_caches ] && echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true; [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true; printf ''%s\n'' "$now_s" >/run/oscar-wsl-pagecache-drop.ts 2>/dev/null || true; fi; fi; fi'
 )
 $tuneCmd = ($tuneLines -join "`n") + "`n"
 $runRes = Invoke-WslBounded -ArgList @('-d', $targetDistro, '-u', 'root', '--', 'sh', '-s') -StdinPayload $tuneCmd -TimeoutMs 30000
@@ -1149,13 +1149,16 @@ sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true
 sysctl -w vm.min_free_kbytes=131072 >/dev/null 2>&1 || true
 sysctl -w vm.watermark_scale_factor=200 >/dev/null 2>&1 || true
 sysctl -w vm.compaction_proactiveness=40 >/dev/null 2>&1 || true
+min_hi_order="${OSCAR_WSL_MIN_HIGH_ORDER:-32}"
+case "$min_hi_order" in ''|*[!0-9]*) min_hi_order=32 ;; esac
+if [ "${#min_hi_order}" -gt 4 ] || [ "$min_hi_order" -lt 16 ] || [ "$min_hi_order" -gt 256 ]; then min_hi_order=32; fi
 sreclaim_kb=$(awk '/^SReclaimable:/ { print $2 + 0; exit }' /proc/meminfo 2>/dev/null || echo 0)
-hi_order=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
-if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-16}" -lt 16 ]; then
+hi_order=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo "$min_hi_order")
+if [ "${sreclaim_kb:-0}" -gt 2097152 ] || [ "${hi_order:-$min_hi_order}" -lt "$min_hi_order" ]; then
     [ -w /proc/sys/vm/drop_caches ] && echo 2 >/proc/sys/vm/drop_caches 2>/dev/null || true
     [ -w /proc/sys/vm/compact_memory ] && echo 1 >/proc/sys/vm/compact_memory 2>/dev/null || true
-    hi_after=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo 16)
-    if [ "${hi_after:-16}" -lt 16 ]; then
+    hi_after=$(awk '$4 == "Normal" { n += $12 + $13 + $14 + $15; has_n = 1 } { t += $12 + $13 + $14 + $15 } END { print (has_n ? n : t) + 0 }' /proc/buddyinfo 2>/dev/null || echo "$min_hi_order")
+    if [ "${hi_after:-$min_hi_order}" -lt "$min_hi_order" ]; then
         clean_file_kb=$(awk '/^Cached:/ { c = $2 } /^Buffers:/ { b = $2 } /^Shmem:/ { s = $2 } /^Dirty:/ { d = $2 } /^Writeback:/ { w = $2 } END { v = c + b - s - d - w; print (v > 0 ? v : 0) }' /proc/meminfo 2>/dev/null || echo 0)
         now_s=$(date +%s 2>/dev/null || echo 0)
         last_drop=0
@@ -1185,12 +1188,12 @@ OSCAR_EOF
 
 cat >/etc/systemd/system/oscar-wsl-mem-maintenance.timer <<'OSCAR_EOF'
 [Unit]
-Description=Run OSCAR WSL 2 slab reclaim and compaction every 15 minutes
+Description=Run OSCAR WSL 2 slab reclaim and compaction every 5 minutes
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec=15min
-AccuracySec=1min
+OnUnitActiveSec=5min
+AccuracySec=30s
 
 [Install]
 WantedBy=timers.target
@@ -1217,7 +1220,7 @@ systemctl enable --now oscar-wsl-mem-maintenance.timer >/dev/null 2>&1 || true
 
 function Ensure-WslMaintenanceTask([bool]$ApplyChanges) {
     if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) {
-        return [pscustomobject]@{ Registered = $false; AclCompliant = $true; RunAsSystem = $false; Detail = 'ScheduledTasks module unavailable' }
+        return [pscustomobject]@{ Registered = $false; AclCompliant = $true; RunAsSystem = $false; ScriptCurrent = $true; Detail = 'ScheduledTasks module unavailable' }
     }
     $scriptPath = Get-WslMaintenanceScriptPath
     $parentDir = Split-Path -Parent $scriptPath
@@ -1253,10 +1256,26 @@ function Ensure-WslMaintenanceTask([bool]$ApplyChanges) {
     $aclCompliant = ((-not $dirAcl.Present -or $dirAcl.Compliant) -and
         (-not $fileAcl.Present -or $fileAcl.Compliant) -and
         (-not $registered -or ($dirAcl.Present -and $fileAcl.Present)))
+    $scriptCurrent = $true
+    if ($registered) {
+        $scriptCurrent = $false
+        if ($fileAcl.Present) {
+            try {
+                $scriptText = [System.IO.File]::ReadAllText($scriptPath)
+                $scriptCurrent = ($scriptText.Contains('Invoke-WslBounded') -and
+                    $scriptText.Contains('vm.compaction_proactiveness=40') -and
+                    $scriptText.Contains('-lt 32'))
+            } catch {
+                $scriptCurrent = $false
+            }
+        }
+    }
     $detail = if (-not $aclCompliant) {
         'WSL maintenance script or directory ACL invalid'
     } elseif ($runAsSystem) {
         "task $WslMaintenanceTaskName runs as SYSTEM (must use owning admin SID S4U to avoid dual vmmemWSL VM)"
+    } elseif ($registered -and -not $scriptCurrent) {
+        "WSL maintenance script $scriptPath is stale (missing bounded vmbus compaction/fallback updates)"
     } elseif ($registered) {
         "S4U 6-hour maintenance task=$WslMaintenanceTaskName"
     } elseif ($isSystemIdentity) {
@@ -1265,10 +1284,11 @@ function Ensure-WslMaintenanceTask([bool]$ApplyChanges) {
         "task $WslMaintenanceTaskName not registered"
     }
     return [pscustomobject]@{
-        Registered   = $registered
-        AclCompliant = $aclCompliant
-        RunAsSystem  = $runAsSystem
-        Detail       = $detail
+        Registered    = $registered
+        AclCompliant  = $aclCompliant
+        RunAsSystem   = $runAsSystem
+        ScriptCurrent = $scriptCurrent
+        Detail        = $detail
     }
 }
 
@@ -2434,6 +2454,8 @@ function Get-WindowsHostReadinessReport {
     $wslMaint = Ensure-WslMaintenanceTask $false
     if (-not $wslMaint.AclCompliant -or $wslMaint.RunAsSystem) {
         & $addCheck 'wsl-maintenance-task' 'FAIL' "WSL maintenance task invalid ($($wslMaint.Detail))"
+    } elseif ($wslMaint.Registered -and -not $wslMaint.ScriptCurrent) {
+        & $addCheck 'wsl-maintenance-task' 'WARN' "Host-only WSL maintenance script is stale ($($wslMaint.Detail); run -Mode apply or .\oscar.bat upgrade)"
     } elseif ($wslMaint.Registered) {
         & $addCheck 'wsl-maintenance-task' 'PASS' "Host-only WSL slab-cache maintenance active ($($wslMaint.Detail))"
     } else {

@@ -552,6 +552,16 @@ public static class Program {
         $syncBody = if ($syncStart -ge 0 -and $syncEnd -gt $syncStart) { $usbSrc.Substring($syncStart, $syncEnd - $syncStart) } else { '' }
         Assert-True ($syncBody.Length -gt 0 -and -not $syncBody.Contains('Get-RunningPostgresContainerId')) `
             'v4.6.9: oscar-usb-backup.ps1 Invoke-Sync must use Get-RunningPostgresContainerProbe everywhere (zero Get-RunningPostgresContainerId calls).'
+        Assert-True ($usbSrc.Contains('function Invoke-UsbWslMemoryMaintenanceIfRunning') -and
+            $usbSrc.Contains('OSCAR_WSL_MIN_HIGH_ORDER="$1"') -and
+            $syncBody.Contains('Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 64') -and
+            $syncBody.Contains('Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 32') -and
+            $syncBody.Contains('$ranHeavyWslBackup')) `
+            'v4.6.10: oscar-usb-backup.ps1 missing bounded conditional wsl-native pre/post heavy-backup memory maintenance hooks.'
+        $preHookIdx = $syncBody.IndexOf('Invoke-UsbWslMemoryMaintenanceIfRunning -MinHighOrder 64')
+        $pgProbeSyncIdx = $syncBody.IndexOf('$pgProbeSync = Get-RunningPostgresContainerProbe')
+        Assert-True ($pgProbeSyncIdx -ge 0 -and $preHookIdx -gt $pgProbeSyncIdx) `
+            'v4.6.10: Invoke-UsbWslMemoryMaintenanceIfRunning must run strictly AFTER $pgProbeSync confirms PostgreSQL is running (never cold-start WSL).'
         Assert-True ($usbSrc.Contains('hasFiniteDuration') -and $usbSrc.Contains('$tr.Repetition.Duration')) `
             'v4.6.8: oscar-usb-backup.ps1 Invoke-InstallAgent missing legacy finite RepetitionDuration rewrite.'
         # Simulate docker/wsl transport failure (exit 1) during scheduled -IfAttached sync -> MUST exit non-zero!
